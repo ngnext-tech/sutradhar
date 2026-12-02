@@ -1,0 +1,17 @@
+# Owner's personal guide: kept in the folder, never committed
+*.local.md
+
+# Private data must never be committed here
+/data/
+/tickets/
+*.key
+*.pem
+.env
+.env.*
+credentials*.json
+
+# Local noise
+__pycache__/
+.venv/
+tmp/
+*.log
