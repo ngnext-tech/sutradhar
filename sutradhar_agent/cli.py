@@ -91,6 +91,7 @@ def main() -> int:
     p.add_argument("--folder", required=True); p.add_argument("--as", dest="agent", default="")
     p.add_argument("--name", default=""); p.add_argument("--ask-each-time", action="store_true",
                                                          help="start in the CLI's normal permission mode, not its bypass mode")
+    p.add_argument("--quiet", action="store_true", help="do not tell the owner when it is open (for practice launches)")
     p = sub.add_parser("notify"); p.add_argument("text"); p.add_argument("--url", default=""); p.add_argument("--urgent", action="store_true")
     a = ap.parse_args()
 
@@ -142,7 +143,7 @@ def main() -> int:
         elif a.cmd == "open":
             agent = a.agent or api.w.name
             payload = {"on": a.on, "folder": a.folder, "name": a.name, "prompt": a.prompt,
-                       "bypass": not a.ask_each_time, "reply_thread": f"agent/{agent}"}
+                       "bypass": not a.ask_each_time, "quiet": a.quiet, "reply_thread": f"agent/{agent}"}
             j = api.call("POST", "/api/jobs", {"agent": agent, "kind": "session", "payload": payload})
             print(f"queued: a session as {agent} on {a.on} in {a.folder} (job {j['id']}). "
                   "The runner there reports when it is open.")

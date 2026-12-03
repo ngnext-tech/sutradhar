@@ -106,8 +106,9 @@ def handle_session(job: dict, api: Client, name: str, pr: profiles.Profile, me, 
             + (f" To attach on the machine: {out['attach']}" if out.get("attach") else ""))
     # Told to the owner in the agent's own thread, whoever queued the job; a message to
     # him also reaches his devices as a notification.
-    api.message("owner", p.get("thread") or p.get("reply_thread") or f"agent/{agent}", text,
-                job.get("ticket_id") or "", signer=me, message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
+    if not p.get("quiet"):              # a practice launch does not ring the owner's phone
+        api.message("owner", p.get("thread") or p.get("reply_thread") or f"agent/{agent}", text,
+                    job.get("ticket_id") or "", signer=me, message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
     api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": out})
     log(f"job {jid[:8]} session {out['name']} open, pid {out.get('pid')}")
 
