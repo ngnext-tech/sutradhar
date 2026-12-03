@@ -691,9 +691,27 @@ def test_every_notification_is_sent_as_high_urgency(monkeypatch):
         def __enter__(self): return self
         def __exit__(self, *a): return False
     monkeypatch.setattr(push, "authorization", lambda endpoint, contact: "vapid t=x, k=y")
-    monkeypatch.setattr(push.urllib.request, "urlopen", lambda req, timeout=0: seen.append(req) or R())
+    monkeypatch.setattr(push, "send", lambda req, timeout=0: seen.append(req) or R())
     sub = {"endpoint": "https://push.example/abc", "p256dh": b64(pub), "auth": b64(os.urandom(16))}
     for urgent in (False, True):
         assert push.post(sub, {"title": "t"}, "mailto:owner@example.org", urgent) == 201
     assert [r.get_header("Urgency") for r in seen] == ["high", "high"]
+
+
+def test_a_dead_address_family_does_not_hold_a_notification_back(monkeypatch):
+    """IPv4 is tried first, and an address that does not answer costs seconds, not the
+    whole timeout."""
+    import socket, time
+    from sutradhar_console import push
+    srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1); port = srv.getsockname()[1]
+    real = socket.getaddrinfo
+    monkeypatch.setattr(push.socket, "getaddrinfo", lambda h, p, type=0: [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("100::1", p, 0, 0)),      # a discard-only address
+        *real("127.0.0.1", p, type=socket.SOCK_STREAM)])
+    t = time.time()
+    s = push.dial(("push.example", port), timeout=15)
+    try:
+        assert s.family == socket.AF_INET and time.time() - t < 2
+    finally:
+        s.close(); srv.close()
 

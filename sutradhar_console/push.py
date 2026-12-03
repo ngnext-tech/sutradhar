@@ -16,9 +16,11 @@ Standard library plus `cryptography`.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import queue
+import socket
 import threading
 import time
 import urllib.error
@@ -112,6 +114,42 @@ def allowed_endpoint(endpoint: str) -> bool:
     return not host.endswith((".local", ".internal", ".lan", ".home", ".localhost"))
 
 
+def dial(address, timeout=None, source_address=None):
+    """Connect to a push service without waiting on an address family that does not work
+    here. The standard library tries a name's addresses one after another with the full
+    timeout each, IPv6 first; on a host with no IPv6 route that held every notification
+    back by a minute. IPv4 first, and a few seconds at most per address."""
+    host, port = address
+    found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    found.sort(key=lambda a: a[0] != socket.AF_INET)
+    last = OSError(f"no address for {host}")
+    for family, kind, proto, _, addr in found:
+        s = socket.socket(family, kind, proto)
+        try:
+            s.settimeout(4)
+            s.connect(addr)
+            s.settimeout(timeout)
+            return s
+        except OSError as e:
+            last = e
+            s.close()
+    raise last
+
+
+class _Connection(http.client.HTTPSConnection):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._create_connection = dial
+
+
+class _Handler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_Connection, req)
+
+
+send = urllib.request.build_opener(_Handler()).open
+
+
 def post(sub: dict, payload: dict, contact: str, urgent: bool = False) -> int:
     """Send one notification to one browser. Returns the push service's status.
     Always sent as high urgency: at "normal" a phone's push service holds the message
@@ -122,7 +160,7 @@ def post(sub: dict, payload: dict, contact: str, urgent: bool = False) -> int:
         "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream", "TTL": "86400",
         "Urgency": "high", "Authorization": authorization(sub["endpoint"], contact)})
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with send(req, timeout=15) as r:
             return r.status
     except urllib.error.HTTPError as e:
         return e.code
