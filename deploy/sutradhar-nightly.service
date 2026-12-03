@@ -1,0 +1,10 @@
+# Sutradhar nightly dump and ticket export. Filled in by deploy/install-nightly.sh.
+[Unit]
+Description=Sutradhar nightly dump and export
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=SERVICE_USER
+Environment=NG_NEXT_SUTRADHAR_DATA=SERVICE_HOME/sutradhar-data
+ExecStart=/bin/sh SERVICE_HOME/sutradhar/app/deploy/nightly.sh

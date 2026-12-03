@@ -66,6 +66,28 @@ class Client:
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             raise Offline(str(e))
 
+    def _open(self, method: str, path: str, timeout: int):
+        req = urllib.request.Request(self.url + path, method=method,
+                                     headers=signing.sign_request(self.w, method, path, b""))
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            raise ApiError(e.code, e.reason)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+            raise Offline(str(e))
+
+    def call_bytes(self, method: str, path: str, timeout: int = 120) -> bytes:
+        with self._open(method, path, timeout) as r:
+            return r.read()
+
+    def download(self, path: str, dest: Path, timeout: int = 600) -> None:
+        with self._open("GET", path, timeout) as r, open(dest, "wb") as out:
+            while True:
+                chunk = r.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+
     # ---- writes. Each is signed by `signer` (default: this client's writer) and carries
     # ---- its own id, so sending it twice stores it once.
 
@@ -74,7 +96,21 @@ class Client:
         return {"body": body, "sig": base64.b64encode(signer.sign(body)).decode(), "key_id": signer.key_id}
 
     def send(self, path: str, envelope: dict) -> dict:
-        return self.call("POST", path, envelope)
+        """Store a signed write. If the server cannot be reached and this machine keeps
+        an outbox (NG_NEXT_SUTRADHAR_OUTBOX=1), the write waits there and is replayed later, in order."""
+        if os.environ.get("NG_NEXT_SUTRADHAR_OUTBOX") != "1":
+            return self.call("POST", path, envelope)
+        from .local import Outbox
+        box = Outbox()
+        try:
+            if box.pending():
+                box.flush(self)                  # older writes first
+            if not box.pending():
+                return self.call("POST", path, envelope)
+        except Offline:
+            pass
+        box.add(path, envelope)
+        return {"queued": True}
 
     def event(self, ticket: str, kind: str, payload: dict, signer: signing.Writer | None = None,
               event_id: uuid.UUID | None = None) -> dict:

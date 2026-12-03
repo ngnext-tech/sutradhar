@@ -30,7 +30,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from sutradhar_agent import profiles
-from sutradhar_db import signing, store
+from sutradhar_db import export, signing, store
 
 from . import archive, auth
 
@@ -574,3 +574,72 @@ def api_transcript_append(tool: str, path: str, offset: int, restart: int = 0, c
                   "on conflict (runner, tool, path) do update set bytes = excluded.bytes, last_at = now()",
                   (who, tool, path.replace("\\", "/"), size))
     return {"size": size}
+
+
+# ---------------------------------------------------------------- the laptop: working copy and snapshots
+
+def backups_dir() -> Path:
+    return Path(os.environ.get("NG_NEXT_SUTRADHAR_BACKUPS", Path.home() / "sutradhar" / "backups" / "nightly"))
+
+
+@app.get("/api/sync")
+def api_sync(since: str = "", ctx=Depends(signed)):
+    """What a working copy needs: tickets changed since the cursor, as ledger-format files,
+    and the agent profiles and rules as they are on the server."""
+    runner_only(ctx[0])
+    try:
+        when = dt.datetime.fromisoformat(since) if since else None
+    except ValueError:
+        raise HTTPException(400, "bad cursor")
+    with S.pool.connection() as c:
+        rows = export.all_rendered(c, when)
+        ids = [r["id"] for r in c.execute("select id from tickets order by id")]
+    cursor = max((r["updated_at"] for r in rows), default=when)
+    files = []
+    data = profiles.data_dir()
+    for folder in ("agents", "rules"):
+        if (data / folder).is_dir():
+            for f in sorted((data / folder).glob("*.md")):
+                files.append({"path": f"{folder}/{f.name}", "text": f.read_text(encoding="utf-8")})
+    return {"cursor": cursor.isoformat() if cursor else "", "ids": ids, "files": files,
+            "tickets": [{"id": r["id"], "last_seq": r["last_seq"], "text": r["text"]} for r in rows]}
+
+
+@app.get("/api/backup/name")
+def api_backup_name(ctx=Depends(signed)):
+    runner_only(ctx[0])
+    dumps = sorted(backups_dir().glob("sutradhar-*.dump")) if backups_dir().is_dir() else []
+    if not dumps:
+        raise HTTPException(404, "no nightly dump exists yet")
+    return {"name": dumps[-1].name, "bytes": dumps[-1].stat().st_size}
+
+
+@app.get("/api/backup/latest")
+def api_backup(ctx=Depends(signed)):
+    runner_only(ctx[0])
+    dumps = sorted(backups_dir().glob("sutradhar-*.dump")) if backups_dir().is_dir() else []
+    if not dumps:
+        raise HTTPException(404, "no nightly dump exists yet")
+    return FileResponse(dumps[-1], media_type="application/octet-stream",
+                        headers={"X-Sutradhar-Name": dumps[-1].name})
+
+
+@app.get("/api/archive/list")
+def api_archive_list(ctx=Depends(signed)):
+    runner_only(ctx[0])
+    with S.pool.connection() as c:
+        return {"files": c.execute("select runner, tool, path, bytes from transcripts order by 1, 2, 3").fetchall()}
+
+
+@app.get("/api/archive/file")
+def api_archive_file(runner: str, tool: str, path: str, offset: int = 0, ctx=Depends(signed)):
+    runner_only(ctx[0])
+    try:
+        f = archive.target(runner, tool, path)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not signing.WRITER_NAME.match(runner) or not f.is_file():
+        raise HTTPException(404, "not in the archive")
+    with open(f, "rb") as fh:
+        fh.seek(offset)
+        return Response(fh.read(8 * 1024 * 1024), media_type="application/octet-stream")

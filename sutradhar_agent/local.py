@@ -1,0 +1,206 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""The laptop's side: a working copy of the ledger, an outbox for writes made while the
+server is unreachable, and snapshots.
+
+Nothing here listens for connections. Everything is a request this machine makes.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import time
+import urllib.parse
+import uuid
+from pathlib import Path
+
+from . import profiles
+from .shipper import state_dir
+
+KEEP_DUMPS = 14
+
+
+def working_copy() -> Path:
+    d = os.environ.get("NG_NEXT_SUTRADHAR_WORKING_COPY")
+    return Path(d) if d else profiles.data_dir() / "working-copy"
+
+
+def _write_if_changed(path: Path, text: str) -> bool:
+    data = text.encode("utf-8")
+    if path.is_file() and path.read_bytes() == data:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+    return True
+
+
+# ---------------------------------------------------------------- outbox
+
+class Outbox:
+    """Signed writes waiting for the server. Each already carries its own id and
+    signature, so sending one twice stores it once and nobody else can alter it here."""
+
+    def __init__(self, folder: Path | None = None):
+        self.dir = folder or (state_dir() / "outbox")
+
+    def add(self, path: str, envelope: dict) -> Path:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        f = self.dir / f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}.json"
+        f.write_text(json.dumps({"path": path, "envelope": envelope}), encoding="utf-8")
+        return f
+
+    def pending(self) -> list[Path]:
+        return sorted(self.dir.glob("*.json")) if self.dir.is_dir() else []
+
+    def flush(self, api) -> tuple[int, int]:
+        """Send everything in order. Returns (stored, refused). Stops quietly if the
+        server goes away again. A refused write is kept aside with the reason, not dropped."""
+        from .client import ApiError, Offline
+        sent = refused = 0
+        for f in self.pending():
+            item = json.loads(f.read_text(encoding="utf-8"))
+            try:
+                api.call("POST", item["path"], item["envelope"])
+                f.unlink()
+                sent += 1
+            except Offline:
+                break
+            except ApiError as e:
+                bad = self.dir / "refused"
+                bad.mkdir(exist_ok=True)
+                item["refused"] = e.detail
+                (bad / f.name).write_text(json.dumps(item), encoding="utf-8")
+                f.unlink()
+                refused += 1
+        return sent, refused
+
+
+# ---------------------------------------------------------------- working copy
+
+class Sync:
+    def __init__(self, api, folder: Path | None = None, state: Path | None = None):
+        self.api = api
+        self.dir = folder or working_copy()
+        self.state_path = state or (state_dir() / f"sync-{api.w.name}.json")
+        self.state = {"cursor": "", "reserved": []}
+        if self.state_path.is_file():
+            self.state.update(json.loads(self.state_path.read_text(encoding="utf-8")))
+
+    def _save(self) -> None:
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        _write_if_changed(self.state_path, json.dumps(self.state))
+
+    def pull(self) -> int:
+        """Bring the working copy up to date. Returns how many files changed."""
+        if not (self.dir / "tickets").is_dir():
+            self.state["cursor"] = ""              # the copy is gone: fetch everything again
+        r = self.api.call("GET", "/api/sync?since=" + urllib.parse.quote(self.state["cursor"]), timeout=120)
+        changed = 0
+        for t in r["tickets"]:
+            changed += _write_if_changed(self.dir / "tickets" / f"{t['id']}.md", t["text"])
+        mirrored: dict[str, set] = {"agents": set(), "rules": set()}
+        for f in r["files"]:
+            folder, _, name = f["path"].partition("/")
+            if folder in mirrored and name and "/" not in name and not name.startswith("."):
+                mirrored[folder].add(name)
+                changed += _write_if_changed(self.dir / folder / name, f["text"])
+        for folder, names in mirrored.items():     # these two folders mirror the server exactly
+            if (self.dir / folder).is_dir():
+                for old in (self.dir / folder).glob("*.md"):
+                    if old.name not in names:
+                        old.unlink()
+                        changed += 1
+        self.state["cursor"] = r["cursor"] or self.state["cursor"]
+        while len(self.state["reserved"]) < 5:     # ticket numbers to use while offline
+            self.state["reserved"].append(self.api.call("GET", "/api/next-ticket-id")["id"])
+        _write_if_changed(self.dir / "SYNCED", dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds") + "\n")
+        self._save()
+        return changed
+
+    def take_reserved_id(self) -> str | None:
+        if not self.state["reserved"]:
+            return None
+        tid = self.state["reserved"].pop(0)
+        self._save()
+        return tid
+
+
+# ---------------------------------------------------------------- snapshots
+
+def fetch_dump(api, folder: Path) -> str:
+    """Download the newest nightly dump if this machine does not have it. Keeps 14."""
+    from .client import ApiError
+    dumps = folder / "dumps"
+    dumps.mkdir(parents=True, exist_ok=True)
+    try:
+        name = api.call("GET", "/api/backup/name")["name"]
+    except ApiError as e:
+        if e.status == 404:
+            return ""
+        raise
+    if not name.startswith("sutradhar-") or not name.endswith(".dump") or "/" in name or "\\" in name:
+        raise ValueError(f"unexpected dump name: {name!r}")
+    target = dumps / name
+    if not target.is_file():
+        tmp = dumps / (name + ".part")
+        api.download("/api/backup/latest", tmp)
+        os.replace(tmp, target)
+    for old in sorted(dumps.glob("sutradhar-*.dump"))[:-KEEP_DUMPS]:
+        old.unlink()                               # the fifteenth-newest night and older
+    return name
+
+
+def mirror_archive(api, folder: Path) -> tuple[int, int]:
+    """Copy what is new in the server's session archive. Returns (files, bytes)."""
+    root = folder / "archive"
+    files = total = 0
+    for t in api.call("GET", "/api/archive/list", timeout=120)["files"]:
+        if t["runner"] == api.w.name:
+            continue                               # this machine's own sessions: the originals are here
+        dest = root / t["runner"] / t["tool"] / Path(*t["path"].split("/"))
+        have = dest.stat().st_size if dest.is_file() else 0
+        if have >= t["bytes"]:
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        q = urllib.parse.urlencode({"runner": t["runner"], "tool": t["tool"], "path": t["path"]})
+        with open(dest, "ab") as out:
+            while have < t["bytes"]:
+                data = api.call_bytes("GET", f"/api/archive/file?{q}&offset={have}")
+                if not data:
+                    break
+                out.write(data)
+                have += len(data)
+                total += len(data)
+        files += 1
+    return files, total
+
+
+def run_forever(api, snapshots: Path | None, log=print, every: float = 180.0) -> None:
+    """The laptop's background loop: replay the outbox, refresh the working copy, and
+    keep the snapshots current. Quiet while the server is unreachable."""
+    from .client import ApiError, Offline
+    sync, outbox, last_mirror = Sync(api), Outbox(), 0.0
+    while True:
+        try:
+            sent, refused = outbox.flush(api)
+            if sent or refused:
+                log(f"outbox: {sent} stored on the server, {refused} refused (kept in outbox/refused)")
+            n = sync.pull()
+            if n:
+                log(f"working copy: {n} file(s) updated")
+            if snapshots:
+                name = fetch_dump(api, snapshots)
+                if time.time() - last_mirror > 1800:
+                    files, total = mirror_archive(api, snapshots)
+                    last_mirror = time.time()
+                    if files:
+                        log(f"snapshots: newest dump {name or 'none yet'}; archive mirror +{files} file(s), {total / 1048576:.1f} MB")
+        except Offline:
+            pass
+        except (ApiError, OSError, ValueError) as e:
+            log(f"laptop sync: {e!r}")
+        time.sleep(every)

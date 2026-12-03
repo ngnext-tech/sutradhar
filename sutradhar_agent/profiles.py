@@ -39,6 +39,13 @@ def data_dir() -> Path:
     return Path(d)
 
 
+def base_dir() -> Path:
+    """Where `agents/` and `rules/` are read from: the data folder on the server,
+    the working copy on a machine that keeps one."""
+    d = os.environ.get("NG_NEXT_SUTRADHAR_PROFILE_DIR")
+    return Path(d) if d else data_dir()
+
+
 @dataclass
 class Profile:
     name: str
@@ -55,7 +62,7 @@ class Profile:
     def rules_text(self) -> str:
         out = []
         for r in self.rules:
-            p = data_dir() / "rules" / r
+            p = base_dir() / "rules" / r
             if p.is_file():
                 out.append(f"### Rule file: {r}\n\n{p.read_text(encoding='utf-8').strip()}")
             else:
@@ -90,7 +97,7 @@ def load(path: Path) -> Profile:
 
 def all_profiles() -> dict[str, Profile]:
     out = {}
-    d = data_dir() / "agents"
+    d = base_dir() / "agents"
     if d.is_dir():
         for p in sorted(d.glob("*.md")):
             try:

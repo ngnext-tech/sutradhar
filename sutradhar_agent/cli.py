@@ -32,6 +32,44 @@ def parse_set(pairs: list[str]) -> dict:
     return out
 
 
+QUEUED = "queued in the outbox: the server is unreachable; it will be stored when it is back"
+
+
+def offline(a, api) -> int:
+    """The server cannot be reached. Read from the working copy; queue what can wait."""
+    import os
+    from . import local
+    wc = local.working_copy()
+    if os.environ.get("NG_NEXT_SUTRADHAR_OUTBOX") != "1" or not (wc / "tickets").is_dir():
+        print("the console cannot be reached and this machine keeps no working copy", file=sys.stderr)
+        return 2
+    synced = (wc / "SYNCED").read_text(encoding="utf-8").strip() if (wc / "SYNCED").is_file() else "unknown"
+    note = f"(server unreachable: this is the working copy, last synced {synced})"
+    if a.cmd == "ticket":
+        f = wc / "tickets" / f"{a.id}.md"
+        if not f.is_file():
+            print(f"{a.id} is not in the working copy {note}", file=sys.stderr)
+            return 1
+        print(note + "\n" + f.read_text(encoding="utf-8"))
+        return 0
+    if a.cmd == "tickets":
+        print(note)
+        for f in sorted((wc / "tickets").glob("T-*.md")):
+            head = dict(ln.partition(":")[::2] for ln in f.read_text(encoding="utf-8").split("---")[1].strip().split("\n") if ":" in ln)
+            st, lane, title = (head.get(k, "").strip().strip('"') for k in ("status", "lane", "title"))
+            if (not a.status or st == a.status) and (not a.lane or lane == a.lane):
+                print(f"{f.stem}  {st:<15} {lane:<12} {title}")
+        return 0
+    if a.cmd == "new":
+        a.reserved_id = local.Sync(api).take_reserved_id()
+        if not a.reserved_id:
+            print("no ticket number is reserved for offline use; try again when the server is reachable", file=sys.stderr)
+            return 2
+        return None        # carry on: the write goes to the outbox
+    print("an agent cannot be called while the server is unreachable", file=sys.stderr)
+    return 2
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="sut", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -50,6 +88,13 @@ def main() -> int:
 
     try:
         api = Client()
+        if a.cmd in ("ticket", "tickets", "new", "call"):
+            try:
+                api.call("GET", "/api/health", timeout=6)
+            except Offline:
+                rc = offline(a, api)
+                if rc is not None:
+                    return rc
         if a.cmd == "ticket":
             t = api.call("GET", f"/api/tickets/{a.id}?log={a.log}")
             print(f"# {t['id']}")
@@ -65,15 +110,15 @@ def main() -> int:
                 print(f"{t['id']}  {t['status']:<15} {t['lane']:<12} {t['title']}")
         elif a.cmd == "note":
             e = api.event(a.id, "ticket.note", {"text": a.text})
-            print(f"{e['ticket']} #{e['seq']} noted by {e['writer']}")
+            print(QUEUED if e.get("queued") else f"{e['ticket']} #{e['seq']} noted by {e['writer']}")
         elif a.cmd == "set":
             payload = {"set": parse_set(a.pairs)}
             if a.note:
                 payload["note"] = a.note
             e = api.event(a.id, "ticket.changed", payload)
-            print(f"{e['ticket']} #{e['seq']} changed by {e['writer']}")
+            print(QUEUED if e.get("queued") else f"{e['ticket']} #{e['seq']} changed by {e['writer']}")
         elif a.cmd == "new":
-            tid = api.call("GET", "/api/next-ticket-id")["id"]
+            tid = getattr(a, "reserved_id", None) or api.call("GET", "/api/next-ticket-id")["id"]
             fields = {"id": tid, "title": a.title, "status": a.status, "lane": a.lane,
                       "asked": dt.date.today().isoformat(), "source": a.source or f"opened by {api.w.name}",
                       "ask": a.ask, "done_means": a.done_means, "next_step": a.next_step,
@@ -81,7 +126,7 @@ def main() -> int:
             if a.urgent:
                 fields["priority"] = "urgent"
             e = api.event(tid, "ticket.created", {"fields": fields})
-            print(f"{e['ticket']} opened by {e['writer']}")
+            print(f"{tid} " + (QUEUED if e.get("queued") else f"opened by {e['writer']}"))
         elif a.cmd == "call":
             payload = {"instruction": a.instruction, "reply_thread": f"agent/{a.agent}"}
             j = api.call("POST", "/api/jobs", {"agent": a.agent, "kind": "call", "ticket": a.ticket, "payload": payload})

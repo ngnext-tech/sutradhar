@@ -13,6 +13,7 @@
   python -m sutradhar_db change T-0001 --as NAME --set key=value [--set ...]
   python -m sutradhar_db note T-0001 --as NAME "text"
   python -m sutradhar_db verify --as NAME          signatures, hash chains, state against events
+  python -m sutradhar_db export DIR --as NAME      write every ticket as a file; commits if DIR is a git repo
   python -m sutradhar_db rebuild                   recompute every ticket from its events (admin)
 
 --db NAME (or NG_NEXT_SUTRADHAR_DB) picks the database; the default is `sutradhar`.
@@ -238,6 +239,36 @@ def cmd_verify(a):
     return 1 if problems or drift else 0
 
 
+def cmd_export(a):
+    """Write every ticket as a file. In a git repository the result is committed."""
+    import subprocess
+    from . import export
+    out = Path(a.dir)
+    (out / "tickets").mkdir(parents=True, exist_ok=True)
+    with store.connect(signing.load_writer(a.writer), a.db) as conn:
+        rows = export.all_rendered(conn)
+        line = store.stats_line(conn)
+    keep = set()
+    for r in rows:
+        f = out / "tickets" / f"{r['id']}.md"
+        keep.add(f.name)
+        data = r["text"].encode("utf-8")
+        if not f.is_file() or f.read_bytes() != data:
+            f.write_bytes(data)
+    stray = [f.name for f in (out / "tickets").glob("*.md") if f.name not in keep]
+    print(f"{len(rows)} tickets written to {out / 'tickets'}" + (f"; {len(stray)} file(s) there are not in the database: {', '.join(stray[:5])}" if stray else ""))
+    if (out / ".git").is_dir():
+        git = ["git", "-C", str(out)]
+        subprocess.run(git + ["add", "-A"], check=True)
+        if subprocess.run(git + ["diff", "--cached", "--quiet"]).returncode:
+            subprocess.run(git + ["-c", "user.name=sutradhar-export", "-c", "user.email=export@sutradhar.invalid",
+                                  "commit", "-q", "-m", f"Export: {line}"], check=True)
+            print("committed")
+        else:
+            print("no change since the last export")
+    return 0
+
+
 def cmd_rebuild(a):
     n = store.admin_psql("select sutradhar.rebuild_tickets()", a.db, tuples=True).strip()
     print(f"{n} tickets rebuilt from events in {a.db}")
@@ -280,6 +311,8 @@ def main() -> int:
     p.add_argument("ticket")
     p.add_argument("text")
     add("verify", cmd_verify)
+    p = add("export", cmd_export)
+    p.add_argument("dir")
     add("rebuild", cmd_rebuild, writer=False)
 
     a = ap.parse_args()

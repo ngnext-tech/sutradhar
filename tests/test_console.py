@@ -40,7 +40,7 @@ def site(tmp_path_factory):
         store.register_writer(db, w.name, w.key_id, w.public_bytes, kind, w.role, w.password, True, relay)
         made.append(w)
     remote = {}
-    for name, kind in (("runner-t", "script"), ("helper", "agent")):
+    for name, kind in (("runner-t", "script"), ("runner-u", "script"), ("helper", "agent")):
         w = signing.create_writer(name, with_login=False)
         store.register_writer(db, w.name, w.key_id, w.public_bytes, kind)
         remote[name] = w
@@ -148,13 +148,17 @@ class Via:
     """A runner's client, wired to the test console instead of the network."""
 
     def __new__(cls, client, w):
-        from sutradhar_agent.client import ApiError, Client
+        from sutradhar_agent.client import ApiError, Client, Offline
 
         class _Via(Client):
             def __init__(self):
                 self.w, self.url = w, "http://console.test"
 
+            offline = False
+
             def call(self, method, path, data=None, timeout=30):
+                if self.offline:
+                    raise Offline("unplugged")
                 r = signed(client, self.w, method, path, data)
                 if r.status_code >= 400:
                     raise ApiError(r.status_code, r.json().get("detail", ""), r.json())
@@ -166,6 +170,15 @@ class Via:
                 if r.status_code >= 400:
                     raise ApiError(r.status_code, r.json().get("detail", ""), r.json())
                 return r.json()
+
+            def call_bytes(self, method, path, timeout=120):
+                r = client.request(method, path, headers=signing.sign_request(self.w, method, path, b""))
+                if r.status_code >= 400:
+                    raise ApiError(r.status_code, "")
+                return r.content
+
+            def download(self, path, dest, timeout=600):
+                dest.write_bytes(self.call_bytes("GET", path))
         return _Via()
 
 
@@ -287,3 +300,82 @@ def test_archive_refuses_paths_that_leave_its_folder(site, monkeypatch):
     r = client.request("POST", "/api/transcripts/append?tool=claude&path=a.jsonl&offset=0", content=b"x",
                        headers=signing.sign_request(remote["helper"], "POST", "/api/transcripts/append?tool=claude&path=a.jsonl&offset=0", b"x"))
     assert r.status_code == 403                                       # an agent is not a runner
+
+
+def file_tool():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "sutradhar_files", Path(__file__).resolve().parent.parent / "tools" / "sutradhar.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_working_copy_is_valid_ledger_files(site, tmp_path):
+    client, console, remote, _ = site
+    from sutradhar_agent.local import Sync
+    sync = Sync(Via(client, remote["runner-u"]), tmp_path / "wc", tmp_path / "sync.json")
+    assert sync.pull() > 0
+    ft = file_tool()
+    files = sorted((tmp_path / "wc" / "tickets").glob("T-*.md"))
+    assert len(files) >= 2
+    for f in files:                                # every ticket, changed by several writers, still checks clean
+        assert ft.problems(ft.load(f), "") == [], f.name
+    text = (tmp_path / "wc" / "tickets" / "T-0001.md").read_text(encoding="utf-8")
+    assert "[owner]" in text and "Launch on the 12th" in text and "[helper] Checked the calendar." in text
+    assert (tmp_path / "wc" / "agents" / "helper.md").is_file()
+    assert len(sync.state["reserved"]) == 5 and sync.pull() == 1      # only the SYNCED stamp moves
+
+
+def test_writes_made_offline_are_replayed_once(site, tmp_path, monkeypatch):
+    client, console, remote, _ = site
+    from sutradhar_agent.local import Outbox
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_OUTBOX", "1")
+    api = Via(client, remote["helper"])
+    box = Outbox()
+
+    def count():
+        with console.S.pool.connection() as c:
+            return c.execute("select count(*) as n from events where ticket_id = 'T-0001'").fetchone()["n"]
+
+    before = count()
+    api.offline = True
+    assert api.event("T-0001", "ticket.note", {"text": "Written on the train."}) == {"queued": True}
+    assert api.event("T-0001", "ticket.changed", {"set": {"status": "almost"}}) == {"queued": True}
+    assert len(box.pending()) == 2 and count() == before
+    first = box.pending()[0]
+    (first.parent / ("0" + first.name)).write_bytes(first.read_bytes())     # the same write, queued twice
+
+    api.offline = False
+    assert box.flush(api) == (2, 1)                 # duplicate accepted as already stored; bad status refused
+    assert count() == before + 1 and box.pending() == []
+    refused = list((box.dir / "refused").glob("*.json"))
+    assert len(refused) == 1 and "unknown status" in refused[0].read_text()
+    # back online, a new write goes straight through
+    assert api.event("T-0001", "ticket.note", {"text": "Home again."})["writer"] == "helper"
+
+
+def test_snapshots_keep_fourteen_dumps_and_mirror_the_archive(site, tmp_path, monkeypatch):
+    client, console, remote, root = site
+    from sutradhar_agent import local
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_ARCHIVE", str(root / "archive"))
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_BACKUPS", str(tmp_path / "nightly"))
+    api = Via(client, remote["runner-u"])
+    snap = tmp_path / "snap"
+    assert local.fetch_dump(api, snap) == ""                           # the server has none yet
+    (tmp_path / "nightly").mkdir()
+    (tmp_path / "nightly" / "sutradhar-2026-12-20.dump").write_bytes(b"PGDMP-test")
+    for day in range(1, 16):
+        (snap / "dumps" / f"sutradhar-2026-11-{day:02d}.dump").write_bytes(b"old")
+    assert local.fetch_dump(api, snap) == "sutradhar-2026-12-20.dump"
+    kept = sorted(p.name for p in (snap / "dumps").iterdir())
+    assert len(kept) == 14 and kept[-1] == "sutradhar-2026-12-20.dump" and kept[0] == "sutradhar-2026-11-03.dump"
+    assert (snap / "dumps" / "sutradhar-2026-12-20.dump").read_bytes() == b"PGDMP-test"
+
+    files, total = local.mirror_archive(api, snap)
+    src = root / "archive" / "runner-t" / "claude" / "-home-x" / "0a1b.jsonl"
+    assert files == 1 and (snap / "archive" / "runner-t" / "claude" / "-home-x" / "0a1b.jsonl").read_bytes() == src.read_bytes()
+    assert local.mirror_archive(api, snap) == (0, 0)
+    assert local.mirror_archive(Via(client, remote["runner-t"]), tmp_path / "own") == (0, 0)   # own sessions are not mirrored back

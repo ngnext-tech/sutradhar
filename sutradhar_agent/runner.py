@@ -21,7 +21,7 @@ from pathlib import Path
 
 from sutradhar_db import signing
 
-from . import adapters, profiles, shipper
+from . import adapters, local, profiles, shipper
 from .client import ApiError, Client, Offline
 
 REPO = Path(__file__).resolve().parent.parent
@@ -38,8 +38,16 @@ HOW = """## How you work here
 - If a step is blocked, say exactly what blocked it. If the owner must decide something, ask it as one plain question at the end."""
 
 
+LOG_FILE = None
+
+
 def log(*a) -> None:
-    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
+    line = " ".join(str(x) for x in (time.strftime("%Y-%m-%d %H:%M:%S"), *a))
+    if LOG_FILE:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    else:
+        print(line, flush=True)
 
 
 def build_prompt(pr: profiles.Profile, job: dict, api: Client) -> tuple[str, str]:
@@ -152,10 +160,25 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=1800, help="seconds a single job may run")
     ap.add_argument("--once", action="store_true", help="take at most one job, then exit")
     ap.add_argument("--no-archive", action="store_true", help="do not ship transcripts from this machine")
+    ap.add_argument("--working-copy", action="store_true",
+                    help="laptop: keep a working copy and an outbox, and read profiles from the copy")
+    ap.add_argument("--snapshots", default="", help="laptop: folder for nightly dumps and the archive mirror")
+    ap.add_argument("--log", default="", help="write the log to this file instead of the screen")
     a = ap.parse_args()
     if not a.name.startswith("runner-"):
         sys.exit("a runner's name starts with runner-")
+    global LOG_FILE
+    if a.log:
+        Path(a.log).parent.mkdir(parents=True, exist_ok=True)
+        LOG_FILE = a.log
+    if a.working_copy:
+        os.environ["NG_NEXT_SUTRADHAR_OUTBOX"] = "1"
+        os.environ["NG_NEXT_SUTRADHAR_WORKING_COPY"] = str(local.working_copy())
+        os.environ["NG_NEXT_SUTRADHAR_PROFILE_DIR"] = str(local.working_copy())
     api = Client(a.name)
+    if a.working_copy and not a.once:
+        threading.Thread(target=local.run_forever, daemon=True,
+                         args=(Client(a.name), Path(a.snapshots) if a.snapshots else None, log)).start()
     log(f"{a.name} started; console {api.url}; agents here: {', '.join(profiles.all_profiles()) or 'none'}")
     if not a.no_archive and not a.once:
         threading.Thread(target=shipper.Shipper(Client(a.name)).run_forever,
