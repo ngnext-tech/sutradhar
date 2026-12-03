@@ -70,3 +70,20 @@ def test_the_session_is_confirmed_by_the_clis_own_record(home, monkeypatch):
         sessions.confirm(rec, wait=1)
     (home / ".claude" / "sessions" / "9.json").write_text(json.dumps({"sessionId": "abc", "pid": 9, "status": "idle"}), encoding="utf-8")
     assert sessions.confirm(rec, wait=2)["pid"] == 9
+
+
+def test_briefs_of_an_earlier_team_become_profiles(tmp_path):
+    import subprocess, sys
+    src, dest = tmp_path / "team", tmp_path / "agents"
+    (src / "helper").mkdir(parents=True); dest.mkdir()
+    (src / "helper" / "BRIEF.md").write_text("# Helper - BRIEF\n**Role:** Keeps the books: invoices, taxes. Second sentence.\n\nRules here.\n", encoding="utf-8")
+    (src / "kept").mkdir(); (src / "kept" / "BRIEF.md").write_text("# Kept", encoding="utf-8")
+    (dest / "kept.md").write_text("---\nname: kept\n---\nMine.\n", encoding="utf-8")
+    tool = Path(__file__).resolve().parent.parent / "tools" / "import_personas.py"
+    r = subprocess.run([sys.executable, str(tool), str(src), str(dest), "--names", "helper,kept,absent", "--cwd", "/work"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and "left alone" in r.stdout and "skipped" in r.stdout
+    pr = profiles.load(dest / "helper.md")
+    assert pr.title == "Keeps the books: invoices, taxes" and pr.runner == "runner-home" and pr.cwd == "/work"
+    assert "machinery is paused" in pr.brief and pr.brief.rstrip().endswith("Rules here.")
+    assert (dest / "kept.md").read_text(encoding="utf-8").endswith("Mine.\n")
