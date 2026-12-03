@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import time
 
 # (type, pattern) for shell commands, first match wins. Case-insensitive.
 SHELL = [
@@ -100,6 +101,18 @@ def offline_verdict(typ: str) -> dict:
         "owner's rule. High-risk actions wait until it is back. Do not try another way to do the same thing.")}
 
 
+def trace(tool: str, typ: str, verdict: str) -> None:
+    """One line per call in the file named by NG_NEXT_SUTRADHAR_GATE_LOG, if set: proof that the
+    check ran for a session, and what it decided. Never the command itself."""
+    f = os.environ.get("NG_NEXT_SUTRADHAR_GATE_LOG")
+    if f:
+        try:
+            with open(f, "a", encoding="utf-8") as out:
+                out.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {tool} {typ or '-'} {verdict}\n")
+        except OSError:
+            pass
+
+
 def main() -> int:
     try:
         call = json.load(sys.stdin)
@@ -107,6 +120,7 @@ def main() -> int:
         return 0
     hit = classify(call.get("tool_name", ""), call.get("tool_input") or {})
     if not hit:
+        trace(call.get("tool_name", ""), "", "ran")
         return 0
     typ, summary, detail = hit
     from .client import ApiError, Client, Offline
@@ -119,6 +133,7 @@ def main() -> int:
     except (ApiError, KeyError, RuntimeError, FileNotFoundError) as e:
         v = {"allow": False, "reason": f"BLOCKED by Sutradhar: the check for a '{typ}' action could not be made ({e}). "
                                        "Do not try another way to do the same thing; report this."}
+    trace(call.get("tool_name", ""), typ, "ran" if v.get("allow") else "stopped")
     if v.get("allow"):
         return 0
     print(v.get("reason", "BLOCKED by Sutradhar."), file=sys.stderr)

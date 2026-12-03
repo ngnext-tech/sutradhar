@@ -130,6 +130,7 @@ def prepare(sdir: Path, profile, name: str, folder: Path, prompt: str, bypass: b
     first = first_message(prompt, sdir)
     if first:
         argv.append(first)
+    env = {**env, "NG_NEXT_SUTRADHAR_GATE_LOG": str(sdir / "gate.log")}
     rec = {"name": name, "session_id": sid, "folder": str(folder), "argv": argv, "env": env, "unset": list(LEAKED)}
     (sdir / "session.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
     return rec
@@ -163,13 +164,26 @@ def screen(name: str) -> str:
     return "\n".join(ln.rstrip() for ln in r.stdout.splitlines() if ln.strip())[-1500:]
 
 
+def outside_the_service() -> list[str]:
+    """A prefix that starts the tmux server in a unit of its own. Started plainly, the
+    server and every session in it would belong to the runner's service, and restarting
+    the runner would end the owner's open sessions."""
+    run, rt = shutil.which("systemd-run"), f"/run/user/{os.getuid()}"
+    if not run or not Path(rt).is_dir():
+        return []
+    os.environ.setdefault("XDG_RUNTIME_DIR", rt)
+    probe = subprocess.run([run, "--user", "--scope", "--quiet", "true"], capture_output=True)
+    return [run, "--user", "--scope", "--quiet", "--collect"] if probe.returncode == 0 else []
+
+
 def start_tmux(sdir: Path, rec: dict) -> None:
     if tmux("has-session", "-t", f"={rec['name']}", check=False).returncode == 0:
         raise Failed(f"a tmux session named {rec['name']} already exists")
+    apart = outside_the_service()
     env = adapters.child_env({"PYTHONPATH": str(REPO)})
     exe = shutil.which("tmux") or "tmux"
     # remain-on-exit: if the CLI stops at once, what it printed can still be read.
-    r = subprocess.run([exe, "-u", "-L", SOCKET, "new-session", "-d", "-s", rec["name"], "-x", "200", "-y", "50",
+    r = subprocess.run([*apart, exe, "-u", "-L", SOCKET, "new-session", "-d", "-s", rec["name"], "-x", "200", "-y", "50",
                         "-c", rec["folder"], sys.executable, "-m", "sutradhar_agent.sessions", "run", str(sdir),
                         ";", "set-option", "-t", rec["name"], "remain-on-exit", "on"],
                        capture_output=True, text=True, env=env)
