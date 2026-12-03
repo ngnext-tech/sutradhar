@@ -1,1 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#b4441c"/><path d="M256 96v320M160 176c0-44 43-80 96-80s96 36 96 80M160 336c0 44 43 80 96 80s96-36 96-80" fill="none" stroke="#f6f1e7" stroke-width="34" stroke-linecap="round"/><circle cx="256" cy="256" r="30" fill="#f6f1e7"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#FCE03E"/>
+  <!-- Three threads come down from one held point onto the S. -->
+  <path d="M256 70 184 181M256 70V176M256 70 336 176" fill="none" stroke="#606060" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="256" cy="70" r="15" fill="#606060"/>
+  <!-- The S: two true half circles joined by straight strokes. -->
+  <path d="M372 176H208A58 58 0 0 0 208 292H304A58 58 0 0 1 304 408H140" fill="none" stroke="#712002" stroke-width="24" stroke-linecap="square"/>
+</svg>
