@@ -741,8 +741,11 @@ def test_a_session_job_goes_to_the_machine_the_owner_names(site, monkeypatch):
     runner.handle(claimed, api, "runner-t", 60)
     assert seen["agent"] == "helper" and seen["payload"]["folder"] == "/work/here"
     assert seen["env"]["NG_NEXT_SUTRADHAR_WRITER"] == "helper" and seen["env"]["NG_NEXT_SUTRADHAR_JOB"] == jid
-    last = client.get("/talk/helper/messages").json()["messages"][-1]
-    assert last["sender"] == "helper" and "Session Helper-1 is open" in last["body"] and "tmux attach" in last["body"]
+    with console.S.pool.connection() as c:
+        last = c.execute("select sender, recipient, body from messages where thread = 'agent/helper' "
+                         "order by recorded_at desc limit 1").fetchone()
+    assert (last["sender"], last["recipient"]) == ("helper", "owner")
+    assert "Session Helper-1 is open" in last["body"] and "tmux attach" in last["body"]
 
     monkeypatch.setattr(sessions, "open_session", lambda *a: (_ for _ in ()).throw(sessions.Failed("no such folder")))
     signed(client, helper, "POST", "/api/jobs", job)
