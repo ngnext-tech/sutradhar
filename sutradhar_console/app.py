@@ -678,17 +678,19 @@ def api_gate_check(ctx=Depends(signed)):
         raise HTTPException(400, "type and fingerprint are required")
     with S.pool.connection() as c:
         treatment, first = rule_for(c, typ)
-        if treatment == "never ask":
-            return {"allow": True, "treatment": treatment}
         a = c.execute("select * from approvals where requested_by = %s and fingerprint = %s "
                       "order by requested_at desc limit 1 for update", (who, fp)).fetchone()
+        refused = (a and a["state"] == "refused"
+                   and a["decided_at"] > dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
+        if treatment == "never ask" and not refused:     # a refusal of this exact action outranks the rule
+            return {"allow": True, "treatment": treatment}
         if a and a["state"] == "approved":
             c.execute("update approvals set state = 'used', used_at = now() where id = %s", (a["id"],))
             return {"allow": True, "treatment": treatment, "approval": str(a["id"])}
         if a and a["state"] == "pending":
             return {"allow": False, "approval": str(a["id"]), "reason":
                     f"BLOCKED by Sutradhar: this '{typ}' action is still waiting for the owner's answer. " + STOP}
-        if a and a["state"] == "refused" and a["decided_at"] > dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1):
+        if refused:
             said = f' The owner said: "{a["answer"]}".' if a["answer"] else ""
             return {"allow": False, "approval": str(a["id"]), "reason":
                     f"BLOCKED by Sutradhar: the owner refused this '{typ}' action.{said} Do not attempt it again."}

@@ -389,7 +389,7 @@ def test_gate_classifies_commands_by_plain_patterns():
     assert kind("python -m pytest -q") is None
     assert kind("rm -rf build/") == "delete.files"
     assert kind("rm /tmp/scratch.txt") == "delete.temp"
-    assert kind("Remove-Item -Recurse D:\data\old", "PowerShell") == "delete.files"
+    assert kind(r"Remove-Item -Recurse D:\data\old", "PowerShell") == "delete.files"
     assert kind("git reset --hard HEAD~3") == "delete.git"
     assert kind("psql -c 'DROP TABLE users'") == "delete.data"
     assert kind("git push origin main") == "post.code"
