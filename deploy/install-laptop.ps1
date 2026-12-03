@@ -20,6 +20,8 @@ if (-not (Test-Path "$repo\.venv\Scripts\pythonw.exe")) { python -m venv "$repo\
 & "$repo\.venv\Scripts\python.exe" -m pip install -q "cryptography>=41"
 & "$repo\.venv\Scripts\python.exe" -m sutradhar_db key-new $Name
 New-Item -ItemType Directory -Force $Snapshots | Out-Null
+# Sessions started by hand on this machine also get the outbox, so `sut` works offline.
+[Environment]::SetEnvironmentVariable("NG_NEXT_SUTRADHAR_OUTBOX", "1", "User")
 $log = Join-Path $env:LOCALAPPDATA "sutradhar\runner.log"
 $action = New-ScheduledTaskAction -Execute "$repo\.venv\Scripts\pythonw.exe" -WorkingDirectory $repo `
   -Argument "-m sutradhar_agent.runner --name $Name --working-copy --snapshots `"$Snapshots`" --log `"$log`""

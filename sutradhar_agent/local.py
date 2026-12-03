@@ -85,7 +85,8 @@ class Sync:
     def __init__(self, api, folder: Path | None = None, state: Path | None = None):
         self.api = api
         self.dir = folder or working_copy()
-        self.state_path = state or (state_dir() / f"sync-{api.w.name}.json")
+        # One working copy per machine, whoever is asking: the runner fills it, agents use it.
+        self.state_path = state or (state_dir() / "sync.json")
         self.state = {"cursor": "", "reserved": []}
         if self.state_path.is_file():
             self.state.update(json.loads(self.state_path.read_text(encoding="utf-8")))
