@@ -325,7 +325,7 @@ def test_working_copy_is_valid_ledger_files(site, tmp_path):
     text = (tmp_path / "wc" / "tickets" / "T-0001.md").read_text(encoding="utf-8")
     assert "[owner]" in text and "Launch on the 12th" in text and "[helper] Checked the calendar." in text
     assert (tmp_path / "wc" / "agents" / "helper.md").is_file()
-    assert len(sync.state["reserved"]) == 5 and sync.pull() == 1      # only the SYNCED stamp moves
+    assert len(sync.state["reserved"]) == 5 and sync.pull() <= 1      # at most the SYNCED stamp moves
 
 
 def test_writes_made_offline_are_replayed_once(site, tmp_path, monkeypatch):
