@@ -35,6 +35,7 @@ HOW = """## How you work here
     sut new --title .. --ask .. --done-means .. --next-step .. --lane ..   open a ticket
     sut call AGENT "what to do" --ticket T-0001    hand a step to another named agent
     sut open --on MACHINE --folder PATH "first message"    open a full interactive session, as yourself, on the machine the owner names (also --as AGENT, --name NAME). Use this when the owner asks you to open or start a session; do not start one any other way.
+    sut routines                   the scheduled routines; `sut routine NAME` runs one now
     sut notify "text"              a notification on the owner's phone and other devices. This is the only way to notify the owner; do not use any other notification tool.
 - Your final answer is recorded under your name. Say what you did and what you found, with evidence: a path, a link, a commit, or the output of a check. Do not call something done unless you checked it.
 - If a step is blocked, say exactly what blocked it. If the owner must decide something, ask it as one plain question at the end."""
@@ -118,11 +119,14 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     p = job.get("payload") or {}
     thread = p.get("thread") or p.get("reply_thread") or ""
 
+    # A routine is queued by the console's clock, but its result is for the owner.
+    to = "owner" if job.get("kind") == "routine" else job["created_by"]
+
     def fail(reason: str) -> None:
         log(f"job {jid[:8]} failed: {reason}")
         if thread:      # the script that hit the problem reports it, under its own name
             try:
-                api.message(job["created_by"], thread, f"{agent or 'the job'} did not finish: {reason}",
+                api.message(to, thread, f"{agent or 'the job'} did not finish: {reason}",
                             job.get("ticket_id") or "")
             except (ApiError, Offline):
                 pass
@@ -180,8 +184,9 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     if job.get("ticket_id"):
         api.event(job["ticket_id"], "ticket.note", {"text": res.text, "job": jid}, signer=me,
                   event_id=uuid.uuid5(uuid.UUID(jid), "note"))
-    if thread:
-        api.message(job["created_by"], thread, res.text, job.get("ticket_id") or "", signer=me,
+    nothing = job.get("kind") == "routine" and res.text.strip().strip(".").upper() == "NOTHING"
+    if thread and not nothing:
+        api.message(to, thread, res.text, job.get("ticket_id") or "", signer=me,
                     message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
     api.call("POST", f"/api/jobs/{jid}/finish",
              {"state": "done", "result": {"session_id": res.session_id, "chars": len(res.text)}})

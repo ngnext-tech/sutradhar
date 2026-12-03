@@ -754,3 +754,31 @@ def test_a_session_job_goes_to_the_machine_the_owner_names(site, monkeypatch):
         st = c.execute("select state, result from jobs order by created_at desc limit 1").fetchone()
     assert st["state"] == "failed" and "no such folder" in st["result"]["error"]
 
+
+def test_a_routine_run_reaches_the_owner_unless_there_is_nothing_to_say(site, monkeypatch):
+    from sutradhar_agent import adapters, runner
+    from sutradhar_console import routines
+    client, console, remote, _ = site
+    helper = remote["helper"]
+    folder = routines.folder(); folder.mkdir(exist_ok=True)
+    (folder / "weekly-look.md").write_text('---\nname: weekly-look\nagent: helper\nschedule: "0 9 * * 1"\nenabled: false\n---\nLook at the week.\n', encoding="utf-8")
+    (folder / "broken.md").write_text("nothing here", encoding="utf-8")
+    listed = signed(client, helper, "GET", "/api/routines").json()
+    assert [r["name"] for r in listed["routines"]] == ["weekly-look"] and "broken" in listed["problems"]
+    assert signed(client, helper, "POST", "/api/routines/absent/run", {}).status_code == 404
+
+    api = Via(client, remote["runner-t"])
+    def answer(text):
+        monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda *a: adapters.Result(True, text, 0))
+        jid = signed(client, helper, "POST", "/api/routines/weekly-look/run", {}).json()["id"]
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["id"] == jid and job["kind"] == "routine" and "Look at the week." in job["payload"]["instruction"]
+        runner.handle(job, api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            return c.execute("select sender, recipient, body from messages where thread = 'agent/helper' "
+                             "order by recorded_at desc limit 1").fetchone()
+    last = answer("Two tenders close this week.")
+    assert (last["sender"], last["recipient"], last["body"]) == ("helper", "owner", "Two tenders close this week.")
+    assert answer("NOTHING.")["body"] == "Two tenders close this week."              # nothing new was sent
+    assert signed(client, helper, "GET", "/api/routines").json()["routines"][0]["last_state"] == "done"
+

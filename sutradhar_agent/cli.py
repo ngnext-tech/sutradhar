@@ -11,6 +11,7 @@
   sut call AGENT "what to do" [--ticket T-0001]
   sut open --on MACHINE --folder PATH ["first message"] [--as AGENT] [--name NAME] [--ask-each-time]
                                                            a full interactive session on that machine
+  sut routines | sut routine NAME                          the scheduled routines | run one now
   sut notify "text" [--url /ticket/T-0001] [--urgent]    a notification on the owner's devices
 
 Who you are comes from NG_NEXT_SUTRADHAR_WRITER; every write is signed with that writer's key.
@@ -93,6 +94,7 @@ def main() -> int:
     p.add_argument("--name", default=""); p.add_argument("--ask-each-time", action="store_true",
                                                          help="start in the CLI's normal permission mode, not its bypass mode")
     p.add_argument("--quiet", action="store_true", help="do not tell the owner when it is open (for practice launches)")
+    sub.add_parser("routines"); p = sub.add_parser("routine"); p.add_argument("name")
     p = sub.add_parser("notify"); p.add_argument("text"); p.add_argument("--url", default=""); p.add_argument("--urgent", action="store_true")
     a = ap.parse_args()
 
@@ -148,6 +150,17 @@ def main() -> int:
             j = api.call("POST", "/api/jobs", {"agent": agent, "kind": "session", "payload": payload})
             print(f"queued: a session as {agent} on {a.on} in {a.folder} (job {j['id']}). "
                   "The runner there reports when it is open.")
+        elif a.cmd == "routines":
+            d = api.call("GET", "/api/routines")
+            for r in d["routines"]:
+                print(f"{r['name']:<28} {r['agent']:<12} {r['schedule']:<16} {'on ' if r['enabled'] else 'off'} "
+                      f"{(r['last_state'] + ' ' + r['last_at'][:16]) if r['last_at'] else 'never run'}")
+            for n, why in d["problems"].items():
+                print(f"{n}: cannot be used: {why}")
+            print(f"(times are {d['timezone']})")
+        elif a.cmd == "routine":
+            j = api.call("POST", f"/api/routines/{a.name}/run", {})
+            print(f"queued now for {j['agent']}: job {j['id']}")
         elif a.cmd == "call":
             payload = {"instruction": a.instruction, "reply_thread": f"agent/{a.agent}"}
             j = api.call("POST", "/api/jobs", {"agent": a.agent, "kind": "call", "ticket": a.ticket, "payload": payload})

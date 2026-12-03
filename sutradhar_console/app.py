@@ -32,7 +32,7 @@ from psycopg_pool import ConnectionPool
 from sutradhar_agent import profiles
 from sutradhar_db import export, signing, store
 
-from . import access, archive, auth, decisions, push
+from . import access, archive, auth, decisions, push, routines
 
 HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -89,6 +89,7 @@ def startup() -> None:
         min_size=1, max_size=6, open=True)
     load_keys()
     S.push = push.Sender(S.pool, push_contact)
+    S.routines = routines.Scheduler(queue_routine)
     threading.Thread(target=housekeeping, daemon=True).start()
 
 
@@ -612,6 +613,41 @@ def api_thread(thread: str, limit: int = 12, ctx=Depends(signed)):
         msgs = thread_messages(c, thread, limit=max(1, min(limit, 100)))
     return {"messages": [{"id": str(m["id"]), "sender": m["sender"], "recipient": m["recipient"],
                           "text": m["body"], "at": m["at"].isoformat()} for m in msgs]}
+
+
+def queue_routine(pr, jid: uuid.UUID, payload: dict) -> bool:
+    """Queue one run of a routine for its agent. False if that run was already queued."""
+    with S.pool.connection() as c:
+        n = c.execute("insert into jobs (id, kind, agent, runner, payload, created_by) values (%s, 'routine', %s, %s, %s, %s) "
+                      "on conflict (id) do nothing", (jid, pr.name, pr.runner or None, Jsonb(payload), S.console.name)).rowcount
+    return n == 1
+
+
+@app.get("/api/routines")
+def api_routines(ctx=Depends(signed)):
+    good, bad = routines.all_routines()
+    with S.pool.connection() as c:
+        last = {r["name"]: r for r in c.execute(
+            "select distinct on (payload->>'routine') payload->>'routine' as name, state, created_at from jobs "
+            "where kind = 'routine' order by payload->>'routine', created_at desc")}
+    return {"timezone": str(routines.zone()), "problems": bad, "routines": [
+        {"name": r.name, "agent": r.agent, "schedule": r.schedule, "enabled": r.enabled,
+         "last_state": (last.get(r.name) or {}).get("state", ""),
+         "last_at": last[r.name]["created_at"].isoformat() if r.name in last else ""} for r in good.values()]}
+
+
+@app.post("/api/routines/{name}/run")
+def api_routine_run(name: str, ctx=Depends(signed)):
+    """Run a routine now, whatever its schedule and whether or not it is enabled."""
+    r = routines.all_routines()[0].get(name)
+    if not r:
+        raise HTTPException(404, "no such routine, or its file cannot be read")
+    pr = profiles.all_profiles().get(r.agent)
+    if not pr:
+        raise HTTPException(400, f"routine {name} names an agent that does not exist: {r.agent}")
+    jid, payload = routines.job_for(r, None)
+    queue_routine(pr, jid, {**payload, "asked_by": ctx[0]})
+    return {"id": str(jid), "agent": r.agent}
 
 
 def machines() -> dict:
