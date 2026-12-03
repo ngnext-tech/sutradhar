@@ -22,6 +22,7 @@ from pathlib import Path
 STATUSES = ("open", "waiting-owner", "waiting-outside", "done", "dropped")
 REQUIRED = ("id", "title", "status", "lane", "asked", "source", "ask", "done_means", "next_step", "waiting_on", "due", "evidence")
 STALE_DAYS = 7
+LOG_LINE = re.compile(r"^- (\d{4}-\d{2}-\d{2})(?: \d{2}:\d{2}(?: [A-Z]{2,4})?)?( \[[a-z0-9][a-z0-9-]*\] )?", re.M)
 
 
 def data_dir() -> Path:
@@ -32,6 +33,14 @@ def data_dir() -> Path:
     if not (p / "tickets").is_dir():
         sys.exit(f"no tickets folder under {p}")
     return p
+
+
+def writer_required_from(d: Path) -> str:
+    """Date from which log lines must name their writer. No settings file means every line."""
+    f = d / "settings.json"
+    if not f.is_file():
+        return ""
+    return json.loads(f.read_text(encoding="utf-8")).get("writer_required_from", "")
 
 
 def parse_value(raw: str):
@@ -71,7 +80,7 @@ def all_tickets(d: Path) -> list[dict]:
     return out
 
 
-def problems(t: dict) -> list[str]:
+def problems(t: dict, writer_from: str = "") -> list[str]:
     if "_error" in t:
         return [t["_error"]]
     p = [f"missing field: {k}" for k in REQUIRED if k not in t]
@@ -91,18 +100,23 @@ def problems(t: dict) -> list[str]:
         p.append("waiting_on is empty on a waiting ticket")
     if t["status"] in ("done", "dropped") and not t["evidence"]:
         p.append("closed without evidence")
+    log = t["_body"].partition("## Log")[2]
+    for m in LOG_LINE.finditer(log):
+        if m.group(1) >= writer_from and not m.group(2):
+            p.append(f"log line dated {m.group(1)} does not name its writer")
     return p
 
 
 def cmd_check(d: Path) -> int:
     bad = 0
     tickets = all_tickets(d)
+    writer_from = writer_required_from(d)
     ids = [t.get("id") for t in tickets]
     for dup in sorted({i for i in ids if ids.count(i) > 1}):
         print(f"{dup}: duplicate id")
         bad += 1
     for t in tickets:
-        for msg in problems(t):
+        for msg in problems(t, writer_from):
             print(f"{t.get('id')}: {msg}")
             bad += 1
     print(f"{len(tickets)} tickets checked, {bad} problem(s)")
