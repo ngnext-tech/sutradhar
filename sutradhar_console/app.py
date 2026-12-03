@@ -117,6 +117,21 @@ async def public_name_needs_access(request: Request, call_next):
     return await call_next(request)
 
 
+def public_only() -> bool:
+    """True when sign-in is through the public name only and the console's own password is off."""
+    conf = access.settings()
+    return bool(conf) and not conf["password_login"]
+
+
+def password_off(request: Request):
+    """For the password pages: where to send the browser instead, or None."""
+    if via_access(request):
+        return RedirectResponse("/waiting", status_code=303)
+    if public_only():
+        return RedirectResponse(f"https://{access.settings()['hostname']}/", status_code=303)
+    return None
+
+
 def via_access(request: Request) -> bool:
     return bool(getattr(request.state, "access_owner", ""))
 
@@ -129,11 +144,13 @@ class NeedLogin(Exception):
 
 @app.exception_handler(NeedLogin)
 def need_login(request: Request, exc: NeedLogin):
+    if public_only():
+        return RedirectResponse(f"https://{access.settings()['hostname']}{request.url.path}", status_code=303)
     return RedirectResponse("/setup" if S.auth.setup_pending() else "/login", status_code=303)
 
 
 def owner(request: Request) -> str:
-    if not via_access(request) and not S.auth.valid(request.cookies.get(COOKIE)):
+    if not via_access(request) and (public_only() or not S.auth.valid(request.cookies.get(COOKIE))):
         raise NeedLogin()
     if request.method == "POST":
         origin = request.headers.get("origin")
@@ -156,8 +173,8 @@ def set_cookie(resp: Response, request: Request, token: str) -> None:
 
 @app.get("/setup", response_class=HTMLResponse)
 def setup_form(request: Request):
-    if via_access(request):
-        return RedirectResponse("/waiting", status_code=303)
+    if (r := password_off(request)):
+        return r
     if not S.auth.setup_pending():
         return RedirectResponse("/login", status_code=303)
     return templates.TemplateResponse(request, "login.html", {"mode": "setup", "error": "", "version": VERSION})
@@ -165,6 +182,8 @@ def setup_form(request: Request):
 
 @app.post("/setup")
 def setup(request: Request, code: str = Form(...), password: str = Form(...)):
+    if (r := password_off(request)):
+        return r
     err = S.auth.set_password(code, password)
     if err:
         return templates.TemplateResponse(request, "login.html",
@@ -176,8 +195,8 @@ def setup(request: Request, code: str = Form(...), password: str = Form(...)):
 
 @app.get("/login", response_class=HTMLResponse)
 def login_form(request: Request):
-    if via_access(request):
-        return RedirectResponse("/waiting", status_code=303)
+    if (r := password_off(request)):
+        return r
     if S.auth.setup_pending():
         return RedirectResponse("/setup", status_code=303)
     return templates.TemplateResponse(request, "login.html", {"mode": "login", "error": "", "version": VERSION})
@@ -185,6 +204,8 @@ def login_form(request: Request):
 
 @app.post("/login")
 def login(request: Request, password: str = Form(...)):
+    if (r := password_off(request)):
+        return r
     if not S.auth.check_password(password):
         return templates.TemplateResponse(
             request, "login.html",

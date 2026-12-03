@@ -17,6 +17,10 @@ Settings, in the private data folder's settings.json (nothing of this is in the 
                "aud": "<the Access application's audience tag>",
                "email": "owner@example.org"}
 
+With these in place the console's own password sign-in is off: a browser on the private
+networks is sent to the public name. `"password_login": true` in the same block turns it
+back on. Runners and agents are not affected; they sign each request with their own key.
+
 Standard library plus `cryptography`.
 """
 from __future__ import annotations
@@ -45,7 +49,11 @@ def settings() -> dict | None:
     a = json.loads(f.read_text(encoding="utf-8")).get("access") or {}
     if not all(a.get(k) for k in ("hostname", "team", "aud", "email")):
         return None
-    return {k: str(a[k]).strip().lower() if k != "aud" else str(a[k]).strip() for k in ("hostname", "team", "aud", "email")}
+    out = {k: str(a[k]).strip().lower() if k != "aud" else str(a[k]).strip() for k in ("hostname", "team", "aud", "email")}
+    # Once the public name exists it is the only way in for a browser, unless the owner
+    # turns the console's own password back on with "password_login": true.
+    out["password_login"] = a.get("password_login") is True
+    return out
 
 
 def _b64(s: str) -> bytes:

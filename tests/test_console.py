@@ -557,7 +557,20 @@ def test_sign_in_through_cloudflare_access_is_checked_by_the_console(site, monke
         assert client.get("/waiting", headers={"host": "sutra.example"}).status_code == 403
         assert client.get("/login", headers={"host": "sutra.example"}).status_code == 403
         assert client.get("/api/health", headers={"host": "sutra.example"}).status_code == 403
-        assert signed(client, remote["runner-t"], "GET", "/api/whoami").status_code == 200       # private side still works
+        assert signed(client, remote["runner-t"], "GET", "/api/whoami").status_code == 200       # runners on the private side still work
+        # With the public name in place the console's own password is off, even with a good cookie.
+        assert client.get("/waiting").headers["location"] == "https://sutra.example/waiting"
+        assert client.get("/login").headers["location"] == "https://sutra.example/"
+        r = client.post("/login", data={"password": "a long password"})
+        assert r.headers["location"] == "https://sutra.example/" and "sutradhar_session" not in r.cookies
+        conf["access"]["password_login"] = True
+        settings.write_text(json.dumps(conf), encoding="utf-8")
+        r = client.post("/login", data={"password": "a long password"})
+        assert r.headers["location"] == "/" and "sutradhar_session" in r.cookies
+        assert client.get("/waiting").status_code == 200
+        client.cookies.clear()
+        conf["access"].pop("password_login")
+        settings.write_text(json.dumps(conf), encoding="utf-8")
         for bad in ({**good, "email": "someone@example.org"}, {**good, "aud": ["another-app"]},
                     {**good, "iss": "https://evil.example"}, {**good, "exp": time.time() - 5}):
             r = client.get("/waiting", headers=hdr(bad))
