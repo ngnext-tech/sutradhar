@@ -614,6 +614,18 @@ def api_thread(thread: str, limit: int = 12, ctx=Depends(signed)):
                           "text": m["body"], "at": m["at"].isoformat()} for m in msgs]}
 
 
+def machines() -> dict:
+    """Names the owner uses for his machines, each mapped to the runner there. From the
+    `machines` block of settings.json; a runner's own name always works too."""
+    f = profiles.data_dir() / "settings.json"
+    named = (json.loads(f.read_text(encoding="utf-8")).get("machines") or {}) if f.is_file() else {}
+    out = {str(k).lower(): str(v) for k, v in named.items()}
+    with S.pool.connection() as c:
+        for r in c.execute("select name from writers where name like 'runner-%%'"):
+            out.setdefault(r["name"], r["name"])
+    return out
+
+
 @app.post("/api/jobs")
 def api_enqueue(ctx=Depends(signed)):
     """Any writer may call a named agent: the call is a queued job."""
@@ -621,9 +633,18 @@ def api_enqueue(ctx=Depends(signed)):
     pr = profiles.all_profiles().get(d.get("agent", ""))
     if not pr:
         raise HTTPException(404, "no such agent")
+    runner, payload = pr.runner or None, d.get("payload") or {}
+    if d.get("kind") == "session":
+        # A session opens on the machine the owner names, whatever machine the agent's
+        # one-shot runs go to.
+        runner = machines().get(str(payload.get("on", "")).strip().lower())
+        if not runner:
+            raise HTTPException(400, "say which machine with a name from this list: " + ", ".join(sorted(machines())))
+        if not str(payload.get("folder", "")).strip():
+            raise HTTPException(400, "say which folder the session starts in")
     with S.pool.connection() as c:
         jid = store.enqueue_job(c, who, d.get("kind", "call"), agent=pr.name, ticket=d.get("ticket") or None,
-                                runner=pr.runner or None, payload=d.get("payload") or {},
+                                runner=runner, payload=payload,
                                 job_id=uuid.UUID(d["id"]) if d.get("id") else None)
     return {"id": str(jid)}
 

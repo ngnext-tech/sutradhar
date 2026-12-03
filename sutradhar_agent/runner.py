@@ -21,7 +21,7 @@ from pathlib import Path
 
 from sutradhar_db import signing
 
-from . import adapters, local, profiles, shipper
+from . import adapters, local, profiles, sessions, shipper
 from .client import ApiError, Client, Offline
 
 REPO = Path(__file__).resolve().parent.parent
@@ -34,6 +34,7 @@ HOW = """## How you work here
     sut set T-0001 key=value --note "why"    change fields
     sut new --title .. --ask .. --done-means .. --next-step .. --lane ..   open a ticket
     sut call AGENT "what to do" --ticket T-0001    hand a step to another named agent
+    sut open --on MACHINE --folder PATH "first message"    open a full interactive session, as yourself, on the machine the owner names (also --as AGENT, --name NAME). Use this when the owner asks you to open or start a session; do not start one any other way.
     sut notify "text"              a notification on the owner's phone and other devices. This is the only way to notify the owner; do not use any other notification tool.
 - Your final answer is recorded under your name. Say what you did and what you found, with evidence: a path, a link, a commit, or the output of a check. Do not call something done unless you checked it.
 - If a step is blocked, say exactly what blocked it. If the owner must decide something, ask it as one plain question at the end."""
@@ -81,6 +82,36 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client) -> tuple[str, str
     return "\n\n".join(x for x in parts if x), ask
 
 
+def session_env(agent: str, api: Client, jid: str) -> dict:
+    """What a session needs to act as its agent: identity for `sut`, and the check."""
+    env = {k: v for k, v in os.environ.items() if k.startswith("NG_NEXT_SUTRADHAR_")}
+    env.update({"NG_NEXT_SUTRADHAR_WRITER": agent, "NG_NEXT_SUTRADHAR_URL": api.url, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable,
+                "NG_NEXT_SUTRADHAR_JOB": jid, "PYTHONPATH": str(REPO),
+                "PATH": str(REPO / "bin") + os.pathsep + os.environ.get("PATH", "")})
+    return env
+
+
+def handle_session(job: dict, api: Client, name: str, pr: profiles.Profile, me, fail) -> None:
+    """Open a full session of the CLI on this machine and say where it is."""
+    jid, agent = job["id"], pr.name
+    p = job.get("payload") or {}
+    log(f"job {jid[:8]} session for {agent} in {p.get('folder') or pr.cwd}")
+    try:
+        out = sessions.open_session(jid, pr, p, session_env(agent, api, jid))
+    except sessions.Failed as e:
+        return fail(f"the session was not opened: {e}")
+    where = f"on {name.removeprefix('runner-')}" if not p.get("on") else f"on {p['on']}"
+    text = (f"Session {out['name']} is open {where} in {out['folder']}, running as {agent}. "
+            f"It shows in the Claude apps under that name."
+            + (f" To attach on the machine: {out['attach']}" if out.get("attach") else ""))
+    # Told to the owner in the agent's own thread, whoever queued the job; a message to
+    # him also reaches his devices as a notification.
+    api.message("owner", p.get("thread") or p.get("reply_thread") or f"agent/{agent}", text,
+                job.get("ticket_id") or "", signer=me, message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
+    api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": out})
+    log(f"job {jid[:8]} session {out['name']} open, pid {out.get('pid')}")
+
+
 def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     jid, agent = job["id"], job.get("agent") or ""
     p = job.get("payload") or {}
@@ -106,6 +137,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         me = signing.load_writer(agent)
     except FileNotFoundError:
         return fail(f"agent {agent} has no signing key on {name}")
+    if job.get("kind") == "session":
+        return handle_session(job, api, name, pr, me, fail)
     cwd = pr.cwd or str(Path.home())
     if not Path(cwd).is_dir():
         return fail(f"folder {cwd} does not exist on {name}")

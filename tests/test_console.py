@@ -715,3 +715,39 @@ def test_a_dead_address_family_does_not_hold_a_notification_back(monkeypatch):
     finally:
         s.close(); srv.close()
 
+
+def test_a_session_job_goes_to_the_machine_the_owner_names(site, monkeypatch):
+    """`sut open` queues a session for the runner on the named machine, whatever runner the
+    agent's one-shot runs go to; that runner opens it and tells the owner in the agent's thread."""
+    from sutradhar_agent import runner, sessions
+    client, console, remote, _ = site
+    helper = remote["helper"]
+    job = {"agent": "helper", "kind": "session", "payload": {"on": "nowhere", "folder": "/x"}}
+    r = signed(client, helper, "POST", "/api/jobs", job)
+    assert r.status_code == 400 and "runner-t" in r.json()["detail"]                # the names that work
+    job["payload"] = {"on": "runner-t", "folder": ""}
+    assert signed(client, helper, "POST", "/api/jobs", job).status_code == 400      # no folder
+    job["payload"] = {"on": "RUNNER-T", "folder": "/work/here", "prompt": "Look at the build."}
+    jid = signed(client, helper, "POST", "/api/jobs", job).json()["id"]
+
+    seen = {}
+    def fake_open(job_id, profile, payload, env):
+        seen.update(job=job_id, agent=profile.name, payload=payload, env=env)
+        return {"name": "Helper-1", "session_id": "s", "folder": "/work/here", "pid": 7, "attach": "tmux attach"}
+    monkeypatch.setattr(sessions, "open_session", fake_open)
+    api = Via(client, remote["runner-t"])
+    claimed = api.call("POST", "/api/jobs/claim")["job"]
+    assert claimed["id"] == jid and claimed["runner"] == "runner-t"
+    runner.handle(claimed, api, "runner-t", 60)
+    assert seen["agent"] == "helper" and seen["payload"]["folder"] == "/work/here"
+    assert seen["env"]["NG_NEXT_SUTRADHAR_WRITER"] == "helper" and seen["env"]["NG_NEXT_SUTRADHAR_JOB"] == jid
+    last = client.get("/talk/helper/messages").json()["messages"][-1]
+    assert last["sender"] == "helper" and "Session Helper-1 is open" in last["body"] and "tmux attach" in last["body"]
+
+    monkeypatch.setattr(sessions, "open_session", lambda *a: (_ for _ in ()).throw(sessions.Failed("no such folder")))
+    signed(client, helper, "POST", "/api/jobs", job)
+    runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        st = c.execute("select state, result from jobs order by created_at desc limit 1").fetchone()
+    assert st["state"] == "failed" and "no such folder" in st["result"]["error"]
+

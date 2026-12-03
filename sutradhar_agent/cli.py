@@ -9,6 +9,8 @@
   sut set T-0001 key=value ... [--note "why"]
   sut new --title .. --ask .. --done-means .. --next-step .. --lane .. [--status S] [--waiting-on W]
   sut call AGENT "what to do" [--ticket T-0001]
+  sut open --on MACHINE --folder PATH ["first message"] [--as AGENT] [--name NAME] [--ask-each-time]
+                                                           a full interactive session on that machine
   sut notify "text" [--url /ticket/T-0001] [--urgent]    a notification on the owner's devices
 
 Who you are comes from NG_NEXT_SUTRADHAR_WRITER; every write is signed with that writer's key.
@@ -85,6 +87,10 @@ def main() -> int:
     p.add_argument("--status", default="open"); p.add_argument("--waiting-on", default="")
     p.add_argument("--source", default=""); p.add_argument("--due", default=""); p.add_argument("--urgent", action="store_true")
     p = sub.add_parser("call"); p.add_argument("agent"); p.add_argument("instruction"); p.add_argument("--ticket", default="")
+    p = sub.add_parser("open"); p.add_argument("prompt", nargs="?", default=""); p.add_argument("--on", required=True)
+    p.add_argument("--folder", required=True); p.add_argument("--as", dest="agent", default="")
+    p.add_argument("--name", default=""); p.add_argument("--ask-each-time", action="store_true",
+                                                         help="start in the CLI's normal permission mode, not its bypass mode")
     p = sub.add_parser("notify"); p.add_argument("text"); p.add_argument("--url", default=""); p.add_argument("--urgent", action="store_true")
     a = ap.parse_args()
 
@@ -133,6 +139,13 @@ def main() -> int:
             r = api.call("POST", "/api/notify", {"text": a.text, "url": a.url, "urgent": a.urgent})
             print(f"sent to {r['devices']} device(s)" if r["devices"] else
                   "not delivered: no device of the owner's has notifications turned on")
+        elif a.cmd == "open":
+            agent = a.agent or api.w.name
+            payload = {"on": a.on, "folder": a.folder, "name": a.name, "prompt": a.prompt,
+                       "bypass": not a.ask_each_time, "reply_thread": f"agent/{agent}"}
+            j = api.call("POST", "/api/jobs", {"agent": agent, "kind": "session", "payload": payload})
+            print(f"queued: a session as {agent} on {a.on} in {a.folder} (job {j['id']}). "
+                  "The runner there reports when it is open.")
         elif a.cmd == "call":
             payload = {"instruction": a.instruction, "reply_thread": f"agent/{a.agent}"}
             j = api.call("POST", "/api/jobs", {"agent": a.agent, "kind": "call", "ticket": a.ticket, "payload": payload})
