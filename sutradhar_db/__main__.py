@@ -30,7 +30,12 @@ import sys
 import uuid
 from pathlib import Path
 
-from . import signing, store
+from . import signing
+
+try:
+    from . import store
+except ImportError:          # a machine without the database driver can still make its keys
+    store = None
 
 IMPORT_NS = uuid.UUID("6f0f3d4e-7a53-4c0e-9d57-3a8c1b0e5d21")
 
@@ -278,7 +283,7 @@ def cmd_rebuild(a):
 def main() -> int:
     ap = argparse.ArgumentParser(prog="python -m sutradhar_db", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--db", default=store.default_db())
+    ap.add_argument("--db", default=os.environ.get("NG_NEXT_SUTRADHAR_DB", "sutradhar"))
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def add(name, fn, writer=True):
@@ -316,6 +321,8 @@ def main() -> int:
     add("rebuild", cmd_rebuild, writer=False)
 
     a = ap.parse_args()
+    if store is None and a.cmd != "key-new":
+        sys.exit("this machine has no database driver (psycopg); only key-new works here")
     return a.fn(a)
 
 

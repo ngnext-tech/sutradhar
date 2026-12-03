@@ -54,7 +54,7 @@ def run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int)
     if os.name == "posix":
         kw["start_new_session"] = True
     else:
-        kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     p = subprocess.Popen(argv, **kw)
     try:
         out, err = p.communicate(prompt, timeout=timeout)
