@@ -68,6 +68,19 @@ def run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int)
         return -9, out, (err or "") + f"\nstopped after {timeout} seconds"
 
 
+def parse_claude_json(out: str) -> dict | None:
+    """The result record of `claude -p --output-format json`. Depending on the CLI version
+    the output is that one record, or a list of records with the result among them."""
+    try:
+        d = json.loads(out)
+    except ValueError:
+        return None
+    if isinstance(d, list):
+        results = [x for x in d if isinstance(x, dict) and x.get("type") == "result"]
+        return results[-1] if results else None
+    return d if isinstance(d, dict) else None
+
+
 def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
     sid = str(uuid.uuid4())
     argv = [find("claude"), "-p", "--output-format", "json", "--session-id", sid]
@@ -79,11 +92,9 @@ def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Resul
     slug = "".join(c if c.isalnum() else "-" for c in str(Path(cwd).resolve()))
     transcript = Path.home() / ".claude" / "projects" / slug / f"{sid}.jsonl"
     text, is_error = out.strip(), code != 0
-    try:
-        d = json.loads(out)
+    d = parse_claude_json(out)
+    if d is not None:
         text, is_error = d.get("result") or "", bool(d.get("is_error")) or code != 0
-    except ValueError:
-        pass
     return Result(not is_error and bool(text), text, code, sid,
                   str(transcript) if transcript.is_file() else "", err.strip()[-800:])
 

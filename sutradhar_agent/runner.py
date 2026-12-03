@@ -180,7 +180,11 @@ def main() -> int:
                 log(f"job {job['id'][:8]} could not be reported: {e}")
             except Exception as e:      # one bad job must not stop the runner
                 log(f"job {job['id'][:8]} crashed the handler: {e!r}")
+                pl = job.get("payload") or {}
                 try:
+                    if pl.get("thread") or pl.get("reply_thread"):
+                        api.message(job["created_by"], pl.get("thread") or pl.get("reply_thread"),
+                                    f"{job.get('agent') or 'the job'} did not finish: runner error: {e!r}")
                     api.call("POST", f"/api/jobs/{job['id']}/finish",
                              {"state": "failed", "result": {"error": f"runner error: {e!r}"[:1000]}})
                 except (ApiError, Offline):

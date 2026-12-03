@@ -220,3 +220,12 @@ def test_sut_command_line_writes_as_the_agent(site, monkeypatch, capsys):
     with console.S.pool.connection() as c:
         who = [r["writer"] for r in c.execute("select writer from events where ticket_id = %s order by seq", (tid,))]
     assert who == ["helper", "helper"]
+
+
+def test_claude_output_is_read_in_both_shapes():
+    from sutradhar_agent.adapters import parse_claude_json
+    one = '{"type": "result", "result": "hello", "is_error": false}'
+    many = '[{"type": "system"}, {"type": "assistant"}, {"type": "result", "result": "hello", "is_error": false}]'
+    assert parse_claude_json(one)["result"] == "hello"
+    assert parse_claude_json(many)["result"] == "hello"
+    assert parse_claude_json("not json") is None and parse_claude_json("[]") is None
