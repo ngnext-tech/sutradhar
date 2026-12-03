@@ -1,0 +1,84 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Talking to the console from a runner, a hook or an agent's own command line.
+
+Every request is signed with the caller's writer key. Standard library plus the signing
+module; no database driver, so this is all a laptop needs.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+from sutradhar_db import signing
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, detail: str):
+        super().__init__(f"{status}: {detail}")
+        self.status, self.detail = status, detail
+
+
+class Offline(Exception):
+    """The console could not be reached at all."""
+
+
+def console_url() -> str:
+    url = os.environ.get("NG_NEXT_SUTRADHAR_URL", "")
+    if not url and os.environ.get("NG_NEXT_SUTRADHAR_DATA"):
+        f = Path(os.environ["NG_NEXT_SUTRADHAR_DATA"]) / "settings.json"
+        if f.is_file():
+            url = json.loads(f.read_text(encoding="utf-8")).get("console_url", "")
+    if not url:
+        raise RuntimeError("no console address: set NG_NEXT_SUTRADHAR_URL, or console_url in settings.json")
+    return url.rstrip("/")
+
+
+class Client:
+    def __init__(self, writer: str | None = None, url: str | None = None):
+        self.w = signing.load_writer(writer or os.environ["NG_NEXT_SUTRADHAR_WRITER"])
+        self.url = (url or console_url()).rstrip("/")
+
+    def call(self, method: str, path: str, data: dict | None = None, timeout: int = 30) -> dict:
+        body = json.dumps(data).encode("utf-8") if data is not None else b""
+        req = urllib.request.Request(self.url + path, data=body or None, method=method,
+                                     headers={**signing.sign_request(self.w, method, path, body),
+                                              "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            try:
+                detail = json.loads(e.read()).get("detail", "")
+            except ValueError:
+                detail = ""
+            raise ApiError(e.code, str(detail) or e.reason)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+            raise Offline(str(e))
+
+    # ---- writes. Each is signed by `signer` (default: this client's writer) and carries
+    # ---- its own id, so sending it twice stores it once.
+
+    @staticmethod
+    def _envelope(signer: signing.Writer, body: str) -> dict:
+        return {"body": body, "sig": base64.b64encode(signer.sign(body)).decode(), "key_id": signer.key_id}
+
+    def send(self, path: str, envelope: dict) -> dict:
+        return self.call("POST", path, envelope)
+
+    def event(self, ticket: str, kind: str, payload: dict, signer: signing.Writer | None = None,
+              event_id: uuid.UUID | None = None) -> dict:
+        s = signer or self.w
+        return self.send("/api/events", self._envelope(s, signing.make_body(s.name, ticket, kind, payload, event_id)))
+
+    def message(self, recipient: str, thread: str, text: str, ticket: str = "",
+                signer: signing.Writer | None = None, message_id: uuid.UUID | None = None) -> dict:
+        s = signer or self.w
+        return self.send("/api/messages", self._envelope(
+            s, signing.make_message(s.name, recipient, thread, text, ticket, message_id)))

@@ -142,3 +142,81 @@ def test_an_agent_writes_to_a_ticket_through_the_api(site):
     assert r.status_code == 200 and r.json()["writer"] == "helper"
     t = signed(client, helper, "GET", "/api/tickets/T-0001").json()
     assert t["fields"]["status"] == "open" and t["log"][-1]["text"] == "Checked the calendar."
+
+
+class Via:
+    """A runner's client, wired to the test console instead of the network."""
+
+    def __new__(cls, client, w):
+        from sutradhar_agent.client import ApiError, Client
+
+        class _Via(Client):
+            def __init__(self):
+                self.w, self.url = w, "http://console.test"
+
+            def call(self, method, path, data=None, timeout=30):
+                r = signed(client, self.w, method, path, data)
+                if r.status_code >= 400:
+                    raise ApiError(r.status_code, r.json().get("detail", ""))
+                return r.json()
+        return _Via()
+
+
+def test_runner_runs_a_job_and_the_agent_reports_it(site, monkeypatch):
+    client, console, remote, _ = site
+    from sutradhar_agent import adapters, runner
+    seen = {}
+
+    def fake_cli(profile, prompt, cwd, env, timeout):
+        seen.update(prompt=prompt, env=env)
+        return adapters.Result(True, "The console ships first.", 0, "session-1")
+
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", fake_cli)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-reach-the-cli")
+    client.post("/talk/helper", data={"text": "Which part ships first?"})
+    api = Via(client, remote["runner-t"])
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    runner.handle(job, api, "runner-t", 60)
+
+    last = client.get("/talk/helper/messages").json()["messages"][-1]
+    assert (last["sender"], last["body"]) == ("helper", "The console ships first.")
+    assert "You help." in seen["prompt"] and seen["prompt"].rstrip().endswith("Which part ships first?")
+    assert "What is next?" in seen["prompt"]                      # earlier turns of the thread
+    assert "ANTHROPIC_API_KEY" not in seen["env"] and seen["env"]["NG_NEXT_SUTRADHAR_WRITER"] == "helper"
+    with console.S.pool.connection() as c:
+        j = c.execute("select state from jobs where id = %s", (job["id"],)).fetchone()
+        r = c.execute("select runner, cli, exit_code from runs where job_id = %s", (job["id"],)).fetchone()
+    assert j["state"] == "done" and (r["runner"], r["cli"], r["exit_code"]) == ("runner-t", "claude", 0)
+
+
+def test_a_failed_run_is_reported_by_the_runner_not_hidden(site, monkeypatch):
+    client, console, remote, _ = site
+    from sutradhar_agent import adapters, runner
+    monkeypatch.setitem(adapters.ADAPTERS, "claude",
+                        lambda *a: adapters.Result(False, "", 1, error="not signed in"))
+    client.post("/talk/helper", data={"text": "Try again"})
+    api = Via(client, remote["runner-t"])
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    runner.handle(job, api, "runner-t", 60)
+    last = client.get("/talk/helper/messages").json()["messages"][-1]
+    assert last["sender"] == "runner-t" and "did not finish: not signed in" in last["body"]
+    with console.S.pool.connection() as c:
+        assert c.execute("select state from jobs where id = %s", (job["id"],)).fetchone()["state"] == "failed"
+
+
+def test_sut_command_line_writes_as_the_agent(site, monkeypatch, capsys):
+    client, console, remote, _ = site
+    from sutradhar_agent import cli
+    monkeypatch.setattr(cli, "Client", lambda: Via(client, remote["helper"]))
+    monkeypatch.setattr("sys.argv", ["sut", "new", "--title", "Check the backups", "--ask", "Are backups running",
+                                     "--done-means", "A restore was tested", "--next-step", "Run a restore",
+                                     "--lane", "ops"])
+    assert cli.main() == 0
+    tid = capsys.readouterr().out.split()[0]
+    monkeypatch.setattr("sys.argv", ["sut", "set", tid, "status=done"])
+    assert cli.main() == 1 and "closed without evidence" in capsys.readouterr().err
+    monkeypatch.setattr("sys.argv", ["sut", "note", tid, "Restore ran clean."])
+    assert cli.main() == 0
+    with console.S.pool.connection() as c:
+        who = [r["writer"] for r in c.execute("select writer from events where ticket_id = %s order by seq", (tid,))]
+    assert who == ["helper", "helper"]

@@ -11,6 +11,7 @@ profile, does the job and ends.
     title: "What this agent is for, one line"
     cli: claude                 # which adapter runs it: claude | codex
     model: ""                   # empty means the CLI's own default
+    mode: ""                    # the CLI's own permission or sandbox mode; empty means its default
     runner: runner-home         # which machine's runner takes its jobs
     cwd: "/path/the/cli/starts/in"
     rules: ["knowledge.md"]     # files in <NG_NEXT_SUTRADHAR_DATA>/rules loaded on every call
@@ -44,6 +45,7 @@ class Profile:
     title: str = ""
     cli: str = "claude"
     model: str = ""
+    mode: str = ""
     runner: str = ""
     cwd: str = ""
     rules: list = field(default_factory=list)
@@ -82,7 +84,7 @@ def load(path: Path) -> Profile:
     name = d.get("name", "")
     if name != path.stem or not NAME.match(name):
         raise ValueError(f"{path.name}: name must equal the file name, lower case")
-    known = {k: d[k] for k in ("title", "cli", "model", "runner", "cwd", "rules", "lanes") if k in d}
+    known = {k: d[k] for k in ("title", "cli", "model", "mode", "runner", "cwd", "rules", "lanes") if k in d}
     return Profile(name=name, brief=m.group(2).strip(), **known)
 
 

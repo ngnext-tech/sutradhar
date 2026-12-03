@@ -1,0 +1,6 @@
+#!/bin/sh
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# The ledger command for agents. The runner puts this folder on PATH.
+exec "${NG_NEXT_SUTRADHAR_PYTHON:-python3}" -m sutradhar_agent.cli "$@"

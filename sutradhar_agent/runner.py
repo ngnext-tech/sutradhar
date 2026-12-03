@@ -1,0 +1,195 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""The runner: one small program per machine.
+
+    python -m sutradhar_agent.runner --name runner-home
+
+It asks the console for a job, starts the official model CLI in the right folder with the
+agent's profile, and reports the result. It only dials out. It makes no decision a model
+should make and starts a model only when a job says so.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from sutradhar_db import signing
+
+from . import adapters, profiles
+from .client import ApiError, Client, Offline
+
+REPO = Path(__file__).resolve().parent.parent
+HOW = """## How you work here
+- You were called through Sutradhar. This call starts fresh: you remember nothing from earlier calls except what is written below.
+- The ledger is the record. Use the `sut` command to read and write it:
+    sut ticket T-0001              a ticket, its fields and last log lines
+    sut tickets --status open      list tickets (also --lane NAME)
+    sut note T-0001 "text"         add a log line under your name
+    sut set T-0001 key=value --note "why"    change fields
+    sut new --title .. --ask .. --done-means .. --next-step .. --lane ..   open a ticket
+    sut call AGENT "what to do" --ticket T-0001    hand a step to another named agent
+- Your final answer is recorded under your name. Say what you did and what you found, with evidence: a path, a link, a commit, or the output of a check. Do not call something done unless you checked it.
+- If a step is blocked, say exactly what blocked it. If the owner must decide something, ask it as one plain question at the end."""
+
+
+def log(*a) -> None:
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
+
+
+def build_prompt(pr: profiles.Profile, job: dict, api: Client) -> tuple[str, str]:
+    """The text given to the model, and the ask on its own (for the run summary)."""
+    p = job.get("payload") or {}
+    parts = [f"You are {pr.name}: {pr.title}".rstrip(": "), pr.brief]
+    rules = pr.rules_text()
+    if rules:
+        parts.append("## Standing rules\n\n" + rules)
+    parts.append(HOW)
+    if job.get("ticket_id"):
+        t = api.call("GET", f"/api/tickets/{job['ticket_id']}?log=8")
+        f = t["fields"]
+        lines = "\n".join(f"- {ln['at'][:16]} [{ln['writer']}] {ln['text']}" if ln["at"] else ln["text"]
+                          for ln in t["log"])
+        parts.append(
+            f"## The ticket: {t['id']}\n\n" + "\n".join(f"{k}: {f.get(k)}" for k in (
+                "title", "status", "lane", "ask", "done_means", "next_step", "waiting_on", "due", "evidence"))
+            + f"\n\nLast log lines:\n{lines}")
+    ask = p.get("instruction", "")
+    if p.get("thread"):
+        msgs = api.call("GET", f"/api/threads?thread={p['thread']}&limit=12")["messages"]
+        if msgs and not ask:
+            ask = msgs[-1]["text"]
+            msgs = msgs[:-1]
+        if msgs:
+            parts.append("## Conversation so far, oldest first\n\n" + "\n\n".join(
+                f"{m['sender']} ({m['at'][:16]}): {m['text']}" for m in msgs))
+    parts.append(f"## The ask, from {job['created_by']}\n\n{ask}")
+    return "\n\n".join(x for x in parts if x), ask
+
+
+def handle(job: dict, api: Client, name: str, timeout: int) -> None:
+    jid, agent = job["id"], job.get("agent") or ""
+    p = job.get("payload") or {}
+    thread = p.get("thread") or p.get("reply_thread") or ""
+
+    def fail(reason: str) -> None:
+        log(f"job {jid[:8]} failed: {reason}")
+        if thread:      # the script that hit the problem reports it, under its own name
+            try:
+                api.message(job["created_by"], thread, f"{agent or 'the job'} did not finish: {reason}",
+                            job.get("ticket_id") or "")
+            except (ApiError, Offline):
+                pass
+        api.call("POST", f"/api/jobs/{jid}/finish", {"state": "failed", "result": {"error": reason[:1000]}})
+
+    pr = profiles.all_profiles().get(agent)
+    if not pr:
+        return fail(f"no profile for agent {agent!r} on {name}")
+    run = adapters.ADAPTERS.get(pr.cli)
+    if not run:
+        return fail(f"no adapter for CLI {pr.cli!r}")
+    try:
+        me = signing.load_writer(agent)
+    except FileNotFoundError:
+        return fail(f"agent {agent} has no signing key on {name}")
+    cwd = pr.cwd or str(Path.home())
+    if not Path(cwd).is_dir():
+        return fail(f"folder {cwd} does not exist on {name}")
+
+    prompt, ask = build_prompt(pr, job, api)
+    rid = str(uuid.uuid4())
+    api.call("POST", "/api/runs", {"id": rid, "job_id": jid, "ticket": job.get("ticket_id"), "agent": agent,
+                                   "cli": pr.cli, "model": pr.model, "cwd": cwd})
+    stop = threading.Event()
+
+    def beat() -> None:
+        while not stop.wait(30):
+            try:
+                api.call("POST", f"/api/jobs/{jid}/heartbeat")
+            except (ApiError, Offline):
+                pass
+
+    threading.Thread(target=beat, daemon=True).start()
+    env = adapters.child_env({
+        "NG_NEXT_SUTRADHAR_WRITER": agent, "NG_NEXT_SUTRADHAR_URL": api.url, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable,
+        "NG_NEXT_SUTRADHAR_JOB": jid, "NG_NEXT_SUTRADHAR_RUN": rid,
+        "PYTHONPATH": str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", ""),
+        "PATH": str(REPO / "bin") + os.pathsep + os.environ.get("PATH", ""),
+    })
+    log(f"job {jid[:8]} {job['kind']} for {agent} via {pr.cli} in {cwd}")
+    try:
+        res = run(pr, prompt, cwd, env, timeout)
+    except FileNotFoundError as e:
+        res = adapters.Result(False, "", 127, error=str(e))
+    finally:
+        stop.set()
+
+    api.call("POST", f"/api/runs/{rid}/end", {"exit_code": res.exit_code, "transcript_path": res.transcript,
+                                              "summary": f"Asked: {ask[:300]}\nAnswered: {res.text[:1500]}"})
+    if not res.ok:
+        return fail(res.error or res.text or f"{pr.cli} exited with {res.exit_code} and said nothing")
+    # The agent that did the work reports it, under its own name.
+    if job.get("ticket_id"):
+        api.event(job["ticket_id"], "ticket.note", {"text": res.text, "job": jid}, signer=me,
+                  event_id=uuid.uuid5(uuid.UUID(jid), "note"))
+    if thread:
+        api.message(job["created_by"], thread, res.text, job.get("ticket_id") or "", signer=me,
+                    message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
+    api.call("POST", f"/api/jobs/{jid}/finish",
+             {"state": "done", "result": {"session_id": res.session_id, "chars": len(res.text)}})
+    log(f"job {jid[:8]} done, {len(res.text)} characters")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--name", default=os.environ.get("NG_NEXT_SUTRADHAR_RUNNER"), required=not os.environ.get("NG_NEXT_SUTRADHAR_RUNNER"))
+    ap.add_argument("--poll", type=float, default=3.0, help="seconds between checks when idle")
+    ap.add_argument("--timeout", type=int, default=1800, help="seconds a single job may run")
+    ap.add_argument("--once", action="store_true", help="take at most one job, then exit")
+    a = ap.parse_args()
+    if not a.name.startswith("runner-"):
+        sys.exit("a runner's name starts with runner-")
+    api = Client(a.name)
+    log(f"{a.name} started; console {api.url}; agents here: {', '.join(profiles.all_profiles()) or 'none'}")
+    offline = False
+    while True:
+        try:
+            job = api.call("POST", "/api/jobs/claim")["job"]
+            if offline:
+                log("console reachable again")
+                offline = False
+        except Offline as e:
+            if not offline:
+                log(f"console unreachable ({e}); will keep trying")
+                offline = True
+            time.sleep(15)
+            continue
+        except ApiError as e:
+            log(f"console refused the claim: {e}")
+            time.sleep(30)
+            continue
+        if job:
+            try:
+                handle(job, api, a.name, a.timeout)
+            except (ApiError, Offline) as e:
+                log(f"job {job['id'][:8]} could not be reported: {e}")
+            except Exception as e:      # one bad job must not stop the runner
+                log(f"job {job['id'][:8]} crashed the handler: {e!r}")
+                try:
+                    api.call("POST", f"/api/jobs/{job['id']}/finish",
+                             {"state": "failed", "result": {"error": f"runner error: {e!r}"[:1000]}})
+                except (ApiError, Offline):
+                    pass
+        if a.once:
+            return 0
+        if not job:
+            time.sleep(a.poll)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

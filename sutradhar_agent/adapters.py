@@ -1,0 +1,105 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""One adapter per model CLI. An adapter starts the official, unmodified CLI as a child
+process, gives it the prompt on standard input, and returns what it said.
+
+Rules that hold for every adapter (docs/DESIGN.md, terms guardrails):
+  * only the vendor's own CLI is run, as installed on this machine;
+  * nothing here reads, copies or forwards a login token: the CLI finds its own login;
+  * API keys are removed from the child's environment, so a run is billed to the
+    subscription the CLI is signed in to and never to an API account by accident.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+STRIP_PREFIXES = ("ANTHROPIC_", "OPENAI_", "CLAUDE")   # API keys, and markers inherited from a parent session
+
+
+@dataclass
+class Result:
+    ok: bool
+    text: str
+    exit_code: int
+    session_id: str = ""
+    transcript: str = ""
+    error: str = ""
+
+
+def child_env(extra: dict) -> dict:
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(STRIP_PREFIXES)}
+    env.update(extra)
+    return env
+
+
+def find(exe: str) -> str:
+    p = shutil.which(exe)
+    if not p:
+        raise FileNotFoundError(f"the {exe} CLI is not installed on this machine (not on PATH)")
+    return p
+
+
+def run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int) -> tuple[int, str, str]:
+    kw = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+              cwd=cwd, env=env, text=True, encoding="utf-8", errors="replace")
+    if os.name == "posix":
+        kw["start_new_session"] = True
+    else:
+        kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    p = subprocess.Popen(argv, **kw)
+    try:
+        out, err = p.communicate(prompt, timeout=timeout)
+        return p.returncode, out, err
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            os.killpg(p.pid, signal.SIGKILL)
+        else:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+        out, err = p.communicate()
+        return -9, out, (err or "") + f"\nstopped after {timeout} seconds"
+
+
+def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
+    sid = str(uuid.uuid4())
+    argv = [find("claude"), "-p", "--output-format", "json", "--session-id", sid]
+    if profile.model:
+        argv += ["--model", profile.model]
+    if profile.mode:
+        argv += ["--permission-mode", profile.mode]
+    code, out, err = run_process(argv, prompt, cwd, env, timeout)
+    slug = "".join(c if c.isalnum() else "-" for c in str(Path(cwd).resolve()))
+    transcript = Path.home() / ".claude" / "projects" / slug / f"{sid}.jsonl"
+    text, is_error = out.strip(), code != 0
+    try:
+        d = json.loads(out)
+        text, is_error = d.get("result") or "", bool(d.get("is_error")) or code != 0
+    except ValueError:
+        pass
+    return Result(not is_error and bool(text), text, code, sid,
+                  str(transcript) if transcript.is_file() else "", err.strip()[-800:])
+
+
+def run_codex(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
+    with tempfile.TemporaryDirectory() as tmp:
+        last = Path(tmp) / "last-message.txt"
+        argv = [find("codex"), "exec", "--skip-git-repo-check", "-C", cwd, "-o", str(last)]
+        if profile.model:
+            argv += ["-m", profile.model]
+        if profile.mode:
+            argv += ["-s", profile.mode]
+        argv.append("-")                       # read the prompt from standard input
+        code, out, err = run_process(argv, prompt, cwd, env, timeout)
+        text = last.read_text(encoding="utf-8").strip() if last.is_file() else ""
+    return Result(code == 0 and bool(text), text, code, "", "", (err or out).strip()[-800:])
+
+
+ADAPTERS = {"claude": run_claude, "codex": run_codex}
