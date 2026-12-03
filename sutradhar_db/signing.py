@@ -70,18 +70,20 @@ def load_writer(name: str) -> Writer:
         raise FileNotFoundError(f"no credential file for writer {name!r} in {keys_dir()}")
     d = json.loads(p.read_text(encoding="utf-8"))
     priv = Ed25519PrivateKey.from_private_bytes(base64.b64decode(d["private_key"]))
-    return Writer(d["writer"], d["key_id"], priv, d["db_role"], d["db_password"])
+    return Writer(d["writer"], d["key_id"], priv, d.get("db_role", ""), d.get("db_password", ""))
 
 
-def create_writer(name: str) -> Writer:
-    """Make a new key and password and store them with owner-only permissions."""
+def create_writer(name: str, with_login: bool = True) -> Writer:
+    """Make a new key (and a database password, for a writer on the server) and
+    store them with owner-only permissions."""
     p = writer_path(name)
     if p.exists():
         raise FileExistsError(f"credential file already exists: {p}")
     priv = Ed25519PrivateKey.generate()
     raw = priv.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
                              serialization.NoEncryption())
-    w = Writer(name, "", priv, db_role(name), secrets.token_urlsafe(32))
+    w = Writer(name, "", priv, db_role(name) if with_login else "",
+               secrets.token_urlsafe(32) if with_login else "")
     w.key_id = key_id_of(w.public_bytes)
     p.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -135,3 +137,28 @@ def verify(pub: bytes, body: str, sig: bytes) -> bool:
 
 def chain_hash(prev: bytes, body: str, sig: bytes) -> bytes:
     return hashlib.sha256(prev + body.encode("utf-8") + sig).digest()
+
+
+def make_message(sender: str, recipient: str, thread: str, text: str, ticket: str = "",
+                 message_id: uuid.UUID | None = None, at: dt.datetime | None = None) -> str:
+    """The exact text of a message that is signed and stored."""
+    at = at or dt.datetime.now(dt.timezone.utc)
+    return canonical({
+        "at": at.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"),
+        "id": str(message_id or uuid.uuid4()),
+        "recipient": recipient, "sender": sender, "text": text,
+        "thread": thread, "ticket": ticket,
+    })
+
+
+# ---- signed HTTP requests: how a runner or an agent proves who it is to the console
+
+def request_string(method: str, path: str, when: str, body: bytes) -> str:
+    return f"{method.upper()}\n{path}\n{when}\n{hashlib.sha256(body).hexdigest()}"
+
+
+def sign_request(w: Writer, method: str, path: str, body: bytes) -> dict:
+    when = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    sig = w.sign(request_string(method, path, when, body))
+    return {"X-Sutradhar-Writer": w.name, "X-Sutradhar-Key": w.key_id,
+            "X-Sutradhar-Time": when, "X-Sutradhar-Sig": base64.b64encode(sig).decode()}

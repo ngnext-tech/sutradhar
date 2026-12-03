@@ -1,0 +1,15 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+<article class="card{{ ' urgent' if r.priority == 'urgent' }}" data-ticket="{{ r.id }}" data-text="{{ (r.id ~ ' ' ~ r.title ~ ' ' ~ r.needs ~ ' ' ~ r.lane)|lower }}">
+  <h3><a href="/ticket/{{ r.id }}"><span class="tid">{{ r.id }}</span> {{ r.title }}</a></h3>
+  <p class="needs"><span>Needs</span> {{ r.needs }}</p>
+  <form class="answer" method="post" action="/ticket/{{ r.id }}/answer">
+    <textarea name="text" rows="2" placeholder="Your answer, in your words" aria-label="Answer for {{ r.id }}"></textarea>
+    <div class="acts">
+      <button name="action" value="answer" type="submit">Answer</button>
+      <button name="action" value="done" type="submit" class="alt">Already done</button>
+      <button name="action" value="drop" type="submit" class="alt">Drop</button>
+      <button name="action" value="note" type="submit" class="quiet">Note only</button>
+    </div>
+    <p class="result" role="status" hidden></p>
+  </form>
+</article>

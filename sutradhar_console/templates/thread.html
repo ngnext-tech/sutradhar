@@ -1,0 +1,20 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "talk" %}
+{% block title %}{{ agent.name }} · Sutradhar{% endblock %}
+{% block bodyclass %}chat{% endblock %}
+{% block main %}
+<p class="crumb"><a href="/talk">Talk</a></p>
+<h1 class="tt">{{ agent.name }}</h1>
+<p class="meta">{{ agent.title }} · {{ agent.cli }}{% if agent.runner %} · runs on {{ agent.runner }}{% endif %}</p>
+<ol id="thread" class="thread" data-agent="{{ agent.name }}" data-cursor="{{ msgs[-1].recorded_at.isoformat() if msgs else '' }}">
+{% for m in msgs %}
+  <li class="{{ 'me' if m.sender == 'owner' else 'them' }}" data-id="{{ m.id }}"><span class="who">{{ m.sender }}</span> <time datetime="{{ m.at.isoformat() }}">{{ m.at.strftime("%Y-%m-%d %H:%M") }}</time><div class="pre">{{ m.body }}</div></li>
+{% endfor %}
+</ol>
+<p id="pending" class="pending" role="status" {{ 'hidden' if not pending }}>Queued for {{ agent.runner or "a runner" }}…</p>
+<form id="say" class="say" method="post" action="/talk/{{ agent.name }}">
+  <textarea name="text" rows="2" placeholder="Message {{ agent.name }}" aria-label="Message" required></textarea>
+  <button type="submit">Send</button>
+</form>
+{% endblock %}

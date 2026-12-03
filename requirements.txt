@@ -1,2 +1,7 @@
-psycopg[binary]>=3.1
+# Server: database layer and console
+psycopg[binary,pool]>=3.1
 cryptography>=41
+fastapi>=0.115
+uvicorn>=0.30
+jinja2>=3.1
+python-multipart>=0.0.9

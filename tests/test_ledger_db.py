@@ -33,7 +33,7 @@ def env(tmp_path_factory):
     writers = []
     for n in names:
         w = signing.create_writer(n)
-        store.register_writer(db, w, "script", True)
+        store.register_writer(db, w.name, w.key_id, w.public_bytes, "script", w.role, w.password, True)
         writers.append(w)
     yield db, writers[0], writers[1]
     store.admin_psql(f'drop database "{db}" with (force)', "postgres")
@@ -90,7 +90,7 @@ def test_bad_signature_is_refused(env, conn):
     with pytest.raises(psycopg.Error, match="signature does not verify"):
         conn.execute("select append_event(%s, %s, %s)", (body, b.sign(body), a.key_id))
     conn.rollback()
-    with pytest.raises(psycopg.Error, match="not an active key"):
+    with pytest.raises(psycopg.Error, match="names writer"):
         conn.execute("select append_event(%s, %s, %s)", (body, b.sign(body), b.key_id))
 
 

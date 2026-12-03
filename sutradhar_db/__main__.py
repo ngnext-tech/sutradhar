@@ -5,6 +5,7 @@
 
   python -m sutradhar_db init                      create the database and apply migrations (admin)
   python -m sutradhar_db writer-add NAME --kind K  give a writer its own login and signing key (admin)
+  python -m sutradhar_db key-new NAME               make a signing key here; register it on the server
   python -m sutradhar_db import --as NAME          load the ticket files; safe to repeat
   python -m sutradhar_db compare-files --as NAME   check the database against the ticket files
   python -m sutradhar_db stats --as NAME           counts, same line as `sutradhar.py stats`
@@ -83,14 +84,33 @@ def cmd_init(a):
 
 
 def cmd_writer_add(a):
+    if a.pubkey:
+        # The key was made on another machine (`key-new` there). Record it; no login here.
+        pub = bytes.fromhex(a.pubkey)
+        store.register_writer(a.db, a.name, signing.key_id_of(pub), pub, a.kind)
+        print(f"writer {a.name}: key {signing.key_id_of(pub)} recorded in {a.db}, no login on this machine")
+        return 0
     try:
         w, new = signing.load_writer(a.name), False
     except FileNotFoundError:
         w, new = signing.create_writer(a.name), True
-    store.register_writer(a.db, w, a.kind, new)
+    store.register_writer(a.db, w.name, w.key_id, w.public_bytes, a.kind, w.role, w.password,
+                          new, a.relay)
     print(f"writer {w.name}: login {w.role}, key {w.key_id}, "
           f"{'new credential file written' if new else 'existing credential file reused'}, "
-          f"registered in {a.db}")
+          f"registered in {a.db}{', may relay' if a.relay else ''}")
+    return 0
+
+
+def cmd_key_new(a):
+    """Make a signing key on this machine for a writer whose database is elsewhere."""
+    try:
+        w, new = signing.load_writer(a.name), False
+    except FileNotFoundError:
+        w, new = signing.create_writer(a.name, with_login=False), True
+    print(f"writer {w.name}: key {w.key_id} ({'new' if new else 'existing'})")
+    print(f"public key: {w.public_bytes.hex()}")
+    print(f"on the server: python -m sutradhar_db writer-add {w.name} --kind KIND --pubkey {w.public_bytes.hex()}")
     return 0
 
 
@@ -242,6 +262,10 @@ def main() -> int:
     p = add("writer-add", cmd_writer_add, writer=False)
     p.add_argument("name")
     p.add_argument("--kind", required=True, choices=("owner", "agent", "script"))
+    p.add_argument("--pubkey", default="", help="hex public key made elsewhere with key-new")
+    p.add_argument("--relay", action="store_true", help="this login may store writes signed by others")
+    p = add("key-new", cmd_key_new, writer=False)
+    p.add_argument("name")
     add("import", cmd_import)
     add("compare-files", cmd_compare_files)
     add("stats", cmd_stats)

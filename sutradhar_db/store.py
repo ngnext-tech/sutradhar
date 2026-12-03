@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 
 import psycopg
+import psycopg.types.json
 from psycopg.rows import dict_row
 
 from . import signing
@@ -86,24 +87,40 @@ def migrate(db: str) -> list[str]:
     return done
 
 
-def register_writer(db: str, w: Writer, kind: str, new_credentials: bool) -> None:
-    """Create the writer's login if needed and record its public key in this database."""
+def register_writer(db: str, name: str, key_id: str, pubkey: bytes, kind: str,
+                    role: str = "", password: str = "", new_credentials: bool = False,
+                    relay: bool = False) -> None:
+    """Record a writer and one of its public keys in this database.
+
+    With a role and password the writer also gets its own database login (server
+    writers). Without them only the key is recorded: the writer signs on another machine
+    and its writes arrive through the console.
+    """
     if kind not in ("owner", "agent", "script"):
         raise ValueError("kind must be owner, agent or script")
-    role = ident(w.role)
-    verifier = signing.scram_verifier(w.password)
-    reset = f"else alter role {role} password '{verifier}';" if new_credentials else ""
-    sql = f"""
+    if not signing.WRITER_NAME.match(name) or not key_id.isalnum():
+        raise ValueError("bad writer name or key id")
+    sql = ""
+    if role:
+        r = ident(role)
+        verifier = signing.scram_verifier(password)
+        reset = f"else alter role {r} password '{verifier}';" if new_credentials else ""
+        grant = f"grant sutradhar_relay to {r};" if relay else ""
+        sql += f"""
 do $sut$ begin
-  if not exists (select from pg_roles where rolname = '{w.role}') then
-    create role {role} login in role sutradhar_writer password '{verifier}';
+  if not exists (select from pg_roles where rolname = '{role}') then
+    create role {r} login in role sutradhar_writer password '{verifier}';
   {reset}
   end if;
 end $sut$;
-insert into sutradhar.writers (name, db_role, kind) values ('{w.name}', '{w.role}', '{kind}')
+{grant}
+"""
+    db_role = f"'{role}'" if role else f"'-{name}'"   # placeholder: no login for this writer
+    sql += f"""
+insert into sutradhar.writers (name, db_role, kind) values ('{name}', {db_role}, '{kind}')
   on conflict (name) do nothing;
 insert into sutradhar.writer_keys (key_id, writer, pubkey)
-  values ('{w.key_id}', '{w.name}', decode('{w.public_bytes.hex()}', 'hex'))
+  values ('{key_id}', '{name}', decode('{pubkey.hex()}', 'hex'))
   on conflict (key_id) do nothing;
 """
     admin_psql(sql, db)
@@ -206,3 +223,35 @@ def verify_ledger(conn: psycopg.Connection) -> tuple[dict, list[str]]:
         problems.append(f"event_index has {n_index} rows for {counts['events']} events")
     conn.rollback()
     return counts, problems
+
+
+# ---------------------------------------------------------------- relayed writes, messages, jobs
+
+def relay_event(conn: psycopg.Connection, body: str, sig: bytes, key_id: str) -> dict:
+    """Store an event that was signed elsewhere. The database checks the signature."""
+    return conn.execute(
+        "select id, ticket_id, seq, writer, kind, at, recorded_at, hash "
+        "from append_event(%s, %s, %s)", (body, sig, key_id)).fetchone()
+
+
+def post_message(conn: psycopg.Connection, body: str, sig: bytes, key_id: str) -> dict:
+    return conn.execute(
+        "select id, thread, ticket_id, sender, recipient, body, at, recorded_at "
+        "from post_message(%s, %s, %s)", (body, sig, key_id)).fetchone()
+
+
+def say(conn: psycopg.Connection, w: Writer, recipient: str, thread: str, text: str,
+        ticket: str = "", message_id: uuid.UUID | None = None) -> dict:
+    body = signing.make_message(w.name, recipient, thread, text, ticket, message_id)
+    return post_message(conn, body, w.sign(body), w.key_id)
+
+
+def enqueue_job(conn: psycopg.Connection, created_by: str, kind: str, agent: str | None = None,
+                ticket: str | None = None, runner: str | None = None, payload: dict | None = None,
+                job_id: uuid.UUID | None = None) -> uuid.UUID:
+    job_id = job_id or uuid.uuid4()
+    conn.execute(
+        "insert into jobs (id, kind, ticket_id, agent, runner, payload, created_by) "
+        "values (%s, %s, %s, %s, %s, %s, %s) on conflict (id) do nothing",
+        (job_id, kind, ticket, agent, runner, psycopg.types.json.Jsonb(payload or {}), created_by))
+    return job_id

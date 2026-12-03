@@ -1,0 +1,533 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""The Sutradhar console: the owner's one place to answer, ask and see.
+
+Browser pages are for the owner (password, then a session cookie). The /api routes are
+for runners and agents; each request is signed with the caller's own writer key.
+
+Makes no model calls. It stores what was said and queues jobs; runners do the work.
+"""
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import json
+import os
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import psycopg
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+
+from sutradhar_agent import profiles
+from sutradhar_db import signing, store
+
+from . import auth
+
+HERE = Path(__file__).resolve().parent
+VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
+COOKIE = "sutradhar_session"
+STALE_JOB = "3 minutes"
+
+app = FastAPI(title="Sutradhar", docs_url=None, redoc_url=None, openapi_url=None)
+app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+templates = Jinja2Templates(directory=HERE / "templates")
+
+
+class State:
+    pool: ConnectionPool
+    owner: signing.Writer
+    console: signing.Writer
+    auth: auth.OwnerAuth
+    keys: dict = {}
+
+
+S = State()
+
+
+def load_keys() -> None:
+    with S.pool.connection() as c:
+        S.keys = {r["key_id"]: r for r in c.execute(
+            "select k.key_id, k.writer, k.pubkey, w.kind from writer_keys k "
+            "join writers w on w.name = k.writer where k.retired_at is null and w.retired_at is null")}
+
+
+def housekeeping() -> None:
+    while True:
+        time.sleep(60)
+        try:
+            with S.pool.connection() as c:
+                c.execute("select requeue_stale_jobs(%s::interval)", (STALE_JOB,))
+        except Exception:
+            pass
+
+
+@app.on_event("startup")
+def startup() -> None:
+    S.console = signing.load_writer("console")
+    S.owner = signing.load_writer("owner")
+    S.auth = auth.OwnerAuth()
+    S.pool = ConnectionPool(
+        kwargs=dict(host=os.environ.get("NG_NEXT_SUTRADHAR_DB_HOST", "127.0.0.1"),
+                    port=int(os.environ.get("NG_NEXT_SUTRADHAR_DB_PORT", "5432")),
+                    dbname=store.default_db(), user=S.console.role, password=S.console.password,
+                    row_factory=dict_row, options="-c search_path=sutradhar"),
+        min_size=1, max_size=6, open=True)
+    load_keys()
+    threading.Thread(target=housekeeping, daemon=True).start()
+
+
+# ---------------------------------------------------------------- owner session
+
+class NeedLogin(Exception):
+    pass
+
+
+@app.exception_handler(NeedLogin)
+def need_login(request: Request, exc: NeedLogin):
+    return RedirectResponse("/setup" if S.auth.setup_pending() else "/login", status_code=303)
+
+
+def owner(request: Request) -> str:
+    if not S.auth.valid(request.cookies.get(COOKIE)):
+        raise NeedLogin()
+    if request.method == "POST":
+        origin = request.headers.get("origin")
+        if origin and origin.split("://", 1)[-1] != request.headers.get("host"):
+            raise HTTPException(403, "cross-site request refused")
+    return "owner"
+
+
+def page(request: Request, name: str, **ctx) -> HTMLResponse:
+    with S.pool.connection() as c:
+        n = c.execute("select count(*) as n from tickets where status = 'waiting-owner'").fetchone()["n"]
+    return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, **ctx})
+
+
+def set_cookie(resp: Response, request: Request, token: str) -> None:
+    resp.set_cookie(COOKIE, token, max_age=auth.SESSION_DAYS * 86400, httponly=True,
+                    samesite="strict", secure=request.url.scheme == "https")
+
+
+@app.get("/setup", response_class=HTMLResponse)
+def setup_form(request: Request):
+    if not S.auth.setup_pending():
+        return RedirectResponse("/login", status_code=303)
+    return templates.TemplateResponse(request, "login.html", {"mode": "setup", "error": "", "version": VERSION})
+
+
+@app.post("/setup")
+def setup(request: Request, code: str = Form(...), password: str = Form(...)):
+    err = S.auth.set_password(code, password)
+    if err:
+        return templates.TemplateResponse(request, "login.html",
+                                          {"mode": "setup", "error": err, "version": VERSION}, status_code=400)
+    resp = RedirectResponse("/", status_code=303)
+    set_cookie(resp, request, S.auth.new_session())
+    return resp
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_form(request: Request):
+    if S.auth.setup_pending():
+        return RedirectResponse("/setup", status_code=303)
+    return templates.TemplateResponse(request, "login.html", {"mode": "login", "error": "", "version": VERSION})
+
+
+@app.post("/login")
+def login(request: Request, password: str = Form(...)):
+    if not S.auth.check_password(password):
+        return templates.TemplateResponse(
+            request, "login.html",
+            {"mode": "login", "error": "That did not match.", "version": VERSION}, status_code=401)
+    resp = RedirectResponse("/", status_code=303)
+    set_cookie(resp, request, S.auth.new_session())
+    return resp
+
+
+@app.post("/logout")
+def logout(request: Request, _: str = Depends(owner)):
+    S.auth.drop(request.cookies.get(COOKIE))
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(COOKIE)
+    return resp
+
+
+@app.get("/sw.js")
+def service_worker():
+    return FileResponse(HERE / "static" / "sw.js", media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache"})
+
+
+# ---------------------------------------------------------------- waiting on me
+
+@app.get("/", response_class=HTMLResponse)
+def home(_: str = Depends(owner)):
+    return RedirectResponse("/waiting", status_code=303)
+
+
+@app.get("/waiting", response_class=HTMLResponse)
+def waiting(request: Request, _: str = Depends(owner)):
+    with S.pool.connection() as c:
+        rows = c.execute(
+            "select id, title, lane, priority, fields->>'next_step' as needs, "
+            "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked "
+            "from tickets where status = 'waiting-owner' order by lane, id").fetchall()
+    urgent = [r for r in rows if r["priority"] == "urgent"]
+    lanes: dict[str, list] = {}
+    for r in rows:
+        if r["priority"] != "urgent":
+            lanes.setdefault(r["lane"], []).append(r)
+    return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows))
+
+
+def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str) -> dict:
+    """Record the owner's answer in the owner's words, signed as the owner."""
+    text = text.strip()
+    t = c.execute("select fields from tickets where id = %s", (tid,)).fetchone()
+    if not t:
+        raise HTTPException(404, "no such ticket")
+    if not text:
+        raise HTTPException(400, "Say something first: the answer is recorded in your words.")
+    today = dt.date.today().isoformat()
+    ev = list(t["fields"].get("evidence") or [])
+    if action == "note":
+        return store.append(c, S.owner, tid, "ticket.note", {"text": text})
+    if action == "answer":
+        change = {"status": "open", "waiting_on": "",
+                  "next_step": f"Act on the owner's answer of {today}; it is in the log."}
+    elif action == "done":
+        change = {"status": "done", "waiting_on": "",
+                  "evidence": ev + [f"owner said it is done, {today}: {text}"]}
+    elif action == "drop":
+        change = {"status": "dropped", "waiting_on": "",
+                  "evidence": ev + [f"dropped by the owner, {today}: {text}"]}
+    else:
+        raise HTTPException(400, "unknown action")
+    return store.append(c, S.owner, tid, "ticket.changed", {"set": change, "note": text})
+
+
+@app.post("/ticket/{tid}/answer")
+def answer(request: Request, tid: str, action: str = Form(...), text: str = Form(""),
+           _: str = Depends(owner)):
+    with S.pool.connection() as c:
+        try:
+            e = owner_decision(c, tid, action, text)
+        except psycopg.Error as err:
+            raise HTTPException(400, str(err).split("\n")[0])
+        status = c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"]
+    if request.headers.get("x-requested-with") == "fetch":
+        return JSONResponse({"ticket": tid, "seq": e["seq"], "status": status})
+    return RedirectResponse(request.headers.get("referer") or "/waiting", status_code=303)
+
+
+def describe(e: dict) -> str:
+    p = e["payload"]
+    if e["kind"] == "ticket.changed":
+        s = "; ".join(f"{k} → {json.dumps(v, ensure_ascii=False) if not isinstance(v, str) else v or '(empty)'}"
+                      for k, v in p["set"].items())
+        return (f"“{p['note']}”  [{s}]") if p.get("note") else s
+    if e["kind"] == "ticket.note":
+        return p.get("text", "")
+    if e["kind"] == "ticket.imported":
+        return f"imported from {p.get('file', {}).get('name', 'a file')}"
+    return "created"
+
+
+@app.get("/ticket/{tid}", response_class=HTMLResponse)
+def ticket(request: Request, tid: str, _: str = Depends(owner)):
+    with S.pool.connection() as c:
+        t = c.execute("select * from tickets where id = %s", (tid,)).fetchone()
+        if not t:
+            raise HTTPException(404, "no such ticket")
+        events = c.execute("select seq, at, writer, kind, payload from events "
+                           "where ticket_id = %s order by seq", (tid,)).fetchall()
+    old_log = ""
+    for e in events:
+        e["what"] = describe(e)
+        if e["kind"] == "ticket.imported":
+            old_log = e["payload"].get("file", {}).get("text", "").partition("## Log")[2].strip()
+    return page(request, "ticket.html", t=t, f=t["fields"], events=events, old_log=old_log)
+
+
+# ---------------------------------------------------------------- talk to a named agent
+
+def thread_of(agent: str) -> str:
+    return f"agent/{agent}"
+
+
+def thread_messages(c: psycopg.Connection, thread: str, after: str = "", limit: int = 60) -> list[dict]:
+    q = ("select id, sender, recipient, body, at, recorded_at from messages where thread = %s "
+         + ("and recorded_at > %s " if after else "") + "order by recorded_at desc limit %s")
+    rows = c.execute(q, (thread, after, limit) if after else (thread, limit)).fetchall()
+    return rows[::-1]
+
+
+@app.get("/talk", response_class=HTMLResponse)
+def talk_index(request: Request, _: str = Depends(owner)):
+    agents = profiles.all_profiles()
+    with S.pool.connection() as c:
+        last = {r["thread"]: r for r in c.execute(
+            "select distinct on (thread) thread, sender, body, recorded_at from messages "
+            "where thread like 'agent/%%' order by thread, recorded_at desc")}
+    return page(request, "talk.html", agents=agents.values(), last=last, thread_of=thread_of)
+
+
+@app.get("/talk/{agent}", response_class=HTMLResponse)
+def talk(request: Request, agent: str, _: str = Depends(owner)):
+    pr = profiles.all_profiles().get(agent)
+    if not pr:
+        raise HTTPException(404, "no such agent")
+    with S.pool.connection() as c:
+        msgs = thread_messages(c, thread_of(agent))
+        pending = c.execute("select count(*) as n from jobs where agent = %s and kind = 'talk' "
+                            "and state in ('queued', 'claimed')", (agent,)).fetchone()["n"]
+    return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending)
+
+
+@app.post("/talk/{agent}")
+def talk_send(request: Request, agent: str, text: str = Form(...), _: str = Depends(owner)):
+    pr = profiles.all_profiles().get(agent)
+    if not pr:
+        raise HTTPException(404, "no such agent")
+    text = text.strip()
+    if not text:
+        raise HTTPException(400, "empty message")
+    mid = uuid.uuid4()
+    with S.pool.connection() as c:
+        store.say(c, S.owner, agent, thread_of(agent), text, message_id=mid)
+        store.enqueue_job(c, "owner", "talk", agent=agent, runner=pr.runner or None,
+                          payload={"thread": thread_of(agent), "message": str(mid)}, job_id=mid)
+    if request.headers.get("x-requested-with") == "fetch":
+        return JSONResponse({"id": str(mid)})
+    return RedirectResponse(f"/talk/{agent}", status_code=303)
+
+
+@app.get("/talk/{agent}/messages")
+def talk_poll(agent: str, after: str = "", _: str = Depends(owner)):
+    with S.pool.connection() as c:
+        msgs = thread_messages(c, thread_of(agent), after)
+        jobs = c.execute("select state, claimed_by from jobs where agent = %s and kind = 'talk' "
+                         "and state in ('queued', 'claimed') order by created_at", (agent,)).fetchall()
+    return {"messages": [{"id": str(m["id"]), "sender": m["sender"], "body": m["body"],
+                          "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat()} for m in msgs],
+            "pending": [{"state": j["state"], "runner": j["claimed_by"]} for j in jobs]}
+
+
+# ---------------------------------------------------------------- activity
+
+@app.get("/activity", response_class=HTMLResponse)
+def activity(request: Request, _: str = Depends(owner)):
+    with S.pool.connection() as c:
+        events = c.execute(
+            "select e.ticket_id, e.seq, e.at, e.writer, e.kind, e.payload, t.title from events e "
+            "join tickets t on t.id = e.ticket_id "
+            "where e.recorded_at > now() - interval '30 days' and e.kind <> 'ticket.imported' "
+            "order by e.recorded_at desc limit 60").fetchall()
+        jobs = c.execute(
+            "select j.id, j.kind, j.agent, j.ticket_id, j.runner, j.state, j.created_at, j.claimed_by, "
+            "j.finished_at, j.attempts, j.result->>'error' as error, "
+            "(select r.summary from runs r where r.job_id = j.id order by r.started_at desc limit 1) as summary "
+            "from jobs j order by j.created_at desc limit 40").fetchall()
+        counts = c.execute("select status, count(*) as n from tickets group by status").fetchall()
+        runners = c.execute(
+            "select claimed_by as runner, max(heartbeat_at) as seen from jobs "
+            "where claimed_by is not null group by claimed_by").fetchall()
+    for e in events:
+        e["what"] = describe(e)
+    return page(request, "activity.html", events=events, jobs=jobs, runners=runners,
+                counts={r["status"]: r["n"] for r in counts}, statuses=store.STATUSES)
+
+
+# ---------------------------------------------------------------- API for runners and agents
+
+async def signed(request: Request) -> tuple[str, dict]:
+    body = await request.body()
+    path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    for attempt in (0, 1):
+        try:
+            who = auth.verify_signed_request(S.keys, request.headers, request.method, path, body)
+            break
+        except ValueError as err:
+            if attempt == 0 and "unknown writer" in str(err):
+                load_keys()          # a writer registered since startup
+                continue
+            raise HTTPException(401, str(err))
+    try:
+        data = json.loads(body) if body else {}
+    except ValueError:
+        raise HTTPException(400, "body is not JSON")
+    return who, data
+
+
+def runner_only(who: str) -> str:
+    if not who.startswith("runner-"):
+        raise HTTPException(403, "only a runner may do this")
+    return who
+
+
+def db_error(err: psycopg.Error) -> HTTPException:
+    return HTTPException(400, str(err).split("\n")[0])
+
+
+def jsonable(row: dict) -> dict:
+    out = {}
+    for k, v in row.items():
+        if isinstance(v, (dt.datetime, dt.date)):
+            v = v.isoformat()
+        elif isinstance(v, uuid.UUID):
+            v = str(v)
+        elif isinstance(v, (bytes, memoryview)):
+            v = bytes(v).hex()
+        out[k] = v
+    return out
+
+
+@app.get("/api/health")
+def health():
+    with S.pool.connection() as c:
+        c.execute("select 1")
+    return {"ok": True, "version": VERSION}
+
+
+@app.post("/api/events")
+def api_event(ctx=Depends(signed)):
+    _, d = ctx
+    with S.pool.connection() as c:
+        try:
+            e = store.relay_event(c, d["body"], base64.b64decode(d["sig"]), d["key_id"])
+        except psycopg.Error as err:
+            raise db_error(err)
+    return {"ticket": e["ticket_id"], "seq": e["seq"], "writer": e["writer"]}
+
+
+@app.post("/api/messages")
+def api_message(ctx=Depends(signed)):
+    _, d = ctx
+    with S.pool.connection() as c:
+        try:
+            m = store.post_message(c, d["body"], base64.b64decode(d["sig"]), d["key_id"])
+        except psycopg.Error as err:
+            raise db_error(err)
+    return {"id": str(m["id"]), "thread": m["thread"]}
+
+
+@app.get("/api/next-ticket-id")
+def api_next_id(ctx=Depends(signed)):
+    with S.pool.connection() as c:
+        return {"id": store.next_ticket_id(c)}
+
+
+@app.get("/api/tickets")
+def api_tickets(status: str = "", lane: str = "", ctx=Depends(signed)):
+    q = "select id, title, status, lane, priority, fields->>'next_step' as next_step from tickets where true"
+    args = []
+    if status:
+        q += " and status = %s"
+        args.append(status)
+    if lane:
+        q += " and lane = %s"
+        args.append(lane)
+    with S.pool.connection() as c:
+        return {"tickets": c.execute(q + " order by id", args).fetchall()}
+
+
+@app.get("/api/tickets/{tid}")
+def api_ticket(tid: str, log: int = 8, ctx=Depends(signed)):
+    with S.pool.connection() as c:
+        t = c.execute("select id, fields, last_seq, updated_at from tickets where id = %s", (tid,)).fetchone()
+        if not t:
+            raise HTTPException(404, "no such ticket")
+        ev = c.execute("select seq, at, writer, kind, payload from events where ticket_id = %s "
+                       "order by seq desc limit %s", (tid, max(1, min(log, 50)))).fetchall()
+    lines = []
+    for e in ev[::-1]:
+        if e["kind"] == "ticket.imported":      # the file's own log, last few lines only
+            old = e["payload"].get("file", {}).get("text", "").partition("## Log")[2].strip().split("\n")
+            lines += [{"seq": e["seq"], "writer": "file", "at": "", "text": ln} for ln in old[-log:]]
+        else:
+            lines.append({"seq": e["seq"], "writer": e["writer"], "at": e["at"].isoformat(),
+                          "text": describe(e)})
+    return {"id": t["id"], "fields": t["fields"], "last_seq": t["last_seq"], "log": lines}
+
+
+@app.get("/api/threads")
+def api_thread(thread: str, limit: int = 12, ctx=Depends(signed)):
+    with S.pool.connection() as c:
+        msgs = thread_messages(c, thread, limit=max(1, min(limit, 100)))
+    return {"messages": [{"id": str(m["id"]), "sender": m["sender"], "recipient": m["recipient"],
+                          "text": m["body"], "at": m["at"].isoformat()} for m in msgs]}
+
+
+@app.post("/api/jobs")
+def api_enqueue(ctx=Depends(signed)):
+    """Any writer may call a named agent: the call is a queued job."""
+    who, d = ctx
+    pr = profiles.all_profiles().get(d.get("agent", ""))
+    if not pr:
+        raise HTTPException(404, "no such agent")
+    with S.pool.connection() as c:
+        jid = store.enqueue_job(c, who, d.get("kind", "call"), agent=pr.name, ticket=d.get("ticket") or None,
+                                runner=pr.runner or None, payload=d.get("payload") or {},
+                                job_id=uuid.UUID(d["id"]) if d.get("id") else None)
+    return {"id": str(jid)}
+
+
+@app.post("/api/jobs/claim")
+def api_claim(ctx=Depends(signed)):
+    who = runner_only(ctx[0])
+    with S.pool.connection() as c:
+        j = c.execute("select * from claim_job(%s)", (who,)).fetchone()
+    return {"job": jsonable(j) if j else None}
+
+
+@app.post("/api/jobs/{jid}/heartbeat")
+def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
+    who = runner_only(ctx[0])
+    with S.pool.connection() as c:
+        n = c.execute("update jobs set heartbeat_at = now() where id = %s and claimed_by = %s "
+                      "and state = 'claimed'", (jid, who)).rowcount
+    return {"ok": n == 1}
+
+
+@app.post("/api/jobs/{jid}/finish")
+def api_finish(jid: uuid.UUID, ctx=Depends(signed)):
+    who, d = runner_only(ctx[0]), ctx[1]
+    state = d.get("state")
+    if state not in ("done", "failed"):
+        raise HTTPException(400, "state must be done or failed")
+    with S.pool.connection() as c:
+        n = c.execute("update jobs set state = %s, finished_at = now(), result = %s "
+                      "where id = %s and claimed_by = %s and state = 'claimed'",
+                      (state, Jsonb(d.get("result") or {}), jid, who)).rowcount
+    return {"ok": n == 1}
+
+
+@app.post("/api/runs")
+def api_run_start(ctx=Depends(signed)):
+    who, d = runner_only(ctx[0]), ctx[1]
+    with S.pool.connection() as c:
+        c.execute("insert into runs (id, job_id, ticket_id, agent, runner, cli, model, cwd) "
+                  "values (%s, %s, %s, %s, %s, %s, %s, %s) on conflict (id) do nothing",
+                  (d["id"], d.get("job_id"), d.get("ticket") or None, d.get("agent"), who,
+                   d["cli"], d.get("model") or None, d.get("cwd") or None))
+    return {"ok": True}
+
+
+@app.post("/api/runs/{rid}/end")
+def api_run_end(rid: uuid.UUID, ctx=Depends(signed)):
+    who, d = runner_only(ctx[0]), ctx[1]
+    with S.pool.connection() as c:
+        c.execute("update runs set ended_at = now(), exit_code = %s, summary = %s, transcript_path = %s "
+                  "where id = %s and runner = %s",
+                  (d.get("exit_code"), (d.get("summary") or "")[:2000], d.get("transcript_path"), rid, who))
+    return {"ok": True}

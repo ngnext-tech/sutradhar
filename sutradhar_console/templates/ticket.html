@@ -1,0 +1,37 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% block title %}{{ t.id }} · Sutradhar{% endblock %}
+{% block main %}
+<p class="crumb"><a href="/waiting">Waiting on me</a></p>
+<h1 class="tt"><span class="tid">{{ t.id }}</span> {{ t.title }}</h1>
+<p class="meta"><span class="st st-{{ t.status }}">{{ t.status }}</span> · {{ t.lane }}{% if t.priority %} · {{ t.priority }}{% endif %} · asked {{ f.asked }}</p>
+<dl class="fields">
+  <dt>The ask</dt><dd class="pre">{{ f.ask }}</dd>
+  <dt>Done means</dt><dd class="pre">{{ f.done_means }}</dd>
+  <dt>Next step</dt><dd class="pre">{{ f.next_step or "(none)" }}</dd>
+  {% if f.waiting_on %}<dt>Waiting on</dt><dd>{{ f.waiting_on }}</dd>{% endif %}
+  {% if f.due %}<dt>Due</dt><dd>{{ f.due }}</dd>{% endif %}
+  <dt>Source</dt><dd class="pre">{{ f.source }}</dd>
+  {% if f.evidence %}<dt>Evidence</dt><dd><ul>{% for e in f.evidence %}<li class="pre">{{ e }}</li>{% endfor %}</ul></dd>{% endif %}
+</dl>
+<article class="card" data-ticket="{{ t.id }}">
+  <form class="answer" method="post" action="/ticket/{{ t.id }}/answer">
+    <textarea name="text" rows="3" placeholder="Your answer or note, in your words" aria-label="Answer"></textarea>
+    <div class="acts">
+      {% if t.status == "waiting-owner" %}<button name="action" value="answer" type="submit">Answer</button>{% endif %}
+      {% if t.status not in ("done", "dropped") %}
+      <button name="action" value="done" type="submit" class="alt">Already done</button>
+      <button name="action" value="drop" type="submit" class="alt">Drop</button>{% endif %}
+      <button name="action" value="note" type="submit" class="quiet">Note only</button>
+    </div>
+    <p class="result" role="status" hidden></p>
+  </form>
+</article>
+<h2>Log</h2>
+<ol class="log">
+{% for e in events %}
+  <li><span class="who w-{{ e.writer }}">{{ e.writer }}</span> <time datetime="{{ e.at.isoformat() }}">{{ e.at.strftime("%Y-%m-%d %H:%M") }}</time><p class="pre">{{ e.what }}</p></li>
+{% endfor %}
+</ol>
+{% if old_log %}<details><summary>Log from the ticket file, before the database</summary><pre class="oldlog">{{ old_log }}</pre></details>{% endif %}
+{% endblock %}

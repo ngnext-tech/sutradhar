@@ -1,0 +1,17 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "talk" %}
+{% block title %}Talk · Sutradhar{% endblock %}
+{% block main %}
+<div class="head"><h1>Talk</h1><p class="count">Call an agent by name. Each call starts fresh from its profile.</p></div>
+{% for a in agents %}
+{% set l = last.get(thread_of(a.name)) %}
+<a class="agent" href="/talk/{{ a.name }}">
+  <b>{{ a.name }}</b><span>{{ a.title }}</span>
+  <small>{{ a.cli }}{% if a.model %} · {{ a.model }}{% endif %}{% if a.runner %} · {{ a.runner }}{% endif %}</small>
+  {% if l %}<em>{{ l.sender }}: {{ l.body[:110] }}</em>{% endif %}
+</a>
+{% else %}
+<p class="empty">No agent profiles yet. A profile is a file in the data folder under <code>agents/</code>.</p>
+{% endfor %}
+{% endblock %}
