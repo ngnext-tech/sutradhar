@@ -478,3 +478,34 @@ def test_gate_hook_blocks_and_fails_closed(site, monkeypatch, capsys, tmp_path):
     (tmp_path / "gate-rules.json").write_text('{"delete.temp": "never ask", "delete": "ask twice"}')
     assert hook("rm /tmp/x")[0] == 0                              # the owner's saved rule still applies offline
     assert hook("rm -rf src/")[0] == 2
+
+
+def test_an_answer_signed_by_the_owners_laptop_key_arrives_through_a_runner(site, tmp_path, monkeypatch):
+    """The standby console's path: a second key for the owner, made and kept elsewhere,
+    signs an answer; a runner carries it in; it is stored in the owner's name."""
+    client, console, remote, _ = site
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_KEYS", str(tmp_path / "laptop-keys"))
+    laptop = signing.create_locked_writer("owner", "a long standby password")
+    monkeypatch.undo()
+    assert signed(client, laptop, "GET", "/api/whoami").status_code == 401        # not registered yet
+    store.register_writer(os.environ["NG_NEXT_SUTRADHAR_DB"], "owner", laptop.key_id, laptop.public_bytes, "owner")
+    assert signed(client, laptop, "GET", "/api/whoami").json() == {"writer": "owner"}
+    assert signed(client, console.S.owner, "GET", "/api/whoami").json() == {"writer": "owner"}   # the first key still works
+    from sutradhar_console import decisions
+    with console.S.pool.connection() as c:
+        fields = c.execute("select fields from tickets where id = 'T-0001'").fetchone()["fields"]
+    kind, payload = decisions.owner_change(fields, "note", "Said from the laptop while the server was away")
+    body = signing.make_body("owner", "T-0001", kind, payload)
+    env = {"body": body, "sig": base64.b64encode(laptop.sign(body)).decode(), "key_id": laptop.key_id}
+    r = signed(client, remote["runner-t"], "POST", "/api/events", env)
+    assert r.status_code == 200 and r.json()["writer"] == "owner"
+    assert signed(client, remote["runner-t"], "POST", "/api/events", env).json()["seq"] == r.json()["seq"]   # replay stores once
+    forged_body = signing.make_body("owner", "T-0001", kind, payload)
+    bad = {"body": forged_body, "sig": base64.b64encode(remote["runner-t"].sign(forged_body)).decode(),
+           "key_id": remote["runner-t"].key_id}
+    assert signed(client, remote["runner-t"], "POST", "/api/events", bad).status_code == 400    # a runner cannot sign as the owner
+    with console.S.pool.connection() as c:
+        e = c.execute("select writer, key_id from events where ticket_id = 'T-0001' and seq = %s",
+                      (r.json()["seq"],)).fetchone()
+        _, problems = store.verify_ledger(c)
+    assert e["writer"] == "owner" and e["key_id"] == laptop.key_id and problems == []

@@ -33,7 +33,8 @@
       var buttons = form.querySelectorAll("button");
       buttons.forEach(function (b) { b.disabled = true; });
       post(form.getAttribute("action"), { action: action, text: text.value }).then(function (j) {
-        out.hidden = false; out.classList.remove("bad"); out.textContent = words[action];
+        out.hidden = false; out.classList.remove("bad");
+        out.textContent = j.queued ? "Kept on this machine. It is stored when the server is back." : words[action];
         text.value = "";
         if (action !== "note" && document.getElementById("left")) {
           card.classList.add("gone");

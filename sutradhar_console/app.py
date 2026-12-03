@@ -32,7 +32,7 @@ from psycopg_pool import ConnectionPool
 from sutradhar_agent import profiles
 from sutradhar_db import export, signing, store
 
-from . import archive, auth
+from . import archive, auth, decisions
 
 HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -207,28 +207,14 @@ def waiting(request: Request, _: str = Depends(owner)):
 
 def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str) -> dict:
     """Record the owner's answer in the owner's words, signed as the owner."""
-    text = text.strip()
     t = c.execute("select fields from tickets where id = %s", (tid,)).fetchone()
     if not t:
         raise HTTPException(404, "no such ticket")
-    if not text:
-        raise HTTPException(400, "Say something first: the answer is recorded in your words.")
-    today = dt.date.today().isoformat()
-    ev = list(t["fields"].get("evidence") or [])
-    if action == "note":
-        return store.append(c, S.owner, tid, "ticket.note", {"text": text})
-    if action == "answer":
-        change = {"status": "open", "waiting_on": "",
-                  "next_step": f"Act on the owner's answer of {today}; it is in the log."}
-    elif action == "done":
-        change = {"status": "done", "waiting_on": "",
-                  "evidence": ev + [f"owner said it is done, {today}: {text}"]}
-    elif action == "drop":
-        change = {"status": "dropped", "waiting_on": "",
-                  "evidence": ev + [f"dropped by the owner, {today}: {text}"]}
-    else:
-        raise HTTPException(400, "unknown action")
-    return store.append(c, S.owner, tid, "ticket.changed", {"set": change, "note": text})
+    try:
+        kind, payload = decisions.owner_change(t["fields"], action, text)
+    except ValueError as err:
+        raise HTTPException(400, str(err))
+    return store.append(c, S.owner, tid, kind, payload)
 
 
 @app.post("/ticket/{tid}/answer")
@@ -417,6 +403,12 @@ def health():
     with S.pool.connection() as c:
         c.execute("select 1")
     return {"ok": True, "version": VERSION}
+
+
+@app.get("/api/whoami")
+def api_whoami(ctx=Depends(signed)):
+    """Which writer the caller's key belongs to: how a machine checks its key is registered."""
+    return {"writer": ctx[0]}
 
 
 @app.post("/api/events")

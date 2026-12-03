@@ -98,6 +98,63 @@ def create_writer(name: str, with_login: bool = True) -> Writer:
     return w
 
 
+# ---- a key that rests encrypted under a password (the owner's key on a laptop)
+
+def locked_path(name: str) -> Path:
+    if not WRITER_NAME.match(name):
+        raise ValueError(f"bad writer name: {name!r}")
+    return keys_dir() / f"{name}.locked.json"
+
+
+def _password_key(password: str, salt: bytes) -> bytes:
+    return hashlib.scrypt(password.encode(), salt=salt, n=2 ** 15, r=8, p=1, dklen=32, maxmem=2 ** 27)
+
+
+def create_locked_writer(name: str, password: str) -> Writer:
+    """Make a new signing key and store it encrypted under `password`. Nothing on disk
+    can sign without the password, so another process of the same user cannot use it."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    p = locked_path(name)
+    if p.exists():
+        raise FileExistsError(f"a locked key already exists: {p}")
+    priv = Ed25519PrivateKey.generate()
+    raw = priv.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                             serialization.NoEncryption())
+    w = Writer(name, "", priv, "", "")
+    w.key_id = key_id_of(w.public_bytes)
+    salt, nonce = os.urandom(16), os.urandom(12)
+    box = AESGCM(_password_key(password, salt)).encrypt(nonce, raw, name.encode())
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"writer": name, "key_id": w.key_id, "public_key": w.public_bytes.hex(),
+                   "kdf": "scrypt-32768-8-1", "salt": salt.hex(), "nonce": nonce.hex(),
+                   "locked_key": base64.b64encode(box).decode()}, f)
+    return w
+
+
+def locked_public(name: str) -> dict | None:
+    """key_id and public key of a locked writer, readable without the password."""
+    p = locked_path(name)
+    if not p.is_file():
+        return None
+    d = json.loads(p.read_text(encoding="utf-8"))
+    return {"key_id": d["key_id"], "public_key": d["public_key"]}
+
+
+def unlock_writer(name: str, password: str) -> Writer | None:
+    """The writer, or None if the password is wrong."""
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    d = json.loads(locked_path(name).read_text(encoding="utf-8"))
+    try:
+        raw = AESGCM(_password_key(password, bytes.fromhex(d["salt"]))).decrypt(
+            bytes.fromhex(d["nonce"]), base64.b64decode(d["locked_key"]), name.encode())
+    except InvalidTag:
+        return None
+    return Writer(d["writer"], d["key_id"], Ed25519PrivateKey.from_private_bytes(raw), "", "")
+
+
 def scram_verifier(password: str, iterations: int = 4096) -> str:
     """SCRAM-SHA-256 verifier, so the password itself never reaches the server or its log."""
     salt = os.urandom(16)

@@ -13,6 +13,22 @@
     <label>New password, 12 characters or more <input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
     <button type="submit">Set password and enter</button>
   </form>
+  {% elif mode == "standby-setup" %}
+  <p class="lede">Standby console, on this machine only. Choose a password for it.</p>
+  <p class="hint">A signing key for you is made here and kept encrypted under this password. Nothing on this machine can sign as you without it. It is separate from the main console's password, and it cannot be recovered if forgotten: a new key would be made instead.</p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="/setup">
+    <label>New password, 12 characters or more <input name="password" type="password" autocomplete="new-password" minlength="12" required autofocus></label>
+    <label>The same again <input name="again" type="password" autocomplete="new-password" minlength="12" required></label>
+    <button type="submit">Make the key and enter</button>
+  </form>
+  {% elif mode == "standby-login" %}
+  <p class="lede">Standby console, on this machine only.</p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="/login">
+    <label>Standby password <input name="password" type="password" autocomplete="current-password" required autofocus></label>
+    <button type="submit">Unlock and enter</button>
+  </form>
   {% else %}
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   <form method="post" action="/login">

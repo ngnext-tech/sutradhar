@@ -1,0 +1,23 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "standby_base.html" %}
+{% block title %}Waiting on me · Sutradhar standby{% endblock %}
+{% block main %}
+<div class="head">
+  <h1>Waiting on me</h1>
+  <p class="count"><b id="left">{{ total }}</b> to answer{% if urgent %}, {{ urgent|length }} urgent{% endif %}</p>
+</div>
+{% if not total %}<p class="empty">Nothing in the working copy is waiting on you.</p>{% else %}
+<input id="filter" type="search" placeholder="Filter by word, lane or ticket number" aria-label="Filter">
+<fieldset class="plainset" {{ "disabled" if home_up or not registered }}>
+{% if urgent %}
+<section><h2>Urgent</h2>{% for r in urgent %}{% include "_card.html" %}{% endfor %}</section>
+{% endif %}
+{% for lane, rows in lanes.items() %}
+<details class="lane" {{ 'open' if lanes|length == 1 }}>
+  <summary><h2>{{ lane }}</h2><b>{{ rows|length }}</b></summary>
+  {% for r in rows %}{% include "_card.html" %}{% endfor %}
+</details>
+{% endfor %}
+</fieldset>
+{% endif %}
+{% endblock %}

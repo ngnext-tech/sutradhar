@@ -1,0 +1,37 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "standby_base.html" %}
+{% block title %}{{ tid }} · Sutradhar standby{% endblock %}
+{% block main %}
+<p class="crumb"><a href="/waiting">Waiting on me</a></p>
+<h1 class="tt"><span class="tid">{{ tid }}</span> {{ t.title }}</h1>
+<p class="meta"><span class="st st-{{ t.status }}">{{ t.status }}</span> · {{ t.lane }}{% if t.priority %} · {{ t.priority }}{% endif %} · asked {{ t.asked }}</p>
+<dl class="fields">
+  <dt>The ask</dt><dd class="pre">{{ t.ask }}</dd>
+  <dt>Done means</dt><dd class="pre">{{ t.done_means }}</dd>
+  <dt>Next step</dt><dd class="pre">{{ t.next_step or "(none)" }}</dd>
+  {% if t.waiting_on %}<dt>Waiting on</dt><dd>{{ t.waiting_on }}</dd>{% endif %}
+  {% if t.due %}<dt>Due</dt><dd>{{ t.due }}</dd>{% endif %}
+  <dt>Source</dt><dd class="pre">{{ t.source }}</dd>
+  {% if t.evidence %}<dt>Evidence</dt><dd><ul>{% for e in t.evidence %}<li class="pre">{{ e }}</li>{% endfor %}</ul></dd>{% endif %}
+</dl>
+<article class="card" data-ticket="{{ tid }}">
+  <form class="answer" method="post" action="/ticket/{{ tid }}/answer">
+    <fieldset class="plainset" {{ "disabled" if home_up or not registered }}>
+    <textarea name="text" rows="3" placeholder="Your answer or note, in your words" aria-label="Answer"></textarea>
+    <div class="acts">
+      {% if t.status == "waiting-owner" %}<button name="action" value="answer" type="submit">Answer</button>{% endif %}
+      {% if t.status not in ("done", "dropped") %}
+      <button name="action" value="done" type="submit" class="alt">Already done</button>
+      <button name="action" value="drop" type="submit" class="alt">Drop</button>{% endif %}
+      <button name="action" value="note" type="submit" class="quiet">Note only</button>
+    </div>
+    </fieldset>
+    <p class="result" role="status" hidden></p>
+  </form>
+</article>
+{% if t._queued %}
+<h2>Waiting on this machine for the server</h2>
+<ol class="log">{% for e in t._queued %}<li><span class="who w-{{ e.writer }}">{{ e.writer }}</span> <time datetime="{{ e.at }}">{{ e.at }}</time><p class="pre">{{ say(e) }}</p></li>{% endfor %}</ol>
+{% endif %}
+{% if t._log %}<h2>Log, as of the last refresh</h2><pre class="oldlog">{{ t._log }}</pre>{% endif %}
+{% endblock %}

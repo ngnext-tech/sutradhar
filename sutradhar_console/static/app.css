@@ -113,3 +113,11 @@ time { color: var(--mute); font-size: 0.82rem; margin-left: 0.3rem; }
 .treat { display: block; margin-top: 0.6rem; font-size: 0.92rem; color: var(--soft); }
 .treat select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.5rem; margin-left: 0.3rem; min-height: 2.5rem; }
 .card pre.oldlog { margin: 0.4rem 0 0.6rem; max-height: 12rem; overflow: auto; }
+
+/* standby console */
+.brand small { font: 600 0.7rem/1 var(--sans, system-ui); letter-spacing: 0.08em; text-transform: uppercase; color: var(--soft); margin-left: 0.4rem; }
+.banner { border: 1px solid var(--line, currentColor); border-radius: 0.6rem; padding: 0.8rem 1rem; margin: 0 0 1rem; font-size: 0.95rem; }
+.banner.bad { border-color: var(--accent); }
+.banner pre { margin: 0.6rem 0; white-space: pre-wrap; word-break: break-all; }
+.plainset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.plainset[disabled] { opacity: 0.55; }
