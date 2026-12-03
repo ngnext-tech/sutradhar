@@ -674,3 +674,26 @@ def test_notifications_reach_the_owners_devices_encrypted(site, monkeypatch, cap
     assert signed(client, helper, "POST", "/api/notify", {"text": "anyone there"}).json() == {"devices": 0}
     client.cookies.clear()
     assert client.post("/push/subscribe", json=sub).status_code == 303           # not signed in: no
+
+
+def test_every_notification_is_sent_as_high_urgency(monkeypatch):
+    """At normal urgency a phone's push service delays delivery until the phone wakes."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives import serialization
+    from sutradhar_console import push
+    import base64, os
+    b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+    pub = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    seen = []
+    class R:
+        status = 201
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    monkeypatch.setattr(push, "authorization", lambda endpoint, contact: "vapid t=x, k=y")
+    monkeypatch.setattr(push.urllib.request, "urlopen", lambda req, timeout=0: seen.append(req) or R())
+    sub = {"endpoint": "https://push.example/abc", "p256dh": b64(pub), "auth": b64(os.urandom(16))}
+    for urgent in (False, True):
+        assert push.post(sub, {"title": "t"}, "mailto:owner@example.org", urgent) == 201
+    assert [r.get_header("Urgency") for r in seen] == ["high", "high"]
+

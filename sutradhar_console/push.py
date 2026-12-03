@@ -113,11 +113,14 @@ def allowed_endpoint(endpoint: str) -> bool:
 
 
 def post(sub: dict, payload: dict, contact: str, urgent: bool = False) -> int:
-    """Send one notification to one browser. Returns the push service's status."""
+    """Send one notification to one browser. Returns the push service's status.
+    Always sent as high urgency: at "normal" a phone's push service holds the message
+    until the phone next wakes, which the owner saw as minutes of delay. Everything sent
+    here is addressed to a person who is waiting for it."""
     body = encrypt(json.dumps(payload, ensure_ascii=False).encode("utf-8"), sub["p256dh"], sub["auth"])
     req = urllib.request.Request(sub["endpoint"], data=body, method="POST", headers={
         "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream", "TTL": "86400",
-        "Urgency": "high" if urgent else "normal", "Authorization": authorization(sub["endpoint"], contact)})
+        "Urgency": "high", "Authorization": authorization(sub["endpoint"], contact)})
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
             return r.status
