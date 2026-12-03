@@ -485,7 +485,7 @@ def test_an_answer_signed_by_the_owners_laptop_key_arrives_through_a_runner(site
     signs an answer; a runner carries it in; it is stored in the owner's name."""
     client, console, remote, _ = site
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_KEYS", str(tmp_path / "laptop-keys"))
-    laptop = signing.create_locked_writer("owner", "a long standby password")
+    laptop = signing.create_kept_writer("owner")
     monkeypatch.undo()
     assert signed(client, laptop, "GET", "/api/whoami").status_code == 401        # not registered yet
     store.register_writer(os.environ["NG_NEXT_SUTRADHAR_DB"], "owner", laptop.key_id, laptop.public_bytes, "owner")

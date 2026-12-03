@@ -41,12 +41,13 @@ _lock = threading.Lock()
 _keys: dict = {"at": 0.0, "team": "", "by_kid": {}}
 
 
-def settings() -> dict | None:
-    """The four values, or None when sign-in through Access is not set up."""
+def settings(block: str = "access") -> dict | None:
+    """The four values, or None when sign-in through Access is not set up. The standby
+    console on the laptop has its own name and its own block, `access_standby`."""
     f = profiles.data_dir() / "settings.json"
     if not f.is_file():
         return None
-    a = json.loads(f.read_text(encoding="utf-8")).get("access") or {}
+    a = json.loads(f.read_text(encoding="utf-8")).get(block) or {}
     if not all(a.get(k) for k in ("hostname", "team", "aud", "email")):
         return None
     out = {k: str(a[k]).strip().lower() if k != "aud" else str(a[k]).strip() for k in ("hostname", "team", "aud", "email")}
@@ -111,4 +112,25 @@ def verify(token: str, conf: dict) -> str:
     email = str(claims.get("email", "")).strip().lower()
     if email != conf["email"]:
         raise ValueError("this account is not the owner's")
+    return email
+
+
+_seen: set = set()
+
+
+def admit(token: str, conf: dict, log=print) -> str:
+    """`verify`, and one log line per new sign-in or refusal: who, never the statement."""
+    mark = hash(token)
+    try:
+        email = verify(token, conf)
+    except ValueError as err:
+        if mark not in _seen:
+            log(f"access: refused under {conf['hostname']}: {err}", flush=True)
+        _seen.add(mark)
+        raise
+    if mark not in _seen:
+        log(f"access: the owner signed in under {conf['hostname']}", flush=True)
+    if len(_seen) > 500:
+        _seen.clear()
+    _seen.add(mark)
     return email

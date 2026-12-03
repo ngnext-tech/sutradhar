@@ -4,13 +4,18 @@
 """The standby console: the owner's answer page on the laptop, for when the server
 cannot be reached.
 
-It listens on this machine only. It reads the working copy, and an answer given here is
-signed with the owner's key and put in the outbox; the laptop's runner sends it to the
-server when that is reachable again. While the server is reachable this console
-takes no work and points at the main one.
+It listens on this machine only. The owner reaches it under its own public name, through
+a tunnel this machine dials out (nothing can connect in), behind the same Cloudflare
+Access sign-in as the main console; every request is checked here against that sign-in.
+There is no password.
 
-The owner's key on this machine rests encrypted under a password chosen here. It is
-unlocked into this process's memory at sign-in and forgotten at sign-out or restart.
+It reads the working copy, and an answer given here is signed with the owner's key and
+put in the outbox; the laptop's runner sends it to the server when that is reachable
+again. While the server is reachable this console takes no work and points at the
+main one.
+
+The owner's key on this machine is kept under Windows' own protection for the signed-in
+user. It is made the first time the owner signs in here.
 
     python -m sutradhar_console.standby [--port 8747]
 """
@@ -20,7 +25,8 @@ import datetime as dt
 import json
 import os
 import re
-import secrets
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -36,23 +42,18 @@ from sutradhar_agent import local
 from sutradhar_agent.client import ApiError, Client, Offline, console_url
 from sutradhar_db import signing
 
-from . import decisions
+from . import access, decisions
 
 HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
-COOKIE = "sutradhar_standby"
-SESSION_HOURS = 12
+BLOCK = "access_standby"
 LOOPBACK = ("127.0.0.1", "::1")
 
 templates = Jinja2Templates(directory=HERE / "templates")
 
 
 class State:
-    owner: signing.Writer | None = None     # unlocked key, in memory only
-    sessions: dict = {}
-    failures: list = []
     probe: tuple = (0.0, False)
-    lock = threading.Lock()
 
 
 S = State()
@@ -61,13 +62,27 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
 
 @app.middleware("http")
-async def this_machine_only(request: Request, call_next):
-    """Refuse anything that is not a browser on this machine talking to this machine by
-    its own name. The second half stops a web page from reaching us under another name."""
-    host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]")
-    if (request.client is None or request.client.host not in LOOPBACK
-            or host not in ("127.0.0.1", "localhost", "::1")):
+async def signed_in_owner_only(request: Request, call_next):
+    """Three rules. The connection must come from this machine (the tunnel program runs
+    here). A request under the public name must carry a valid Access statement for the
+    owner. A request to this machine's own address gets the health line and nothing else:
+    the browser is sent to the public name, where the sign-in is."""
+    host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
+    if request.client is None or request.client.host not in LOOPBACK:
         return JSONResponse({"detail": "the standby console answers this machine only"}, status_code=403)
+    conf = access.settings(BLOCK)
+    if conf and host == conf["hostname"]:
+        try:
+            request.state.owner = access.admit(request.headers.get("cf-access-jwt-assertion") or "", conf)
+        except ValueError as err:
+            return JSONResponse({"detail": f"refused: {err}"}, status_code=403)
+    elif host in ("127.0.0.1", "localhost", "::1"):
+        if request.url.path != "/api/health":
+            if not conf:
+                return JSONResponse({"detail": "the standby console's sign-in is not set up on this machine"}, status_code=503)
+            return RedirectResponse(f"https://{conf['hostname']}{request.url.path}", status_code=303)
+    else:
+        return JSONResponse({"detail": "the standby console does not answer to that name"}, status_code=403)
     return await call_next(request)
 
 
@@ -90,25 +105,33 @@ def registered_marker() -> Path:
     return signing.keys_dir() / "owner.registered"
 
 
+def owner_key() -> signing.Writer:
+    """The owner's key on this machine; made at the owner's first sign-in here."""
+    if signing.kept_public("owner") is None:
+        try:
+            return signing.create_kept_writer("owner")
+        except FileExistsError:
+            pass
+    return signing.load_kept_writer("owner")
+
+
 def key_registered() -> bool:
     """True once the server has confirmed it knows this machine's owner key. Asked
-    once, with a request signed by that key; the answer is remembered."""
-    pub = signing.locked_public("owner")
-    if not pub:
-        return False
+    with a request signed by that key; a yes is remembered."""
+    w = owner_key()
     m = registered_marker()
-    if m.is_file() and m.read_text(encoding="utf-8").strip() == pub["key_id"]:
+    if m.is_file() and m.read_text(encoding="utf-8").strip() == w.key_id:
         return True
-    if S.owner is None or not home_reachable():
+    if not home_reachable():
         return False
     api = Client.__new__(Client)
-    api.w, api.url = S.owner, console_url()
+    api.w, api.url = w, console_url()
     try:
         ok = api.call("GET", "/api/whoami", timeout=6).get("writer") == "owner"
     except (ApiError, Offline):
         return False
     if ok:
-        m.write_text(pub["key_id"] + "\n", encoding="utf-8")
+        m.write_text(w.key_id + "\n", encoding="utf-8")
     return ok
 
 
@@ -191,20 +214,11 @@ def say(e: dict) -> str:
     return "opened"
 
 
-# ---------------------------------------------------------------- the owner's session
-
-class NeedLogin(Exception):
-    pass
-
-
-@app.exception_handler(NeedLogin)
-def need_login(request: Request, exc: NeedLogin):
-    return RedirectResponse("/login" if signing.locked_public("owner") else "/setup", status_code=303)
-
+# ---------------------------------------------------------------- the owner
 
 def owner(request: Request) -> str:
-    if S.owner is None or S.sessions.get(request.cookies.get(COOKIE) or "", 0) < time.time():
-        raise NeedLogin()
+    if not getattr(request.state, "owner", ""):
+        raise HTTPException(403, "sign in under the standby console's public name")
     if request.method == "POST":
         origin = request.headers.get("origin")
         if origin and origin.split("://", 1)[-1] != request.headers.get("host"):
@@ -212,74 +226,9 @@ def owner(request: Request) -> str:
     return "owner"
 
 
-def throttled() -> bool:
-    now = time.time()
-    S.failures[:] = [t for t in S.failures if now - t < 300]
-    return len(S.failures) >= 8
-
-
-def enter(request: Request, w: signing.Writer) -> RedirectResponse:
-    token = secrets.token_urlsafe(32)
-    with S.lock:
-        S.owner = w
-        S.sessions.clear()                  # one browser at a time holds the unlocked key
-        S.sessions[token] = time.time() + SESSION_HOURS * 3600
-    resp = RedirectResponse("/waiting", status_code=303)
-    resp.set_cookie(COOKIE, token, max_age=SESSION_HOURS * 3600, httponly=True, samesite="strict")
-    return resp
-
-
-def gate(request: Request, mode: str, error: str = "", status: int = 200) -> HTMLResponse:
-    return templates.TemplateResponse(request, "login.html",
-                                      {"mode": mode, "error": error, "version": VERSION}, status_code=status)
-
-
-@app.get("/setup", response_class=HTMLResponse)
-def setup_form(request: Request):
-    if signing.locked_public("owner"):
-        return RedirectResponse("/login", status_code=303)
-    return gate(request, "standby-setup")
-
-
-@app.post("/setup")
-def setup(request: Request, password: str = Form(...), again: str = Form(...)):
-    if signing.locked_public("owner"):
-        return RedirectResponse("/login", status_code=303)
-    if len(password) < 12:
-        return gate(request, "standby-setup", "Use at least 12 characters.", 400)
-    if password != again:
-        return gate(request, "standby-setup", "The two entries differ.", 400)
-    return enter(request, signing.create_locked_writer("owner", password))
-
-
-@app.get("/login", response_class=HTMLResponse)
-def login_form(request: Request):
-    if not signing.locked_public("owner"):
-        return RedirectResponse("/setup", status_code=303)
-    return gate(request, "standby-login")
-
-
-@app.post("/login")
-def login(request: Request, password: str = Form(...)):
-    if not signing.locked_public("owner"):
-        return RedirectResponse("/setup", status_code=303)
-    if throttled():
-        return gate(request, "standby-login", "Too many attempts. Wait five minutes.", 429)
-    w = signing.unlock_writer("owner", password)
-    if w is None:
-        S.failures.append(time.time())
-        return gate(request, "standby-login", "That did not match.", 401)
-    return enter(request, w)
-
-
 @app.post("/logout")
 def logout(_: str = Depends(owner)):
-    with S.lock:
-        S.owner = None
-        S.sessions.clear()
-    resp = RedirectResponse("/login", status_code=303)
-    resp.delete_cookie(COOKIE)
-    return resp
+    return RedirectResponse("/cdn-cgi/access/logout", status_code=303)
 
 
 @app.get("/sw.js")
@@ -296,10 +245,11 @@ def health():
 # ---------------------------------------------------------------- pages
 
 def page(request: Request, name: str, **ctx) -> HTMLResponse:
-    pub = signing.locked_public("owner") or {}
+    registered = key_registered()            # also makes the key at the first sign-in
+    pub = signing.kept_public("owner") or {}
     return templates.TemplateResponse(request, name, {
         "version": VERSION, "home_up": home_reachable(), "home_url": console_url(),
-        "registered": key_registered(), "public_key": pub.get("public_key", ""),
+        "registered": registered, "public_key": pub.get("public_key", ""),
         "synced": synced(), "queued": len(local.Outbox().pending()), "refused": refused_events(),
         "say": say, **ctx})
 
@@ -345,7 +295,7 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
         kind, payload = decisions.owner_change(t, action, text)
     except ValueError as err:
         raise HTTPException(400, str(err))
-    w = S.owner
+    w = owner_key()
     local.Outbox().add("/api/events", Client._envelope(w, signing.make_body(w.name, tid, kind, payload)))
     status = payload["set"]["status"] if kind == "ticket.changed" else t.get("status", "")
     if request.headers.get("x-requested-with") == "fetch":
@@ -353,17 +303,45 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
     return RedirectResponse(request.headers.get("referer") or "/waiting", status_code=303)
 
 
+def keep_tunnel(exe: str, token_file: Path) -> None:
+    """Run the tunnel program as a child of this console, with no window, and start it
+    again if it stops. It dials out to Cloudflare; it opens no port on this machine."""
+    pidfile = token_file.with_name("standby-tunnel.pid")
+    if pidfile.is_file() and os.name == "nt":       # a child left behind by an earlier run of this console
+        subprocess.run(["taskkill", "/PID", pidfile.read_text().strip(), "/F", "/FI", "IMAGENAME eq cloudflared.exe"],
+                       capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    while True:
+        child = subprocess.Popen(
+            [exe, "tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0", "run", "--token-file", str(token_file)],
+            stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stdout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        pidfile.write_text(str(child.pid))
+        print(f"{dt.datetime.now().isoformat(timespec='seconds')} tunnel started (pid {child.pid})", flush=True)
+        child.wait()
+        print(f"{dt.datetime.now().isoformat(timespec='seconds')} tunnel stopped (exit {child.returncode}); starting it again in 15 s", flush=True)
+        time.sleep(15)
+
+
 def main() -> int:
     import argparse
     import uvicorn
+    conf_dir = signing.keys_dir().parent
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8747)
     ap.add_argument("--log", default="", help="append output to this file (needed when started without a window)")
+    ap.add_argument("--tunnel-token", default=str(conf_dir / "standby-tunnel-token"))
+    ap.add_argument("--cloudflared", default="", help="path of the tunnel program; default: found on PATH or in the state folder")
     a = ap.parse_args()
     if a.log:
         Path(a.log).parent.mkdir(parents=True, exist_ok=True)
         sys.stdout = sys.stderr = open(a.log, "a", buffering=1, encoding="utf-8")
-    print(f"{dt.datetime.now().isoformat(timespec='seconds')} standby console {VERSION} on 127.0.0.1:{a.port}")
+    print(f"{dt.datetime.now().isoformat(timespec='seconds')} standby console {VERSION} on 127.0.0.1:{a.port}", flush=True)
+    from sutradhar_agent.shipper import state_dir
+    exe = a.cloudflared or shutil.which("cloudflared") or str(state_dir() / "bin" / "cloudflared.exe")
+    if Path(a.tunnel_token).is_file() and Path(exe).is_file():
+        threading.Thread(target=keep_tunnel, args=(exe, Path(a.tunnel_token)), daemon=True).start()
+    else:
+        print("no tunnel: the token file or the tunnel program is missing; the standby cannot be reached to sign in", flush=True)
     # The address is fixed here on purpose: this console never listens beyond this machine.
     uvicorn.run(app, host="127.0.0.1", port=a.port, log_config=None, access_log=False)
     return 0

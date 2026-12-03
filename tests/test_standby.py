@@ -5,6 +5,7 @@
 import base64
 import json
 import os
+import time
 
 import pytest
 
@@ -26,31 +27,46 @@ evidence: ["first note"]
 ## Log
 - 2026-12-03 opened
 """
-PASSWORD = "a long standby password"
+HOST = "standby.example"
+
+
+def b64(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
 
 @pytest.fixture()
 def site(tmp_path, monkeypatch):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
     wc = tmp_path / "wc"
     (wc / "tickets").mkdir(parents=True)
     (wc / "tickets" / "T-0007.md").write_text(TICKET, encoding="utf-8")
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "settings.json").write_text(json.dumps({"access_standby": {
+        "hostname": HOST, "team": "team.example", "aud": "aud-standby", "email": "owner@example.org"}}), encoding="utf-8")
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_KEYS", str(tmp_path / "keys"))
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_WORKING_COPY", str(wc))
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_URL", "http://127.0.0.1:9")      # nothing listens there
     from fastapi.testclient import TestClient
-    from sutradhar_console import standby
-    standby.S.owner, standby.S.probe = None, (0.0, False)
-    standby.S.sessions.clear(); standby.S.failures.clear()
-    client = TestClient(standby.app, base_url="http://127.0.0.1:8747", client=("127.0.0.1", 50000),
-                        follow_redirects=False)
-    return standby, client, tmp_path
+    from sutradhar_console import access, standby
+    standby.S.probe = (0.0, False)
+    key = rsa.generate_private_key(65537, 2048)
+    n = key.public_key().public_numbers()
+    num = lambda i: b64(i.to_bytes((i.bit_length() + 7) // 8, "big"))
+    monkeypatch.setattr(access, "fetch_certs", lambda team: {"keys": [{"kid": "k1", "kty": "RSA", "n": num(n.n), "e": num(n.e)}]})
+    access._keys.update(at=0.0, team="", by_kid={})
 
+    def statement(**change):
+        claims = {"aud": ["aud-standby"], "iss": "https://team.example", "email": "owner@example.org",
+                  "exp": time.time() + 600, **change}
+        signed = b64(json.dumps({"alg": "RS256", "kid": "k1"}).encode()) + "." + b64(json.dumps(claims).encode())
+        return signed + "." + b64(key.sign(signed.encode(), padding.PKCS1v15(), hashes.SHA256()))
 
-def enter(standby, client):
-    r = client.post("/setup", data={"password": PASSWORD, "again": PASSWORD})
-    assert r.status_code == 303 and r.headers["location"] == "/waiting"
-    return r
+    client = TestClient(standby.app, base_url=f"https://{HOST}", client=("127.0.0.1", 50000), follow_redirects=False,
+                        headers={"cf-access-jwt-assertion": statement()})
+    return standby, client, tmp_path, statement
 
 
 def fetch(client, tid, action, text):
@@ -58,38 +74,49 @@ def fetch(client, tid, action, text):
                        headers={"x-requested-with": "fetch"})
 
 
-def test_only_this_machine(site):
-    standby, client, _ = site
-    assert client.get("/api/health", headers={"host": "evil.example"}).status_code == 403
+def register(standby):
+    standby.registered_marker().write_text(standby.owner_key().key_id + "\n", encoding="utf-8")
+
+
+def test_only_this_machine_and_only_the_signed_in_owner(site):
+    standby, client, _, statement = site
     from fastapi.testclient import TestClient
-    far = TestClient(standby.app, base_url="http://127.0.0.1:8747", client=("192.168.0.9", 50000))
-    assert far.get("/api/health").status_code == 403
-    assert client.get("/api/health").json()["standby"] is True
+    far = TestClient(standby.app, base_url=f"https://{HOST}", client=("192.168.0.9", 50000),
+                     headers={"cf-access-jwt-assertion": statement()})
+    assert far.get("/waiting").status_code == 403                                   # not from this machine
+    assert client.get("/waiting", headers={"host": "evil.example"}).status_code == 403
+    for bad in ("", "x.y.z", statement(email="someone@example.org"), statement(aud=["the-main-console"]),
+                statement(exp=time.time() - 5)):
+        r = client.get("/waiting", headers={"cf-access-jwt-assertion": bad})
+        assert r.status_code == 403 and r.json()["detail"].startswith("refused:")
+    # This machine's own address: the health line, and otherwise the way to the sign-in. No page, no password.
+    local = TestClient(standby.app, base_url="http://127.0.0.1:8747", client=("127.0.0.1", 50001), follow_redirects=False)
+    assert local.get("/api/health").json()["standby"] is True
+    assert local.get("/waiting").headers["location"] == f"https://{HOST}/waiting"
+    assert local.post("/ticket/T-0007/answer", data={"action": "answer", "text": "x"}).status_code == 303
+    assert client.get("/waiting").status_code == 200
+    assert client.post("/logout").headers["location"] == "/cdn-cgi/access/logout"
 
 
-def test_key_rests_encrypted_and_needs_the_password(site):
-    standby, client, root = site
-    assert client.get("/waiting").headers["location"] == "/setup"
-    assert client.post("/setup", data={"password": "short", "again": "short"}).status_code == 400
-    assert client.post("/setup", data={"password": PASSWORD, "again": PASSWORD + "x"}).status_code == 400
-    enter(standby, client)
+def test_the_key_is_made_at_first_sign_in_and_kept_protected(site):
+    standby, client, root, _ = site
     from sutradhar_db import signing
-    raw = standby.S.owner.private.private_bytes_raw()
-    blob = (root / "keys" / "owner.locked.json").read_bytes()
-    assert base64.b64encode(raw) not in blob and raw.hex().encode() not in blob
-    assert not (root / "keys" / "owner.json").exists()
-    assert signing.unlock_writer("owner", "not the password") is None
-    assert signing.unlock_writer("owner", PASSWORD).key_id == standby.S.owner.key_id
-    client.post("/logout")
-    assert standby.S.owner is None
-    assert client.get("/waiting").headers["location"] == "/login"
-    assert client.post("/login", data={"password": "wrong wrong wrong"}).status_code == 401
-    assert client.post("/login", data={"password": PASSWORD}).status_code == 303
+    assert signing.kept_public("owner") is None
+    assert client.get("/waiting").status_code == 200
+    pub = signing.kept_public("owner")
+    w = signing.load_kept_writer("owner")
+    assert pub and w.key_id == pub["key_id"] and w.public_bytes.hex() == pub["public_key"]
+    assert pub["public_key"] in client.get("/waiting").text            # shown, for registering on the server
+    kept = json.loads((root / "keys" / "owner.kept.json").read_text(encoding="utf-8"))
+    if os.name == "nt":
+        raw = w.private.private_bytes_raw()
+        assert kept["protection"] == "windows-dpapi" and raw not in base64.b64decode(kept["kept_key"])
+    client.get("/waiting")
+    assert signing.kept_public("owner") == pub                         # the same key, not a new one each time
 
 
 def test_no_answers_until_the_key_is_registered(site):
-    standby, client, root = site
-    enter(standby, client)
+    standby, client, root, _ = site
     r = fetch(client, "T-0007", "answer", "Launch on the tenth")
     assert r.status_code == 409 and "not registered" in r.json()["detail"]
     assert not (root / "state" / "outbox").exists()
@@ -97,9 +124,9 @@ def test_no_answers_until_the_key_is_registered(site):
 
 
 def test_answer_is_signed_and_queued(site):
-    standby, client, root = site
-    enter(standby, client)
-    standby.registered_marker().write_text(standby.S.owner.key_id + "\n", encoding="utf-8")
+    standby, client, root, _ = site
+    register(standby)
+    owner = standby.owner_key()
     page = client.get("/waiting").text
     assert "T-0007" in page and "cannot be reached" in page
     assert fetch(client, "T-0007", "answer", "  ").status_code == 400
@@ -110,8 +137,8 @@ def test_answer_is_signed_and_queued(site):
     item = json.loads(files[0].read_text(encoding="utf-8"))
     env, body = item["envelope"], json.loads(item["envelope"]["body"])
     from sutradhar_db import signing
-    assert item["path"] == "/api/events" and env["key_id"] == standby.S.owner.key_id
-    assert signing.verify(standby.S.owner.public_bytes, env["body"], base64.b64decode(env["sig"]))
+    assert item["path"] == "/api/events" and env["key_id"] == owner.key_id
+    assert signing.verify(owner.public_bytes, env["body"], base64.b64decode(env["sig"]))
     assert body["writer"] == "owner" and body["ticket"] == "T-0007" and body["kind"] == "ticket.changed"
     assert body["payload"]["note"] == "Launch on the tenth" and body["payload"]["set"]["status"] == "open"
     # It no longer asks, and the ticket page shows what is waiting to be sent.
@@ -126,9 +153,8 @@ def test_answer_is_signed_and_queued(site):
 
 
 def test_takes_no_work_while_the_home_server_is_up(site, monkeypatch):
-    standby, client, root = site
-    enter(standby, client)
-    standby.registered_marker().write_text(standby.S.owner.key_id + "\n", encoding="utf-8")
+    standby, client, root, _ = site
+    register(standby)
     monkeypatch.setattr(standby, "home_reachable", lambda: True)
     r = fetch(client, "T-0007", "answer", "Launch on the tenth")
     assert r.status_code == 409 and "main console" in r.json()["detail"]
@@ -137,9 +163,8 @@ def test_takes_no_work_while_the_home_server_is_up(site, monkeypatch):
 
 
 def test_cross_site_post_is_refused(site):
-    standby, client, _ = site
-    enter(standby, client)
-    standby.registered_marker().write_text(standby.S.owner.key_id + "\n", encoding="utf-8")
+    standby, client, _, _ = site
+    register(standby)
     r = client.post("/ticket/T-0007/answer", data={"action": "answer", "text": "x"},
-                    headers={"origin": "http://evil.example"})
+                    headers={"origin": "https://evil.example"})
     assert r.status_code == 403

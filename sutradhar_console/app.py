@@ -111,7 +111,7 @@ async def public_name_needs_access(request: Request, call_next):
         if not conf:
             return JSONResponse({"detail": "sign-in through Cloudflare Access is not set up on this console"}, status_code=403)
         try:
-            request.state.access_owner = access.verify(token or "", conf)
+            request.state.access_owner = access.admit(token or "", conf)
         except ValueError as err:
             return JSONResponse({"detail": f"refused: {err}"}, status_code=403)
     return await call_next(request)
