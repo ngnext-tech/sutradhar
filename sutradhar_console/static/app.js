@@ -24,6 +24,7 @@
 
   // Answer boxes: save in place, say what happened, keep the reader's position.
   var words = { answer: "Answered. Now open.", done: "Recorded as done.", drop: "Dropped.", note: "Note added." };
+  // The buttons are named "action", so form.action is a button, not the URL: read the attribute.
   document.querySelectorAll("form.answer").forEach(function (form) {
     form.addEventListener("submit", function (ev) {
       ev.preventDefault();
@@ -31,7 +32,7 @@
       var card = form.closest(".card"), out = form.querySelector(".result"), text = form.elements.text;
       var buttons = form.querySelectorAll("button");
       buttons.forEach(function (b) { b.disabled = true; });
-      post(form.action, { action: action, text: text.value }).then(function (j) {
+      post(form.getAttribute("action"), { action: action, text: text.value }).then(function (j) {
         out.hidden = false; out.classList.remove("bad"); out.textContent = words[action];
         text.value = "";
         if (action !== "note" && document.getElementById("left")) {
@@ -87,7 +88,7 @@
       ev.preventDefault();
       var text = say.elements.text; if (!text.value.trim()) { return; }
       var b = say.querySelector("button"); b.disabled = true;
-      post(say.action, { text: text.value }).then(function () { text.value = ""; poll(); })
+      post(say.getAttribute("action"), { text: text.value }).then(function () { text.value = ""; poll(); })
         .catch(function (e) { pending.hidden = false; pending.textContent = e.message; })
         .finally(function () { b.disabled = false; });
     });
