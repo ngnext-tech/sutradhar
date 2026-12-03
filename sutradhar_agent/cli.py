@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import sys
 
 from .client import ApiError, Client, Offline
@@ -151,12 +152,19 @@ def main() -> int:
             payload = {"instruction": a.instruction, "reply_thread": f"agent/{a.agent}"}
             j = api.call("POST", "/api/jobs", {"agent": a.agent, "kind": "call", "ticket": a.ticket, "payload": payload})
             print(f"queued for {a.agent}: job {j['id']}")
+        sys.stdout.flush()              # so a closed pipe shows here, not at exit
     except ApiError as e:
         print(f"refused: {e.detail}", file=sys.stderr)
         return 1
     except Offline as e:
         print(f"the console cannot be reached: {e}", file=sys.stderr)
         return 2
+    except BrokenPipeError:             # the reader (`| head`) had enough; not an error
+        try:
+            sys.stdout = open(os.devnull, "w")
+        except OSError:
+            pass
+        return 0
     return 0
 
 
