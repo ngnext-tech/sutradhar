@@ -32,7 +32,7 @@ from psycopg_pool import ConnectionPool
 from sutradhar_agent import profiles
 from sutradhar_db import signing, store
 
-from . import auth
+from . import archive, auth
 
 HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -351,31 +351,36 @@ def activity(request: Request, _: str = Depends(owner)):
         runners = c.execute(
             "select claimed_by as runner, max(heartbeat_at) as seen from jobs "
             "where claimed_by is not null group by claimed_by").fetchall()
+        shipped = c.execute(
+            "select runner, count(*) as files, sum(bytes) as bytes, max(last_at) as last_at "
+            "from transcripts group by runner order by runner").fetchall()
     for e in events:
         e["what"] = describe(e)
-    return page(request, "activity.html", events=events, jobs=jobs, runners=runners,
+    return page(request, "activity.html", events=events, jobs=jobs, runners=runners, shipped=shipped,
                 counts={r["status"]: r["n"] for r in counts}, statuses=store.STATUSES)
 
 
 # ---------------------------------------------------------------- API for runners and agents
 
-async def signed(request: Request) -> tuple[str, dict]:
+async def signed_raw(request: Request) -> tuple[str, bytes]:
     body = await request.body()
     path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
     for attempt in (0, 1):
         try:
-            who = auth.verify_signed_request(S.keys, request.headers, request.method, path, body)
-            break
+            return auth.verify_signed_request(S.keys, request.headers, request.method, path, body), body
         except ValueError as err:
             if attempt == 0 and "unknown writer" in str(err):
                 load_keys()          # a writer registered since startup
                 continue
             raise HTTPException(401, str(err))
+
+
+async def signed(request: Request) -> tuple[str, dict]:
+    who, body = await signed_raw(request)
     try:
-        data = json.loads(body) if body else {}
+        return who, (json.loads(body) if body else {})
     except ValueError:
         raise HTTPException(400, "body is not JSON")
-    return who, data
 
 
 def runner_only(who: str) -> str:
@@ -540,3 +545,32 @@ def api_run_end(rid: uuid.UUID, ctx=Depends(signed)):
                   "where id = %s and runner = %s",
                   (d.get("exit_code"), (d.get("summary") or "")[:2000], d.get("transcript_path"), rid, who))
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- session archive
+
+@app.get("/api/transcripts/size")
+def api_transcript_size(tool: str, path: str, ctx=Depends(signed)):
+    who = runner_only(ctx[0])
+    try:
+        return {"size": archive.size(who, tool, path)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/transcripts/append")
+def api_transcript_append(tool: str, path: str, offset: int, restart: int = 0, ctx=Depends(signed_raw)):
+    """Raw bytes of a transcript, to be added at `offset`. 409 with the real size if the
+    archive is somewhere else, so the runner can pick up from there."""
+    who, data = runner_only(ctx[0]), ctx[1]
+    try:
+        ok, size = archive.append(who, tool, path, offset, data, bool(restart))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not ok:
+        return JSONResponse({"size": size}, status_code=409)
+    with S.pool.connection() as c:
+        c.execute("insert into transcripts (runner, tool, path, bytes) values (%s, %s, %s, %s) "
+                  "on conflict (runner, tool, path) do update set bytes = excluded.bytes, last_at = now()",
+                  (who, tool, path.replace("\\", "/"), size))
+    return {"size": size}

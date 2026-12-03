@@ -157,7 +157,14 @@ class Via:
             def call(self, method, path, data=None, timeout=30):
                 r = signed(client, self.w, method, path, data)
                 if r.status_code >= 400:
-                    raise ApiError(r.status_code, r.json().get("detail", ""))
+                    raise ApiError(r.status_code, r.json().get("detail", ""), r.json())
+                return r.json()
+
+            def call_raw(self, method, path, body, timeout=120, content_type=""):
+                r = client.request(method, path, content=body,
+                                   headers=signing.sign_request(self.w, method, path, body))
+                if r.status_code >= 400:
+                    raise ApiError(r.status_code, r.json().get("detail", ""), r.json())
                 return r.json()
         return _Via()
 
@@ -229,3 +236,54 @@ def test_claude_output_is_read_in_both_shapes():
     assert parse_claude_json(one)["result"] == "hello"
     assert parse_claude_json(many)["result"] == "hello"
     assert parse_claude_json("not json") is None and parse_claude_json("[]") is None
+
+
+def test_transcripts_are_archived_byte_for_byte_as_they_grow(site, tmp_path, monkeypatch):
+    client, console, remote, root = site
+    from sutradhar_agent.shipper import Shipper
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_ARCHIVE", str(root / "archive"))
+    src = tmp_path / "claude" / "projects"
+    f = src / "-home-x" / "0a1b.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b'{"n":1}\n{"n":2}\n')
+    (src / "-home-x" / "settings.json").write_text("{}")            # not a transcript: never sent
+    ship = Shipper(Via(client, remote["runner-t"]), {"claude": src}, tmp_path / "state.json")
+    assert ship.sweep() == (1, 16)
+    kept = root / "archive" / "runner-t" / "claude" / "-home-x" / "0a1b.jsonl"
+    assert kept.read_bytes() == f.read_bytes()
+    assert not (kept.parent / "settings.json").exists()
+    assert ship.sweep() == (0, 0)                                     # nothing new, nothing sent
+
+    with open(f, "ab") as fh:                                         # the session goes on
+        fh.write(b'{"n":3}\n')
+    assert ship.sweep() == (1, 8) and kept.read_bytes() == f.read_bytes()
+
+    # The shipper forgets what it sent: it asks, is told where the archive is, and resumes.
+    fresh = Shipper(Via(client, remote["runner-t"]), {"claude": src}, tmp_path / "state2.json")
+    with open(f, "ab") as fh:
+        fh.write(b'{"n":4}\n')
+    assert fresh.sweep() == (1, 8) and kept.read_bytes() == f.read_bytes()
+
+    # The source is replaced by a shorter file: the old copy is kept, not overwritten.
+    f.write_bytes(b'{"new":1}\n')
+    assert fresh.sweep() == (1, 10) and kept.read_bytes() == b'{"new":1}\n'
+    old = [p for p in kept.parent.iterdir() if ".replaced-" in p.name]
+    assert len(old) == 1 and old[0].read_bytes().count(b"\n") == 4
+
+    with console.S.pool.connection() as c:
+        t = c.execute("select runner, tool, path, bytes from transcripts").fetchall()
+    assert t == [{"runner": "runner-t", "tool": "claude", "path": "-home-x/0a1b.jsonl", "bytes": 10}]
+    assert "1 transcripts" in client.get("/activity").text
+
+
+def test_archive_refuses_paths_that_leave_its_folder(site, monkeypatch):
+    client, _, remote, root = site
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_ARCHIVE", str(root / "archive"))
+    api = Via(client, remote["runner-t"])
+    for bad in ("../../etc/passwd.jsonl", "/abs/x.jsonl", "a/../../b.jsonl", "creds.json"):
+        r = client.request("POST", f"/api/transcripts/append?tool=claude&path={bad}&offset=0", content=b"x",
+                           headers=signing.sign_request(api.w, "POST", f"/api/transcripts/append?tool=claude&path={bad}&offset=0", b"x"))
+        assert r.status_code == 400, bad
+    r = client.request("POST", "/api/transcripts/append?tool=claude&path=a.jsonl&offset=0", content=b"x",
+                       headers=signing.sign_request(remote["helper"], "POST", "/api/transcripts/append?tool=claude&path=a.jsonl&offset=0", b"x"))
+    assert r.status_code == 403                                       # an agent is not a runner

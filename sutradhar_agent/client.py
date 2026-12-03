@@ -20,9 +20,9 @@ from sutradhar_db import signing
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, detail: str):
+    def __init__(self, status: int, detail: str, body: dict | None = None):
         super().__init__(f"{status}: {detail}")
-        self.status, self.detail = status, detail
+        self.status, self.detail, self.body = status, detail, body or {}
 
 
 class Offline(Exception):
@@ -47,18 +47,22 @@ class Client:
 
     def call(self, method: str, path: str, data: dict | None = None, timeout: int = 30) -> dict:
         body = json.dumps(data).encode("utf-8") if data is not None else b""
+        return self.call_raw(method, path, body, timeout, "application/json")
+
+    def call_raw(self, method: str, path: str, body: bytes, timeout: int = 120,
+                 content_type: str = "application/octet-stream") -> dict:
         req = urllib.request.Request(self.url + path, data=body or None, method=method,
                                      headers={**signing.sign_request(self.w, method, path, body),
-                                              "Content-Type": "application/json"})
+                                              "Content-Type": content_type})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             try:
-                detail = json.loads(e.read()).get("detail", "")
+                d = json.loads(e.read())
             except ValueError:
-                detail = ""
-            raise ApiError(e.code, str(detail) or e.reason)
+                d = {}
+            raise ApiError(e.code, str(d.get("detail", "")) or e.reason, d if isinstance(d, dict) else {})
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             raise Offline(str(e))
 

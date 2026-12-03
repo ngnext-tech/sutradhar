@@ -21,7 +21,7 @@ from pathlib import Path
 
 from sutradhar_db import signing
 
-from . import adapters, profiles
+from . import adapters, profiles, shipper
 from .client import ApiError, Client, Offline
 
 REPO = Path(__file__).resolve().parent.parent
@@ -151,11 +151,15 @@ def main() -> int:
     ap.add_argument("--poll", type=float, default=3.0, help="seconds between checks when idle")
     ap.add_argument("--timeout", type=int, default=1800, help="seconds a single job may run")
     ap.add_argument("--once", action="store_true", help="take at most one job, then exit")
+    ap.add_argument("--no-archive", action="store_true", help="do not ship transcripts from this machine")
     a = ap.parse_args()
     if not a.name.startswith("runner-"):
         sys.exit("a runner's name starts with runner-")
     api = Client(a.name)
     log(f"{a.name} started; console {api.url}; agents here: {', '.join(profiles.all_profiles()) or 'none'}")
+    if not a.no_archive and not a.once:
+        threading.Thread(target=shipper.Shipper(Client(a.name)).run_forever,
+                         kwargs={"log": log}, daemon=True).start()
     offline = False
     while True:
         try:
