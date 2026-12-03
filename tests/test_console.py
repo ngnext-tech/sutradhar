@@ -509,3 +509,63 @@ def test_an_answer_signed_by_the_owners_laptop_key_arrives_through_a_runner(site
                       (r.json()["seq"],)).fetchone()
         _, problems = store.verify_ledger(c)
     assert e["writer"] == "owner" and e["key_id"] == laptop.key_id and problems == []
+
+
+def access_token(key, claims, kid="k1"):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+    enc = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+    signed = enc(json.dumps({"alg": "RS256", "kid": kid, "typ": "JWT"}).encode()) + "." + enc(json.dumps(claims).encode())
+    return signed + "." + enc(key.sign(signed.encode(), padding.PKCS1v15(), hashes.SHA256()))
+
+
+def test_sign_in_through_cloudflare_access_is_checked_by_the_console(site, monkeypatch):
+    import time
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from sutradhar_console import access
+    client, console, remote, root = site
+    client.cookies.clear()
+    key, other = (rsa.generate_private_key(65537, 2048) for _ in range(2))
+    n = key.public_key().public_numbers()
+    b = lambda i: base64.urlsafe_b64encode(i.to_bytes((i.bit_length() + 7) // 8, "big")).rstrip(b"=").decode()
+    monkeypatch.setattr(access, "fetch_certs", lambda team: {"keys": [{"kid": "k1", "kty": "RSA", "n": b(n.n), "e": b(n.e)}]})
+    access._keys.update(at=0.0, team="", by_kid={})
+    good = {"aud": ["aud-tag-1"], "iss": "https://team.example", "email": "Owner@Example.org",
+            "exp": time.time() + 600, "nbf": time.time() - 5}
+    hdr = lambda claims, k=key: {"cf-access-jwt-assertion": access_token(k, claims), "host": "sutra.example"}
+
+    # Not set up: anything that came through Cloudflare is refused; the private side is as before.
+    assert client.get("/waiting", headers=hdr(good)).status_code == 403
+    assert client.get("/waiting", headers={"cf-ray": "abc"}).status_code == 403
+    assert client.get("/waiting").status_code == 303
+
+    settings = root / "data" / "settings.json"
+    old = settings.read_text(encoding="utf-8") if settings.is_file() else None
+    conf = json.loads(old) if old else {}
+    conf["access"] = {"hostname": "sutra.example", "team": "team.example", "aud": "aud-tag-1", "email": "owner@example.org"}
+    settings.write_text(json.dumps(conf), encoding="utf-8")
+    try:
+        r = client.get("/waiting", headers=hdr(good))
+        assert r.status_code == 200 and "Waiting on me" in r.text                   # in, with no password and no cookie
+        assert client.get("/login", headers=hdr(good)).headers["location"] == "/waiting"
+        r = client.post("/ticket/T-0001/answer", data={"action": "note", "text": "noted through the public name"},
+                        headers={**hdr(good), "x-requested-with": "fetch"})
+        assert r.status_code == 200
+        assert client.post("/logout", headers=hdr(good)).headers["location"] == "/cdn-cgi/access/logout"
+        # The public name with no statement, a forged one, or one for someone or something else: refused,
+        # on pages and on the API alike, whatever Cloudflare's own rule would have let through.
+        assert client.get("/waiting", headers={"host": "sutra.example"}).status_code == 403
+        assert client.get("/login", headers={"host": "sutra.example"}).status_code == 403
+        assert client.get("/api/health", headers={"host": "sutra.example"}).status_code == 403
+        assert signed(client, remote["runner-t"], "GET", "/api/whoami").status_code == 200       # private side still works
+        for bad in ({**good, "email": "someone@example.org"}, {**good, "aud": ["another-app"]},
+                    {**good, "iss": "https://evil.example"}, {**good, "exp": time.time() - 5}):
+            r = client.get("/waiting", headers=hdr(bad))
+            assert r.status_code == 403 and r.json()["detail"].startswith("refused:")
+        assert client.get("/waiting", headers=hdr(good, other)).status_code == 403               # signed by a key Cloudflare does not hold
+        assert client.get("/waiting", headers={"cf-access-jwt-assertion": "x.y.z", "host": "sutra.example"}).status_code == 403
+        none = access_token(key, good).split(".")
+        head = base64.urlsafe_b64encode(json.dumps({"alg": "none", "kid": "k1"}).encode()).rstrip(b"=").decode()
+        assert client.get("/waiting", headers={"cf-access-jwt-assertion": f"{head}.{none[1]}.", "host": "sutra.example"}).status_code == 403
+    finally:
+        settings.write_text(old, encoding="utf-8") if old is not None else settings.unlink()

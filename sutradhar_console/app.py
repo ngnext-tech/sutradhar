@@ -32,7 +32,7 @@ from psycopg_pool import ConnectionPool
 from sutradhar_agent import profiles
 from sutradhar_db import export, signing, store
 
-from . import archive, auth, decisions
+from . import access, archive, auth, decisions
 
 HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -95,6 +95,32 @@ app = FastAPI(title="Sutradhar", docs_url=None, redoc_url=None, openapi_url=None
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
 
+# ---------------------------------------------------------------- the public name
+
+@app.middleware("http")
+async def public_name_needs_access(request: Request, call_next):
+    """A request that came through Cloudflare (it is addressed to the public name, or
+    carries Cloudflare's headers) must carry a valid Access statement for the owner.
+    Checked here on every such request, whatever the Access rule says. Requests on the
+    private networks are not affected and sign in as before."""
+    conf = access.settings()
+    h = request.headers
+    host = (h.get("host") or "").rsplit(":", 1)[0].lower()
+    token = h.get("cf-access-jwt-assertion")
+    if token or "cf-ray" in h or (conf and host == conf["hostname"]):
+        if not conf:
+            return JSONResponse({"detail": "sign-in through Cloudflare Access is not set up on this console"}, status_code=403)
+        try:
+            request.state.access_owner = access.verify(token or "", conf)
+        except ValueError as err:
+            return JSONResponse({"detail": f"refused: {err}"}, status_code=403)
+    return await call_next(request)
+
+
+def via_access(request: Request) -> bool:
+    return bool(getattr(request.state, "access_owner", ""))
+
+
 # ---------------------------------------------------------------- owner session
 
 class NeedLogin(Exception):
@@ -107,7 +133,7 @@ def need_login(request: Request, exc: NeedLogin):
 
 
 def owner(request: Request) -> str:
-    if not S.auth.valid(request.cookies.get(COOKIE)):
+    if not via_access(request) and not S.auth.valid(request.cookies.get(COOKIE)):
         raise NeedLogin()
     if request.method == "POST":
         origin = request.headers.get("origin")
@@ -130,6 +156,8 @@ def set_cookie(resp: Response, request: Request, token: str) -> None:
 
 @app.get("/setup", response_class=HTMLResponse)
 def setup_form(request: Request):
+    if via_access(request):
+        return RedirectResponse("/waiting", status_code=303)
     if not S.auth.setup_pending():
         return RedirectResponse("/login", status_code=303)
     return templates.TemplateResponse(request, "login.html", {"mode": "setup", "error": "", "version": VERSION})
@@ -148,6 +176,8 @@ def setup(request: Request, code: str = Form(...), password: str = Form(...)):
 
 @app.get("/login", response_class=HTMLResponse)
 def login_form(request: Request):
+    if via_access(request):
+        return RedirectResponse("/waiting", status_code=303)
     if S.auth.setup_pending():
         return RedirectResponse("/setup", status_code=303)
     return templates.TemplateResponse(request, "login.html", {"mode": "login", "error": "", "version": VERSION})
@@ -167,7 +197,8 @@ def login(request: Request, password: str = Form(...)):
 @app.post("/logout")
 def logout(request: Request, _: str = Depends(owner)):
     S.auth.drop(request.cookies.get(COOKIE))
-    resp = RedirectResponse("/login", status_code=303)
+    # Signed in through Cloudflare: signing out is ending that session, at Cloudflare.
+    resp = RedirectResponse("/cdn-cgi/access/logout" if via_access(request) else "/login", status_code=303)
     resp.delete_cookie(COOKIE)
     return resp
 

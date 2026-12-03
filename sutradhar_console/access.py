@@ -1,0 +1,106 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Sign-in through Cloudflare Access, checked by the console itself.
+
+When the console is published under a public name behind Cloudflare Access, Cloudflare
+signs the owner in (for example with a Microsoft account) and adds a signed statement of
+who it is to every request. This module verifies that statement: signature, audience,
+issuer, time and the one allowed address. The console therefore does not depend on the
+Access rule being right: a request that arrives under the public name without a valid
+statement for the owner is refused here.
+
+Settings, in the private data folder's settings.json (nothing of this is in the repo):
+
+    "access": {"hostname": "console.example.org",
+               "team": "example.cloudflareaccess.com",
+               "aud": "<the Access application's audience tag>",
+               "email": "owner@example.org"}
+
+Standard library plus `cryptography`.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import threading
+import time
+import urllib.request
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from sutradhar_agent import profiles
+
+_lock = threading.Lock()
+_keys: dict = {"at": 0.0, "team": "", "by_kid": {}}
+
+
+def settings() -> dict | None:
+    """The four values, or None when sign-in through Access is not set up."""
+    f = profiles.data_dir() / "settings.json"
+    if not f.is_file():
+        return None
+    a = json.loads(f.read_text(encoding="utf-8")).get("access") or {}
+    if not all(a.get(k) for k in ("hostname", "team", "aud", "email")):
+        return None
+    return {k: str(a[k]).strip().lower() if k != "aud" else str(a[k]).strip() for k in ("hostname", "team", "aud", "email")}
+
+
+def _b64(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def fetch_certs(team: str) -> dict:
+    with urllib.request.urlopen(f"https://{team}/cdn-cgi/access/certs", timeout=8) as r:
+        return json.loads(r.read())
+
+
+def _key(team: str, kid: str):
+    """Cloudflare's signing key with this id. Keys rotate, so an unknown id means look
+    again, but not more than once a minute."""
+    with _lock:
+        fresh = _keys["team"] == team and time.time() - _keys["at"] < 3600
+        if not (fresh and kid in _keys["by_kid"]) and not (fresh and time.time() - _keys["at"] < 60):
+            by = {}
+            for k in fetch_certs(team).get("keys", []):
+                if k.get("kty") == "RSA":
+                    by[k["kid"]] = rsa.RSAPublicNumbers(int.from_bytes(_b64(k["e"]), "big"),
+                                                        int.from_bytes(_b64(k["n"]), "big")).public_key()
+            _keys.update(at=time.time(), team=team, by_kid=by)
+        return _keys["by_kid"].get(kid)
+
+
+def verify(token: str, conf: dict) -> str:
+    """The signed-in address, if `token` is a valid Access statement for the owner.
+    Raises ValueError with the reason otherwise."""
+    try:
+        h64, p64, s64 = token.split(".")
+        head, claims, sig = json.loads(_b64(h64)), json.loads(_b64(p64)), _b64(s64)
+    except (ValueError, TypeError):
+        raise ValueError("the sign-in statement is malformed")
+    if head.get("alg") != "RS256":
+        raise ValueError("the sign-in statement uses an unexpected algorithm")
+    try:
+        key = _key(conf["team"], head.get("kid", ""))
+    except OSError as e:
+        raise ValueError(f"Cloudflare's signing keys could not be fetched ({e})")
+    if key is None:
+        raise ValueError("the sign-in statement is signed with an unknown key")
+    try:
+        key.verify(sig, f"{h64}.{p64}".encode(), padding.PKCS1v15(), hashes.SHA256())
+    except InvalidSignature:
+        raise ValueError("the sign-in statement's signature does not verify")
+    now = time.time()
+    aud = claims.get("aud")
+    if conf["aud"] not in (aud if isinstance(aud, list) else [aud]):
+        raise ValueError("the sign-in statement is for another application")
+    if claims.get("iss") != f"https://{conf['team']}":
+        raise ValueError("the sign-in statement comes from another issuer")
+    if not isinstance(claims.get("exp"), (int, float)) or claims["exp"] < now or claims.get("nbf", 0) > now + 60:
+        raise ValueError("the sign-in statement has expired or is not yet valid")
+    email = str(claims.get("email", "")).strip().lower()
+    if email != conf["email"]:
+        raise ValueError("this account is not the owner's")
+    return email
