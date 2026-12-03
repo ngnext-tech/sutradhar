@@ -1,0 +1,18 @@
+# Sutradhar tunnel: carries the console's public name to Cloudflare. It only dials out;
+# it opens no port. Install as /etc/systemd/system/sutradhar-tunnel.service
+# SERVICE_USER and SERVICE_HOME are filled in by deploy/install-tunnel.sh.
+[Unit]
+Description=Sutradhar tunnel to Cloudflare (outbound only)
+After=network-online.target sutradhar-console.service
+Wants=network-online.target
+
+[Service]
+User=SERVICE_USER
+# The token is read from a file only this user can read. It is not in the environment.
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:0 run --token-file SERVICE_HOME/.config/sutradhar/tunnel-token
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
