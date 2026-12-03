@@ -168,3 +168,26 @@ def test_cross_site_post_is_refused(site):
     r = client.post("/ticket/T-0007/answer", data={"action": "answer", "text": "x"},
                     headers={"origin": "https://evil.example"})
     assert r.status_code == 403
+
+
+def test_a_request_through_the_tunnel_counts_as_this_machine(site):
+    from sutradhar_console import standby
+    """The tunnel program names the visitor in a forwarding header. The server, run the
+    way main() runs it, must still see the connection as coming from this machine."""
+    import socket, threading, time, urllib.request
+    import uvicorn
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(standby.app, port=port, **standby.SERVER))
+    t = threading.Thread(target=server.run, daemon=True); t.start()
+    try:
+        for _ in range(100):
+            if server.started: break
+            time.sleep(0.05)
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/health",
+                                     headers={"X-Forwarded-For": "203.0.113.5", "X-Forwarded-Proto": "https"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            assert r.status == 200
+    finally:
+        server.should_exit = True; t.join(5)
+

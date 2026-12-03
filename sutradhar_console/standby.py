@@ -48,6 +48,10 @@ HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
 BLOCK = "access_standby"
 LOOPBACK = ("127.0.0.1", "::1")
+# How the web server is run. proxy_headers off: the tunnel program adds the visitor's
+# address in a header, and the server would otherwise report that as the caller, so the
+# "this machine only" rule would turn away every request that came through the tunnel.
+SERVER = dict(host="127.0.0.1", log_config=None, access_log=False, proxy_headers=False)
 
 templates = Jinja2Templates(directory=HERE / "templates")
 
@@ -343,7 +347,7 @@ def main() -> int:
     else:
         print("no tunnel: the token file or the tunnel program is missing; the standby cannot be reached to sign in", flush=True)
     # The address is fixed here on purpose: this console never listens beyond this machine.
-    uvicorn.run(app, host="127.0.0.1", port=a.port, log_config=None, access_log=False)
+    uvicorn.run(app, port=a.port, **SERVER)
     return 0
 
 
