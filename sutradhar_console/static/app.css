@@ -110,3 +110,6 @@ time { color: var(--mute); font-size: 0.82rem; margin-left: 0.3rem; }
 .lede { margin: 0 0 0.4rem; } .hint { color: var(--soft); font-size: 0.9rem; }
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: no-preference) { .card { transition: opacity 0.2s; } }
+.treat { display: block; margin-top: 0.6rem; font-size: 0.92rem; color: var(--soft); }
+.treat select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.5rem; margin-left: 0.3rem; min-height: 2.5rem; }
+.card pre.oldlog { margin: 0.4rem 0 0.6rem; max-height: 12rem; overflow: auto; }

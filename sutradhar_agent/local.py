@@ -115,6 +115,8 @@ class Sync:
                     if old.name not in names:
                         old.unlink()
                         changed += 1
+        if "gate" in r:                            # the owner's saved rules, for checks made offline
+            changed += _write_if_changed(self.dir / "gate-rules.json", json.dumps(r["gate"], indent=1, sort_keys=True))
         self.state["cursor"] = r["cursor"] or self.state["cursor"]
         while len(self.state["reserved"]) < 5:     # ticket numbers to use while offline
             self.state["reserved"].append(self.api.call("GET", "/api/next-ticket-id")["id"])

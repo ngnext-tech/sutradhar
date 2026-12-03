@@ -17,6 +17,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import uuid
 from dataclasses import dataclass
@@ -68,6 +69,13 @@ def run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int)
         return -9, out, (err or "") + f"\nstopped after {timeout} seconds"
 
 
+def gate_settings() -> dict:
+    """Settings handed to the claude CLI for this run only: its own pre-tool hook calls the
+    Sutradhar check before every tool call. The user's own settings still apply."""
+    cmd = f'"{sys.executable}" -m sutradhar_agent.gate'
+    return {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd, "timeout": 30}]}]}}
+
+
 def parse_claude_json(out: str) -> dict | None:
     """The result record of `claude -p --output-format json`. Depending on the CLI version
     the output is that one record, or a list of records with the result among them."""
@@ -83,7 +91,8 @@ def parse_claude_json(out: str) -> dict | None:
 
 def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
     sid = str(uuid.uuid4())
-    argv = [find("claude"), "-p", "--output-format", "json", "--session-id", sid]
+    argv = [find("claude"), "-p", "--output-format", "json", "--session-id", sid,
+            "--settings", json.dumps(gate_settings())]
     if profile.model:
         argv += ["--model", profile.model]
     if profile.mode:
@@ -105,6 +114,10 @@ def run_codex(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result
         argv = [find("codex"), "exec", "--skip-git-repo-check", "-C", cwd, "-o", str(last)]
         if profile.model:
             argv += ["-m", profile.model]
+        if profile.mode == "danger-full-access":
+            # The check before each command is wired into the claude CLI only so far.
+            return Result(False, "", 2, error="codex may not run unsandboxed through Sutradhar yet: "
+                                               "there is no check before its commands")
         if profile.mode:
             argv += ["-s", profile.mode]
         argv.append("-")                       # read the prompt from standard input

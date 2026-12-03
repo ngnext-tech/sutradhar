@@ -379,3 +379,102 @@ def test_snapshots_keep_fourteen_dumps_and_mirror_the_archive(site, tmp_path, mo
     assert files == 1 and (snap / "archive" / "runner-t" / "claude" / "-home-x" / "0a1b.jsonl").read_bytes() == src.read_bytes()
     assert local.mirror_archive(api, snap) == (0, 0)
     assert local.mirror_archive(Via(client, remote["runner-t"]), tmp_path / "own") == (0, 0)   # own sessions are not mirrored back
+
+
+def test_gate_classifies_commands_by_plain_patterns():
+    from sutradhar_agent.gate import classify
+    kind = lambda cmd, tool="Bash": (classify(tool, {"command": cmd}) or [None])[0]
+    assert kind("ls -la && git status") is None
+    assert kind("grep -r deploy docs/") is None
+    assert kind("python -m pytest -q") is None
+    assert kind("rm -rf build/") == "delete.files"
+    assert kind("rm /tmp/scratch.txt") == "delete.temp"
+    assert kind("Remove-Item -Recurse D:\data\old", "PowerShell") == "delete.files"
+    assert kind("git reset --hard HEAD~3") == "delete.git"
+    assert kind("psql -c 'DROP TABLE users'") == "delete.data"
+    assert kind("git push origin main") == "post.code"
+    assert kind("git push --force origin main") == "delete.git"
+    assert kind("gh pr create --title x") == "post.public"
+    assert kind("ssh web1 'sudo systemctl restart nginx'") == "production.service"
+    assert kind("sh deploy/install-console.sh") == "production.deploy"
+    assert kind("curl -X PUT https://api.cloudflare.com/client/v4/zones/z/dns_records/r -d @r.json") == "production.dns"
+    assert kind("curl https://api.stripe.com/v1/charges -d amount=100") == "pay"
+    assert classify("mcp__mail__send_message", {"to": "x"})[0] == "post.message"
+    assert classify("mcp__drive__trash_file", {"id": "1"})[0] == "delete.remote"
+    assert classify("mcp__drive__read_file_content", {"id": "1"}) is None
+    assert classify("Read", {"file_path": "/etc/hosts"}) is None
+
+
+def test_ask_twice_needs_two_approvals_and_runs_once(site):
+    client, console, remote, _ = site
+    from sutradhar_agent.gate import classify, fingerprint
+    helper = Via(client, remote["helper"])
+    typ, summary, detail = classify("Bash", {"command": "rm -rf site/build"})
+    ask = {"type": typ, "summary": summary, "detail": detail, "fingerprint": fingerprint(typ, detail)}
+
+    v = helper.call("POST", "/api/gate/check", ask)
+    assert v["allow"] is False and "needs the owner's own word (ask twice)" in v["reason"]
+    assert "still waiting" in helper.call("POST", "/api/gate/check", ask)["reason"]      # asking again does not help
+    page = client.get("/waiting").text
+    assert "helper wants to: delete.files" in page and "rm -rf site/build" in page
+
+    aid = v["approval"]
+    client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+    assert helper.call("POST", "/api/gate/check", ask)["allow"] is False               # once is not enough
+    assert "Approved once" in client.get("/waiting").text
+    client.post(f"/approval/{aid}", data={"action": "approve", "text": "yes, the build folder", "treat": ""})
+    assert helper.call("POST", "/api/gate/check", ask)["allow"] is True                # runs
+    again = helper.call("POST", "/api/gate/check", ask)                                # one approval, one run
+    assert again["allow"] is False and again["approval"] != aid
+    with console.S.pool.connection() as c:
+        m = c.execute("select sender, body from messages where thread = %s order by recorded_at", (f"gate/{aid}",)).fetchall()
+    assert [x["sender"] for x in m] == ["owner", "owner"] and "approved: rm -rf site/build" in m[1]["body"]
+
+
+def test_the_second_answer_becomes_the_rule(site):
+    client, console, remote, _ = site
+    from sutradhar_agent.gate import classify, fingerprint
+    helper = Via(client, remote["helper"])
+
+    def ask(cmd):
+        typ, summary, detail = classify("Bash", {"command": cmd})
+        return helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                        "fingerprint": fingerprint(typ, detail)})
+    v = ask("rm /tmp/a.log")
+    assert v["allow"] is False                                   # delete.temp falls under the seed rule for delete
+    client.post(f"/approval/{v['approval']}", data={"action": "refuse", "text": "leave it", "treat": "never ask"})
+    assert "owner refused" in ask("rm /tmp/a.log")["reason"]      # this one stays refused
+    assert ask("rm /tmp/b.log")["allow"] is True                  # the type is now never asked
+    assert ask("rm -rf src/")["allow"] is False                   # other deleting still is
+    with console.S.pool.connection() as c:
+        r = c.execute("select treatment, decided_by from risk_rules where action_type = 'delete.temp'").fetchone()
+    assert r == {"treatment": "never ask", "decided_by": "owner"}
+
+    # A type nobody has ruled on is asked about, once, and flagged as new.
+    first = helper.call("POST", "/api/gate/check", {"type": "legal.sign", "summary": "sign the contract",
+                                                     "detail": {"what": "sign"}, "fingerprint": "f" * 64})
+    assert first["allow"] is False and "always ask" in first["reason"]
+    assert "first time this type has come up" in client.get("/waiting").text
+
+
+def test_gate_hook_blocks_and_fails_closed(site, monkeypatch, capsys, tmp_path):
+    client, console, remote, _ = site
+    import io
+    from sutradhar_agent import client as client_mod, gate
+    api = Via(client, remote["helper"])
+    monkeypatch.setattr(client_mod, "Client", lambda: api)
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_WORKING_COPY", str(tmp_path))
+
+    def hook(cmd):
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}})))
+        return gate.main(), capsys.readouterr().err
+
+    assert hook("ls -la") == (0, "")
+    code, err = hook("git push origin main")
+    assert code == 2 and "BLOCKED by Sutradhar" in err and "post.code" in err
+    api.offline = True                                            # server gone: high risk waits
+    code, err = hook("rm -rf src/")
+    assert code == 2 and "cannot be reached" in err
+    (tmp_path / "gate-rules.json").write_text('{"delete.temp": "never ask", "delete": "ask twice"}')
+    assert hook("rm /tmp/x")[0] == 0                              # the owner's saved rule still applies offline
+    assert hook("rm -rf src/")[0] == 2

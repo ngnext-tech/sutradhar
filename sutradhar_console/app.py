@@ -118,7 +118,8 @@ def owner(request: Request) -> str:
 
 def page(request: Request, name: str, **ctx) -> HTMLResponse:
     with S.pool.connection() as c:
-        n = c.execute("select count(*) as n from tickets where status = 'waiting-owner'").fetchone()["n"]
+        n = c.execute("select (select count(*) from tickets where status = 'waiting-owner') + "
+                      "(select count(*) from approvals where state = 'pending') as n").fetchone()["n"]
     return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, **ctx})
 
 
@@ -191,12 +192,17 @@ def waiting(request: Request, _: str = Depends(owner)):
             "select id, title, lane, priority, fields->>'next_step' as needs, "
             "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked "
             "from tickets where status = 'waiting-owner' order by lane, id").fetchall()
+        approvals = c.execute(
+            "select a.*, coalesce((select treatment from risk_rules r where r.action_type = a.action_type), "
+            "(select treatment from risk_rules r where r.action_type = split_part(a.action_type, '.', 1)), "
+            "'always ask') as treatment from approvals a where a.state = 'pending' order by a.requested_at").fetchall()
     urgent = [r for r in rows if r["priority"] == "urgent"]
     lanes: dict[str, list] = {}
     for r in rows:
         if r["priority"] != "urgent":
             lanes.setdefault(r["lane"], []).append(r)
-    return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows))
+    return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) + len(approvals),
+                approvals=approvals)
 
 
 def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str) -> dict:
@@ -601,7 +607,9 @@ def api_sync(since: str = "", ctx=Depends(signed)):
         if (data / folder).is_dir():
             for f in sorted((data / folder).glob("*.md")):
                 files.append({"path": f"{folder}/{f.name}", "text": f.read_text(encoding="utf-8")})
-    return {"cursor": cursor.isoformat() if cursor else "", "ids": ids, "files": files,
+    with S.pool.connection() as c:
+        gate = {r["action_type"]: r["treatment"] for r in c.execute("select action_type, treatment from risk_rules")}
+    return {"cursor": cursor.isoformat() if cursor else "", "ids": ids, "files": files, "gate": gate,
             "tickets": [{"id": r["id"], "last_seq": r["last_seq"], "text": r["text"]} for r in rows]}
 
 
@@ -643,3 +651,96 @@ def api_archive_file(runner: str, tool: str, path: str, offset: int = 0, ctx=Dep
     with open(f, "rb") as fh:
         fh.seek(offset)
         return Response(fh.read(8 * 1024 * 1024), media_type="application/octet-stream")
+
+
+# ---------------------------------------------------------------- the double-question method
+
+TREATMENTS = ("never ask", "always ask", "ask twice")
+STOP = ("Do not try another way to do the same thing. Finish what you can without it, and say in your "
+        "final answer that this step is waiting on the owner.")
+
+
+def rule_for(c: psycopg.Connection, typ: str) -> tuple[str, bool]:
+    """(treatment, first time this type is seen). A type with no rule yet is asked about."""
+    for t in (typ, typ.split(".")[0]):
+        r = c.execute("select treatment from risk_rules where action_type = %s", (t,)).fetchone()
+        if r:
+            return r["treatment"], False
+    return "always ask", True
+
+
+@app.post("/api/gate/check")
+def api_gate_check(ctx=Depends(signed)):
+    """Called before a command runs. Says whether it may, by the owner's saved rule."""
+    who, d = ctx
+    typ, fp = str(d.get("type", ""))[:60], str(d.get("fingerprint", ""))[:64]
+    if not typ or not fp:
+        raise HTTPException(400, "type and fingerprint are required")
+    with S.pool.connection() as c:
+        treatment, first = rule_for(c, typ)
+        if treatment == "never ask":
+            return {"allow": True, "treatment": treatment}
+        a = c.execute("select * from approvals where requested_by = %s and fingerprint = %s "
+                      "order by requested_at desc limit 1 for update", (who, fp)).fetchone()
+        if a and a["state"] == "approved":
+            c.execute("update approvals set state = 'used', used_at = now() where id = %s", (a["id"],))
+            return {"allow": True, "treatment": treatment, "approval": str(a["id"])}
+        if a and a["state"] == "pending":
+            return {"allow": False, "approval": str(a["id"]), "reason":
+                    f"BLOCKED by Sutradhar: this '{typ}' action is still waiting for the owner's answer. " + STOP}
+        if a and a["state"] == "refused" and a["decided_at"] > dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1):
+            said = f' The owner said: "{a["answer"]}".' if a["answer"] else ""
+            return {"allow": False, "approval": str(a["id"]), "reason":
+                    f"BLOCKED by Sutradhar: the owner refused this '{typ}' action.{said} Do not attempt it again."}
+        aid = uuid.uuid4()
+        job = d.get("job") or None
+        c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, "
+                  "first_of_type, needed) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                  (aid, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), who, job, first,
+                   2 if treatment == "ask twice" else 1))
+    return {"allow": False, "approval": str(aid), "reason":
+            f"BLOCKED by Sutradhar: this is a '{typ}' action, which needs the owner's own word ({treatment}). "
+            "The owner has been asked on the console. " + STOP}
+
+
+@app.post("/approval/{aid}")
+def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), text: str = Form(""),
+                    treat: str = Form(""), _: str = Depends(owner)):
+    text = text.strip()
+    with S.pool.connection() as c:
+        a = c.execute("select * from approvals where id = %s for update", (aid,)).fetchone()
+        if not a or a["state"] != "pending":
+            raise HTTPException(404, "this approval is no longer open")
+        if action == "refuse":
+            c.execute("update approvals set state = 'refused', answer = %s, decided_at = now() where id = %s", (text, aid))
+            outcome = "refused"
+        elif action == "approve":
+            n = a["confirmations"] + 1
+            done = n >= a["needed"]
+            c.execute("update approvals set confirmations = %s, answer = %s, state = %s, decided_at = %s where id = %s",
+                      (n, text or a["answer"], "approved" if done else "pending",
+                       dt.datetime.now(dt.timezone.utc) if done else None, aid))
+            outcome = "approved" if done else "approved once"
+        else:
+            raise HTTPException(400, "unknown action")
+        # The second question: how this type is treated from now on. Saved as the owner's rule.
+        if treat in TREATMENTS:
+            c.execute("insert into risk_rules (action_type, treatment, decided_by, note) values (%s, %s, 'owner', %s) "
+                      "on conflict (action_type) do update set treatment = excluded.treatment, decided_by = 'owner', "
+                      "decided_at = now(), note = excluded.note", (a["action_type"], treat, text))
+        # The decision is recorded in the owner's name, signed.
+        said = f"{outcome}: {a['summary']}" + (f" | rule for {a['action_type']} from now on: {treat}" if treat in TREATMENTS else "") \
+               + (f" | {text}" if text else "")
+        store.say(c, S.owner, a["requested_by"], f"gate/{aid}", said)
+        if outcome == "approved" and a["job_id"]:      # hand the step back to the agent that was stopped
+            j = c.execute("select agent, ticket_id, runner, payload from jobs where id = %s", (a["job_id"],)).fetchone()
+            if j and j["agent"]:
+                p = j["payload"] or {}
+                store.enqueue_job(c, "owner", "call", agent=j["agent"], ticket=j["ticket_id"], runner=j["runner"], payload={
+                    "instruction": "The owner approved this action, which you were stopped on earlier: "
+                                   f"{json.dumps(a['detail'], ensure_ascii=False)}\nCarry out exactly that action now, "
+                                   "unchanged (it will pass the check once), then report what happened.",
+                    "reply_thread": p.get("thread") or p.get("reply_thread") or ""})
+    if request.headers.get("x-requested-with") == "fetch":
+        return JSONResponse({"outcome": outcome})
+    return RedirectResponse("/waiting", status_code=303)
