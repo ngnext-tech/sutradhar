@@ -11,6 +11,7 @@ Makes no model calls. It stores what was said and queues jobs; runners do the wo
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime as dt
 import json
 import os
@@ -38,8 +39,6 @@ VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
 COOKIE = "sutradhar_session"
 STALE_JOB = "3 minutes"
 
-app = FastAPI(title="Sutradhar", docs_url=None, redoc_url=None, openapi_url=None)
-app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 
 
@@ -71,7 +70,6 @@ def housekeeping() -> None:
             pass
 
 
-@app.on_event("startup")
 def startup() -> None:
     S.console = signing.load_writer("console")
     S.owner = signing.load_writer("owner")
@@ -84,6 +82,17 @@ def startup() -> None:
         min_size=1, max_size=6, open=True)
     load_keys()
     threading.Thread(target=housekeeping, daemon=True).start()
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_: FastAPI):
+    startup()
+    yield
+    S.pool.close()
+
+
+app = FastAPI(title="Sutradhar", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
 
 # ---------------------------------------------------------------- owner session
