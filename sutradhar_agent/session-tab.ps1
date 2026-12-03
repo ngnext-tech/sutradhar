@@ -11,4 +11,12 @@ Remove-Item Env:CLAUDE*, Env:ANTHROPIC_*, Env:OPENAI_* -ErrorAction Ignore
 foreach ($k in $s.unset) { Remove-Item "Env:$k" -ErrorAction Ignore }
 foreach ($p in $s.env.PSObject.Properties) { Set-Item "Env:$($p.Name)" ([string]$p.Value) }
 $a = @($s.argv | ForEach-Object { [string]$_ })
-claude @a
+try { claude @a }
+finally {
+    # If the CLI is ended from outside it cannot put the terminal back. Left as it was, the
+    # tab keeps reporting mouse movement and focus changes, which print as rows of characters
+    # at the prompt. Turn off: mouse reporting, focus reporting, bracketed paste, the
+    # alternate screen; show the cursor.
+    $e = [char]27
+    [Console]::Write("$e[?1000l$e[?1002l$e[?1003l$e[?1006l$e[?1015l$e[?1004l$e[?2004l$e[?1049l$e[?25h")
+}
