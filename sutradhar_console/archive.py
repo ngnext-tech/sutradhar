@@ -47,7 +47,10 @@ def append(runner: str, tool: str, rel: str, offset: int, data: bytes, restart: 
     archive is kept under a dated name, never deleted, and a new copy starts.
     """
     p = target(runner, tool, rel)
-    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not root().is_dir():             # transcripts hold whatever was on screen: owner-only
+        root().mkdir(parents=True, mode=0o700)
+        os.chmod(root(), 0o700)
+    p.parent.mkdir(parents=True, exist_ok=True)
     have = p.stat().st_size if p.is_file() else 0
     if restart and have:
         stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
