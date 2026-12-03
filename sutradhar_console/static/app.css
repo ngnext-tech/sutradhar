@@ -92,7 +92,19 @@ time { color: var(--mute); font-size: 0.82rem; margin-left: 0.3rem; }
 .thread .who { font-size: 0.8rem; }
 .pending { color: var(--warn); font-weight: 600; }
 .say { position: sticky; bottom: calc(4.2rem + env(safe-area-inset-bottom)); display: flex; gap: 0.5rem; align-items: flex-end;
-       background: var(--paper); padding: 0.6rem 0; }
+       background: var(--paper); padding: 0.6rem 0; z-index: 4;
+       /* nothing of the thread may show between the message box and the tabs */
+       box-shadow: 0 2rem 0 var(--paper), 0 -0.6rem 0.6rem -0.3rem var(--paper); }
+body.chat main { padding-bottom: 6rem; }
+.md p { margin: 0 0 0.6rem; } .md p:last-child, .md ul:last-child, .md ol:last-child { margin-bottom: 0; }
+.md ul, .md ol { margin: 0 0 0.6rem; padding-left: 1.2rem; } .md ul { list-style: disc; } .md ol { list-style: decimal; } .md li { margin: 0.15rem 0; }
+.thread .md li { max-width: none; margin: 0.15rem 0; padding: 0; border: 0; background: none; border-radius: 0; }
+.md code { font-family: ui-monospace, Consolas, monospace; font-size: 0.88em; background: var(--line); padding: 0.05rem 0.3rem; border-radius: 4px; }
+.md pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--line); padding: 0.5rem 0.6rem; border-radius: 6px; font-size: 0.88em; margin: 0 0 0.6rem; }
+.md pre code { background: none; padding: 0; }
+.md h3 { font-size: 1rem; margin: 0.6rem 0 0.3rem; }
+.md.done { white-space: normal; }
+.pushbox .acts { margin-top: 0.4rem; }
 .say textarea { flex: 1; }
 
 .tabs { position: fixed; inset: auto 0 0 0; display: flex; background: var(--card); border-top: 1px solid var(--line);

@@ -13,6 +13,53 @@
   }
   localTimes();
 
+  // An agent's reply uses a little formatting (bold, code, lists, headings). Show it as
+  // such. Built node by node from the text: nothing in a message is ever run as HTML.
+  function inline(parent, text) {
+    var re = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/g, last = 0, m, el;
+    while ((m = re.exec(text))) {
+      if (m.index > last) { parent.append(text.slice(last, m.index)); }
+      if (m[0].charAt(0) === "`") { el = document.createElement("code"); el.textContent = m[0].slice(1, -1); }
+      else { el = document.createElement("strong"); inline(el, m[0].slice(2, -2)); }
+      parent.append(el); last = re.lastIndex;
+    }
+    if (last < text.length) { parent.append(text.slice(last)); }
+  }
+  var ITEM = /^\s*(?:[-*]|\d+[.)])\s+/, HEAD = /^#{1,6}\s+/, FENCE = /^\s*```/;
+  function formatted(el) {
+    if (el.classList.contains("done")) { return; }
+    var lines = el.textContent.replace(/\r/g, "").split("\n"), out = document.createDocumentFragment(), i = 0, node, item;
+    while (i < lines.length) {
+      var ln = lines[i];
+      if (FENCE.test(ln)) {
+        var code = []; i++;
+        while (i < lines.length && !FENCE.test(lines[i])) { code.push(lines[i]); i++; }
+        i++; node = document.createElement("pre"); item = document.createElement("code");
+        item.textContent = code.join("\n"); node.append(item); out.append(node);
+      } else if (!ln.trim()) { i++;
+      } else if (HEAD.test(ln)) {
+        node = document.createElement("h3"); inline(node, ln.replace(HEAD, "")); out.append(node); i++;
+      } else if (ITEM.test(ln)) {
+        node = document.createElement(/^\s*\d/.test(ln) ? "ol" : "ul");
+        while (i < lines.length && lines[i].trim() && !FENCE.test(lines[i]) && (ITEM.test(lines[i]) || /^\s+\S/.test(lines[i]))) {
+          if (ITEM.test(lines[i])) { item = document.createElement("li"); inline(item, lines[i].replace(ITEM, "")); node.append(item); }
+          else { item.append(" "); inline(item, lines[i].trim()); }
+          i++;
+        }
+        out.append(node);
+      } else {
+        node = document.createElement("p");
+        while (i < lines.length && lines[i].trim() && !ITEM.test(lines[i]) && !HEAD.test(lines[i]) && !FENCE.test(lines[i])) {
+          if (node.childNodes.length) { node.append(document.createElement("br")); }
+          inline(node, lines[i]); i++;
+        }
+        out.append(node);
+      }
+    }
+    el.textContent = ""; el.append(out); el.classList.add("done");
+  }
+  document.querySelectorAll(".md").forEach(formatted);
+
   function post(url, data) {
     return fetch(url, { method: "POST", body: new URLSearchParams(data), credentials: "same-origin",
                         headers: { "X-Requested-With": "fetch" } })
@@ -69,7 +116,7 @@
       var li = document.createElement("li"); li.className = m.sender === "owner" ? "me" : "them"; li.dataset.id = m.id;
       var who = document.createElement("span"); who.className = "who"; who.textContent = m.sender;
       var t = document.createElement("time"); t.setAttribute("datetime", m.at);
-      var body = document.createElement("div"); body.className = "pre"; body.textContent = m.body;
+      var body = document.createElement("div"); body.className = "pre md"; body.textContent = m.body; formatted(body);
       li.append(who, " ", t, body); thread.append(li); localTimes(li);
       li.scrollIntoView({ block: "end" });
     }
@@ -100,5 +147,62 @@
     var last = thread.lastElementChild; if (last) { last.scrollIntoView({ block: "end" }); }
   }
 
-  if ("serviceWorker" in navigator && window.isSecureContext) { navigator.serviceWorker.register("/sw.js").catch(function () {}); }
+  var worker = ("serviceWorker" in navigator && window.isSecureContext) ? navigator.serviceWorker.register("/sw.js") : null;
+  if (worker) { worker.catch(function () {}); }
+
+  // Notifications: on the Activity page, turn them on or off for this device.
+  var box = document.getElementById("push");
+  if (box && worker && "PushManager" in window && "Notification" in window) {
+    var state = document.getElementById("push-state"), on = document.getElementById("push-on"),
+        off = document.getElementById("push-off"), test = document.getElementById("push-test");
+    document.getElementById("push-none").hidden = true; box.hidden = false;
+    function json(url, data) {
+      return fetch(url, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify(data || {}) })
+        .then(function (r) { return r.json().then(function (j) { if (!r.ok) { throw new Error(j.detail || "It did not work."); } return j; }); });
+    }
+    function bytes(b64) {
+      var s = atob((b64 + "===".slice((b64.length + 3) % 4)).replace(/-/g, "+").replace(/_/g, "/")), a = new Uint8Array(s.length);
+      for (var i = 0; i < s.length; i++) { a[i] = s.charCodeAt(i); }
+      return a;
+    }
+    function show(sub, note) {
+      var denied = Notification.permission === "denied";
+      on.hidden = !!sub || denied; off.hidden = !sub; test.hidden = !sub;
+      state.textContent = note || (denied ? "Notifications are blocked for this site in the browser's settings. Allow them there, then reload."
+        : sub ? "Notifications are on for this device." : "Notifications are off for this device.");
+    }
+    function current() { return navigator.serviceWorker.ready.then(function (reg) { return reg.pushManager.getSubscription(); }); }
+    current().then(function (sub) {
+      show(sub);
+      if (sub) { json("/push/subscribe", sub.toJSON()).catch(function () {}); }     // keep the console's copy current
+    });
+    on.addEventListener("click", function () {
+      on.disabled = true;
+      Notification.requestPermission().then(function (p) {
+        if (p !== "granted") { throw new Error(p === "denied" ? "" : "Permission was not given."); }
+        return Promise.all([navigator.serviceWorker.ready, fetch("/push/key", { credentials: "same-origin" }).then(function (r) { return r.json(); })]);
+      }).then(function (v) {
+        return v[0].pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(v[1].key) });
+      }).then(function (sub) {
+        return json("/push/subscribe", sub.toJSON()).then(function () { show(sub, "Notifications are on for this device. Send a test to see one."); });
+      }).catch(function (e) { current().then(function (sub) { show(sub, e.message || undefined); }); })
+        .finally(function () { on.disabled = false; });
+    });
+    off.addEventListener("click", function () {
+      current().then(function (sub) {
+        if (!sub) { return show(null); }
+        return json("/push/unsubscribe", { endpoint: sub.endpoint }).then(function () { return sub.unsubscribe(); }).then(function () { show(null); });
+      }).catch(function (e) { state.textContent = e.message; });
+    });
+    test.addEventListener("click", function () {
+      test.disabled = true;
+      json("/push/test").then(function (j) {
+        var all = Object.keys(j.sent), ok = all.filter(function (k) { return j.sent[k] >= 200 && j.sent[k] < 300; });
+        state.textContent = all.length ? ("Test sent to " + ok.length + " of " + all.length + " device(s)." +
+          (ok.length < all.length ? " A push service refused: " + all.filter(function (k) { return ok.indexOf(k) < 0; }).map(function (k) { return k + " (" + (j.sent[k] || "no answer") + ")"; }).join(", ") : ""))
+          : "No device has notifications turned on.";
+      }).catch(function (e) { state.textContent = e.message; }).finally(function () { test.disabled = false; });
+    });
+  }
 })();

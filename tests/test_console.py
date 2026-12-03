@@ -582,3 +582,95 @@ def test_sign_in_through_cloudflare_access_is_checked_by_the_console(site, monke
         assert client.get("/waiting", headers={"cf-access-jwt-assertion": f"{head}.{none[1]}.", "host": "sutra.example"}).status_code == 403
     finally:
         settings.write_text(old, encoding="utf-8") if old is not None else settings.unlink()
+
+
+def test_notifications_reach_the_owners_devices_encrypted(site, monkeypatch, capsys):
+    import time
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+    from sutradhar_agent import cli
+    from sutradhar_console import push
+    client, console, remote, root = site
+    client.cookies.clear()
+    assert client.post("/login", data={"password": "a long password"}).status_code == 303
+
+    # A browser: its own key pair and secret, as a push subscription.
+    browser = ec.generate_private_key(ec.SECP256R1())
+    secret = push.b64(os.urandom(16))
+    p256dh = push.b64(browser.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint))
+    sub = {"endpoint": "https://push.example.net/send/abc", "keys": {"p256dh": p256dh, "auth": secret}}
+
+    # The encryption is the standard one: what is sent opens with the browser's key and nothing else.
+    body = push.encrypt(b"hello", p256dh, secret)
+    assert b"hello" not in body and push.decrypt(body, browser, secret) == b"hello"
+    with pytest.raises(Exception):
+        push.decrypt(body, ec.generate_private_key(ec.SECP256R1()), secret)
+
+    # The console's statement to the push service verifies with the key it publishes.
+    key = client.get("/push/key").json()["key"]
+    head = push.authorization(sub["endpoint"], "https://console.example")
+    token, k = head.removeprefix("vapid t=").split(", k=")
+    assert k == key
+    h, c, sig = token.split(".")
+    claims = json.loads(push.unb64(c))
+    assert claims["aud"] == "https://push.example.net" and claims["sub"] == "https://console.example" and claims["exp"] > time.time()
+    raw = push.unb64(sig)
+    ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), push.unb64(k)).verify(
+        encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big")), f"{h}.{c}".encode(),
+        ec.ECDSA(hashes.SHA256()))
+
+    # Only the signed-in owner subscribes a device, and only to a real push address.
+    for bad in ({**sub, "endpoint": "http://push.example.net/x"}, {**sub, "endpoint": "https://192.168.0.5/x"},
+                {**sub, "endpoint": "https://localhost/x"}, {"endpoint": sub["endpoint"], "keys": {"p256dh": "AAAA", "auth": secret}}):
+        assert client.post("/push/subscribe", json=bad).status_code == 400
+    assert client.post("/push/subscribe", json=sub).status_code == 200
+    assert client.post("/push/subscribe", json=sub).status_code == 200            # again: still one device
+    assert "Notifications" in client.get("/activity").text
+
+    got = []
+    def fake_post(s, payload, contact, urgent=False):
+        got.append((s["endpoint"], json.loads(push.decrypt(push.encrypt(json.dumps(payload).encode(), s["p256dh"], s["auth"]), browser, secret)), urgent))
+        return 201
+    monkeypatch.setattr(push, "post", fake_post)
+    def arrived(n):
+        for _ in range(60):
+            if len(got) >= n:
+                return True
+            time.sleep(0.05)
+        return False
+
+    assert client.post("/push/test").json() == {"sent": {"push.example.net": 201}}
+    assert got[-1][1]["body"] == "Notifications work on this device."
+
+    # An agent asks for the owner's attention, through the API and through `sut notify`.
+    helper = remote["helper"]
+    assert signed(client, helper, "POST", "/api/notify", {"text": "  "}).status_code == 400
+    assert signed(client, helper, "POST", "/api/notify", {"text": "x", "url": "https://elsewhere.example/"}).status_code == 400
+    assert signed(client, helper, "POST", "/api/notify", {"text": "The build is ready", "url": "/ticket/T-0001"}).json() == {"devices": 1}
+    assert arrived(2) and got[-1][1] == {"title": "From helper", "body": "The build is ready", "url": "/ticket/T-0001", "tag": "notify-helper"}
+
+    # A reply to the owner in a thread notifies; so does a ticket put in the owner's hands; so does an approval.
+    body = signing.make_message("helper", "owner", "agent/helper", "Here is the **answer** you asked for")
+    env = {"body": body, "sig": base64.b64encode(helper.sign(body)).decode(), "key_id": helper.key_id}
+    assert signed(client, remote["runner-t"], "POST", "/api/messages", env).status_code == 200
+    assert arrived(3) and got[-1][1]["title"] == "helper replied" and got[-1][1]["url"] == "/talk/helper"
+    with console.S.pool.connection() as c:
+        tid = store.next_ticket_id(c)
+    fields = {**FIELDS, "id": tid, "title": "Choose the colour"}
+    body = signing.make_body("helper", tid, "ticket.created", {"fields": fields})
+    env = {"body": body, "sig": base64.b64encode(helper.sign(body)).decode(), "key_id": helper.key_id}
+    assert signed(client, helper, "POST", "/api/events", env).status_code == 200
+    assert arrived(4) and got[-1][1]["title"] == "Waiting on you" and got[-1][1]["url"] == f"/ticket/{tid}"
+    r = signed(client, helper, "POST", "/api/gate/check", {"type": "pay", "summary": "pay an invoice", "detail": {"command": "pay --invoice 7"},
+                                                            "fingerprint": secrets.token_hex(32)})
+    assert r.json()["allow"] is False
+    assert arrived(5) and got[-1][1]["title"] == "Approval needed" and got[-1][2] is True
+
+    # A browser that is gone is forgotten.
+    monkeypatch.setattr(push, "post", lambda *a, **k: 410)
+    assert client.post("/push/test").json() == {"sent": {"push.example.net": 410}}
+    assert client.post("/push/test").json() == {"sent": {}}
+    assert signed(client, helper, "POST", "/api/notify", {"text": "anyone there"}).json() == {"devices": 0}
+    client.cookies.clear()
+    assert client.post("/push/subscribe", json=sub).status_code == 303           # not signed in: no

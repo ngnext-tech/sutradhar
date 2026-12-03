@@ -9,6 +9,7 @@
   sut set T-0001 key=value ... [--note "why"]
   sut new --title .. --ask .. --done-means .. --next-step .. --lane .. [--status S] [--waiting-on W]
   sut call AGENT "what to do" [--ticket T-0001]
+  sut notify "text" [--url /ticket/T-0001] [--urgent]    a notification on the owner's devices
 
 Who you are comes from NG_NEXT_SUTRADHAR_WRITER; every write is signed with that writer's key.
 """
@@ -84,6 +85,7 @@ def main() -> int:
     p.add_argument("--status", default="open"); p.add_argument("--waiting-on", default="")
     p.add_argument("--source", default=""); p.add_argument("--due", default=""); p.add_argument("--urgent", action="store_true")
     p = sub.add_parser("call"); p.add_argument("agent"); p.add_argument("instruction"); p.add_argument("--ticket", default="")
+    p = sub.add_parser("notify"); p.add_argument("text"); p.add_argument("--url", default=""); p.add_argument("--urgent", action="store_true")
     a = ap.parse_args()
 
     try:
@@ -127,6 +129,10 @@ def main() -> int:
                 fields["priority"] = "urgent"
             e = api.event(tid, "ticket.created", {"fields": fields})
             print(f"{tid} " + (QUEUED if e.get("queued") else f"opened by {e['writer']}"))
+        elif a.cmd == "notify":
+            r = api.call("POST", "/api/notify", {"text": a.text, "url": a.url, "urgent": a.urgent})
+            print(f"sent to {r['devices']} device(s)" if r["devices"] else
+                  "not delivered: no device of the owner's has notifications turned on")
         elif a.cmd == "call":
             payload = {"instruction": a.instruction, "reply_thread": f"agent/{a.agent}"}
             j = api.call("POST", "/api/jobs", {"agent": a.agent, "kind": "call", "ticket": a.ticket, "payload": payload})

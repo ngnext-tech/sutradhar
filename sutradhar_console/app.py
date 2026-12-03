@@ -32,7 +32,7 @@ from psycopg_pool import ConnectionPool
 from sutradhar_agent import profiles
 from sutradhar_db import export, signing, store
 
-from . import access, archive, auth, decisions
+from . import access, archive, auth, decisions, push
 
 HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -47,6 +47,7 @@ class State:
     owner: signing.Writer
     console: signing.Writer
     auth: auth.OwnerAuth
+    push: push.Sender
     keys: dict = {}
 
 
@@ -70,6 +71,12 @@ def housekeeping() -> None:
             pass
 
 
+def push_contact() -> str:
+    """How a push service can reach whoever runs this console: the console's public address."""
+    conf = access.settings()
+    return f"https://{conf['hostname']}" if conf else "https://localhost"
+
+
 def startup() -> None:
     S.console = signing.load_writer("console")
     S.owner = signing.load_writer("owner")
@@ -81,6 +88,7 @@ def startup() -> None:
                     row_factory=dict_row, options="-c search_path=sutradhar"),
         min_size=1, max_size=6, open=True)
     load_keys()
+    S.push = push.Sender(S.pool, push_contact)
     threading.Thread(target=housekeeping, daemon=True).start()
 
 
@@ -395,13 +403,57 @@ def activity(request: Request, _: str = Depends(owner)):
         runners = c.execute(
             "select claimed_by as runner, max(heartbeat_at) as seen from jobs "
             "where claimed_by is not null group by claimed_by").fetchall()
+        devices = c.execute("select label, created_at, last_ok_at, failures from push_subscriptions "
+                            "order by created_at").fetchall()
         shipped = c.execute(
             "select runner, count(*) as files, sum(bytes) as bytes, max(last_at) as last_at "
             "from transcripts group by runner order by runner").fetchall()
     for e in events:
         e["what"] = describe(e)
-    return page(request, "activity.html", events=events, jobs=jobs, runners=runners, shipped=shipped,
+    return page(request, "activity.html", events=events, jobs=jobs, runners=runners, shipped=shipped, devices=devices,
                 counts={r["status"]: r["n"] for r in counts}, statuses=store.STATUSES)
+
+
+# ---------------------------------------------------------------- notifications on the owner's devices
+
+@app.get("/push/key")
+def push_key(_: str = Depends(owner)):
+    return {"key": push.public_key()}
+
+
+@app.post("/push/subscribe")
+async def push_subscribe(request: Request, _: str = Depends(owner)):
+    d = await request.json()
+    keys = d.get("keys") or {}
+    endpoint = str(d.get("endpoint", ""))
+    try:
+        ok = push.allowed_endpoint(endpoint) and len(push.unb64(keys["p256dh"])) == 65 and len(push.unb64(keys["auth"])) == 16
+    except (KeyError, ValueError, TypeError):
+        ok = False
+    if not ok:
+        raise HTTPException(400, "that is not a push subscription")
+    with S.pool.connection() as c:
+        c.execute("insert into push_subscriptions (endpoint, p256dh, auth, label) values (%s, %s, %s, %s) "
+                  "on conflict (endpoint) do update set p256dh = excluded.p256dh, auth = excluded.auth, "
+                  "label = excluded.label, failures = 0",
+                  (endpoint, keys["p256dh"], keys["auth"], str(request.headers.get("user-agent", ""))[:200]))
+    return {"ok": True}
+
+
+@app.post("/push/unsubscribe")
+async def push_unsubscribe(request: Request, _: str = Depends(owner)):
+    d = await request.json()
+    with S.pool.connection() as c:
+        c.execute("delete from push_subscriptions where endpoint = %s", (str(d.get("endpoint", "")),))
+    return {"ok": True}
+
+
+@app.post("/push/test")
+def push_test(_: str = Depends(owner)):
+    """Send a sample to every device now and say what each push service answered."""
+    sent = S.push.deliver({"title": "Sutradhar", "body": "Notifications work on this device.", "url": "/waiting",
+                           "tag": "test"})
+    return {"sent": sent}
 
 
 # ---------------------------------------------------------------- API for runners and agents
@@ -457,6 +509,22 @@ def health():
     return {"ok": True, "version": VERSION}
 
 
+@app.post("/api/notify")
+def api_notify(ctx=Depends(signed)):
+    """An agent or script asks for the owner's attention on his devices."""
+    who, d = ctx
+    text = " ".join(str(d.get("text", "")).split())
+    if not text:
+        raise HTTPException(400, "say what the notification is about")
+    url = str(d.get("url") or "/waiting")
+    if not url.startswith("/") or url.startswith("//"):
+        raise HTTPException(400, "url must be a path on this console")
+    with S.pool.connection() as c:
+        n = c.execute("select count(*) as n from push_subscriptions").fetchone()["n"]
+    S.push.notify(f"From {who}", text, url, tag=f"notify-{who}", urgent=bool(d.get("urgent")))
+    return {"devices": n}
+
+
 @app.get("/api/whoami")
 def api_whoami(ctx=Depends(signed)):
     """Which writer the caller's key belongs to: how a machine checks its key is registered."""
@@ -471,6 +539,16 @@ def api_event(ctx=Depends(signed)):
             e = store.relay_event(c, d["body"], base64.b64decode(d["sig"]), d["key_id"])
         except psycopg.Error as err:
             raise db_error(err)
+        try:                                   # a ticket someone else just put in the owner's hands
+            b = json.loads(d["body"])
+            p = b.get("payload") or {}
+            now_waiting = (p.get("set") or p.get("fields") or {}).get("status") == "waiting-owner"
+            if now_waiting and e["writer"] != "owner":
+                t = c.execute("select title from tickets where id = %s", (e["ticket_id"],)).fetchone()
+                S.push.notify("Waiting on you", f"{e['ticket_id']} {t['title'] if t else ''}",
+                              f"/ticket/{e['ticket_id']}", tag=e["ticket_id"])
+        except (ValueError, AttributeError):
+            pass
     return {"ticket": e["ticket_id"], "seq": e["seq"], "writer": e["writer"]}
 
 
@@ -482,6 +560,10 @@ def api_message(ctx=Depends(signed)):
             m = store.post_message(c, d["body"], base64.b64decode(d["sig"]), d["key_id"])
         except psycopg.Error as err:
             raise db_error(err)
+    if m["recipient"] == "owner":
+        agent = m["thread"].partition("/")[2] if m["thread"].startswith("agent/") else ""
+        S.push.notify(f"{m['sender']} replied", " ".join(m["body"].split()), f"/talk/{agent}" if agent else "/talk",
+                      tag=m["thread"])
     return {"id": str(m["id"]), "thread": m["thread"]}
 
 
@@ -744,6 +826,7 @@ def api_gate_check(ctx=Depends(signed)):
                   "first_of_type, needed) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                   (aid, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), who, job, first,
                    2 if treatment == "ask twice" else 1))
+    S.push.notify("Approval needed", f"{who} wants to: {typ}", "/waiting", tag=f"approval-{aid}", urgent=True)
     return {"allow": False, "approval": str(aid), "reason":
             f"BLOCKED by Sutradhar: this is a '{typ}' action, which needs the owner's own word ({treatment}). "
             "The owner has been asked on the console. " + STOP}

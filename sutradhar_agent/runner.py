@@ -34,6 +34,7 @@ HOW = """## How you work here
     sut set T-0001 key=value --note "why"    change fields
     sut new --title .. --ask .. --done-means .. --next-step .. --lane ..   open a ticket
     sut call AGENT "what to do" --ticket T-0001    hand a step to another named agent
+    sut notify "text"              a notification on the owner's phone and other devices. This is the only way to notify the owner; do not use any other notification tool.
 - Your final answer is recorded under your name. Say what you did and what you found, with evidence: a path, a link, a commit, or the output of a check. Do not call something done unless you checked it.
 - If a step is blocked, say exactly what blocked it. If the owner must decide something, ask it as one plain question at the end."""
 
