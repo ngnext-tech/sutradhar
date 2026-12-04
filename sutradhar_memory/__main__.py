@@ -121,6 +121,9 @@ def verify(workers: int) -> dict:
                 "distinct_sessions_read": one("select count(distinct session) as n from mem_check"),
                 "of_them_missing_from_the_store_sessions": one("select count(*) as n from (select distinct session from mem_check) t "
                                                                "where not exists (select 1 from mem_sessions s where s.id = t.session)"),
+                "missing_are_in_sessions": {r["session"]: r["n"] for r in c.execute(
+                    "select t.session, count(*) as n from (select distinct session, key from mem_check) t "
+                    "where not exists (select 1 from mem_messages m where m.key = t.key) group by 1 order by 2 desc limit 12")},
                 "session_listings_missing": one("select count(*) as n from (select distinct session, key from mem_check) t "
                                                 "where not exists (select 1 from mem_in i where i.session = t.session and i.key = t.key)")}
 
