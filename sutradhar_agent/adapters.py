@@ -194,10 +194,38 @@ def parse_claude_json(out: str) -> dict | None:
     return d if isinstance(d, dict) else None
 
 
+LIMIT = re.compile(r"usage limit|rate limit|limit reached|hit your (usage )?limit|out of (extra )?usage|quota exceeded|"
+                   r"too many requests|overloaded", re.I)
+CARRY_ON = ("You were interrupted in the middle of this job: the program running you was restarted. Carry on from where you "
+            "stopped. First look at what is already done (the ticket's log, the files) and do not do it twice. Then finish, "
+            "and give your final answer as you would have.")
+
+
+def limit_minutes(text: str, now: float | None = None) -> int | None:
+    """If this is the CLI saying the subscription's limit was reached: how many minutes to
+    wait before trying again. None if it is not that."""
+    if not text or not LIMIT.search(text):
+        return None
+    now = time.time() if now is None else now
+    m = re.search(r"\|(\d{10})\b", text)                           # a reset time given as a clock value
+    if m:
+        return max(5, min(int((int(m.group(1)) - now) // 60) + 2, 360))
+    m = re.search(r"resets?\s*(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)", text, re.I)
+    if m:
+        hour = int(m.group(1)) % 12 + (12 if m.group(3).lower() == "pm" else 0)
+        t = time.localtime(now)
+        mins = (hour * 60 + int(m.group(2) or 0)) - (t.tm_hour * 60 + t.tm_min)
+        return max(5, min(mins + (1440 if mins <= 0 else 0) + 2, 360))
+    return 30
+
+
 def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
-    sid = str(uuid.uuid4())
-    argv = [find("claude"), "-p", "--output-format", "json", "--session-id", sid,
+    resume = env.get("NG_NEXT_SUTRADHAR_RESUME", "")
+    sid = resume or env.get("NG_NEXT_SUTRADHAR_SESSION_ID") or str(uuid.uuid4())
+    argv = [find("claude"), "-p", "--output-format", "json", *(["--resume", sid] if resume else ["--session-id", sid]),
             "--settings", json.dumps(gate_settings())]
+    if resume:
+        prompt = CARRY_ON
     if profile.model:
         argv += ["--model", profile.model]
     if profile.mode:

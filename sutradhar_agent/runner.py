@@ -124,7 +124,8 @@ def gate_unproven(cli: str = "claude") -> str:
     """"" if the check before commands is shown to be called by this CLI on this machine, else why not."""
     try:
         name = "gate-proof.json" if cli == "claude" else f"gate-proof-{cli}.json"
-        return adapters.prove_gate(adapters.child_env({"PYTHONPATH": str(REPO)}), shipper.state_dir() / name, cli=cli)
+        with PROOF_LOCK:
+            return adapters.prove_gate(adapters.child_env({"PYTHONPATH": str(REPO)}), shipper.state_dir() / name, cli=cli)
     except FileNotFoundError as e:
         return str(e)
 
@@ -309,6 +310,21 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     turns = int(p.get("max_turns") or (60 if job.get("kind") == "routine" else 0))
     if turns:
         env["NG_NEXT_SUTRADHAR_MAX_TURNS"] = str(turns)
+    # The session this run is in is recorded at once, so that if the runner is stopped
+    # half way the next attempt can carry on in the same session instead of starting again.
+    before = job.get("result") or {}
+    if pr.cli == "claude":
+        slug = "".join(ch if ch.isalnum() else "-" for ch in str(Path(cwd).resolve()))
+        old = str(before.get("session") or "")
+        if before.get("interrupted") and old and (Path.home() / ".claude" / "projects" / slug / f"{old}.jsonl").is_file():
+            env["NG_NEXT_SUTRADHAR_RESUME"] = old
+            log(f"job {jid[:8]} was interrupted; carrying on in its session {old[:8]}")
+        else:
+            env["NG_NEXT_SUTRADHAR_SESSION_ID"] = str(uuid.uuid4())
+            try:
+                api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": env["NG_NEXT_SUTRADHAR_SESSION_ID"], "cli": pr.cli})
+            except (ApiError, Offline):
+                pass
     log(f"job {jid[:8]} {job['kind']} for {agent} via {pr.cli} in {cwd}")
     try:
         res = run(pr, prompt, cwd, env, timeout)
@@ -320,6 +336,13 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     api.call("POST", f"/api/runs/{rid}/end", {"exit_code": res.exit_code, "transcript_path": res.transcript,
                                               "summary": f"Asked: {ask[:300]}\nAnswered: {res.text[:1500]}"})
     if not res.ok:
+        wait = adapters.limit_minutes(f"{res.error} {res.text}")
+        if wait:                        # the subscription's limit: not a failure of the job, it waits
+            held = api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": wait, "cli": pr.cli,
+                                                             "reason": (res.error or res.text).strip()[-200:]})
+            if held.get("ok"):
+                log(f"job {jid[:8]} held for {held['minutes']} minutes: the {pr.cli} limit was reached")
+                return
         return fail(res.error or res.text or f"{pr.cli} exited with {res.exit_code} and said nothing")
     # The agent that did the work reports it, under its own name.
     if job.get("ticket_id"):
@@ -335,12 +358,36 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         + (f", {res.usage.get('turns', '?')} turns" if res.usage else ""))
 
 
+def work(job: dict, api: Client, name: str, timeout: int) -> None:
+    """One job, start to finish. One bad job must not stop the runner."""
+    try:
+        handle(job, api, name, timeout)
+    except (ApiError, Offline) as e:
+        log(f"job {job['id'][:8]} could not be reported: {e}")
+    except Exception as e:
+        log(f"job {job['id'][:8]} crashed the handler: {e!r}")
+        pl = job.get("payload") or {}
+        try:
+            if pl.get("thread") or pl.get("reply_thread"):
+                api.message(job["created_by"], pl.get("thread") or pl.get("reply_thread"),
+                            f"{job.get('agent') or 'the job'} did not finish: runner error: {e!r}")
+            api.call("POST", f"/api/jobs/{job['id']}/finish",
+                     {"state": "failed", "result": {"error": f"runner error: {e!r}"[:1000]}})
+        except (ApiError, Offline):
+            pass
+
+
+PROOF_LOCK = threading.Lock()            # two jobs starting together must not both run the proof
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", default=os.environ.get("NG_NEXT_SUTRADHAR_RUNNER"), required=not os.environ.get("NG_NEXT_SUTRADHAR_RUNNER"))
     ap.add_argument("--poll", type=float, default=3.0, help="seconds between checks when idle")
     ap.add_argument("--timeout", type=int, default=1800, help="seconds a single job may run")
     ap.add_argument("--once", action="store_true", help="take at most one job, then exit")
+    ap.add_argument("--parallel", type=int, default=int(os.environ.get("NG_NEXT_SUTRADHAR_PARALLEL", "2")),
+                    help="how many jobs this runner works on at once (never two for the same agent)")
     ap.add_argument("--no-archive", action="store_true", help="do not ship transcripts from this machine")
     ap.add_argument("--working-copy", action="store_true",
                     help="laptop: keep a working copy and an outbox, and read profiles from the copy")
@@ -366,9 +413,15 @@ def main() -> int:
         threading.Thread(target=shipper.Shipper(Client(a.name)).run_forever,
                          kwargs={"log": log}, daemon=True).start()
     offline = False
+    active: dict = {}                    # job id -> (thread, agent)
     while True:
+        for k in [k for k, (t, _) in active.items() if not t.is_alive()]:
+            del active[k]
+        if len(active) >= max(1, a.parallel) and not a.once:
+            time.sleep(1)
+            continue
         try:
-            job = api.call("POST", "/api/jobs/claim")["job"]
+            job = api.call("POST", "/api/jobs/claim", {"busy_agents": sorted({ag for _, ag in active.values() if ag})})["job"]
             if offline:
                 log("console reachable again")
                 offline = False
@@ -382,22 +435,13 @@ def main() -> int:
             log(f"console refused the claim: {e}")
             time.sleep(30)
             continue
-        if job:
-            try:
-                handle(job, api, a.name, a.timeout)
-            except (ApiError, Offline) as e:
-                log(f"job {job['id'][:8]} could not be reported: {e}")
-            except Exception as e:      # one bad job must not stop the runner
-                log(f"job {job['id'][:8]} crashed the handler: {e!r}")
-                pl = job.get("payload") or {}
-                try:
-                    if pl.get("thread") or pl.get("reply_thread"):
-                        api.message(job["created_by"], pl.get("thread") or pl.get("reply_thread"),
-                                    f"{job.get('agent') or 'the job'} did not finish: runner error: {e!r}")
-                    api.call("POST", f"/api/jobs/{job['id']}/finish",
-                             {"state": "failed", "result": {"error": f"runner error: {e!r}"[:1000]}})
-                except (ApiError, Offline):
-                    pass
+        if job and a.once:
+            work(job, Client(a.name), a.name, a.timeout)
+        elif job:
+            # Each job has its own connection to the console and its own thread.
+            t = threading.Thread(target=work, args=(job, Client(a.name), a.name, a.timeout), daemon=True)
+            active[job["id"]] = (t, job.get("agent") or "")
+            t.start()
         if a.once:
             return 0
         if not job:

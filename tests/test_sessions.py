@@ -246,3 +246,25 @@ def test_reading_is_not_stopped_and_carried_commands_are_read():
     assert kind("echo 'reboot now' | ssh host bash") == "production.service"      # text piped into a shell is commands
     assert kind("echo 'rm -rf /x' | bash") == "delete.files"
     assert kind("sudo -n systemctl stop some-service") == "production.service"
+
+
+def test_a_limit_is_told_from_a_failure_and_an_interrupted_run_carries_on(monkeypatch):
+    import time as _time
+    from sutradhar_agent import adapters
+    now = _time.mktime((2026, 12, 4, 13, 0, 0, 0, 0, -1))                      # 13:00 local time
+    assert adapters.limit_minutes("Claude usage limit reached. Resets at 3pm", now) == 122
+    assert adapters.limit_minutes("You've hit your limit - resets 1:30 pm", now) == 32
+    assert adapters.limit_minutes(f"Claude AI usage limit reached|{int(now) + 3600}", now) == 62
+    assert adapters.limit_minutes("rate limit, try again later", now) == 30
+    assert adapters.limit_minutes("resets at 2am: usage limit", now) == 360                 # never held longer than six hours
+    for not_a_limit in ("the file was not found", "", "permission denied"):
+        assert adapters.limit_minutes(not_a_limit, now) is None
+    seen = {}
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "run_process", lambda argv, prompt, *a: (seen.update(argv=argv, prompt=prompt), (0, '{"result": "ok"}', ""))[1])
+    pr = profiles.Profile(name="helper")
+    adapters.run_claude(pr, "Do the job.", ".", {"NG_NEXT_SUTRADHAR_SESSION_ID": "new-1"}, 5)
+    assert seen["argv"][seen["argv"].index("--session-id") + 1] == "new-1" and seen["prompt"] == "Do the job."
+    adapters.run_claude(pr, "Do the job.", ".", {"NG_NEXT_SUTRADHAR_RESUME": "old-9"}, 5)
+    assert seen["argv"][seen["argv"].index("--resume") + 1] == "old-9" and "--session-id" not in seen["argv"]
+    assert "interrupted" in seen["prompt"] and "do not do it twice" in seen["prompt"]       # it carries on, it does not start again

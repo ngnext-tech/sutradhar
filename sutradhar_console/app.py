@@ -67,9 +67,49 @@ def housekeeping() -> None:
         time.sleep(60)
         try:
             with S.pool.connection() as c:
-                c.execute("select requeue_stale_jobs(%s::interval)", (STALE_JOB,))
+                sweep(c, time.time())
         except Exception:
             pass
+
+
+RUNNER_QUIET = 600            # seconds without a runner asking for work before the owner is told
+SEEN: dict = {}               # runner -> when it last asked for work
+TOLD_DOWN: set = set()        # runners the owner has been told about, until they are back
+TOLD_LIMIT: dict = {}         # (runner, cli) -> until when the owner need not be told again
+STARTED = time.time()
+
+
+def tell_owner(c, agent: str, text: str, ticket: str = "") -> None:
+    """Something the system itself must say to the owner: in the thread of the face it concerns."""
+    thread = f"agent/{agent}" if agent else "system"
+    store.say(c, S.console, "owner", thread, text, ticket or "")
+    S.push.notify("Sutradhar", " ".join(text.split()), f"/talk/{agent}" if agent else "/activity", tag=thread)
+
+
+def sweep(c, now: float) -> dict:
+    """Once a minute: put back jobs whose runner stopped answering, and say what the owner
+    should know about work that is not moving. Returns what it did, for tests."""
+    did = {"requeued": c.execute("select requeue_stale_jobs(%s::interval) as n", (STALE_JOB,)).fetchone()["n"],
+           "gave_up": 0, "down": []}
+    # A job that was given up after three attempts: said once, in the face's thread.
+    for j in c.execute("select id, agent, ticket_id, kind, payload from jobs where state = 'failed' "
+                       "and result->>'error' like 'runner stopped answering%%' and result->>'told' is null").fetchall():
+        what = (j["payload"] or {}).get("routine") or j["kind"]
+        tell_owner(c, j["agent"] or "", f"A {what} job for {j['agent'] or 'an agent'} was given up: the runner stopped answering "
+                   "three times while working on it. Nothing more will happen to it unless it is started again.", j["ticket_id"] or "")
+        c.execute("update jobs set result = result || '{\"told\": true}'::jsonb where id = %s", (j["id"],))
+        did["gave_up"] += 1
+    # A runner that has stopped asking for work while work waits for it.
+    waiting = c.execute("select runner, count(*) as n, min(not_before) as oldest from jobs where state = 'queued' "
+                        "and runner is not null and not_before < now() - interval '10 minutes' group by runner").fetchall()
+    for w in waiting:
+        quiet = now - SEEN.get(w["runner"], STARTED)
+        if quiet > RUNNER_QUIET and w["runner"] not in TOLD_DOWN:
+            TOLD_DOWN.add(w["runner"])
+            tell_owner(c, "", f"{w['runner']} has not asked for work for {int(quiet // 60)} minutes and {w['n']} job(s) wait for it. "
+                       "The machine may be off, asleep or without network. The jobs stay queued and start by themselves when it is back.")
+            did["down"].append(w["runner"])
+    return did
 
 
 def push_contact() -> str:
@@ -871,18 +911,46 @@ def api_usage(days: int = 7, ctx=Depends(signed)):
 @app.post("/api/jobs/claim")
 def api_claim(ctx=Depends(signed)):
     who = runner_only(ctx[0])
+    busy = [str(a) for a in (ctx[1] or {}).get("busy_agents", [])][:50] if isinstance(ctx[1], dict) else []
+    SEEN[who] = time.time()
     with S.pool.connection() as c:
-        j = c.execute("select * from claim_job(%s)", (who,)).fetchone()
+        if who in TOLD_DOWN:
+            TOLD_DOWN.discard(who)
+            tell_owner(c, "", f"{who} is back and taking work again.")
+        j = c.execute("select * from claim_job(%s, %s)", (who, busy)).fetchone()
     return {"job": jsonable(j) if j else None}
 
 
 @app.post("/api/jobs/{jid}/heartbeat")
 def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
     who = runner_only(ctx[0])
+    extra = {k: str(v)[:200] for k, v in (ctx[1] or {}).items() if k in ("session", "cli")} if isinstance(ctx[1], dict) else {}
     with S.pool.connection() as c:
-        n = c.execute("update jobs set heartbeat_at = now() where id = %s and claimed_by = %s "
-                      "and state = 'claimed'", (jid, who)).rowcount
+        n = c.execute("update jobs set heartbeat_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
+                      "where id = %s and claimed_by = %s and state = 'claimed'", (Jsonb(extra), jid, who)).rowcount
     return {"ok": n == 1}
+
+
+@app.post("/api/jobs/{jid}/hold")
+def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
+    """The runner could not do this job now for a reason that passes by itself (the
+    subscription's limit was reached). The job goes back in the queue until then."""
+    who, d = runner_only(ctx[0]), ctx[1]
+    minutes = max(5, min(int(d.get("minutes") or 30), 360))
+    reason, cli = " ".join(str(d.get("reason", "")).split())[:300], str(d.get("cli", ""))[:20]
+    with S.pool.connection() as c:
+        j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
+                      "not_before = now() + make_interval(mins => %s), "
+                      "result = coalesce(result, '{}'::jsonb) || %s where id = %s and claimed_by = %s and state = 'claimed' "
+                      "returning agent, ticket_id, not_before", (minutes, Jsonb({"held": reason}), jid, who)).fetchone()
+        if not j:
+            return {"ok": False}
+        if TOLD_LIMIT.get((who, cli), 0) < time.time():       # said once per hold, not once per job
+            TOLD_LIMIT[(who, cli)] = time.time() + minutes * 60
+            until = j["not_before"].astimezone(routines.zone()).strftime("%H:%M")
+            tell_owner(c, j["agent"] or "", f"Work for the {cli or 'model'} CLI on {who} is on hold until about {until}: its "
+                       f"subscription limit was reached ({reason[:120]}). Held jobs start again by themselves.", j["ticket_id"] or "")
+    return {"ok": True, "minutes": minutes}
 
 
 @app.post("/api/jobs/{jid}/finish")

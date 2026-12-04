@@ -5,6 +5,7 @@
 rights, and they build and remove their own database and writers."""
 import base64
 import json
+import time
 import os
 import secrets
 
@@ -1053,3 +1054,58 @@ def test_done_needs_evidence_that_holds_and_a_fresh_reader_where_it_cannot_be_ch
     with console.S.pool.connection() as c:                                               # the owner's own closing is never checked
         console.owner_decision(c, e, "done", "weekly is fine, done")
         assert c.execute("select status from tickets where id = %s", (e,)).fetchone()["status"] == "done"
+
+
+def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
+    from sutradhar_agent import adapters, runner
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+    # 1. Two jobs for one agent are not worked on at once; a job for another agent is.
+    one = helper.call("POST", "/api/jobs", {"agent": "helper", "kind": "call", "payload": {"instruction": "first"}})["id"]
+    two = helper.call("POST", "/api/jobs", {"agent": "helper", "kind": "call", "payload": {"instruction": "second"}})["id"]
+    job = api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]
+    assert job["id"] == one and api.call("POST", "/api/jobs/claim", {"busy_agents": ["helper"]})["job"] is None
+
+    # 2. The session is recorded as the run starts; a job put back keeps it and is marked interrupted.
+    assert api.call("POST", f"/api/jobs/{one}/heartbeat", {"session": "abc-123", "cli": "claude"}) == {"ok": True}
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set heartbeat_at = now() - interval '10 minutes' where id = %s", (one,))
+        assert console.sweep(c, time.time())["requeued"] == 1
+        back = c.execute("select state, result from jobs where id = %s", (one,)).fetchone()
+    assert back["state"] == "queued" and back["result"]["session"] == "abc-123" and back["result"]["interrupted"] is True
+    again = api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]
+    assert again["id"] == one and again["result"]["interrupted"] is True
+
+    # 3. The subscription's limit holds the job; it is not failed, and the owner is told once.
+    seen = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
+        seen.append(env.get("NG_NEXT_SUTRADHAR_RESUME", "")), adapters.Result(False, "", 1, error="Claude usage limit reached. Resets at 3pm"))[1])
+    runner.handle(again, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        held = c.execute("select state, attempts, not_before > now() as later, result from jobs where id = %s", (one,)).fetchone()
+        said = c.execute("select sender, body from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
+    assert held["state"] == "queued" and held["later"] and "usage limit" in held["result"]["held"]
+    assert said["sender"] == "console" and "on hold until about" in said["body"] and "start again by themselves" in said["body"]
+    assert api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]["id"] == two        # the held one is not handed out
+
+    # 4. A runner that stops asking for work while work waits: the owner is told once, and told when it is back.
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'queued', claimed_by = null, not_before = now() - interval '20 minutes' where id = %s", (two,))
+        console.SEEN["runner-t"] = time.time() - 3600
+        assert console.sweep(c, time.time())["down"] == ["runner-t"] and console.sweep(c, time.time())["down"] == []
+        down = c.execute("select body from messages where thread = 'system' order by recorded_at desc limit 1").fetchone()["body"]
+    assert "has not asked for work for 60 minutes" in down and "1 job(s) wait" in down
+    assert api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]["id"] == two
+    with console.S.pool.connection() as c:
+        assert "is back and taking work again" in c.execute(
+            "select body from messages where thread = 'system' order by recorded_at desc limit 1").fetchone()["body"]
+
+    # 5. Given up after three attempts: said once in the face's thread.
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set attempts = 3, heartbeat_at = now() - interval '10 minutes' where id = %s", (two,))
+        assert console.sweep(c, time.time())["gave_up"] == 1 and console.sweep(c, time.time())["gave_up"] == 0
+        assert c.execute("select state from jobs where id = %s", (two,)).fetchone()["state"] == "failed"
