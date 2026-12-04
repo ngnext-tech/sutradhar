@@ -8,7 +8,7 @@
   python -m sutradhar_memory docs                     bring the copy of Sutradhar's own files up to date
   python -m sutradhar_memory corpus-need KEYS --place P --out NEED    which turns of a corpus no file gave
   python -m sutradhar_memory corpus FILE --place P    store those turns, marked as not an original transcript
-  python -m sutradhar_memory prompts FILE             add the owner's prompts for threads that are lost
+  python -m sutradhar_memory prompts HISTORY          add the owner's prompts for threads of which nothing else is left
   python -m sutradhar_memory counts                   what the store holds now
   python -m sutradhar_memory search "words" [--open REF]
   python -m sutradhar_memory test FOLDER              run the owner's cases against the store
@@ -184,21 +184,37 @@ def add_corpus(c, path: str, place: str) -> dict:
 
 
 def add_prompts(c, path: str) -> dict:
-    """The owner's prompts for threads of which nothing else is left. JSON lines: session, ts, text, folder."""
-    rows, sids = [], {}
-    for i, line in enumerate(open(path, encoding="utf-8")):
-        t = json.loads(line)
-        rows.append({"key": "p:" + hashlib.sha1(f"{t['session']}|{t.get('ts')}|{t['text']}".encode()).hexdigest()[:32],
-                     "session": t["session"], "at": t.get("ts"), "role": "user", "text": parse.clean(t["text"])[:parse.TEXT_UP_TO],
+    """The owner's prompts for threads of which nothing else is left. `path` is a Claude
+    Code prompt history (one JSON line per prompt: display, timestamp, project, sessionId).
+    Only sessions that the store holds nothing of are added, and only what he typed."""
+    import datetime as dt
+    held = {r["id"] for r in c.execute("select id from mem_sessions where messages > 0")}
+    rows, sids, skipped = [], {}, 0
+    for i, line in enumerate(open(path, encoding="utf-8", errors="replace")):
+        try:
+            t = json.loads(line)
+        except ValueError:
+            continue
+        sid, text = t.get("sessionId"), (t.get("display") or "").strip()
+        if not sid or not text or text.startswith("/") and " " not in text:
+            continue
+        if sid in held:
+            skipped += 1
+            continue
+        ts = t.get("timestamp")
+        at = dt.datetime.fromtimestamp(ts / 1000, dt.timezone.utc).isoformat() if isinstance(ts, (int, float)) else None
+        rows.append({"key": "p:" + hashlib.sha1(f"{sid}|{ts}|{text}".encode("utf-8", "replace")).hexdigest()[:32],
+                     "session": sid, "at": at, "role": "user", "text": parse.clean(text)[:parse.TEXT_UP_TO],
                      "command": "", "output": "", "seq": i})
-        sids[t["session"]] = t.get("folder") or ""
+        if sid not in sids:
+            sids[sid] = (t.get("project") or "", " ".join(text.split())[:120])
     new = 0
     for i in range(0, len(rows), load.BATCH):
         new += load.store(c, rows[i:i + load.BATCH], load.PLACE_BIT["prompts"], "prompt")
-    for sid, folder in sids.items():
-        load.note_session(c, sid, "claude", "main", folder, "")
+    for sid, (folder, title) in sids.items():
+        load.note_session(c, sid, "claude", "main", folder, title)
     load.tally(c, sids)
-    return {"prompts": len(rows), "added": new, "sessions": len(sids)}
+    return {"prompts_of_lost_threads": len(rows), "added": new, "threads": len(sids), "prompts_of_threads_already_held": skipped}
 
 
 def run_tests(c, folder: str) -> int:
