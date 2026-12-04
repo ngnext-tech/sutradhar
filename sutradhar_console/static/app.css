@@ -135,3 +135,6 @@ body.chat main { padding-bottom: 6rem; }
 .plainset[disabled] { opacity: 0.55; }
 .md .tablewrap { overflow-x: auto; margin: 0 0 0.6rem; } .md table { border-collapse: collapse; font-size: 0.95em; }
 .md th, .md td { border: 1px solid var(--line); padding: 0.25rem 0.55rem; text-align: left; vertical-align: top; } .md th { font-weight: 600; }
+.md th { white-space: nowrap; } a.filelink code { text-decoration: underline; text-underline-offset: 2px; }
+pre.file, .md.file { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 0.8rem 1rem; overflow-x: auto; }
+pre.file { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9em; }

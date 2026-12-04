@@ -1109,3 +1109,30 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
         c.execute("update jobs set attempts = 3, heartbeat_at = now() - interval '10 minutes' where id = %s", (two,))
         assert console.sweep(c, time.time())["gave_up"] == 1 and console.sweep(c, time.time())["gave_up"] == 0
         assert c.execute("select state from jobs where id = %s", (two,)).fetchone()["state"] == "failed"
+
+
+def test_the_owner_opens_a_file_an_agent_named_or_attached(site, monkeypatch, tmp_path):
+    from pathlib import Path
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    work = tmp_path / "sutradhar" / "work"; work.mkdir(parents=True)
+    (work / "part-B.md").write_text("# Triage part B\n\n| Proposal | Count |\n|---|---|\n| KEEP | 45 |\n", encoding="utf-8")
+    (tmp_path / ".ssh").mkdir(); (tmp_path / ".ssh" / "id_ed25519").write_text("KEY", encoding="utf-8")
+    r = client.get("/file", params={"path": str(work / "part-B.md")})
+    assert r.status_code == 200 and "Triage part B" in r.text and "Download" in r.text and 'class="pre md file"' in r.text
+    raw = client.get("/file", params={"path": str(work / "part-B.md"), "raw": 1})
+    assert raw.status_code == 200 and raw.content.startswith(b"# Triage part B") and "attachment" in raw.headers["content-disposition"]
+    no = client.get("/file", params={"path": str(tmp_path / ".ssh" / "id_ed25519")})
+    assert "never served" in no.text and "KEY" not in no.text
+    assert "no such file" in client.get("/file", params={"path": str(work / "absent.md")}).text
+    client.post("/logout")
+    assert client.get("/file", params={"path": str(work / "part-B.md")}).status_code in (303, 401, 403)     # the owner only
+    client.post("/login", data={"password": "a long password"})
+
+    helper = Via(client, remote["helper"])
+    up = helper.call_raw("POST", "/api/files?name=draft.pdf", b"%PDF-1.4 a draft")
+    assert up["by"] == "helper" and up["bytes"] == 16 and up["path"].endswith("draft.pdf")
+    got = client.get("/file", params={"path": up["path"]})
+    assert got.content == b"%PDF-1.4 a draft" and got.headers["content-type"] == "application/pdf" and "inline" in got.headers["content-disposition"]
+    assert client.post("/api/files?name=x.txt", content=b"unsigned").status_code == 401

@@ -33,7 +33,7 @@ from sutradhar_agent import profiles
 from sutradhar_db import export, signing, store
 
 from sutradhar_agent import intake
-from . import access, archive, auth, decisions, proof, push, routines
+from . import access, archive, auth, decisions, files, proof, push, routines
 
 HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -767,6 +767,34 @@ def api_lookup(q: str, ctx=Depends(signed)):
             "said": [{"where": s["thread"], "at": s["at"].isoformat()[:16], "text": " ".join(s["body"].split())[:240]} for s in said]
                     + [{"where": n["ticket_id"], "at": n["at"].isoformat()[:16], "text": " ".join(n["txt"].split())[:240]} for n in notes],
             "rules": rules[:6]}
+
+
+@app.get("/file")
+def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(owner)):
+    """A file named in an agent's answer, opened by the owner from wherever he is."""
+    try:
+        f = files.allowed(path)
+    except ValueError as e:
+        return page(request, "file.html", name=path.replace(chr(92), "/").rsplit("/", 1)[-1] or "file", path=path, problem=str(e))
+    if raw or not files.is_text(f):
+        inline = files.media_type(f).split("/")[0] in ("image", "video", "audio") or f.suffix.lower() == ".pdf"
+        return FileResponse(f, media_type=files.media_type(f), filename=f.name,
+                            content_disposition_type="inline" if inline and not raw else "attachment")
+    st = f.stat()
+    return page(request, "file.html", name=f.name, path=str(f), problem="", markdown=f.suffix.lower() == ".md",
+                text=f.read_text(encoding="utf-8", errors="replace"), size=files.human(st.st_size),
+                changed=dt.datetime.fromtimestamp(st.st_mtime, routines.zone()).strftime("%d %b %Y %H:%M"))
+
+
+@app.post("/api/files")
+async def api_file_attach(request: Request, name: str = ""):
+    """An agent attaches a file from its own machine. Signed; kept on the server."""
+    who, body = await signed_raw(request)
+    try:
+        f = files.save(name, body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"path": str(f), "bytes": len(body), "by": who}
 
 
 @app.get("/api/threads")

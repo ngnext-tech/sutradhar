@@ -15,11 +15,20 @@
 
   // An agent's reply uses a little formatting (bold, code, lists, headings). Show it as
   // such. Built node by node from the text: nothing in a message is ever run as HTML.
+  // A full path on the server, named in a message, opens in the console.
+  var FILE = /^(?:~|\/home\/[a-z0-9_-]+)\/[^\s`"'<>|]+$/i;
+  function fileLink(path, inner) {
+    var a = document.createElement("a"); a.href = "/file?path=" + encodeURIComponent(path); a.className = "filelink";
+    a.append(inner); return a;
+  }
   function inline(parent, text) {
     var re = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/g, last = 0, m, el;
     while ((m = re.exec(text))) {
       if (m.index > last) { parent.append(text.slice(last, m.index)); }
-      if (m[0].charAt(0) === "`") { el = document.createElement("code"); el.textContent = m[0].slice(1, -1); }
+      if (m[0].charAt(0) === "`") {
+        el = document.createElement("code"); el.textContent = m[0].slice(1, -1);
+        if (FILE.test(el.textContent)) { el = fileLink(el.textContent, el); }       // a file he can open
+      }
       else { el = document.createElement("strong"); inline(el, m[0].slice(2, -2)); }
       parent.append(el); last = re.lastIndex;
     }

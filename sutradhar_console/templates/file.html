@@ -1,0 +1,15 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "talk" %}
+{% block title %}{{ name }} · Sutradhar{% endblock %}
+{% block main %}
+<p class="crumb"><a href="javascript:history.back()">Back</a></p>
+<h1 class="tt">{{ name }}</h1>
+{% if problem %}
+<p class="meta">{{ path }}</p>
+<p>This file cannot be shown: {{ problem }}.</p>
+{% else %}
+<p class="meta">{{ path }} · {{ size }} · changed {{ changed }} · <a href="/file?path={{ path | urlencode }}&amp;raw=1" download="{{ name }}">Download</a></p>
+{% if markdown %}<div class="pre md file">{{ text }}</div>{% else %}<pre class="file">{{ text }}</pre>{% endif %}
+{% endif %}
+{% endblock %}

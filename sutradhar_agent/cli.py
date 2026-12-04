@@ -18,6 +18,8 @@
   sut reminders | sut reminders --cancel ID              what is waiting | take one back
   sut usage [--days 7]                   what our own runs used: runs, model runs, turns, tokens
   sut approvals | sut approvals --withdraw ID --why "text"   what waits for the owner's word | take your own request back
+  sut attach FILE [--ticket T-0001]      put a file from this machine where the owner can open it (up to 100 MB);
+                                         prints the path to give him. A file already on the server needs no attaching
   sut lookup "words"                     what is already on record about them: tickets, the owner's own words, rules
   sut rules [AREA]                       the rule files there are | the rules of one area, to
                                          read before working in it (posting, mail, engineering ...)
@@ -133,6 +135,7 @@ def main() -> int:
     p = sub.add_parser("set"); p.add_argument("id"); p.add_argument("pairs", nargs="+"); p.add_argument("--note", default="")
     p.add_argument("--looked", action="store_true", help="you read what the lookup showed and it does not answer the question")
     p = sub.add_parser("lookup"); p.add_argument("words")
+    p = sub.add_parser("attach"); p.add_argument("file"); p.add_argument("--ticket", default="")
     p = sub.add_parser("new")
     for f in ("title", "ask", "done-means", "next-step", "lane"):
         p.add_argument(f"--{f}", required=True)
@@ -181,6 +184,19 @@ def main() -> int:
         elif a.cmd == "note":
             e = api.event(a.id, "ticket.note", {"text": a.text})
             print(QUEUED if e.get("queued") else f"{e['ticket']} #{e['seq']} noted by {e['writer']}")
+        elif a.cmd == "attach":
+            from pathlib import Path
+            f = Path(a.file).expanduser()
+            if not f.is_file():
+                print(f"there is no file {f}", file=sys.stderr)
+                return 1
+            if f.stat().st_size > 100 * 1024 * 1024:
+                print("larger than 100 MB: put it on the server and give the owner its path there", file=sys.stderr)
+                return 1
+            r = api.call_raw("POST", "/api/files?name=" + urllib.parse.quote(f.name), f.read_bytes(), timeout=900)
+            if a.ticket:
+                api.event(a.ticket, "ticket.note", {"text": f"Attached: {r['path']} ({f.name}, {r['bytes']} bytes)"})
+            print(r["path"])
         elif a.cmd == "lookup":
             show_lookup(api.call("GET", "/api/lookup?q=" + urllib.parse.quote(a.words)))
         elif a.cmd == "set":
