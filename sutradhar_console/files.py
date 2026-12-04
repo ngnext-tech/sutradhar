@@ -44,6 +44,13 @@ def store() -> Path:
     return home() / "sutradhar" / "files"
 
 
+def private(folder: Path) -> Path:
+    """Make a folder that only the service user can read."""
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    return folder
+
+
 def allowed(raw: str) -> Path:
     """The file this path names, if the owner may be shown it. ValueError says why not."""
     if not raw or "\x00" in raw:
@@ -83,8 +90,8 @@ def save(name: str, data: bytes) -> Path:
     safe = NAME.sub("_", Path(name.replace("\\", "/")).name).strip(". ") or "file"
     if SECRET.search(safe):
         raise ValueError("this file's name says it may hold a secret; it is not taken")
-    folder = store() / uuid.uuid4().hex[:12]
-    folder.mkdir(parents=True, exist_ok=False)
+    folder = private(store()) / uuid.uuid4().hex[:12]
+    folder.mkdir(exist_ok=False)
     (folder / safe).write_bytes(data)
     return folder / safe
 
@@ -147,7 +154,7 @@ async def take_piece(upload: str, offset: int, chunks, free=None) -> int:
     have = held(upload)
     if offset != have:
         raise Held(have)
-    incoming().mkdir(parents=True, exist_ok=True)
+    private(store()); private(incoming())
     room = (free if free is not None else shutil.disk_usage(incoming()).free) - KEEP_FREE
     part, got = incoming() / upload, 0
     try:
@@ -172,8 +179,8 @@ def finish(upload: str, name: str) -> Path:
     """The whole file has arrived: give it its name and its place."""
     if held(upload) == 0:
         raise ValueError("the file is empty")
-    folder = store() / uuid.uuid4().hex[:12]
-    folder.mkdir(parents=True, exist_ok=False)
+    folder = private(store()) / uuid.uuid4().hex[:12]
+    folder.mkdir(exist_ok=False)
     f = folder / given_name(name)
     (incoming() / upload).replace(f)
     return f
