@@ -10,6 +10,7 @@
   python -m sutradhar_memory corpus FILE --place P    store those turns, marked as not an original transcript
   python -m sutradhar_memory prompts HISTORY          add the owner's prompts for threads of which nothing else is left
   python -m sutradhar_memory counts                   what the store holds now
+  python -m sutradhar_memory verify                   read every transcript again and check each message is in the store
   python -m sutradhar_memory search "words" [--open REF]
   python -m sutradhar_memory test FOLDER              run the owner's cases against the store
 """
@@ -86,6 +87,42 @@ def inventory(workers: int) -> dict:
         out["messages_only_in"] = {a: len(keys[a] - keys[b]), b: len(keys[b] - keys[a]), "both": len(keys[a] & keys[b])}
         out["sessions_only_in"] = {a: len(sessions[a] - sessions[b]), b: len(sessions[b] - sessions[a]), "both": len(sessions[a] & sessions[b])}
     return out
+
+
+def _keys_of(args):
+    place, tool, rel, f = args
+    try:
+        lines, _ = load.lines_from(Path(f), 0)
+        return [(m["key"], m["session"]) for m in parse.PARSERS[tool](lines, rel) if "key" in m], ""
+    except Exception as e:
+        return [], f"{place}/{tool}/{rel}: {e!r}"
+
+
+def verify(workers: int) -> dict:
+    """Read every transcript again and check that each message it holds is in the store,
+    and listed under its session. Reads the sources; changes nothing but a scratch table."""
+    files = [(p, t, r, str(f)) for p, t, r, f in load.transcript_files()]
+    failed, n = [], 0
+    with connect() as c:
+        c.execute("create temp table mem_check (key text, session text) on commit drop")
+        with mp.Pool(workers) as pool, c.cursor().copy("copy mem_check (key, session) from stdin") as cp:
+            for keys, err in pool.imap_unordered(_keys_of, files, chunksize=8):
+                if err:
+                    failed.append(err)
+                for k in keys:
+                    cp.write_row(k)
+                    n += 1
+        c.execute("analyze mem_check")
+        one = lambda q: c.execute(q).fetchone()["n"]
+        return {"files_read": len(files), "files_that_could_not_be_read": failed[:20], "messages_read": n,
+                "distinct_messages_read": one("select count(distinct key) as n from mem_check"),
+                "of_them_missing_from_the_store": one("select count(*) as n from (select distinct key from mem_check) t "
+                                                      "where not exists (select 1 from mem_messages m where m.key = t.key)"),
+                "distinct_sessions_read": one("select count(distinct session) as n from mem_check"),
+                "of_them_missing_from_the_store_sessions": one("select count(*) as n from (select distinct session from mem_check) t "
+                                                               "where not exists (select 1 from mem_sessions s where s.id = t.session)"),
+                "session_listings_missing": one("select count(*) as n from (select distinct session, key from mem_check) t "
+                                                "where not exists (select 1 from mem_in i where i.session = t.session and i.key = t.key)")}
 
 
 def counts(c) -> dict:
@@ -251,6 +288,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("inventory"); p.add_argument("--out", default=""); p.add_argument("--workers", type=int, default=8)
     p = sub.add_parser("load"); p.add_argument("--workers", type=int, default=6)
     sub.add_parser("docs"); sub.add_parser("counts")
+    p = sub.add_parser("verify"); p.add_argument("--workers", type=int, default=8)
     p = sub.add_parser("corpus"); p.add_argument("file"); p.add_argument("--place", required=True)
     p = sub.add_parser("corpus-need"); p.add_argument("file"); p.add_argument("--place", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("prompts"); p.add_argument("file")
@@ -270,6 +308,8 @@ def main(argv=None) -> int:
             parts = pool.map(_load_part, [(i, a.workers) for i in range(a.workers)])
         total = {k: sum(p[k] for p in parts) for k in parts[0]}
         print(json.dumps({**total, "seconds": round(time.time() - start)}))
+    elif a.cmd == "verify":
+        print(json.dumps(verify(a.workers), indent=1))
     elif a.cmd == "docs":
         print(load.sweep_docs(connect), "files changed")
     else:
