@@ -1140,11 +1140,11 @@ def test_the_owner_opens_a_file_an_agent_named_or_attached(site, monkeypatch, tm
 def test_the_owner_gives_a_file_and_an_agent_elsewhere_fetches_it(site, monkeypatch, tmp_path):
     from pathlib import Path
     client, console, remote, _ = site
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)          # before any request: nothing may reach the real home
     up = "0123456789abcdef01234567"
-    client.post("/logout")
+    client.post("/logout")                 # the fixture is shared: start signed out, so nothing below can reach the real home
     assert client.post(f"/give?upload={up}&offset=0&name=a.png&last=1", content=b"x").status_code in (303, 401, 403)   # the owner only
     client.post("/login", data={"password": "a long password"})
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)          # after sign-in (it reads the real home), before any accepted request
     assert client.post(f"/give?upload={up}&offset=0&name=shot.png", content=b"PNG first ").json() == {"have": 10}
     late = client.post(f"/give?upload={up}&offset=0&name=shot.png", content=b"PNG first ")
     assert late.status_code == 409 and late.json()["have"] == 10
