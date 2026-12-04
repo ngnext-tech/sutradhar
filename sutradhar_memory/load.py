@@ -23,7 +23,7 @@ from . import parse
 PLACE_BIT = {"runner-laptop": 1, "runner-home": 2, "corpus-laptop": 4, "corpus-workhorse": 8, "prompts": 16}
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d")
 BATCH = 4000
-TEXT = {".md", ".txt", ".py", ".sh", ".ps1", ".yaml", ".yml", ".toml", ".csv", ".sql", ".json"}
+TEXT = {".md", ".txt", ".py", ".sh", ".ps1", ".yaml", ".yml", ".toml", ".csv", ".sql"}
 SECRET = re.compile(r"secret|credential|passw|token|private|\.pem$|\.key$|id_rsa|id_ed25519|^keys?\.md$|\.env($|\.)|mailbox_app\.json", re.I)
 SKIP_DIRS = re.compile(r"^(\.|__pycache__$|node_modules$|tickets$|working-copy$|export$|backups$|archive$|files$|before-|agents-before|agents-removed|tmp$|venv$|search-tests$)")
 DOC_UP_TO = 1024 * 1024
