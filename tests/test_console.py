@@ -999,7 +999,7 @@ def test_what_is_on_record_is_shown_before_the_owner_is_asked(site, capsys, monk
     assert code == 0
     with console.S.pool.connection() as c:
         e = c.execute("select payload from events where ticket_id = %s order by seq desc limit 1", (tid,)).fetchone()
-    assert "Looked up before asking" in e["payload"]["note"]
+    assert "Searched before asking" in e["payload"]["note"]
 
 
 def test_done_needs_evidence_that_holds_and_a_fresh_reader_where_it_cannot_be_checked(site, monkeypatch):
