@@ -30,7 +30,7 @@
   </form>
 </article>
 {% if t._queued %}
-<h2>Waiting on this machine for the server</h2>
+<h2>Waiting on this machine for workhorse</h2>
 <ol class="log">{% for e in t._queued %}<li><span class="who w-{{ e.writer }}">{{ e.writer }}</span> <time datetime="{{ e.at }}">{{ e.at }}</time><p class="pre">{{ say(e) }}</p></li>{% endfor %}</ol>
 {% endif %}
 {% if t._log %}<h2>Log, as of the last refresh</h2><pre class="oldlog">{{ t._log }}</pre>{% endif %}

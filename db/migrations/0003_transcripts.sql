@@ -1,6 +1,6 @@
 -- Sutradhar 0003: an inventory of the session archive.
 --
--- The archive itself is raw transcript files on the server's disk, byte for byte
+-- The archive itself is raw transcript files on workhorse's disk, byte for byte
 -- as each CLI wrote them. This table only says what has arrived; it can be rebuilt from
 -- the files at any time and is never the truth.
 

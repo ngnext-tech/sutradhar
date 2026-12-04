@@ -2,7 +2,7 @@
 # Copyright 2026 NG-NeXT Tech Private Limited
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-# Install or update the runner service on the server. Run there, from the repo root,
+# Install or update the runner service on workhorse. Run there, from the repo root,
 # as the user whose CLI logins the runner should use. Needs sudo. Safe to repeat.
 set -e
 NAME="${1:-runner-home}"

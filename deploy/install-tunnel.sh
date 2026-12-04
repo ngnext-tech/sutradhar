@@ -2,7 +2,7 @@
 # Copyright 2026 NG-NeXT Tech Private Limited
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-# Install or update the tunnel service on the server. Run there, from the repo root.
+# Install or update the tunnel service on workhorse. Run there, from the repo root.
 # Needs sudo. Safe to repeat. Before the first run, two files must be in place:
 #   ~/.config/sutradhar/tunnel-token     the tunnel's token, mode 600 (from deploy/cf_access_setup.py)
 #   ~/sutradhar-data/settings.json       with the "access" block the same script wrote

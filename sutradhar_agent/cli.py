@@ -19,9 +19,9 @@
   sut usage [--days 7]                   what our own runs used: runs, model runs, turns, tokens
   sut approvals | sut approvals --withdraw ID --why "text"   what waits for the owner's word | take your own request back
   sut attach FILE [--ticket T-0001]      put a file from this machine where the owner can open it (up to 100 MB);
-                                         prints the path to give him. A file already on the server needs no attaching
+                                         prints the path to give him. A file already on workhorse needs no attaching
   sut fetch PATH [--to DIR]              bring a file the owner gave (a path under the console's files folder on the
-                                         server) to this machine; prints where it is. Not needed on the server
+                                         workhorse) to this machine; prints where it is. Not needed on workhorse
   sut lookup "words"                     what is already on record about them: tickets, the owner's own words, rules
   sut rules [AREA]                       the rule files there are | the rules of one area, to
                                          read before working in it (posting, mail, engineering ...)
@@ -51,11 +51,11 @@ def parse_set(pairs: list[str]) -> dict:
     return out
 
 
-QUEUED = "queued in the outbox: the server is unreachable; it will be stored when it is back"
+QUEUED = "queued in the outbox: workhorse is unreachable; it will be stored when it is back"
 
 
 def offline(a, api) -> int:
-    """The server cannot be reached. Read from the working copy; queue what can wait."""
+    """Workhorse cannot be reached. Read from the working copy; queue what can wait."""
     import os
     from . import local
     wc = local.working_copy()
@@ -63,7 +63,7 @@ def offline(a, api) -> int:
         print("the console cannot be reached and this machine keeps no working copy", file=sys.stderr)
         return 2
     synced = (wc / "SYNCED").read_text(encoding="utf-8").strip() if (wc / "SYNCED").is_file() else "unknown"
-    note = f"(server unreachable: this is the working copy, last synced {synced})"
+    note = f"(workhorse unreachable: this is the working copy, last synced {synced})"
     if a.cmd == "ticket":
         f = wc / "tickets" / f"{a.id}.md"
         if not f.is_file():
@@ -82,10 +82,10 @@ def offline(a, api) -> int:
     if a.cmd == "new":
         a.reserved_id = local.Sync(api).take_reserved_id()
         if not a.reserved_id:
-            print("no ticket number is reserved for offline use; try again when the server is reachable", file=sys.stderr)
+            print("no ticket number is reserved for offline use; try again when workhorse is reachable", file=sys.stderr)
             return 2
         return None        # carry on: the write goes to the outbox
-    print("an agent cannot be called while the server is unreachable", file=sys.stderr)
+    print("an agent cannot be called while workhorse is unreachable", file=sys.stderr)
     return 2
 
 
@@ -104,7 +104,7 @@ def show_lookup(d: dict, out=None) -> None:
 
 def rules_dir():
     """Where rule files are read on this machine: the working copy if it keeps one (it
-    mirrors the server), else the data folder."""
+    mirrors workhorse), else the data folder."""
     from . import profiles
     if os.environ.get("NG_NEXT_SUTRADHAR_PROFILE_DIR"):
         return profiles.base_dir() / "rules"
@@ -190,7 +190,7 @@ def main() -> int:
         elif a.cmd == "fetch":
             from pathlib import Path
             if Path(a.path).is_file():
-                print(a.path)                      # this is the server: the file is already here
+                print(a.path)                      # this is workhorse: the file is already here
                 return 0
             folder = Path(a.to).expanduser() if a.to else Path(os.environ.get("NG_NEXT_SUTRADHAR_DATA", ".")) / "given"
             folder.mkdir(parents=True, exist_ok=True)
@@ -211,7 +211,7 @@ def main() -> int:
                 print(f"there is no file {f}", file=sys.stderr)
                 return 1
             if f.stat().st_size > 100 * 1024 * 1024:
-                print("larger than 100 MB: put it on the server and give the owner its path there", file=sys.stderr)
+                print("larger than 100 MB: put it on workhorse and give the owner its path there", file=sys.stderr)
                 return 1
             r = api.call_raw("POST", "/api/files?name=" + urllib.parse.quote(f.name), f.read_bytes(), timeout=900)
             if a.ticket:

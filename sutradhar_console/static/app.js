@@ -15,7 +15,7 @@
 
   // An agent's reply uses a little formatting (bold, code, lists, headings). Show it as
   // such. Built node by node from the text: nothing in a message is ever run as HTML.
-  // A full path on the server, named in a message, opens in the console.
+  // A full path on workhorse, named in a message, opens in the console.
   var FILE = /^(?:~|\/home\/[a-z0-9_-]+)\/[^\s`"'<>|]+$/i;
   function fileLink(path, inner) {
     var a = document.createElement("a"); a.href = "/file?path=" + encodeURIComponent(path); a.className = "filelink";
@@ -100,7 +100,7 @@
   }
 
   // Giving a file: a photo, a video, any file, from the phone or the PC. It is sent in
-  // pieces as soon as it is chosen, and its path on the server goes into the message.
+  // pieces as soon as it is chosen, and its path on workhorse goes into the message.
   function giver(form) {
     var input = form.querySelector(".give input"), list = form.querySelector(".given");
     if (!input || !list) { return { busy: function () { return false; }, lines: function () { return ""; }, clear: function () {} }; }
@@ -180,7 +180,7 @@
       post(form.getAttribute("action"), { action: action, text: withFiles(text.value, given) }).then(function (j) {
         given.clear();
         out.hidden = false; out.classList.remove("bad");
-        out.textContent = j.queued ? "Kept on this machine. It is stored when the server is back." : words[action];
+        out.textContent = j.queued ? "Kept on this machine. It is stored when workhorse is back." : words[action];
         text.value = "";
         if (action !== "note" && document.getElementById("left")) {
           card.classList.add("gone");

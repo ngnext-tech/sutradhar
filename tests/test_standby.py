@@ -106,7 +106,7 @@ def test_the_key_is_made_at_first_sign_in_and_kept_protected(site):
     pub = signing.kept_public("owner")
     w = signing.load_kept_writer("owner")
     assert pub and w.key_id == pub["key_id"] and w.public_bytes.hex() == pub["public_key"]
-    assert pub["public_key"] in client.get("/waiting").text            # shown, for registering on the server
+    assert pub["public_key"] in client.get("/waiting").text            # shown, for registering on workhorse
     kept = json.loads((root / "keys" / "owner.kept.json").read_text(encoding="utf-8"))
     if os.name == "nt":
         raw = w.private.private_bytes_raw()
@@ -120,7 +120,7 @@ def test_no_answers_until_the_key_is_registered(site):
     r = fetch(client, "T-0007", "answer", "Launch on the tenth")
     assert r.status_code == 409 and "not registered" in r.json()["detail"]
     assert not (root / "state" / "outbox").exists()
-    assert "not registered on the server" in client.get("/waiting").text
+    assert "not registered on workhorse" in client.get("/waiting").text
 
 
 def test_answer_is_signed_and_queued(site):
@@ -159,7 +159,7 @@ def test_takes_no_work_while_the_home_server_is_up(site, monkeypatch):
     r = fetch(client, "T-0007", "answer", "Launch on the tenth")
     assert r.status_code == 409 and "main console" in r.json()["detail"]
     assert not (root / "state" / "outbox").exists()
-    assert "The server is reachable" in client.get("/waiting").text
+    assert "Workhorse is reachable" in client.get("/waiting").text
 
 
 def test_cross_site_post_is_refused(site):

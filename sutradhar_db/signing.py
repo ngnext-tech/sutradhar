@@ -74,7 +74,7 @@ def load_writer(name: str) -> Writer:
 
 
 def create_writer(name: str, with_login: bool = True) -> Writer:
-    """Make a new key (and a database password, for a writer on the server) and
+    """Make a new key (and a database password, for a writer on workhorse) and
     store them with owner-only permissions."""
     p = writer_path(name)
     if p.exists():

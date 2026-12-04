@@ -96,7 +96,7 @@ class Client:
         return {"body": body, "sig": base64.b64encode(signer.sign(body)).decode(), "key_id": signer.key_id}
 
     def send(self, path: str, envelope: dict) -> dict:
-        """Store a signed write. If the server cannot be reached and this machine keeps
+        """Store a signed write. If workhorse cannot be reached and this machine keeps
         an outbox (NG_NEXT_SUTRADHAR_OUTBOX=1), the write waits there and is replayed later, in order."""
         if os.environ.get("NG_NEXT_SUTRADHAR_OUTBOX") != "1":
             return self.call("POST", path, envelope)

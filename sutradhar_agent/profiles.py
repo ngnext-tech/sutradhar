@@ -40,7 +40,7 @@ def data_dir() -> Path:
 
 
 def base_dir() -> Path:
-    """Where `agents/` and `rules/` are read from: the data folder on the server,
+    """Where `agents/` and `rules/` are read from: the data folder on workhorse,
     the working copy on a machine that keeps one."""
     d = os.environ.get("NG_NEXT_SUTRADHAR_PROFILE_DIR")
     return Path(d) if d else data_dir()

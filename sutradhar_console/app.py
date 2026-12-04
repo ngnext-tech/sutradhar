@@ -819,7 +819,7 @@ def api_file_get(path: str, offset: int = 0, ctx=Depends(signed)):
 
 @app.post("/api/files")
 async def api_file_attach(request: Request, name: str = ""):
-    """An agent attaches a file from its own machine. Signed; kept on the server."""
+    """An agent attaches a file from its own machine. Signed; kept on workhorse."""
     who, body = await signed_raw(request)
     try:
         f = files.save(name, body)
@@ -1115,7 +1115,7 @@ def backups_dir() -> Path:
 @app.get("/api/sync")
 def api_sync(since: str = "", ctx=Depends(signed)):
     """What a working copy needs: tickets changed since the cursor, as ledger-format files,
-    and the agent profiles and rules as they are on the server."""
+    and the agent profiles and rules as they are on workhorse."""
     runner_only(ctx[0])
     try:
         when = dt.datetime.fromisoformat(since) if since else None

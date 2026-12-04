@@ -1,7 +1,7 @@
 # Copyright 2026 NG-NeXT Tech Private Limited
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Ships session transcripts from this machine to the archive on the server.
+"""Ships session transcripts from this machine to the archive on workhorse.
 
 Every transcript the model CLIs write here is sent, as it grows, whether the session was
 started by the runner or by hand. Files are only read: never changed, moved or deleted.
@@ -119,7 +119,7 @@ class Shipper:
                 if files:
                     log(f"archive: sent {files} transcript(s), {total / 1048576:.1f} MB")
             except Offline:
-                pass                        # server unreachable; everything is still on disk here
+                pass                        # workhorse unreachable; everything is still on disk here
             except Exception as e:
                 log(f"archive: pass failed: {e!r}")
             time.sleep(interval)

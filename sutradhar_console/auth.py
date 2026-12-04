@@ -8,7 +8,7 @@ Two kinds of caller:
   * a runner or agent, over the API: every request signed with its own writer key.
 
 The owner's password is set once with a one-time setup code that the console writes to a
-file on the server. Only someone who can read that file can claim the console.
+file on workhorse. Only someone who can read that file can claim the console.
 """
 from __future__ import annotations
 
