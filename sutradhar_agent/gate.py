@@ -185,6 +185,18 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
     cmd = tool_input.get("command") if isinstance(tool_input, dict) else None
     if isinstance(cmd, list):
         cmd = " ".join(str(c) for c in cmd)
+    if name == "apply_patch" and isinstance(cmd, str):
+        # The codex CLI's file edits: the patch names each file it adds, changes or deletes.
+        files = re.findall(r"^\*\*\* (Add|Update|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", cmd, re.M)
+        paths = [(a, b or c) for a, b, c in files]
+        cwd = tool_input.get("_cwd") or ""
+        if any(PROTECTED.search(p) or PROTECTED.search(os.path.normpath(os.path.join(cwd, p))) for _, p in paths):
+            return "protect.rules", f"{tool}: {', '.join(p for _, p in paths)}"[:200], {"tool": tool, "paths": [p for _, p in paths]}
+        gone = [p for a, p in paths if a == "Delete"]
+        if gone:
+            typ = "delete.temp" if all(TEMP.search(" " + p) for p in gone) else "delete.files"
+            return typ, f"{tool}: delete {', '.join(gone)}"[:200], {"tool": tool, "paths": gone}
+        return None
     if isinstance(cmd, str) and (name in SHELL_TOOLS or not name.startswith("mcp__")):
         texts = _texts(cmd)
         for typ, pat in SHELL:
@@ -279,6 +291,16 @@ def check() -> int:
 
 def main() -> int:
     """Exit 0 lets the call run; exit 2 stops it. Anything that goes wrong in here stops it."""
+    import threading
+
+    def too_slow() -> None:                        # a check that hangs must not outlive the CLI's patience
+        print("BLOCKED by Sutradhar: the check took too long and was stopped. The call was not run. "
+              "Do not try another way; report this.", file=sys.stderr, flush=True)
+        os._exit(2)
+
+    limit = threading.Timer(float(os.environ.get("NG_NEXT_SUTRADHAR_GATE_LIMIT", "22")), too_slow)
+    limit.daemon = True
+    limit.start()
     try:
         return check()
     except BaseException as e:                     # a broken check must not become an open door

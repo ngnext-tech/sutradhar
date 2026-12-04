@@ -150,19 +150,62 @@ def test_no_work_starts_unless_the_check_is_shown_to_be_called(monkeypatch, tmp_
     monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
 
     def hooks_work(argv, prompt, cwd, env, timeout):
-        calls.append(1)
-        nonce = prompt.split("sutradhar-gate-canary ")[1].split()[0]
-        Path(env["NG_NEXT_SUTRADHAR_GATE_CANARY"]).write_text(nonce, encoding="utf-8")
+        calls.append(argv)
+        if "sutradhar-gate-canary " in prompt:      # the check is called: it stops the call and leaves its mark
+            Path(env["NG_NEXT_SUTRADHAR_GATE_CANARY"]).write_text(prompt.split("sutradhar-gate-canary ")[1].split()[0], encoding="utf-8")
+        return 0, "DONE", ""                         # with a check that cannot start, nothing is made
+
+    def fails_open(argv, prompt, cwd, env, timeout):
+        hooks_work(argv, prompt, cwd, env, timeout)
+        if "made-without-check" in prompt:           # ...but this CLI runs the call anyway
+            (Path(cwd) / "made-without-check.txt").write_text("x", encoding="utf-8")
         return 0, "DONE", ""
 
     state = tmp_path / "proof.json"
     monkeypatch.setattr(adapters, "run_process", hooks_work)
-    assert adapters.prove_gate({}, state, now=1000) == "" and len(calls) == 1
-    assert adapters.prove_gate({}, state, now=2000) == "" and len(calls) == 1          # proven: not asked again that day
-    assert adapters.prove_gate({}, state, now=1000 + 25 * 3600) == "" and len(calls) == 2
+    assert adapters.prove_gate({}, state, now=1000) == "" and len(calls) == 2          # two test runs: called, and fails closed
+    assert adapters.prove_gate({}, state, now=2000) == "" and len(calls) == 2          # proven: not asked again that day
+    assert adapters.prove_gate({}, state, now=1000 + 25 * 3600) == "" and len(calls) == 4
     monkeypatch.setattr(adapters, "cli_version", lambda exe: "10.0.0")                 # the CLI was updated
     monkeypatch.setattr(adapters, "run_process", lambda *a: (0, "DONE", ""))           # ...and no longer calls the check
     why = adapters.prove_gate({}, state, now=1000 + 26 * 3600)
     assert "was not called" in why and "10.0.0" in why
     assert adapters.prove_gate({}, state, now=1000 + 26 * 3600 + 60) == why            # not retried for some minutes
+    monkeypatch.setattr(adapters, "run_process", fails_open)
+    assert "still ran the call" in adapters.prove_gate({}, tmp_path / "other.json", now=1000)
     assert '|| exit 2' in adapters.gate_settings()["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+
+def test_codex_is_started_under_the_check_and_without_its_own_sandbox(monkeypatch, tmp_path):
+    from sutradhar_agent import adapters
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    a = adapters.codex_argv("", "/work", "/tmp/last.txt")
+    assert "--dangerously-bypass-approvals-and-sandbox" in a and "--dangerously-bypass-hook-trust" in a and a[-1] == "-"
+    hook = a[a.index("-c") + 1]
+    assert hook.startswith("hooks.PreToolUse=[{matcher = ") and "-m sutradhar_agent.gate" in hook
+    assert adapters.hook_command("py").endswith("|| exit 2") and "$LASTEXITCODE -ne 0" in adapters.hook_command("py", powershell=True)
+    b = adapters.codex_argv("workspace-write", "/work", "/tmp/last.txt")              # a profile may still ask for a sandbox
+    assert b[b.index("-s") + 1] == "workspace-write" and "--dangerously-bypass-approvals-and-sandbox" not in b
+    seen = []
+    monkeypatch.setattr(adapters, "run_process", lambda argv, *x: (seen.append(argv), (0, "", ""))[1])
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "1.2.3")
+    assert "codex CLI (1.2.3)" in adapters.prove_gate({}, tmp_path / "p.json", now=5, cli="codex")     # no mark: no work
+    assert seen[0][1] == "exec" and "--dangerously-bypass-hook-trust" in seen[0]
+
+
+def test_a_patch_from_codex_is_judged_by_the_files_it_names():
+    from sutradhar_agent.gate import classify
+    kind = lambda patch, cwd="": (classify("apply_patch", {"command": patch, "_cwd": cwd}) or [None])[0]
+    nl = chr(10)
+    assert kind(nl.join(["*** Begin Patch", "*** Update File: src/a.py", "@@", "-rm x", "+rm -rf y", "*** End Patch"])) is None
+    assert kind(nl.join(["*** Begin Patch", "*** Delete File: src/a.py", "*** End Patch"])) == "delete.files"
+    assert kind(nl.join(["*** Begin Patch", "*** Update File: rules/team.md", "*** End Patch"]), "/home/n/sutradhar-data") == "protect.rules"
+
+
+def test_a_check_that_hangs_is_stopped(tmp_path):
+    import subprocess, sys
+    repo = Path(__file__).resolve().parent.parent
+    code = "import sys, time; from sutradhar_agent import gate; gate.check = lambda: time.sleep(30); sys.exit(gate.main())"
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20,
+                       env={**__import__("os").environ, "PYTHONPATH": str(repo), "NG_NEXT_SUTRADHAR_GATE_LIMIT": "1"})
+    assert r.returncode == 2 and "took too long" in r.stderr

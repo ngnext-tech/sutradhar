@@ -9,4 +9,4 @@ import pytest
 def no_real_proof_run(monkeypatch):
     """A job handled in a test must not start the real CLI to prove the check is called."""
     from sutradhar_agent import runner
-    monkeypatch.setattr(runner, "gate_unproven", lambda: "")
+    monkeypatch.setattr(runner, "gate_unproven", lambda cli="claude": "")

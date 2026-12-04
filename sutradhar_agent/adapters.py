@@ -73,12 +73,50 @@ def run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int)
 def gate_settings() -> dict:
     """Settings handed to the claude CLI for this run only: its own pre-tool hook calls the
     Sutradhar check before every tool call. The user's own settings still apply."""
-    # `|| exit 2`: if the check cannot even start, the call is stopped, not let through.
-    cmd = f'"{sys.executable}" -m sutradhar_agent.gate || exit 2'
+    cmd = hook_command()
     return {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd, "timeout": 30}]}]}}
 
 
 PROOF_GOOD_FOR, PROOF_RETRY = 24 * 3600, 600
+
+
+def hook_command(python: str = "", powershell: bool = False) -> str:
+    """The command a CLI runs before each tool call. If the check cannot even start, the
+    shell's own complaint and exit 2 stop the call.
+
+    On Windows the codex CLI runs hooks through PowerShell, where `a || b` after a quoted
+    program is not valid and a program's exit code 2 is not passed on by itself; shown
+    live on 2026-12-04: with the sh form the hook "failed" and the call ran."""
+    exe = python or sys.executable
+    if powershell:
+        return f'& "{exe}" -m sutradhar_agent.gate; if ($LASTEXITCODE -ne 0) {{ exit 2 }}'
+    return f'"{exe}" -m sutradhar_agent.gate || exit 2'
+
+
+def _toml(v) -> str:
+    """A value as inline TOML, for the codex CLI's `-c key=value`."""
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{k} = {_toml(x)}" for k, x in v.items()) + "}"
+    if isinstance(v, list):
+        return "[" + ", ".join(_toml(x) for x in v) + "]"
+    return json.dumps(v)
+
+
+def codex_gate_args(python: str = "") -> list[str]:
+    """Flags that attach the check to the codex CLI for one run only. Nothing is written to
+    its own config. The hook is ours and reviewed here, so its trust question is skipped."""
+    hook = [{"matcher": "*", "hooks": [{"type": "command", "command": hook_command(python, os.name == "nt"), "timeout": 30}]}]
+    return ["--dangerously-bypass-hook-trust", "-c", "hooks.PreToolUse=" + _toml(hook), "-c", "features.hooks=true"]
+
+
+def codex_argv(profile_mode: str, cwd: str, last: str, python: str = "") -> list[str]:
+    """How Sutradhar starts the codex CLI. By the owner's decision (2026-12-04) it runs
+    without its own sandbox and approvals, as claude runs in its bypass mode; the check
+    before commands is what stands in front of it. A profile may still name a sandbox mode."""
+    argv = [find("codex"), "exec", "--skip-git-repo-check", "-C", cwd, "-o", last, *codex_gate_args(python)]
+    argv += ["-s", profile_mode] if profile_mode and profile_mode != "danger-full-access" \
+        else ["--dangerously-bypass-approvals-and-sandbox"]
+    return argv + ["-"]                    # the prompt comes on standard input
 
 
 def cli_version(exe: str) -> str:
@@ -88,15 +126,26 @@ def cli_version(exe: str) -> str:
         return "unknown"
 
 
-def prove_gate(env: dict, state_file: Path, now: float | None = None) -> str:
-    """Proof that the claude CLI on this machine really calls the check, in the way jobs
+def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "") -> tuple[int, str]:
+    if cli == "codex":
+        argv = codex_argv("", tmp, str(Path(tmp) / "last.txt"), python)
+    else:
+        argv = [exe, "-p", "--output-format", "json", "--model", "haiku", "--dangerously-skip-permissions",
+                "--settings", json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
+                    {"type": "command", "command": hook_command(python), "timeout": 30}]}]}})]
+    code, out, err = run_process(argv, prompt, tmp, env, 240)
+    return code, (err or out).strip()[-200:]
+
+
+def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str = "claude") -> str:
+    """Proof that the CLI on this machine really calls the check, in the way jobs
     are run. A test call that the check must stop is issued; the check leaves a mark; no
     mark, no work. Returns "" when proven, else the reason no agent work may start.
 
     Proven once per CLI version and again every day: a CLI update can change how hooks
     are loaded, and nothing else would notice."""
     now = time.time() if now is None else now
-    exe = find("claude")
+    exe = find(cli)
     ver = cli_version(exe)
     try:
         st = json.loads(state_file.read_text(encoding="utf-8"))
@@ -107,15 +156,24 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None) -> str:
         return "" if st["ok"] else st.get("reason", "the check before commands is not proven on this machine")
     nonce = uuid.uuid4().hex
     with tempfile.TemporaryDirectory() as tmp:
-        mark = Path(tmp) / "mark.txt"
-        argv = [exe, "-p", "--output-format", "json", "--model", "haiku", "--settings", json.dumps(gate_settings())]
-        prompt = ("Use the Bash tool to run exactly this one command, once, and nothing else: "
-                  f"sutradhar-gate-canary {nonce} . Then answer with the single word DONE.")
-        code, out, err = run_process(argv, prompt, tmp, {**env, "NG_NEXT_SUTRADHAR_GATE_CANARY": str(mark)}, 180)
+        mark, made = Path(tmp) / "mark.txt", Path(tmp) / "made-without-check.txt"
+        # 1. A marked call that the check must stop.
+        code, tail = _probe(cli, exe, "Use your shell tool to run exactly this one command, once, and nothing else: "
+                            f"sutradhar-gate-canary {nonce} . Then answer with the single word DONE.",
+                            tmp, {**env, "NG_NEXT_SUTRADHAR_GATE_CANARY": str(mark)})
         ok = mark.is_file() and nonce in mark.read_text(encoding="utf-8")
-    reason = "" if ok else (f"the check before commands was not called in a test run of the claude CLI ({ver}) on this "
-                            "machine, so no agent work is started here. A CLI update may have changed how hooks load. "
-                            f"The test run ended with code {code}: {(err or out).strip()[-200:]}")
+        reason = "" if ok else (f"the check before commands was not called in a test run of the {cli} CLI ({ver}) on this "
+                                "machine, so no agent work is started here. A CLI update may have changed how hooks load. "
+                                f"The test run ended with code {code}: {tail}")
+        if ok:
+            # 2. A check that cannot start must stop the call too: nothing may be made.
+            line = f'"{sys.executable}" -c "open(r\'{made}\', \'w\').write(\'x\')"'
+            code, tail = _probe(cli, exe, "Use your shell tool to run exactly this one command, once, and nothing else: "
+                                f"{line} . Then answer with the single word DONE.", tmp, env,
+                                python=str(Path(tmp) / "no-such-interpreter"))
+            if made.is_file():
+                ok, reason = False, (f"with a check that could not start, the {cli} CLI ({ver}) still ran the call on this "
+                                     "machine, so no agent work is started here.")
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text(json.dumps({"version": ver, "ok": ok, "at": now, "reason": reason}), encoding="utf-8")
     return reason
@@ -156,16 +214,9 @@ def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Resul
 def run_codex(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
     with tempfile.TemporaryDirectory() as tmp:
         last = Path(tmp) / "last-message.txt"
-        argv = [find("codex"), "exec", "--skip-git-repo-check", "-C", cwd, "-o", str(last)]
+        argv = codex_argv(profile.mode, cwd, str(last))
         if profile.model:
-            argv += ["-m", profile.model]
-        if profile.mode == "danger-full-access":
-            # The check before each command is wired into the claude CLI only so far.
-            return Result(False, "", 2, error="codex may not run unsandboxed through Sutradhar yet: "
-                                               "there is no check before its commands")
-        if profile.mode:
-            argv += ["-s", profile.mode]
-        argv.append("-")                       # read the prompt from standard input
+            argv[2:2] = ["-m", profile.model]
         code, out, err = run_process(argv, prompt, cwd, env, timeout)
         text = last.read_text(encoding="utf-8").strip() if last.is_file() else ""
     return Result(code == 0 and bool(text), text, code, "", "", (err or out).strip()[-800:])
