@@ -875,17 +875,18 @@ def test_a_request_nobody_can_use_leaves_the_waiting_list(site):
                                      + chr(10) + "enabled: false" + chr(10) + "---" + chr(10) + "Draft.", encoding="utf-8")
     jid = signed(client, remote["helper"], "POST", "/api/routines/daily/run", {}).json()["id"]
     job = api.call("POST", "/api/jobs/claim")["job"]
-    from_run, by_hand = ask("rm -rf lab/", jid)["approval"], ask("rm -rf other/")["approval"]
-    assert len(helper.call("GET", "/api/approvals")["approvals"]) == 2
+    mine = lambda: {a["id"] for a in helper.call("GET", "/api/approvals")["approvals"]} - before
+    before = set(); before = mine()
+    from_run, by_hand = ask("rm -rf lab-of-this-test/", jid)["approval"], ask("rm -rf other-of-this-test/")["approval"]
+    assert mine() == {from_run, by_hand}
     done = api.call("POST", f"/api/jobs/{jid}/finish", {"state": "failed", "result": {"error": "stopped"}})
     assert done == {"ok": True, "withdrawn": 1}                                      # the run ended: its request goes
-    left = helper.call("GET", "/api/approvals")["approvals"]
-    assert [a["id"] for a in left] == [by_hand]
+    assert mine() == {by_hand}
     assert signed(client, remote["runner-t"], "POST", f"/api/approvals/{by_hand}/withdraw", {"why": "x"}).status_code == 404   # not its own
     assert signed(client, remote["helper"], "POST", f"/api/approvals/{by_hand}/withdraw", {"why": ""}).status_code == 400
     assert helper.call("POST", f"/api/approvals/{by_hand}/withdraw", {"why": "no longer needed"}) == {"ok": True}
-    assert helper.call("GET", "/api/approvals")["approvals"] == [] and "rm -rf other/" not in client.get("/waiting").text
+    assert mine() == set() and "rm -rf other-of-this-test/" not in client.get("/waiting").text
     with console.S.pool.connection() as c:
         a = c.execute("select state, answer from approvals where id = %s", (from_run,)).fetchone()
     assert a["state"] == "withdrawn" and "scheduled run" in a["answer"]
-    assert ask("rm -rf other/")["approval"] != by_hand                               # asking again makes a new request
+    assert ask("rm -rf other-of-this-test/")["approval"] != by_hand                               # asking again makes a new request

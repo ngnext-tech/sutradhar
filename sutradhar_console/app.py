@@ -792,7 +792,7 @@ def api_finish(jid: uuid.UUID, ctx=Depends(signed)):
                          "answer = 'withdrawn: the scheduled run that asked has ended' "
                          "where state = 'pending' and job_id = %s and exists "
                          "(select 1 from jobs where id = %s and kind = 'routine')", (jid, jid)).rowcount if n == 1 else 0
-    return {"ok": n == 1, "withdrawn": gone}
+    return {"ok": n == 1, **({"withdrawn": gone} if gone else {})}
 
 
 @app.get("/api/approvals")
