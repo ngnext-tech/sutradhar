@@ -1237,3 +1237,57 @@ def test_search_finds_it_in_the_ledger_in_the_files_and_in_past_sessions(site, m
     client.post("/logout")
     assert client.get("/search", params={"q": "zebrafish"}).status_code in (303, 401, 403)
     client.post("/login", data={"password": "a long password"})
+
+
+def test_what_only_a_corpus_holds_is_added_and_marked(site, tmp_path):
+    """Runs after the search test above: the store holds one session read from files
+    (messages at 11:00, 11:02 and 11:05 on 22 Sep 2026)."""
+    import json as _json
+    import sutradhar_memory.__main__ as mem
+    client, console, remote, root = site
+    sid = "9a9a9a9a-1111-2222-3333-444444444444"
+    keys = tmp_path / "corpus.keys"
+    keys.write_text("".join(_json.dumps(k) + "\n" for k in [
+        [sid, 0, "2026-09-22T11:00:00.000Z"],          # the files gave this one
+        [sid, 1, "2026-09-22T11:03:00.000Z"],          # inside what the files cover: left out on purpose by the reader
+        [sid, 2, "2026-09-22T12:00:00.000Z"],          # after the last message of the files: the thread went on
+        ["lost-thread-1", 0, "2026-01-05T09:00:00.000Z"], ["lost-thread-1", 1, None],      # no file at all
+    ]), encoding="utf-8")
+    with console.S.pool.connection() as c:
+        need, said = mem.corpus_need(c, str(keys), "corpus-laptop")
+    assert need == {sid: [2], "lost-thread-1": "all"}
+    assert said["messages_marked_as_also_in_this_corpus"] == 1 and said["sessions_with_no_file"] == 1
+    assert said["sessions_longer_in_corpus_than_in_files"] == 1 and said["turns_inside_a_file_span_left_out"] == 1
+    turns = tmp_path / "corpus.turns"
+    turns.write_text("".join(_json.dumps(t) + "\n" for t in [
+        {"session": sid, "idx": 2, "ts": "2026-09-22T12:00:00.000Z", "role": "agent", "text": "Later the zebrafish registry moved to the ops repo.", "command": "", "output": "", "tool": "claude", "folder": "/ops"},
+        {"session": "lost-thread-1", "idx": 0, "ts": "2026-01-05T09:00:00.000Z", "role": "user", "text": "<system-reminder>x</system-reminder>Plan the pangolin migration", "command": "", "output": "", "tool": "codex", "folder": "/old"},
+        {"session": "lost-thread-1", "idx": 1, "ts": None, "role": "agent", "text": "", "command": "shell: ls /old/pangolin", "output": "plan.md", "tool": "codex", "folder": "/old"},
+        {"session": "lost-thread-1", "idx": 2, "ts": None, "role": "agent", "text": "", "command": "", "output": "", "tool": "codex", "folder": "/old"},
+    ]), encoding="utf-8")
+    with console.S.pool.connection() as c:
+        done = mem.add_corpus(c, str(turns), "corpus-laptop")
+        again = mem.add_corpus(c, str(turns), "corpus-laptop")
+        assert done["added"] == 3 and done["empty"] == 1 and again["added"] == 0                 # safe to run twice
+        assert c.execute("select seen from mem_messages where key = 'm1'").fetchone()["seen"] == 3 | 4
+        assert c.execute("select messages, tool from mem_sessions where id = 'lost-thread-1'").fetchone() == {"messages": 2, "tool": "codex"}
+        assert c.execute("select messages from mem_sessions where id = %s", (sid,)).fetchone()["messages"] == 4
+    helper = Via(client, remote["helper"])
+    hit = helper.call("GET", "/api/search?q=pangolin&where=chats")["chats"]
+    assert {h["note"] for h in hit} == {"from the corpus, not an original transcript"} and hit[0]["session"] == "lost-thread-1"
+    assert "system-reminder" not in _json.dumps(hit)
+    opened = helper.call("GET", "/api/search/open?ref=c:m3&around=5")
+    assert [m["said"][:5] for m in opened["messages"]][-1] == "Later" and opened["messages"][-1]["note"]
+
+    history = tmp_path / "history.jsonl"
+    history.write_text("".join(_json.dumps(h) + "\n" for h in [
+        {"display": "/config ", "timestamp": 1772411189512, "project": "C:/x", "sessionId": "gone-thread-9"},
+        {"display": "Audit the quokka ledger for March", "timestamp": 1772411417488, "project": "C:/x", "sessionId": "gone-thread-9"},
+        {"display": "this thread is held already", "timestamp": 1772411417489, "project": "C:/x", "sessionId": sid},
+    ]), encoding="utf-8")
+    with console.S.pool.connection() as c:
+        got = mem.add_prompts(c, str(history))
+        assert got == {"prompts_of_lost_threads": 1, "added": 1, "threads": 1, "prompts_of_threads_already_held": 1}
+        assert mem.counts(c)["by_origin"] == {"file": 3, "corpus": 3, "prompt": 1}
+    lost = helper.call("GET", "/api/search?q=quokka&where=chats")["chats"][0]
+    assert lost["note"] == "the prompt only; the thread itself is lost" and lost["session"] == "gone-thread-9"
