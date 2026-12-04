@@ -13,8 +13,16 @@ import os
 import re
 from pathlib import Path
 
-SAFE_PART = re.compile(r"^[A-Za-z0-9._@+=,~ -]+$")
-TOOLS = ("claude", "codex")
+SAFE_PART = re.compile(r"^[A-Za-z0-9._@+=,~% -]+$")
+TOOLS = ("claude", "codex", "grok")
+
+
+def is_transcript(tool: str, name: str) -> bool:
+    """The files of each CLI that are its sessions. Claude: every .jsonl. Codex: also the
+    sessions it has compressed (.jsonl.zst). Grok: the chat history of each session folder."""
+    if tool == "grok":
+        return name == "chat_history.jsonl"
+    return name.endswith(".jsonl") or (tool == "codex" and name.endswith(".jsonl.zst"))
 
 
 def root() -> Path:
@@ -29,8 +37,8 @@ def target(runner: str, tool: str, rel: str) -> Path:
     for p in parts:
         if not p or p in (".", "..") or not SAFE_PART.match(p):
             raise ValueError(f"bad path part: {p!r}")
-    if not parts[-1].endswith(".jsonl"):
-        raise ValueError("only .jsonl transcripts are archived")
+    if not is_transcript(tool, parts[-1]):
+        raise ValueError("only session transcripts are archived")
     return root() / runner / tool / Path(*parts)
 
 

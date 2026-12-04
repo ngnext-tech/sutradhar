@@ -5,8 +5,9 @@
 
 Every transcript the model CLIs write here is sent, as it grows, whether the session was
 started by the runner or by hand. Files are only read: never changed, moved or deleted.
-Only transcript files are touched (`*.jsonl` under the folders below); nothing else in a
-CLI's folder is opened, so no login or credential file is ever read.
+Only transcript files are touched: `*.jsonl` under the Claude and Codex folders, the
+sessions Codex has compressed (`*.jsonl.zst`), and the `chat_history.jsonl` of each Grok
+session. Nothing else in a CLI's folder is opened, so no login or credential file is ever read.
 """
 from __future__ import annotations
 
@@ -23,7 +24,16 @@ CHUNK = 4 * 1024 * 1024
 
 def default_roots() -> dict[str, Path]:
     home = Path.home()
-    return {"claude": home / ".claude" / "projects", "codex": home / ".codex" / "sessions"}
+    return {"claude": home / ".claude" / "projects", "codex": home / ".codex" / "sessions",
+            "grok": home / ".grok" / "sessions"}
+
+
+PATTERNS = {"claude": ("*.jsonl",), "codex": ("*.jsonl", "*.jsonl.zst"), "grok": ("chat_history.jsonl",)}
+
+
+def transcripts(tool: str, root: Path):
+    for pattern in PATTERNS.get(tool, ("*.jsonl",)):
+        yield from root.rglob(pattern)
 
 
 def state_dir() -> Path:
@@ -93,7 +103,7 @@ class Shipper:
         for tool, root in self.roots.items():
             if not root.is_dir():
                 continue
-            for f in root.rglob("*.jsonl"):
+            for f in transcripts(tool, root):
                 try:
                     if not f.is_file() or self.sent.get(f"{tool}/{f.relative_to(root).as_posix()}") == f.stat().st_size:
                         continue
