@@ -132,3 +132,17 @@ def test_a_script_is_run_without_a_model(data):
         runner.run_script("broken.py", Api, "runner-t", 30)
     with pytest.raises(runner.ScriptFailed, match="was not found"):
         runner.run_script("no-such-program-anywhere", Api, "runner-t", 30)
+
+
+def test_which_mail_a_watch_reports():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("mail_watch", Path(__file__).resolve().parent.parent / "tools" / "mail_watch.py")
+    mw = importlib.util.module_from_spec(spec); spec.loader.exec_module(mw)
+    hit = lambda sender, subject="", preview="": mw.matches(sender, subject, preview, ["example.com", "one@shared.net"], ["a quick check before"])
+    assert hit("anyone@example.com") and hit("X@Mail.Example.com") and hit("one@shared.net")
+    assert not hit("two@shared.net") and not hit("someone@notexample.com")
+    assert hit("mailer-daemon@elsewhere.org", "Undeliverable: A quick check before it scales")       # a bounce names the subject
+    m = {"receivedDateTime": "2026-12-04T05:10:00Z", "subject": "Re: hello", "bodyPreview": "Thanks,  not  for us.",
+         "from": {"emailAddress": {"address": "a@example.com"}}}
+    assert mw.line(m, "inbox", dt.timezone(dt.timedelta(hours=5, minutes=30))) ==         "- 2026-12-04 10:40 | inbox | a@example.com | Re: hello | Thanks, not for us."

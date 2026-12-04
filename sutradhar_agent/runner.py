@@ -62,8 +62,9 @@ def run_script(script: str, api: Client, name: str, timeout: int) -> str:
     argv = shlex.split(script, posix=os.name == "posix")
     if not argv:
         raise ScriptFailed("the script line is empty")
-    own = folder / "scripts" / argv[0]
-    if own.is_file():
+    # The owner's own scripts first, then the ones that come with the tool.
+    own = next((d / argv[0] for d in (folder / "scripts", REPO / "tools") if (d / argv[0]).is_file()), None)
+    if own:
         argv = ([sys.executable] if own.suffix == ".py" else []) + [str(own), *argv[1:]]
     env = adapters.child_env({"NG_NEXT_SUTRADHAR_WRITER": name, "NG_NEXT_SUTRADHAR_URL": api.url, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable,
                               "NG_NEXT_SUTRADHAR_STATE_DIR": str(shipper.state_dir() / "routines"),
