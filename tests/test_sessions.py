@@ -209,3 +209,24 @@ def test_a_check_that_hangs_is_stopped(tmp_path):
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20,
                        env={**__import__("os").environ, "PYTHONPATH": str(repo), "NG_NEXT_SUTRADHAR_GATE_LIMIT": "1"})
     assert r.returncode == 2 and "took too long" in r.stderr
+
+
+def test_what_is_data_and_what_runs_inside_a_container():
+    from sutradhar_agent.gate import classify
+    kind = lambda c: (classify("Bash", {"command": c}) or [None])[0]
+    nl = chr(10)
+    dockerfile = nl.join(["mkdir -p /tmp/lab && cd /tmp/lab && cat > Dockerfile <<'E'", "FROM debian",
+                          "RUN apt-get update && rm -rf /var/lib/apt/lists/*", "E", "docker build -t lab ."])
+    assert kind(dockerfile) is None                                    # a file's content is not a command
+    assert kind(nl.join(["bash <<'E'", "rm -rf /home/u/site", "E"])) == "delete.files"       # fed to a shell, it is
+    assert kind(nl.join(["cat <<E | bash", "rm -rf /home/u/site", "E"])) == "delete.files"
+    assert kind(nl.join(["psql db <<SQL", "delete from t;", "SQL"])) == "delete.data"
+    assert kind(nl.join(["cat > /home/u/sutradhar-data/rules/team.md <<E", "new", "E"])) == "protect.rules"
+    assert kind("docker rm -f lab && docker ps -a") == "delete.container" and kind("git rm --cached f") is None
+    assert kind("docker rm -f lab && rm -rf /home/u/site") == "delete.files"                 # the worse of the two
+    assert kind("docker exec lab bash -c 'nginx -s reload'") is None                          # the container's own service
+    assert kind("docker exec -u root lab rm -rf /var/x") == "delete.container"
+    assert kind("docker exec lab nginx -s reload && systemctl restart nginx") == "production.service"
+    assert kind("ssh host 'rm -rf /srv/x'") == "delete.files" and kind("ssh host ls -la") is None
+    for c in ("if true; then rm -rf /x; fi", "ls | xargs -n1 rm", "find . -exec rm {} +"):
+        assert kind(c) == "delete.files", c

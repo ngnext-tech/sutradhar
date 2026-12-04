@@ -17,6 +17,7 @@
                                          WHEN: 2026-12-08 09:00 | 2026-12-08 | tomorrow 09:00 | +3h | +2d
   sut reminders | sut reminders --cancel ID              what is waiting | take one back
   sut usage [--days 7]                   what our own runs used: runs, model runs, turns, tokens
+  sut approvals | sut approvals --withdraw ID --why "text"   what waits for the owner's word | take your own request back
   sut rules [AREA]                       the rule files there are | the rules of one area, to
                                          read before working in it (posting, mail, engineering ...)
 
@@ -133,6 +134,7 @@ def main() -> int:
     p.add_argument("--as", dest="face", default=""); p.add_argument("--ticket", default="")
     p = sub.add_parser("reminders"); p.add_argument("--cancel", default="")
     p = sub.add_parser("usage"); p.add_argument("--days", type=int, default=7)
+    p = sub.add_parser("approvals"); p.add_argument("--withdraw", default=""); p.add_argument("--why", default="")
     a = ap.parse_args()
     if a.cmd == "rules":                # local files; no key and no network needed
         return rules(a.area)
@@ -219,6 +221,20 @@ def main() -> int:
                     print(f"{r['id'][:8]}  {r['due']:<22} {r['face']:<12} {r['ticket']:<7} {r['text'][:90]}")
                 if not rs:
                     print("no reminder is waiting")
+        elif a.cmd == "approvals":
+            rs = api.call("GET", "/api/approvals")["approvals"]
+            if a.withdraw:
+                full = [r["id"] for r in rs if r["id"].startswith(a.withdraw)]
+                if len(full) != 1:
+                    print(f"{len(full)} waiting requests start with {a.withdraw!r}", file=sys.stderr)
+                    return 1
+                api.call("POST", f"/api/approvals/{full[0]}/withdraw", {"why": a.why})
+                print("taken back")
+            else:
+                for r in rs:
+                    print(f"{r['id'][:8]}  {r['at'][:16]}  {r['by']:<12} {r['type']:<20} {r['summary'][:90]}")
+                if not rs:
+                    print("nothing is waiting for the owner's word")
         elif a.cmd == "usage":
             d = api.call("GET", f"/api/usage?days={a.days}")
             print(f"since {d['since']}:  what / agent / runs / model runs / silent / failed / turns / tokens / CLI's cost figure")

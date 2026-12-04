@@ -35,10 +35,15 @@ SHELL = [
                     r"|\b(deleteMany|dropDatabase|drop_collection)\b|redis-cli.*\b(flushall|flushdb)\b"),
     ("delete.git", r"\bgit\s+(clean\b|reset\s+--hard|branch\s+-D\b|stash\s+(drop|clear)|checkout\s+--\s|restore\s)"
                    r"|\bgit\s+push\s+.*(--force|--delete|\s-f\b|\s:\S)|\bgit\s+filter-(branch|repo)\b"),
-    ("delete.files", r"(^|[;&|(\s])(sudo\s+)?(rm|rmdir|unlink|shred)\s|\bRemove-Item\b|(^|[;&|\s])(del|erase|rd|ri)\s"
+    # The program being run, not any word: `docker rm` and `git rm` are not file deletes.
+    ("delete.files", r"(^|[;&|(]\s*)(sudo\s+)?(rm|rmdir|unlink|shred)(\s|$)|-exec(dir)?\s+(sudo\s+)?(rm|shred)\b|\bRemove-Item\b"
+                     r"|(^|[;&|(]\s*)(del|erase|rd|ri)\s"
                      r"|\bfind\b.*\s-delete\b|\bshutil\.rmtree\b|\bos\.(remove|unlink|rmdir|removedirs)\b|\.unlink\(\)"
-                     r"|\bmkfs\b|\bdd\s+.*\bof=|\bdocker\s+(system\s+prune|volume\s+(rm|prune)|rm|rmi|image\s+prune)\b"
+                     r"|\bmkfs\b|\bdd\s+.*\bof=|\b(docker|podman)\s+(system\s+prune|volume\s+(rm|prune))\b"
                      r"|\bkubectl\s+delete\b|\brclone\s+(delete|purge)\b|\baws\s+s3\s+(rm|rb)\b|\bClear-Content\b"),
+    # A container or image of one's own making, removed: finer than deleting files, so the
+    # owner can treat lab clean-up differently. Volumes hold data and stay under delete.files.
+    ("delete.container", r"\b(docker|podman)\s+(container\s+)?(rm|rmi)\b|\b(docker|podman)\s+(image|container)\s+prune\b"),
     ("pay", r"api\.stripe\.com|api\.razorpay\.com|api\.paypal\.com|\bstripe\s+(charges|payment_intents|payouts|transfers)\b"
             r"|/v\d/(payouts|payments|charges|transfers)\b"),
     ("production.dns", r"api\.cloudflare\.com\S*.*-X\s*(POST|PUT|PATCH|DELETE)|-X\s*(POST|PUT|PATCH|DELETE).*api\.cloudflare\.com"
@@ -133,7 +138,7 @@ def _simple(text: str) -> tuple[str, list[str]]:
     tok = shlex.split(text, posix=True)
     while tok:
         t = tok[0]
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", t):
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", t) or t in ("then", "do", "else", "elif", "if", "while", "until", "!", "{", "("):
             tok = tok[1:]; continue
         name = re.split(r"[\\/]", t)[-1].lower().removesuffix(".exe")
         if name in WRAPPERS:
@@ -147,35 +152,95 @@ def _simple(text: str) -> tuple[str, list[str]]:
     return "", []
 
 
-def _texts(cmd: str, depth: int = 0) -> list[str]:
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+INSIDE = "\x00"          # marks a piece that runs inside a container (`docker exec`), not on the machine
+
+
+def _heredocs(cmd: str) -> tuple[str, list[tuple[str, str]]]:
+    """(the command with here-document bodies taken out, [(the line that starts one, its body)])."""
+    lines, out, docs, i = cmd.split("\n"), [], [], 0
+    while i < len(lines):
+        ln = lines[i]
+        out.append(ln)
+        i += 1
+        for _, delim in (HEREDOC.findall(ln) if "<<" in ln and "<<<" not in ln else []):
+            body = []
+            while i < len(lines) and lines[i].strip() != delim:
+                body.append(lines[i]); i += 1
+            i += 1
+            docs.append((ln, "\n".join(body)))
+    return "\n".join(out), docs
+
+
+def _shell_inside(args: list[str]) -> str:
+    """The command line handed to a shell among these arguments (`... bash -c "x"`), or ""."""
+    for k, a in enumerate(args):
+        name = re.split(r"[\\/]", a)[-1].lower()
+        if name in SHELLS:
+            low = [x.lower() for x in args[k + 1:]]
+            if SHELLS[name] in low and low.index(SHELLS[name]) + 1 < len(low):
+                rest = args[k + 1:][low.index(SHELLS[name]) + 1:]
+                return " ".join(rest) if name in ("pwsh", "powershell", "cmd") else rest[0]
+    return ""
+
+
+def _after_target(args: list[str], takes: set) -> str:
+    """The command that follows the options and the one target (a container, a host), or ""."""
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        k += 2 if args[k] in takes else 1
+    return " ".join(args[k + 1:])
+
+
+def _texts(cmd: str, depth: int = 0, inside: bool = False) -> list[str]:
     """Every piece of the command that must be judged."""
+    mark = INSIDE if inside else ""
+    cmd, docs = _heredocs(cmd)
     try:
         pipelines = _split(cmd)
     except ValueError:
-        return [cmd]
+        # It cannot be split: match it whole, and once more with every word standing as a
+        # command of its own, so that nothing is read more kindly than before.
+        return [mark + cmd, mark + re.sub(r"\s+", " ; ", cmd)] + [mark + body for _, body in docs]
     out = []
     for pipe in pipelines:
         raw = " | ".join(pipe)
         try:
             parts = [_simple(c) for c in pipe]
         except ValueError:
-            out.append(raw); continue
+            out.append(mark + raw); continue
         reads = all(prog in READONLY or (prog == "git" and args[:1] and args[0] in GIT_READS) for prog, args in parts)
         writes = re.search(r"(?<![0-9&])>(?!&|\s*/dev/null|\s*\$null)|[0-9]>(?!&|\s*/dev/null|\s*\$null)|\$\(|`|<\(", raw)
         if reads and not writes:
             continue
-        out.append(raw)
-        out.append(" | ".join(" ".join([prog, *args]) for prog, args in parts))
+        # A pipeline that only runs things inside a container does not touch the machine's services.
+        boxed = inside or all(prog in ("docker", "podman") and args[:1] == ["exec"] for prog, args in parts)
+        m = INSIDE if boxed else ""
+        out.append(m + raw)
+        out.append(m + " | ".join(" ".join([prog, *args]) for prog, args in parts))
         for prog, args in parts:
-            low = [a.lower() for a in args]
-            inner = ""
-            if prog in SHELLS and SHELLS[prog] in low and low.index(SHELLS[prog]) + 1 < len(args):
-                inner = " ".join(args[low.index(SHELLS[prog]) + 1:]) if prog in ("pwsh", "powershell", "cmd") \
-                    else args[low.index(SHELLS[prog]) + 1]
-            elif prog == "eval":
-                inner = " ".join(args)
+            if prog in SHELLS:
+                inner = _shell_inside([prog, *args])
+            elif prog in ("docker", "podman") and args[:1] == ["exec"]:
+                inner = _shell_inside(args) or _after_target(args[1:], {"-u", "--user", "-e", "--env", "-w", "--workdir", "--env-file"})
+            elif prog == "ssh":                 # what is run on the other machine is judged like anything else
+                inner = _after_target(args, {"-i", "-p", "-o", "-l", "-J", "-F", "-L", "-R", "-D", "-b", "-c", "-E", "-m", "-S", "-W"})
+            else:
+                inner = " ".join(args) if prog == "eval" else ""
             if inner and depth < 4:
-                out += _texts(inner, depth + 1)
+                out += _texts(inner, depth + 1, boxed)
+    for head, body in docs:
+        # What a here-document holds is judged by what it is fed to: file content written by
+        # `cat` or `tee` is data; fed to a shell it is commands; fed to anything else (an
+        # interpreter, a database client) it is matched whole.
+        before, _, after = head.partition("<<")
+        try:
+            prog = _simple(re.split(r"\|\||&&|[;|&]", before)[-1])[0]
+        except ValueError:
+            prog = "?"
+        if prog in ("cat", "tee") and "|" not in after:
+            continue
+        out += _texts(body, depth + 1, inside) if prog in SHELLS and depth < 4 else [mark + body]
     return out
 
 
@@ -200,12 +265,19 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
     if isinstance(cmd, str) and (name in SHELL_TOOLS or not name.startswith("mcp__")):
         texts = _texts(cmd)
         for typ, pat in SHELL:
-            if any(re.search(pat, t, re.I | re.S) for t in texts):
+            hits = [t for t in texts if re.search(pat, t.lstrip(INSIDE), re.I | re.S)]
+            if not hits:
+                continue
+            if all(t.startswith(INSIDE) for t in hits):      # it happens inside a container only
+                if typ.startswith("production."):
+                    continue
                 if typ == "delete.files":
-                    paths = [a or b or c for a, b, c in PATHISH.findall(cmd)]
-                    if paths and all(TEMP.search(" " + p) for p in paths):
-                        typ = "delete.temp"
-                return typ, " ".join(cmd.split())[:200], {"tool": tool, "command": cmd}
+                    typ = "delete.container"
+            if typ == "delete.files":
+                paths = [a or b or c for a, b, c in PATHISH.findall(_heredocs(cmd)[0])]
+                if paths and all(TEMP.search(" " + p) for p in paths):
+                    typ = "delete.temp"
+            return typ, " ".join(cmd.split())[:200], {"tool": tool, "command": cmd}
         if any(PROTECTED.search(t) for t in texts):
             return "protect.rules", " ".join(cmd.split())[:200], {"tool": tool, "command": cmd}
         return None

@@ -858,3 +858,34 @@ def test_a_reminder_waits_for_its_time_and_needs_no_model(site, monkeypatch):
     r2 = signed(client, helper, "POST", "/api/jobs", {"agent": "helper", "kind": "remind", "when": "+1h", "payload": {"text": "y"}}).json()
     assert signed(client, helper, "POST", f"/api/reminders/{r2['id']}/cancel", {}).json() == {"ok": True}
     assert signed(client, helper, "POST", f"/api/reminders/{r2['id']}/cancel", {}).status_code == 404
+
+
+def test_a_request_nobody_can_use_leaves_the_waiting_list(site):
+    from sutradhar_agent.gate import classify, fingerprint
+    from sutradhar_console import routines
+    client, console, remote, _ = site
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+
+    def ask(cmd, job=""):
+        typ, summary, detail = classify("Bash", {"command": cmd})
+        return helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                        "fingerprint": fingerprint(typ, detail), "job": job})
+    folder = routines.folder(); folder.mkdir(exist_ok=True)
+    (folder / "daily.md").write_text("---" + chr(10) + "name: daily" + chr(10) + "agent: helper" + chr(10) + 'schedule: "0 7 * * *"'
+                                     + chr(10) + "enabled: false" + chr(10) + "---" + chr(10) + "Draft.", encoding="utf-8")
+    jid = signed(client, remote["helper"], "POST", "/api/routines/daily/run", {}).json()["id"]
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    from_run, by_hand = ask("rm -rf lab/", jid)["approval"], ask("rm -rf other/")["approval"]
+    assert len(helper.call("GET", "/api/approvals")["approvals"]) == 2
+    done = api.call("POST", f"/api/jobs/{jid}/finish", {"state": "failed", "result": {"error": "stopped"}})
+    assert done == {"ok": True, "withdrawn": 1}                                      # the run ended: its request goes
+    left = helper.call("GET", "/api/approvals")["approvals"]
+    assert [a["id"] for a in left] == [by_hand]
+    assert signed(client, remote["runner-t"], "POST", f"/api/approvals/{by_hand}/withdraw", {"why": "x"}).status_code == 404   # not its own
+    assert signed(client, remote["helper"], "POST", f"/api/approvals/{by_hand}/withdraw", {"why": ""}).status_code == 400
+    assert helper.call("POST", f"/api/approvals/{by_hand}/withdraw", {"why": "no longer needed"}) == {"ok": True}
+    assert helper.call("GET", "/api/approvals")["approvals"] == [] and "rm -rf other/" not in client.get("/waiting").text
+    with console.S.pool.connection() as c:
+        a = c.execute("select state, answer from approvals where id = %s", (from_run,)).fetchone()
+    assert a["state"] == "withdrawn" and "scheduled run" in a["answer"]
+    assert ask("rm -rf other/")["approval"] != by_hand                               # asking again makes a new request

@@ -786,7 +786,38 @@ def api_finish(jid: uuid.UUID, ctx=Depends(signed)):
         n = c.execute("update jobs set state = %s, finished_at = now(), result = %s "
                       "where id = %s and claimed_by = %s and state = 'claimed'",
                       (state, Jsonb(d.get("result") or {}), jid, who)).rowcount
-    return {"ok": n == 1}
+        # A scheduled run that has ended cannot use an approval that comes later, and the
+        # follow-up would run out of its context. Its open requests leave the waiting list.
+        gone = c.execute("update approvals set state = 'withdrawn', decided_at = now(), "
+                         "answer = 'withdrawn: the scheduled run that asked has ended' "
+                         "where state = 'pending' and job_id = %s and exists "
+                         "(select 1 from jobs where id = %s and kind = 'routine')", (jid, jid)).rowcount if n == 1 else 0
+    return {"ok": n == 1, "withdrawn": gone}
+
+
+@app.get("/api/approvals")
+def api_approvals(ctx=Depends(signed)):
+    with S.pool.connection() as c:
+        rows = c.execute("select id, action_type, requested_by, requested_at, summary from approvals "
+                         "where state = 'pending' order by requested_at").fetchall()
+    return {"approvals": [{"id": str(r["id"]), "type": r["action_type"], "by": r["requested_by"],
+                           "at": r["requested_at"].isoformat(), "summary": r["summary"]} for r in rows]}
+
+
+@app.post("/api/approvals/{aid}/withdraw")
+def api_withdraw(aid: uuid.UUID, ctx=Depends(signed)):
+    """The writer that asked takes its own request back. Nobody else's."""
+    who, d = ctx
+    why = " ".join(str(d.get("why", "")).split())[:300]
+    if not why:
+        raise HTTPException(400, "say why")
+    with S.pool.connection() as c:
+        n = c.execute("update approvals set state = 'withdrawn', decided_at = now(), answer = %s "
+                      "where id = %s and requested_by = %s and state = 'pending'",
+                      (f"withdrawn by {who}: {why}", aid, who)).rowcount
+    if not n:
+        raise HTTPException(404, "no waiting request of yours has that id")
+    return {"ok": True}
 
 
 @app.post("/api/runs")
