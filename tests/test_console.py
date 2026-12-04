@@ -1252,12 +1252,16 @@ def test_what_only_a_corpus_holds_is_added_and_marked(site, tmp_path):
         [sid, 1, "2026-09-22T11:03:00.000Z"],          # inside what the files cover: left out on purpose by the reader
         [sid, 2, "2026-09-22T12:00:00.000Z"],          # after the last message of the files: the thread went on
         ["lost-thread-1", 0, "2026-01-05T09:00:00.000Z"], ["lost-thread-1", 1, None],      # no file at all
+        # the same thread kept by the corpus under another id: held by time, so only what lies after is wanted
+        ["other-id-same-thread", 0, "2026-09-22T11:02:00.000Z"], ["other-id-same-thread", 1, "2026-09-22T11:05:00.000Z"],
+        ["other-id-same-thread", 2, "2026-09-22T13:00:00.000Z"], ["other-id-same-thread", 3, "2026-09-22T11:04:00.000Z"],
     ]), encoding="utf-8")
     with console.S.pool.connection() as c:
         need, said = mem.corpus_need(c, str(keys), "corpus-laptop")
-    assert need == {sid: [2], "lost-thread-1": "all"}
+    assert need == {sid: [2], "lost-thread-1": [0, 1], "other-id-same-thread": [2]}
     assert said["messages_marked_as_also_in_this_corpus"] == 1 and said["sessions_with_no_file"] == 1
-    assert said["sessions_longer_in_corpus_than_in_files"] == 1 and said["turns_inside_a_file_span_left_out"] == 1
+    assert said["sessions_longer_in_corpus_than_in_files"] == 2 and said["turns_inside_what_files_cover_left_out"] == 2
+    assert said["turns_already_held_by_time"] == 3
     turns = tmp_path / "corpus.turns"
     turns.write_text("".join(_json.dumps(t) + "\n" for t in [
         {"session": sid, "idx": 2, "ts": "2026-09-22T12:00:00.000Z", "role": "agent", "text": "Later the zebrafish registry moved to the ops repo.", "command": "", "output": "", "tool": "claude", "folder": "/ops"},

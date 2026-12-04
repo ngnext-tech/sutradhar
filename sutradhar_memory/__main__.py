@@ -107,14 +107,17 @@ def corpus_need(c, path: str, place: str) -> tuple[dict, dict]:
     per turn, [session, position, time].
 
     A turn is held already when a stored message has its exact time: that message is then
-    marked as also found in this corpus. A turn with no such message is wanted only if its
-    session has no file at all, or if it lies before the first or after the last message
-    the files gave for that session (a file that is an old snapshot of a longer thread).
-    A turn inside that span is something the reader left out on purpose (what a CLI puts
-    around a message), not lost history. Grok records no times: its sessions are taken
-    whole from the corpus only when no file gave them."""
+    marked as also found in this corpus. For the rest, what the files cover of a session is
+    worked out: from the messages the files gave under that session's id, or, where the
+    files hold the thread under another id (a subagent, a thread spliced into another),
+    from the turns of it that were found by time. A turn is then wanted only if it lies
+    before the first or after the last moment covered (a file that is an old snapshot of a
+    longer thread). A turn inside is something the reader left out on purpose (what a CLI
+    puts around a message), not lost history. A session of which the files hold nothing
+    at all is wanted whole. Grok records no times: a Grok session is wanted whole only when
+    no file gave that session."""
     seen = load.bit(place)
-    c.execute("create temp table mem_key (session text, idx int, at timestamptz) on commit drop")
+    c.execute("create temp table mem_key (session text, idx int, at timestamptz, held boolean not null default false) on commit drop")
     n = 0
     with open(path, encoding="utf-8") as fh, c.cursor().copy("copy mem_key (session, idx, at) from stdin") as cp:
         for line in fh:
@@ -126,25 +129,31 @@ def corpus_need(c, path: str, place: str) -> tuple[dict, dict]:
     c.execute("analyze mem_key")
     held = c.execute("update mem_messages m set seen = m.seen | %s from (select distinct at from mem_key where at is not null) t "
                      "where m.at = t.at and m.seen & %s = 0", (seen, seen)).rowcount
-    c.execute("delete from mem_key k using mem_messages m where k.at is not null and m.at = k.at")
+    c.execute("update mem_key k set held = true where k.at is not null and exists (select 1 from mem_messages m where m.at = k.at)")
     rows = c.execute(
-        "with span as (select i.session, min(m.at) as a, max(m.at) as b, count(*) as n from mem_in i join mem_messages m on m.key = i.key "
-        "  where m.origin = 'file' and i.session in (select distinct session from mem_key) group by i.session) "
-        "select k.session, k.idx, (s.session is null) as whole from mem_key k left join span s on s.session = k.session "
-        "where s.session is null or (k.at is not null and (k.at < s.a - interval '1 second' or k.at > s.b + interval '1 second')) "
+        "with files as (select i.session, min(m.at) as a, max(m.at) as b from mem_in i join mem_messages m on m.key = i.key "
+        "  where m.origin = 'file' and i.session in (select distinct session from mem_key) group by i.session), "
+        "found as (select session, min(at) filter (where held) as a, max(at) filter (where held) as b, "
+        "  count(*) filter (where held) as n from mem_key group by session), "
+        "span as (select f.session, least(x.a, f.a) as a, greatest(x.b, f.b) as b, "
+        "  (x.session is not null or f.n > 0) as known from found f left join files x on x.session = f.session) "
+        "select k.session, k.idx, s.known from mem_key k join span s on s.session = k.session "
+        "where not k.held and (not s.known or (k.at is not null and s.a is not null and "
+        "  (k.at < s.a - interval '1 second' or k.at > s.b + interval '1 second'))) "
         "order by k.session, k.idx").fetchall()
     need: dict = {}
+    whole = set()
     for r in rows:
-        if r["whole"]:
-            need[r["session"]] = "all"
-        elif need.get(r["session"]) != "all":
-            need.setdefault(r["session"], []).append(r["idx"])
-    inside = c.execute("select count(*) as n from mem_key").fetchone()["n"] - len(rows)
-    return need, {"turns_in_corpus": n, "messages_marked_as_also_in_this_corpus": held,
-                  "sessions_with_no_file": sum(1 for v in need.values() if v == "all"),
-                  "sessions_longer_in_corpus_than_in_files": sum(1 for v in need.values() if v != "all"),
-                  "turns_wanted_from_longer_sessions": sum(len(v) for v in need.values() if v != "all"),
-                  "turns_inside_a_file_span_left_out": inside}
+        need.setdefault(r["session"], []).append(r["idx"])
+        if not r["known"]:
+            whole.add(r["session"])
+    left = c.execute("select count(*) as n from mem_key where not held").fetchone()["n"] - len(rows)
+    return need, {"turns_in_corpus": n, "turns_already_held_by_time": n - left - len(rows),
+                  "messages_marked_as_also_in_this_corpus": held,
+                  "sessions_with_no_file": len(whole), "turns_of_sessions_with_no_file": sum(len(need[x]) for x in whole),
+                  "sessions_longer_in_corpus_than_in_files": len(need) - len(whole),
+                  "turns_wanted_from_longer_sessions": sum(len(v) for k, v in need.items() if k not in whole),
+                  "turns_inside_what_files_cover_left_out": left}
 
 
 def add_corpus(c, path: str, place: str) -> dict:
