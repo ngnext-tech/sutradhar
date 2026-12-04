@@ -207,7 +207,13 @@ def run_tests(c, folder: str) -> int:
     bad = 0
     for f in sorted(Path(folder).glob("*.json")):
         case = json.loads(f.read_text(encoding="utf-8"))
-        got = "\n".join(search.as_text(search.search(c, q, limit=8)) for q in case["searches"]).lower()
+        got = ""
+        for q in case["searches"]:
+            res = search.search(c, q, limit=8)
+            got += search.as_text(res) + "\n"
+            for h in res["chats"][:4]:                 # an agent opens the best hits: the whole message counts
+                got += "\n".join(m["said"] + " " + m["command"] for m in search.open_chat(c, h["ref"][2:], 0)["messages"]) + "\n"
+        got = got.lower()
         missing = [m for m in case["must"] if m.lower() not in got]
         print(f"{'ok  ' if not missing else 'FAIL'} {f.stem}: {len(case['searches'])} searches" + (f"; not found: {missing}" if missing else ""))
         bad += bool(missing)
