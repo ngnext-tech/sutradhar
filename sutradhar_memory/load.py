@@ -25,7 +25,7 @@ WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d")
 BATCH = 4000
 TEXT = {".md", ".txt", ".py", ".sh", ".ps1", ".yaml", ".yml", ".toml", ".csv", ".sql", ".json"}
 SECRET = re.compile(r"secret|credential|passw|token|private|\.pem$|\.key$|id_rsa|id_ed25519|^keys?\.md$|\.env($|\.)|mailbox_app\.json", re.I)
-SKIP_DIRS = re.compile(r"^(\.|__pycache__$|node_modules$|tickets$|working-copy$|export$|backups$|archive$|files$|before-|agents-before|agents-removed|tmp$|venv$)")
+SKIP_DIRS = re.compile(r"^(\.|__pycache__$|node_modules$|tickets$|working-copy$|export$|backups$|archive$|files$|before-|agents-before|agents-removed|tmp$|venv$|search-tests$)")
 DOC_UP_TO = 1024 * 1024
 PIECE = 1800
 
@@ -149,8 +149,8 @@ def load_file(c: psycopg.Connection, place: str, tool: str, rel: str, f: Path) -
             s["first"] = m["text"]
             if not loaded and parse.is_digest(m["text"]):
                 s["kind"] = "digest"
-            if not s["title"]:
-                s["title"] = " ".join(m["text"].split())[:120]
+        if not s["title"] and m["role"] in ("user", "brief") and not m["text"].lstrip().startswith("<"):
+            s["title"] = " ".join(m["text"].split())[:120]
         m["seq"] = records + read
         read += 1
         batch.append(m)
