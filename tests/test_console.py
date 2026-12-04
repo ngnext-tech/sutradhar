@@ -326,6 +326,11 @@ def test_working_copy_is_valid_ledger_files(site, tmp_path):
     assert "[owner]" in text and "Launch on the 12th" in text and "[helper] Checked the calendar." in text
     assert (tmp_path / "wc" / "agents" / "helper.md").is_file()
     assert len(sync.state["reserved"]) == 5 and sync.pull() <= 1      # at most the SYNCED stamp moves
+    taken = sync.state["reserved"][0]               # a ticket turns up under a reserved number
+    (tmp_path / "wc" / "tickets" / f"{taken}.md").write_text("x", encoding="utf-8")
+    assert sync.take_reserved_id() != taken and taken not in sync.state["reserved"]
+    sync.pull()
+    assert len(sync.state["reserved"]) == 5 and taken not in sync.state["reserved"]
 
 
 def test_writes_made_offline_are_replayed_once(site, tmp_path, monkeypatch):

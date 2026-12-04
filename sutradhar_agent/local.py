@@ -118,13 +118,21 @@ class Sync:
         if "gate" in r:                            # the owner's saved rules, for checks made offline
             changed += _write_if_changed(self.dir / "gate-rules.json", json.dumps(r["gate"], indent=1, sort_keys=True))
         self.state["cursor"] = r["cursor"] or self.state["cursor"]
+        self._drop_used()
         while len(self.state["reserved"]) < 5:     # ticket numbers to use while offline
             self.state["reserved"].append(self.api.call("GET", "/api/next-ticket-id")["id"])
         _write_if_changed(self.dir / "SYNCED", dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds") + "\n")
         self._save()
         return changed
 
+    def _drop_used(self) -> None:
+        """A reserved number that already names a ticket is not free: a ticket written as a
+        file and imported can carry one. Handing it out again would make two tickets of one number."""
+        self.state["reserved"] = [i for i in self.state["reserved"]
+                                  if not (self.dir / "tickets" / f"{i}.md").is_file()]
+
     def take_reserved_id(self) -> str | None:
+        self._drop_used()
         if not self.state["reserved"]:
             return None
         tid = self.state["reserved"].pop(0)
