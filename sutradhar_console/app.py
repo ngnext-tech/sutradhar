@@ -775,13 +775,13 @@ def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(o
     try:
         f = files.allowed(path)
     except ValueError as e:
-        return page(request, "file.html", name=path.replace(chr(92), "/").rsplit("/", 1)[-1] or "file", path=path, problem=str(e))
+        return page(request, "file.html", fname=path.replace(chr(92), "/").rsplit("/", 1)[-1] or "file", path=path, problem=str(e))
     if raw or not files.is_text(f):
         inline = files.media_type(f).split("/")[0] in ("image", "video", "audio") or f.suffix.lower() == ".pdf"
         return FileResponse(f, media_type=files.media_type(f), filename=f.name,
                             content_disposition_type="inline" if inline and not raw else "attachment")
     st = f.stat()
-    return page(request, "file.html", name=f.name, path=str(f), problem="", markdown=f.suffix.lower() == ".md",
+    return page(request, "file.html", fname=f.name, path=str(f), problem="", markdown=f.suffix.lower() == ".md",
                 text=f.read_text(encoding="utf-8", errors="replace"), size=files.human(st.st_size),
                 changed=dt.datetime.fromtimestamp(st.st_mtime, routines.zone()).strftime("%d %b %Y %H:%M"))
 
