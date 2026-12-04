@@ -125,6 +125,8 @@ def read_split(raw: str, text: str) -> tuple[list[dict], str]:
                      "lane": re.sub(r"[^a-z-]", "", str(it.get("lane") or "general").lower()) or "general",
                      "at": at})
     asks.sort(key=lambda a: a.pop("at"))
+    if not asks:                                   # nothing to trust: the message goes to the agent whole
+        return [], ""
     rest, last = [], 0
     for a, b in sorted(spans):
         rest.append(msg[last:a]); last = b

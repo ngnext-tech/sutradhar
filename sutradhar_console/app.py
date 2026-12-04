@@ -348,56 +348,6 @@ def pending_for(c: psycopg.Connection, agent: str) -> list[dict]:
         " order by e.seq desc limit 1) = %s order by t.id", (agent,)).fetchall()
 
 
-@app.get("/api/pending")
-def api_pending(agent: str, ctx=Depends(signed)):
-    with S.pool.connection() as c:
-        return {"pending": pending_for(c, agent)}
-
-
-STOP_WORDS = set("about after again also been before being could does doing done each from have having here into just "
-                 "know like make many more most much need only other over please same should some such than that their "
-                 "them then there these they this those what when where which while will with would your yours owner "
-                 "ticket tickets".split())
-
-
-@app.get("/api/lookup")
-def api_lookup(q: str, ctx=Depends(signed)):
-    """What is already on record about these words: tickets, the owner's own messages and
-    the rule files. Plain matching; no model. So that nobody asks him what he already said."""
-    import re as _re
-    words = list(dict.fromkeys(w for w in _re.findall(r"[a-z0-9][a-z0-9.@_-]{3,}", q.lower()) if w not in STOP_WORDS))[:10]
-    if not words:
-        return {"words": [], "tickets": [], "said": [], "rules": []}
-    like = [f"%{w}%" for w in words]
-    score = " + ".join(["(case when hay ilike %s then 1 else 0 end)"] * len(words))
-    need = 1 if len(words) < 3 else 2
-    with S.pool.connection() as c:
-        tickets = c.execute(
-            f"select id, status, title, n from (select id, status, title, {score} as n from "
-            "(select id, status, title, title || ' ' || fields::text as hay from tickets) x) y "
-            "where n >= %s order by n desc, id desc limit 6", (*like, need)).fetchall()
-        said = c.execute(
-            f"select thread, at, body, n from (select thread, at, body, {score} as n from "
-            "(select thread, at, body, body as hay from messages where sender = 'owner') x) y "
-            "where n >= %s order by n desc, at desc limit 5", (*like, need)).fetchall()
-        notes = c.execute(
-            f"select ticket_id, writer, at, txt, n from (select ticket_id, writer, at, txt, {score} as n from "
-            "(select ticket_id, writer, at, coalesce(payload->>'text', payload->>'note', '') as txt, "
-            " coalesce(payload->>'text', payload->>'note', '') as hay from events where writer = 'owner') x) y "
-            "where n >= %s order by n desc, at desc limit 5", (*like, need)).fetchall()
-    rules = []
-    folder = profiles.base_dir() / "rules"
-    for f in sorted(folder.glob("*.md")) if folder.is_dir() else []:
-        for line in f.read_text(encoding="utf-8").splitlines():
-            if sum(w in line.lower() for w in words) >= max(2, need):
-                rules.append({"file": f.stem, "line": line.strip()[:240]})
-    return {"words": words,
-            "tickets": [{"id": t["id"], "status": t["status"], "title": t["title"]} for t in tickets],
-            "said": [{"where": s["thread"], "at": s["at"].isoformat()[:16], "text": " ".join(s["body"].split())[:240]} for s in said]
-                    + [{"where": n["ticket_id"], "at": n["at"].isoformat()[:16], "text": " ".join(n["txt"].split())[:240]} for n in notes],
-            "rules": rules[:6]}
-
-
 def shown_as(sender: str, face: str) -> str:
     """How a message's writer is shown in a face's thread. The owner and the agent itself
     are shown as they are. A script or a runner speaking in that thread is shown under the
@@ -695,6 +645,56 @@ def api_ticket(tid: str, log: int = 8, ctx=Depends(signed)):
             lines.append({"seq": e["seq"], "writer": e["writer"], "at": e["at"].isoformat(),
                           "text": describe(e)})
     return {"id": t["id"], "fields": t["fields"], "last_seq": t["last_seq"], "log": lines}
+
+
+@app.get("/api/pending")
+def api_pending(agent: str, ctx=Depends(signed)):
+    with S.pool.connection() as c:
+        return {"pending": pending_for(c, agent)}
+
+
+STOP_WORDS = set("about after again also been before being could does doing done each from have having here into just "
+                 "know like make many more most much need only other over please same should some such than that their "
+                 "them then there these they this those what when where which while will with would your yours owner "
+                 "ticket tickets".split())
+
+
+@app.get("/api/lookup")
+def api_lookup(q: str, ctx=Depends(signed)):
+    """What is already on record about these words: tickets, the owner's own messages and
+    the rule files. Plain matching; no model. So that nobody asks him what he already said."""
+    import re as _re
+    words = list(dict.fromkeys(w for w in _re.findall(r"[a-z0-9][a-z0-9.@_-]{3,}", q.lower()) if w not in STOP_WORDS))[:10]
+    if not words:
+        return {"words": [], "tickets": [], "said": [], "rules": []}
+    like = [f"%{w}%" for w in words]
+    score = " + ".join(["(case when hay ilike %s then 1 else 0 end)"] * len(words))
+    need = 1 if len(words) < 3 else 2
+    with S.pool.connection() as c:
+        tickets = c.execute(
+            f"select id, status, title, n from (select id, status, title, {score} as n from "
+            "(select id, status, title, title || ' ' || fields::text as hay from tickets) x) y "
+            "where n >= %s order by n desc, id desc limit 6", (*like, need)).fetchall()
+        said = c.execute(
+            f"select thread, at, body, n from (select thread, at, body, {score} as n from "
+            "(select thread, at, body, body as hay from messages where sender = 'owner') x) y "
+            "where n >= %s order by n desc, at desc limit 5", (*like, need)).fetchall()
+        notes = c.execute(
+            f"select ticket_id, writer, at, txt, n from (select ticket_id, writer, at, txt, {score} as n from "
+            "(select ticket_id, writer, at, coalesce(payload->>'text', payload->>'note', '') as txt, "
+            " coalesce(payload->>'text', payload->>'note', '') as hay from events where writer = 'owner') x) y "
+            "where n >= %s order by n desc, at desc limit 5", (*like, need)).fetchall()
+    rules = []
+    folder = profiles.base_dir() / "rules"
+    for f in sorted(folder.glob("*.md")) if folder.is_dir() else []:
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if sum(w in line.lower() for w in words) >= max(2, need):
+                rules.append({"file": f.stem, "line": line.strip()[:240]})
+    return {"words": words,
+            "tickets": [{"id": t["id"], "status": t["status"], "title": t["title"]} for t in tickets],
+            "said": [{"where": s["thread"], "at": s["at"].isoformat()[:16], "text": " ".join(s["body"].split())[:240]} for s in said]
+                    + [{"where": n["ticket_id"], "at": n["at"].isoformat()[:16], "text": " ".join(n["txt"].split())[:240]} for n in notes],
+            "rules": rules[:6]}
 
 
 @app.get("/api/threads")
