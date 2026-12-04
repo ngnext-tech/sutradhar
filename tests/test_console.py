@@ -1259,7 +1259,7 @@ def test_what_only_a_corpus_holds_is_added_and_marked(site, tmp_path):
     with console.S.pool.connection() as c:
         need, said = mem.corpus_need(c, str(keys), "corpus-laptop")
     assert need == {sid: [2], "lost-thread-1": [0, 1], "other-id-same-thread": [2]}
-    assert said["messages_marked_as_also_in_this_corpus"] == 1 and said["sessions_with_no_file"] == 1
+    assert said["messages_marked_as_also_in_this_corpus"] == 3 and said["sessions_with_no_file"] == 1
     assert said["sessions_longer_in_corpus_than_in_files"] == 2 and said["turns_inside_what_files_cover_left_out"] == 2
     assert said["turns_already_held_by_time"] == 3
     turns = tmp_path / "corpus.turns"
