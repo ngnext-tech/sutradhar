@@ -999,3 +999,57 @@ def test_what_is_on_record_is_shown_before_the_owner_is_asked(site, capsys, monk
     with console.S.pool.connection() as c:
         e = c.execute("select payload from events where ticket_id = %s order by seq desc limit 1", (tid,)).fetchone()
     assert "Looked up before asking" in e["payload"]["note"]
+
+
+def test_done_needs_evidence_that_holds_and_a_fresh_reader_where_it_cannot_be_checked(site, monkeypatch):
+    client, console, remote, root = site
+    helper = Via(client, remote["helper"])
+    (root / "data" / "agents" / "reviewer.md").write_text(
+        '---\nname: reviewer\ntitle: "Checks work"\ncli: claude\nrunner: runner-t\n---\nYou check.\n', encoding="utf-8")
+    monkeypatch.setattr(console.S, "fetch", lambda url: ("gone" not in url, "answered 200" if "gone" not in url else "answered 404"))
+
+    def ticket(title, **over):
+        tid = helper.call("GET", "/api/next-ticket-id")["id"]
+        f = {"id": tid, "title": title, "status": "open", "lane": "general", "asked": "2026-12-04", "source": "test", "ask": title,
+             "done_means": "It is done", "next_step": "Do it", "waiting_on": "", "due": "", "evidence": [], **over}
+        helper.event(tid, "ticket.created", {"fields": f})
+        return tid
+
+    def last(tid, n=1):
+        with console.S.pool.connection() as c:
+            return c.execute("select writer, kind, payload from events where ticket_id = %s order by seq desc limit %s", (tid, n)).fetchall()
+
+    def reviews(tid):
+        with console.S.pool.connection() as c:
+            return c.execute("select agent, payload from jobs where ticket_id = %s and payload->>'review' = 'true'", (tid,)).fetchall()
+
+    a = ticket("Put the page live")
+    r = signed(client, remote["helper"], "POST", "/api/events",
+               helper._envelope(remote["helper"], signing.make_body("helper", a, "ticket.changed",
+                                {"set": {"status": "done", "evidence": ["Live at https://example.org/gone"]}})))
+    assert r.status_code == 400 and "does not hold" in r.json()["detail"]                 # a wrong claim is caught at the door
+    with console.S.pool.connection() as c:
+        assert c.execute("select status from tickets where id = %s", (a,)).fetchone()["status"] == "open"
+    helper.event(a, "ticket.changed", {"set": {"status": "done", "evidence": ["Live at https://example.org/contact"]}})
+    note = last(a)[0]
+    assert note["writer"] == "console" and "confirmed by a check made now" in note["payload"]["text"].lower()
+    assert reviews(a) == []                                                              # checked by rule: no reviewer needed
+
+    b = ticket("Check the nightly backup")
+    helper.event(b, "ticket.changed", {"set": {"status": "done", "evidence": ["I read the log on the other server; all 7 nights say ok"]}})
+    assert "closer's word" in last(b)[0]["payload"]["text"]
+    asked = reviews(b)
+    assert len(asked) == 1 and asked[0]["agent"] == "reviewer" and "fresh reader" in asked[0]["payload"]["instruction"]
+    assert "reopen the ticket" in asked[0]["payload"]["instruction"] and b in asked[0]["payload"]["instruction"]
+
+    d = ticket("Reply to the publisher")
+    helper.event(d, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner", "next_step": "Say yes to send this reply"},
+                                       "note": "(Looked up before asking: nothing on record.)"})
+    out = reviews(d)
+    assert len(out) == 1 and "would go out to other people" in out[0]["payload"]["instruction"]
+    e = ticket("Pick the backup schedule")
+    helper.event(e, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner", "next_step": "Nightly or weekly?"}})
+    assert reviews(e) == []                                                              # nothing goes out: no review
+    with console.S.pool.connection() as c:                                               # the owner's own closing is never checked
+        console.owner_decision(c, e, "done", "weekly is fine, done")
+        assert c.execute("select status from tickets where id = %s", (e,)).fetchone()["status"] == "done"

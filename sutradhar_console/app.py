@@ -33,7 +33,7 @@ from sutradhar_agent import profiles
 from sutradhar_db import export, signing, store
 
 from sutradhar_agent import intake
-from . import access, archive, auth, decisions, push, routines
+from . import access, archive, auth, decisions, proof, push, routines
 
 HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -81,6 +81,7 @@ def push_contact() -> str:
 def startup() -> None:
     S.console = signing.load_writer("console")
     S.owner = signing.load_writer("owner")
+    S.fetch = proof.url_answers            # how a web address in evidence is checked; tests replace it
     S.auth = auth.OwnerAuth()
     S.pool = ConnectionPool(
         kwargs=dict(host=os.environ.get("NG_NEXT_SUTRADHAR_DB_HOST", "127.0.0.1"),
@@ -574,22 +575,53 @@ def api_whoami(ctx=Depends(signed)):
 @app.post("/api/events")
 def api_event(ctx=Depends(signed)):
     _, d = ctx
+    try:
+        b = json.loads(d["body"])
+        p = b.get("payload") or {}
+    except (ValueError, AttributeError, TypeError):
+        b, p = {}, {}
+    change = p.get("set") if isinstance(p.get("set"), dict) else {}
+    writer, tid = str(b.get("writer", "")), str(b.get("ticket", ""))
     with S.pool.connection() as c:
+        # What stands behind "done": an agent's closing is checked by rule before it is stored.
+        judged = None
+        if b.get("kind") == "ticket.changed" and change.get("status") == "done" and writer not in ("owner", "import", ""):
+            cur = c.execute("select fields from tickets where id = %s", (tid,)).fetchone()
+            had = list((cur["fields"].get("evidence") or [])) if cur else []
+            new = [x for x in (change.get("evidence") or []) if x not in had]
+            exists = lambda t: bool(c.execute("select 1 from tickets where id = %s", (t,)).fetchone())
+            judged = proof.judge(new, exists, S.fetch)
+            if judged["failed"]:
+                raise HTTPException(400, f"{tid}: {proof.refusal(judged)}")
         try:
             e = store.relay_event(c, d["body"], base64.b64decode(d["sig"]), d["key_id"])
         except psycopg.Error as err:
             raise db_error(err)
-        try:                                   # a ticket someone else just put in the owner's hands
-            b = json.loads(d["body"])
-            p = b.get("payload") or {}
-            now_waiting = (p.get("set") or p.get("fields") or {}).get("status") == "waiting-owner"
-            if now_waiting and e["writer"] != "owner":
-                t = c.execute("select title from tickets where id = %s", (e["ticket_id"],)).fetchone()
+        try:
+            now_waiting = (change or p.get("fields") or {}).get("status") == "waiting-owner"
+            t = c.execute("select title, fields->>'next_step' as next_step from tickets where id = %s", (e["ticket_id"],)).fetchone()
+            reviewer = proof.REVIEWER if proof.REVIEWER in profiles.all_profiles() and e["writer"] != proof.REVIEWER else ""
+            if now_waiting and e["writer"] != "owner":      # a ticket someone else just put in the owner's hands
                 S.push.notify("Waiting on you", f"{e['ticket_id']} {t['title'] if t else ''}",
                               f"/ticket/{e['ticket_id']}", tag=e["ticket_id"])
-        except (ValueError, AttributeError):
+                if reviewer and proof.is_outbound(t["title"] if t else "", t["next_step"] if t else "", str(p.get("note", ""))):
+                    ask_review(c, reviewer, e, proof.REVIEW_OUTBOUND.format(tid=e["ticket_id"], who=e["writer"]))
+            if judged and (judged["confirmed"] or judged["unchecked"]):
+                store.append(c, S.console, e["ticket_id"], "ticket.note", {"text": proof.closing_note(judged)})
+                if reviewer and not judged["confirmed"]:   # nothing could be checked by rule: a fresh reader checks
+                    ask_review(c, reviewer, e, proof.REVIEW_CLOSING.format(
+                        tid=e["ticket_id"], who=e["writer"], what="; ".join(judged["unchecked"])[:600]))
+        except (ValueError, AttributeError, psycopg.Error):
             pass
     return {"ticket": e["ticket_id"], "seq": e["seq"], "writer": e["writer"]}
+
+
+def ask_review(c: psycopg.Connection, reviewer: str, e: dict, instruction: str) -> None:
+    """Queue one fresh-context review of this change. Once per event, whoever retries."""
+    pr = profiles.all_profiles()[reviewer]
+    jid = uuid.uuid5(uuid.UUID("6f1c0c7e-5a43-4b0e-9d43-3f1d5a8f2b12"), f"review:{e['ticket_id']}:{e['seq']}")
+    store.enqueue_job(c, S.console.name, "call", agent=reviewer, ticket=e["ticket_id"], runner=pr.runner or None,
+                      payload={"instruction": instruction, "reply_thread": f"agent/{reviewer}", "review": True}, job_id=jid)
 
 
 @app.post("/api/messages")
