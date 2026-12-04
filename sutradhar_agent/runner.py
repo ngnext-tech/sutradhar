@@ -37,6 +37,7 @@ HOW = """## How you work here
     sut call AGENT "what to do" --ticket T-0001    start a run as another named agent (see the shared rules for when)
     sut open --on MACHINE --folder PATH "first message"    open a full interactive session, as yourself, on the machine the owner names (also --as AGENT, --name NAME). Use this when the owner asks you to open or start a session; do not start one any other way.
     sut routines                   the scheduled routines; `sut routine NAME` runs one now
+    sut remind WHEN "text" --ticket T-0001    a reminder to the owner at that time (2026-12-08 09:00, tomorrow 09:00, +3h, +2d). If you promise a follow-up, set it with this in the same breath, or do not promise it.
     sut notify "text"              a notification on the owner's phone and other devices. This is the only way to notify the owner; do not use any other notification tool.
 - You do the whole of what you are asked, yourself. Before working in an area that is not your usual one, read its rules with `sut rules AREA`.
 - Your final answer is recorded under your name. Say what you did and what you found, with evidence: a path, a link, a commit, or the output of a check. Do not call something done unless you checked it.
@@ -44,6 +45,39 @@ HOW = """## How you work here
 
 
 LOG_FILE = None
+
+
+class ScriptFailed(Exception):
+    pass
+
+
+def run_script(script: str, api: Client, name: str, timeout: int) -> str:
+    """Run a routine's script, with no model, and return what it printed. The command's
+    first word may be a file in the data folder's `routines/scripts`."""
+    import shlex
+    import subprocess
+    folder = profiles.data_dir() / "routines"
+    if not folder.is_dir():
+        raise ScriptFailed(f"{name} has no routines folder; a script routine runs where the routine files are")
+    argv = shlex.split(script, posix=os.name == "posix")
+    if not argv:
+        raise ScriptFailed("the script line is empty")
+    own = folder / "scripts" / argv[0]
+    if own.is_file():
+        argv = ([sys.executable] if own.suffix == ".py" else []) + [str(own), *argv[1:]]
+    env = adapters.child_env({"NG_NEXT_SUTRADHAR_WRITER": name, "NG_NEXT_SUTRADHAR_URL": api.url, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable,
+                              "NG_NEXT_SUTRADHAR_STATE_DIR": str(shipper.state_dir() / "routines"),
+                              "PYTHONPATH": str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", "")})
+    try:
+        r = subprocess.run(argv, cwd=str(folder), env=env, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        raise ScriptFailed(f"{argv[0]} was not found (looked in routines/scripts and on PATH)")
+    except subprocess.TimeoutExpired:
+        raise ScriptFailed(f"it did not finish in {timeout} seconds")
+    if r.returncode != 0:
+        raise ScriptFailed(f"it ended with code {r.returncode}: {(r.stderr or r.stdout).strip()[-400:]}")
+    return r.stdout.strip()[:6000]
 
 
 def gate_unproven(cli: str = "claude") -> str:
@@ -143,6 +177,43 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                 pass
         api.call("POST", f"/api/jobs/{jid}/finish", {"state": "failed", "result": {"error": reason[:1000]}})
 
+    def finish(result: dict) -> None:
+        api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": result})
+
+    # A reminder: no model. The runner says it, in the thread of the face it was set under.
+    if job.get("kind") == "remind":
+        text = "Reminder: " + str(p.get("text", "")).strip()
+        if job.get("ticket_id"):
+            api.event(job["ticket_id"], "ticket.note", {"text": text, "job": jid},
+                      event_id=uuid.uuid5(uuid.UUID(jid), "note"))
+        api.message("owner", thread or f"agent/{agent}", text, job.get("ticket_id") or "",
+                    message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
+        log(f"job {jid[:8]} reminder said under {agent}")
+        return finish({"model": False, "reminder": True})
+
+    # A routine with a script: the script decides whether a model is needed at all.
+    found = ""
+    if job.get("kind") == "routine" and p.get("script"):
+        try:
+            found = run_script(p["script"], api, name, min(timeout, 600))
+        except ScriptFailed as e:
+            return fail(f"the script of routine {p.get('routine')} failed: {e}")
+        if not found or found.strip(". \n").upper() == "NOTHING":
+            log(f"job {jid[:8]} routine {p.get('routine')}: the script found nothing; no model started")
+            return finish({"model": False, "script": True, "nothing": True})
+        if not p.get("instruction"):       # the script's own words are the report, shown under the face
+            api.message("owner", thread or f"agent/{agent}", found, job.get("ticket_id") or "",
+                        message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
+            log(f"job {jid[:8]} routine {p.get('routine')}: the script reported, {len(found)} characters; no model started")
+            return finish({"model": False, "script": True, "chars": len(found)})
+        most = int(p.get("max_model_runs_a_day") or 12)
+        used = api.call("GET", f"/api/routines/{p.get('routine')}/model-runs-today")["count"]
+        if used >= most:
+            return fail(f"routine {p.get('routine')} has already started a model {used} times today (its limit is {most}). "
+                        f"What the script found this time:\n{found[:1500]}")
+        job = {**job, "payload": {**p, "instruction": f"{p['instruction']}\n\n## What the script found\n\n{found}"}}
+        p = job["payload"]
+
     pr = profiles.all_profiles().get(agent)
     if not pr:
         return fail(f"no profile for agent {agent!r} on {name}")
@@ -182,6 +253,9 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         "PYTHONPATH": str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", ""),
         "PATH": str(REPO / "bin") + os.pathsep + os.environ.get("PATH", ""),
     })
+    turns = int(p.get("max_turns") or (60 if job.get("kind") == "routine" else 0))
+    if turns:
+        env["NG_NEXT_SUTRADHAR_MAX_TURNS"] = str(turns)
     log(f"job {jid[:8]} {job['kind']} for {agent} via {pr.cli} in {cwd}")
     try:
         res = run(pr, prompt, cwd, env, timeout)
@@ -202,9 +276,10 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     if thread and not nothing:
         api.message(to, thread, res.text, job.get("ticket_id") or "", signer=me,
                     message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
-    api.call("POST", f"/api/jobs/{jid}/finish",
-             {"state": "done", "result": {"session_id": res.session_id, "chars": len(res.text)}})
-    log(f"job {jid[:8]} done, {len(res.text)} characters")
+    finish({"session_id": res.session_id, "chars": len(res.text), "model": True, "cli": pr.cli,
+            "script": bool(found), **({"usage": res.usage} if res.usage else {})})
+    log(f"job {jid[:8]} done, {len(res.text)} characters"
+        + (f", {res.usage.get('turns', '?')} turns" if res.usage else ""))
 
 
 def main() -> int:

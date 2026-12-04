@@ -787,3 +787,74 @@ def test_a_routine_run_reaches_the_owner_unless_there_is_nothing_to_say(site, mo
     assert answer("NOTHING.")["body"] == "Two tenders close this week."              # nothing new was sent
     assert signed(client, helper, "GET", "/api/routines").json()["routines"][0]["last_state"] == "done"
 
+
+
+def test_a_script_decides_whether_a_model_is_started(site, monkeypatch):
+    from sutradhar_agent import adapters, runner
+    from sutradhar_console import routines
+    client, console, remote, _ = site
+    helper, api = remote["helper"], Via(client, remote["runner-t"])
+    folder = routines.folder(); (folder / "scripts").mkdir(parents=True, exist_ok=True)
+    out = folder / "scripts" / "says.txt"
+    (folder / "scripts" / "watch.py").write_text(
+        "from pathlib import Path" + chr(10) + "print(Path(__file__).with_name('says.txt').read_text())", encoding="utf-8")
+    head = "---" + chr(10) + "name: {n}" + chr(10) + "agent: helper" + chr(10) + 'schedule: "*/10 * * * *"' + chr(10) \
+        + 'script: "watch.py"' + chr(10) + "max_model_runs_a_day: 1" + chr(10) + "enabled: false" + chr(10) + "---" + chr(10)
+    (folder / "watch-only.md").write_text(head.format(n="watch-only"), encoding="utf-8")
+    (folder / "watch-then-think.md").write_text(head.format(n="watch-then-think") + "Say what to do about it.", encoding="utf-8")
+    started = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, *a: (
+        started.append(prompt), adapters.Result(True, "Reply to the first one today.", 0, usage={"turns": 3, "tokens_in": 900, "tokens_out": 100}))[1])
+
+    def run(name, said):
+        out.write_text(said, encoding="utf-8")
+        jid = signed(client, helper, "POST", f"/api/routines/{name}/run", {}).json()["id"]
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["id"] == jid
+        runner.handle(job, api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            j = c.execute("select state, result from jobs where id = %s", (jid,)).fetchone()
+            m = c.execute("select sender, body from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
+        return j, m
+
+    j, m = run("watch-only", "")
+    assert j["state"] == "done" and j["result"]["nothing"] is True and j["result"]["model"] is False and not started
+    j, m = run("watch-only", "2 replies to the outreach.")
+    assert j["result"]["model"] is False and (m["sender"], m["body"]) == ("runner-t", "2 replies to the outreach.") and not started
+    assert console.shown_as("runner-t", "helper") == "helper · script (runner-t)" and console.shown_as("helper", "helper") == "helper"
+    j, m = run("watch-then-think", "NOTHING")
+    assert j["result"]["nothing"] is True and not started                           # the script found nothing: no model
+    j, m = run("watch-then-think", "A reply from the first publisher.")
+    assert len(started) == 1 and "## What the script found" in started[0] and "A reply from the first publisher." in started[0]
+    assert (m["sender"], m["body"]) == ("helper", "Reply to the first one today.") and j["result"]["usage"]["turns"] == 3
+    j, m = run("watch-then-think", "Another reply.")                                # the day's limit of model runs is 1
+    assert j["state"] == "failed" and "its limit is 1" in j["result"]["error"] and len(started) == 1
+    use = signed(client, helper, "GET", "/api/usage?days=1").json()["rows"]
+    row = next(r for r in use if r["what"] == "watch-then-think")
+    assert row["model_runs"] == 1 and row["silent"] == 1 and row["tokens"] == 1000 and row["turns"] == 3
+
+
+def test_a_reminder_waits_for_its_time_and_needs_no_model(site, monkeypatch):
+    from sutradhar_agent import adapters, runner
+    client, console, remote, _ = site
+    helper, api = remote["helper"], Via(client, remote["runner-t"])
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda *a: 1 / 0)             # a model must not be started
+    bad = signed(client, helper, "POST", "/api/jobs", {"agent": "helper", "kind": "remind", "when": "someday", "payload": {"text": "x"}})
+    assert bad.status_code == 400 and "say when" in bad.json()["detail"]
+    r = signed(client, helper, "POST", "/api/jobs", {"agent": "helper", "kind": "remind", "when": "+2d", "ticket": "T-0001",
+                                                     "payload": {"text": "Send the day-20 follow-ups.", "reply_thread": "agent/helper"}}).json()
+    assert r["due"] and api.call("POST", "/api/jobs/claim")["job"] is None          # not due: no runner gets it
+    listed = signed(client, helper, "GET", "/api/reminders").json()["reminders"]
+    assert [(x["face"], x["ticket"], x["text"], x["set_by"]) for x in listed] == [("helper", "T-0001", "Send the day-20 follow-ups.", "helper")]
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set not_before = now() - interval '1 minute' where id = %s", (r["id"],))
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    runner.handle(job, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        m = c.execute("select sender, recipient, body from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
+        note = c.execute("select writer from events where ticket_id = 'T-0001' order by seq desc limit 1").fetchone()
+    assert (m["sender"], m["recipient"], m["body"]) == ("runner-t", "owner", "Reminder: Send the day-20 follow-ups.")
+    assert note["writer"] == "runner-t" and signed(client, helper, "GET", "/api/reminders").json()["reminders"] == []
+    r2 = signed(client, helper, "POST", "/api/jobs", {"agent": "helper", "kind": "remind", "when": "+1h", "payload": {"text": "y"}}).json()
+    assert signed(client, helper, "POST", f"/api/reminders/{r2['id']}/cancel", {}).json() == {"ok": True}
+    assert signed(client, helper, "POST", f"/api/reminders/{r2['id']}/cancel", {}).status_code == 404

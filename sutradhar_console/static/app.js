@@ -114,7 +114,7 @@
     function add(m) {
       if (thread.querySelector('[data-id="' + m.id + '"]')) { return; }
       var li = document.createElement("li"); li.className = m.sender === "owner" ? "me" : "them"; li.dataset.id = m.id;
-      var who = document.createElement("span"); who.className = "who"; who.textContent = m.sender;
+      var who = document.createElement("span"); who.className = "who"; who.textContent = m.who || m.sender;
       var t = document.createElement("time"); t.setAttribute("datetime", m.at);
       var body = document.createElement("div"); body.className = "pre md"; body.textContent = m.body; formatted(body);
       li.append(who, " ", t, body); thread.append(li); localTimes(li);

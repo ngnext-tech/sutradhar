@@ -81,3 +81,54 @@ def test_a_routine_for_a_missing_agent_is_not_queued(data):
     s = routines.Scheduler.__new__(routines.Scheduler)
     s.enqueue, s.log, s.told = lambda *a: True, lambda *a, **k: said.append(a[0]), set()
     assert s.tick(dt.datetime(2026, 12, 7, 9, 0, tzinfo=routines.zone())) == [] and "no agent helper" in said[0]
+
+
+def routine(data, name, head, body=""):
+    (data / "routines" / f"{name}.md").write_text("---" + chr(10) + f"name: {name}" + chr(10) + "agent: helper" + chr(10)
+                                                  + head + chr(10) + "---" + chr(10) + body, encoding="utf-8")
+    return routines.load(data / "routines" / f"{name}.md")
+
+
+def test_a_frequent_routine_needs_a_script_in_front_of_it(data):
+    with pytest.raises(ValueError, match="13 times a day"):
+        routine(data, "hourly", 'schedule: "0 9-21 * * *"', "Check the inbox.")
+    with pytest.raises(ValueError, match="no instruction and no script"):
+        routine(data, "empty", 'schedule: "0 9 * * *"')
+    assert routines.runs_a_day("0 9,13,17,21 * * *") == 4 and routines.runs_a_day("*/5 3-21 * * *") == 228
+    four = routine(data, "four", 'schedule: "0 9,13,17,21 * * *"', "Check the inbox.")          # four a day may go ungated
+    gated = routine(data, "watch", 'schedule: "0 9-21 * * *"' + chr(10) + 'script: "watch.py --since-last"'
+                    + chr(10) + "max_turns: 20" + chr(10) + "max_model_runs_a_day: 3", "Summarise what arrived.")
+    only = routine(data, "meter", 'schedule: "*/10 * * * *"' + chr(10) + 'script: "meter.py"')
+    assert not four.script and gated.max_turns == 20 and only.instruction == ""
+    _, p = routines.job_for(gated, None)
+    assert p["script"] == "watch.py --since-last" and p["max_turns"] == 20 and p["max_model_runs_a_day"] == 3
+    assert "A script ran first" in p["instruction"] and p["instruction"].endswith("Summarise what arrived.")
+    _, p = routines.job_for(only, None)
+    assert p["instruction"] == "" and p["script"] == "meter.py" and p["reply_thread"] == "agent/helper"
+
+
+def test_when_a_reminder_is_due():
+    now = dt.datetime(2026, 12, 4, 10, 30, tzinfo=dt.timezone(dt.timedelta(hours=5, minutes=30)))
+    w = lambda t: routines.parse_when(t, now).strftime("%Y-%m-%d %H:%M")
+    assert w("2026-12-08 09:15") == "2026-12-08 09:15" and w("2026-12-08") == "2026-12-08 09:00"
+    assert w("tomorrow 7:05") == "2026-12-05 07:05" and w("today 18:00") == "2026-12-04 18:00"
+    assert w("+3h") == "2026-12-04 13:30" and w("+2d") == "2026-12-06 10:30" and w("+45m") == "2026-12-04 11:15"
+    for bad in ("next week", "2026-12-01 09:00", "today 09:00", ""):
+        with pytest.raises(ValueError):
+            routines.parse_when(bad, now)
+
+
+def test_a_script_is_run_without_a_model(data):
+    import sys
+    from sutradhar_agent import runner
+    class Api: url = "http://x"
+    scripts = data / "routines" / "scripts"; scripts.mkdir()
+    (scripts / "found.py").write_text("import sys, os" + chr(10) + "print('2 replies', sys.argv[1], os.environ['NG_NEXT_SUTRADHAR_WRITER'])", encoding="utf-8")
+    (scripts / "quiet.py").write_text("pass", encoding="utf-8")
+    (scripts / "broken.py").write_text("raise SystemExit('the mailbox said no')", encoding="utf-8")
+    assert runner.run_script("found.py since-last", Api, "runner-t", 30) == "2 replies since-last runner-t"
+    assert runner.run_script("quiet.py", Api, "runner-t", 30) == ""
+    with pytest.raises(runner.ScriptFailed, match="the mailbox said no"):
+        runner.run_script("broken.py", Api, "runner-t", 30)
+    with pytest.raises(runner.ScriptFailed, match="was not found"):
+        runner.run_script("no-such-program-anywhere", Api, "runner-t", 30)

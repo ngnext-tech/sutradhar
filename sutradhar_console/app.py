@@ -331,7 +331,19 @@ def thread_messages(c: psycopg.Connection, thread: str, after: str = "", limit: 
     q = ("select id, sender, recipient, body, at, recorded_at from messages where thread = %s "
          + ("and recorded_at > %s " if after else "") + "order by recorded_at desc limit %s")
     rows = c.execute(q, (thread, after, limit) if after else (thread, limit)).fetchall()
+    face = thread.partition("/")[2] if thread.startswith("agent/") else ""
+    for r in rows:
+        r["who"] = shown_as(r["sender"], face)
     return rows[::-1]
+
+
+def shown_as(sender: str, face: str) -> str:
+    """How a message's writer is shown in a face's thread. The owner and the agent itself
+    are shown as they are. A script or a runner speaking in that thread is shown under the
+    face, with the real writer beside it; the stored sender is never changed."""
+    if not face or sender in ("owner", face):
+        return sender
+    return f"{face} · script ({sender})" if sender.startswith("runner-") else f"{face} · {sender}"
 
 
 @app.get("/talk", response_class=HTMLResponse)
@@ -380,7 +392,7 @@ def talk_poll(agent: str, after: str = "", _: str = Depends(owner)):
         msgs = thread_messages(c, thread_of(agent), after)
         jobs = c.execute("select state, claimed_by from jobs where agent = %s and kind = 'talk' "
                          "and state in ('queued', 'claimed') order by created_at", (agent,)).fetchall()
-    return {"messages": [{"id": str(m["id"]), "sender": m["sender"], "body": m["body"],
+    return {"messages": [{"id": str(m["id"]), "sender": m["sender"], "who": m["who"], "body": m["body"],
                           "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat()} for m in msgs],
             "pending": [{"state": j["state"], "runner": j["claimed_by"]} for j in jobs]}
 
@@ -563,8 +575,9 @@ def api_message(ctx=Depends(signed)):
             raise db_error(err)
     if m["recipient"] == "owner":
         agent = m["thread"].partition("/")[2] if m["thread"].startswith("agent/") else ""
-        S.push.notify(f"{m['sender']} replied", " ".join(m["body"].split()), f"/talk/{agent}" if agent else "/talk",
-                      tag=m["thread"])
+        script = agent and m["sender"].startswith("runner-")
+        S.push.notify(agent.capitalize() if script else f"{m['sender']} replied", " ".join(m["body"].split()),
+                      f"/talk/{agent}" if agent else "/talk", tag=m["thread"])
     return {"id": str(m["id"]), "thread": m["thread"]}
 
 
@@ -678,11 +691,72 @@ def api_enqueue(ctx=Depends(signed)):
             raise HTTPException(400, "say which machine with a name from this list: " + ", ".join(sorted(machines())))
         if not str(payload.get("folder", "")).strip():
             raise HTTPException(400, "say which folder the session starts in")
+    when = None
+    if d.get("kind") == "remind":
+        if not str(payload.get("text", "")).strip():
+            raise HTTPException(400, "a reminder needs its text")
+        try:
+            when = routines.parse_when(str(d.get("when", "")), dt.datetime.now(routines.zone()))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        payload = {**payload, "set_by": who, "due": when.strftime("%Y-%m-%d %H:%M %Z")}
     with S.pool.connection() as c:
         jid = store.enqueue_job(c, who, d.get("kind", "call"), agent=pr.name, ticket=d.get("ticket") or None,
                                 runner=runner, payload=payload,
-                                job_id=uuid.UUID(d["id"]) if d.get("id") else None)
-    return {"id": str(jid)}
+                                job_id=uuid.UUID(d["id"]) if d.get("id") else None, not_before=when)
+    return {"id": str(jid), **({"due": payload["due"]} if when else {})}
+
+
+@app.get("/api/reminders")
+def api_reminders(ctx=Depends(signed)):
+    with S.pool.connection() as c:
+        rows = c.execute("select id, agent, ticket_id, payload, not_before from jobs where kind = 'remind' "
+                         "and state = 'queued' order by not_before").fetchall()
+    return {"reminders": [{"id": str(r["id"]), "face": r["agent"], "ticket": r["ticket_id"] or "",
+                           "due": r["payload"].get("due", ""), "text": r["payload"].get("text", ""),
+                           "set_by": r["payload"].get("set_by", "")} for r in rows]}
+
+
+@app.post("/api/reminders/{jid}/cancel")
+def api_reminder_cancel(jid: uuid.UUID, ctx=Depends(signed)):
+    with S.pool.connection() as c:
+        n = c.execute("update jobs set state = 'cancelled', finished_at = now(), result = %s "
+                      "where id = %s and kind = 'remind' and state = 'queued'",
+                      (Jsonb({"cancelled_by": ctx[0]}), jid)).rowcount
+    if not n:
+        raise HTTPException(404, "no reminder with that id is waiting")
+    return {"ok": True}
+
+
+@app.get("/api/routines/{name}/model-runs-today")
+def api_model_runs_today(name: str, ctx=Depends(signed)):
+    start = dt.datetime.now(routines.zone()).replace(hour=0, minute=0, second=0, microsecond=0)
+    with S.pool.connection() as c:
+        n = c.execute("select count(*) as n from jobs where kind = 'routine' and payload->>'routine' = %s "
+                      "and created_at >= %s and result->>'model' = 'true'", (name, start)).fetchone()["n"]
+    return {"count": n}
+
+
+@app.get("/api/usage")
+def api_usage(days: int = 7, ctx=Depends(signed)):
+    """What our own runs used, from what each CLI reported at the end of its run."""
+    since = dt.datetime.now(routines.zone()).replace(hour=0, minute=0, second=0, microsecond=0) - dt.timedelta(days=max(0, days - 1))
+    with S.pool.connection() as c:
+        rows = c.execute(
+            "select coalesce(payload->>'routine', kind) as what, agent, "
+            "count(*) as runs, count(*) filter (where result->>'model' = 'true') as model_runs, "
+            "count(*) filter (where result->>'nothing' = 'true') as silent, "
+            "count(*) filter (where state = 'failed') as failed, "
+            "coalesce(sum((result->'usage'->>'turns')::numeric), 0) as turns, "
+            "coalesce(sum((result->'usage'->>'tokens_in')::numeric), 0) + coalesce(sum((result->'usage'->>'tokens_out')::numeric), 0) "
+            " + coalesce(sum((result->'usage'->>'tokens')::numeric), 0) as tokens, "
+            "coalesce(sum((result->'usage'->>'cost_usd')::numeric), 0) as cost "
+            "from jobs where created_at >= %s and state in ('done', 'failed') and kind <> 'session' "
+            "group by 1, 2 order by tokens desc, runs desc", (since,)).fetchall()
+    return {"since": since.date().isoformat(), "rows": [
+        {"what": r["what"], "agent": r["agent"] or "", "runs": r["runs"], "model_runs": r["model_runs"],
+         "silent": r["silent"], "failed": r["failed"], "turns": int(r["turns"]), "tokens": int(r["tokens"]),
+         "cost_usd": round(float(r["cost"]), 2)} for r in rows]}
 
 
 @app.post("/api/jobs/claim")

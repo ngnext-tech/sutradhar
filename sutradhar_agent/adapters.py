@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -35,6 +36,7 @@ class Result:
     session_id: str = ""
     transcript: str = ""
     error: str = ""
+    usage: dict | None = None        # what the CLI itself reported for the run: turns, tokens, its cost figure
 
 
 def child_env(extra: dict) -> dict:
@@ -200,15 +202,25 @@ def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Resul
         argv += ["--model", profile.model]
     if profile.mode:
         argv += ["--permission-mode", profile.mode]
+    if env.get("NG_NEXT_SUTRADHAR_MAX_TURNS"):
+        argv += ["--max-turns", env["NG_NEXT_SUTRADHAR_MAX_TURNS"]]
     code, out, err = run_process(argv, prompt, cwd, env, timeout)
     slug = "".join(c if c.isalnum() else "-" for c in str(Path(cwd).resolve()))
     transcript = Path.home() / ".claude" / "projects" / slug / f"{sid}.jsonl"
-    text, is_error = out.strip(), code != 0
+    text, is_error, usage = out.strip(), code != 0, None
     d = parse_claude_json(out)
     if d is not None:
         text, is_error = d.get("result") or "", bool(d.get("is_error")) or code != 0
+        u = d.get("usage") or {}
+        usage = {"turns": d.get("num_turns"), "seconds": round((d.get("duration_ms") or 0) / 1000),
+                 "tokens_in": (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0)
+                              + (u.get("cache_creation_input_tokens") or 0),
+                 "tokens_out": u.get("output_tokens") or 0, "cost_usd": d.get("total_cost_usd")}
+        if d.get("subtype") == "error_max_turns" and not text:
+            text = ""
+            err = (err or "") + f"\nstopped at the limit of {env.get('NG_NEXT_SUTRADHAR_MAX_TURNS')} turns before it finished"
     return Result(not is_error and bool(text), text, code, sid,
-                  str(transcript) if transcript.is_file() else "", err.strip()[-800:])
+                  str(transcript) if transcript.is_file() else "", err.strip()[-800:], usage)
 
 
 def run_codex(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
@@ -219,7 +231,9 @@ def run_codex(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result
             argv[2:2] = ["-m", profile.model]
         code, out, err = run_process(argv, prompt, cwd, env, timeout)
         text = last.read_text(encoding="utf-8").strip() if last.is_file() else ""
-    return Result(code == 0 and bool(text), text, code, "", "", (err or out).strip()[-800:])
+    m = re.search(r"tokens used\s*\n?\s*([\d,]+)", (err or "") + "\n" + (out or ""))
+    usage = {"tokens": int(m.group(1).replace(",", ""))} if m else None
+    return Result(code == 0 and bool(text), text, code, "", "", (err or out).strip()[-800:], usage)
 
 
 ADAPTERS = {"claude": run_claude, "codex": run_codex}

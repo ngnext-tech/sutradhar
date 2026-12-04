@@ -9,7 +9,7 @@
 <p class="meta">{{ agent.title }} · {{ agent.cli }}{% if agent.runner %} · runs on {{ agent.runner }}{% endif %}</p>
 <ol id="thread" class="thread" data-agent="{{ agent.name }}" data-cursor="{{ msgs[-1].recorded_at.isoformat() if msgs else '' }}">
 {% for m in msgs %}
-  <li class="{{ 'me' if m.sender == 'owner' else 'them' }}" data-id="{{ m.id }}"><span class="who">{{ m.sender }}</span> <time datetime="{{ m.at.isoformat() }}">{{ m.at.strftime("%Y-%m-%d %H:%M") }}</time><div class="pre md">{{ m.body }}</div></li>
+  <li class="{{ 'me' if m.sender == 'owner' else 'them' }}" data-id="{{ m.id }}"><span class="who">{{ m.who }}</span> <time datetime="{{ m.at.isoformat() }}">{{ m.at.strftime("%Y-%m-%d %H:%M") }}</time><div class="pre md">{{ m.body }}</div></li>
 {% endfor %}
 </ol>
 <p id="pending" class="pending" role="status" {{ 'hidden' if not pending }}>Queued for {{ agent.runner or "a runner" }}…</p>

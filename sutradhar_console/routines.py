@@ -13,6 +13,21 @@ A routine is one file, `<NG_NEXT_SUTRADHAR_DATA>/routines/<name>.md`:
     ---
     The instruction given to the agent on every run.
 
+Scripts decide when, models decide what. A routine may name a script:
+
+    script: "mail_watch.py --since-last"     # a file in routines/scripts, or any command
+
+The script runs first on the agent's machine, with no model. If it prints nothing (or
+NOTHING) the run ends there, silently. If it prints something and the routine has an
+instruction, the agent is started and given what the script found. If the routine has no
+instruction, what the script printed is itself the report: it is posted in the agent's
+thread, signed by the runner that ran the script, so the ledger shows both the face it
+appears under and the real writer.
+
+A routine that would start a model more than four times a day must have a script; without
+one the file is refused. `max_turns` caps one run; `max_model_runs_a_day` caps the day
+(default 12).
+
 Times are in the zone named by `timezone` in settings.json (UTC if not set). When a
 routine is due the console queues an ordinary job for its agent. The job's id is made
 from the routine's name and the minute it was due, so a restart or a second look in the
@@ -44,13 +59,27 @@ SILENT = ("This is a scheduled run. Your final answer is sent to the owner. If t
           "to know or do, answer with the single word NOTHING and it will not be sent.")
 
 
+FOUND = ("A script ran first and found something; that is why you were started. Act on what it found, "
+         "not on a fresh search of your own, unless the instruction says otherwise.")
+MOST_UNGATED_A_DAY = 4          # more often than this, a script must decide whether a model is needed at all
+
+
 @dataclass
 class Routine:
     name: str
-    agent: str
+    agent: str                  # the face it is shown under, and the agent that runs if a model is needed
     schedule: str
     enabled: bool
-    instruction: str
+    instruction: str            # what the model is told; empty for a routine that is a script only
+    script: str = ""            # a command run first, with no model; what it prints is what it found
+    max_turns: int = 0          # most turns the model may take in one run; 0 means the default
+    max_model_runs_a_day: int = 0
+
+
+def runs_a_day(schedule: str) -> int:
+    """The most times the schedule can come due in one day."""
+    mi, ho, *_ = parse_schedule(schedule)
+    return len(mi) * len(ho)
 
 
 def _field(spec: str, lo: int, hi: int) -> set[int]:
@@ -92,6 +121,25 @@ def is_due(schedule: str, at: dt.datetime) -> bool:
     return dom_ok or dow_ok
 
 
+def parse_when(text: str, now: dt.datetime) -> dt.datetime:
+    """When a reminder is due: `2026-12-08 09:00`, `2026-12-08` (09:00 that day), `tomorrow 09:00`,
+    or `+3h`, `+2d`, `+45m` from now. In the owner's time zone. Must be in the future."""
+    t = " ".join(text.strip().lower().split())
+    m = re.fullmatch(r"\+(\d+)([mhd])", t)
+    if m:
+        when = now + dt.timedelta(**{{"m": "minutes", "h": "hours", "d": "days"}[m.group(2)]: int(m.group(1))})
+    else:
+        m = re.fullmatch(r"(\d{4}-\d{2}-\d{2}|today|tomorrow)(?:[ t](\d{1,2}):(\d{2}))?", t)
+        if not m:
+            raise ValueError("say when as 2026-12-08 09:00, 2026-12-08, tomorrow 09:00, or +3h / +2d / +45m")
+        day = now.date() + dt.timedelta(days=1) if m.group(1) == "tomorrow" else now.date() if m.group(1) == "today" \
+            else dt.date.fromisoformat(m.group(1))
+        when = dt.datetime.combine(day, dt.time(int(m.group(2) or 9), int(m.group(3) or 0)), tzinfo=now.tzinfo)
+    if when <= now:
+        raise ValueError(f"{when.strftime('%Y-%m-%d %H:%M')} is not in the future")
+    return when
+
+
 def folder() -> Path:
     return profiles.data_dir() / "routines"
 
@@ -113,9 +161,20 @@ def load(path: Path) -> Routine:
     if not d.get("agent"):
         raise ValueError("no agent")
     parse_schedule(d.get("schedule", ""))
-    if not m.group(2).strip():
-        raise ValueError("no instruction")
-    return Routine(name, d["agent"], d["schedule"], str(d.get("enabled", "true")).lower() == "true", m.group(2).strip())
+    script, instruction = str(d.get("script", "")).strip(), m.group(2).strip()
+    if not instruction and not script:
+        raise ValueError("no instruction and no script")
+    n = runs_a_day(d["schedule"])
+    if n > MOST_UNGATED_A_DAY and not script:
+        raise ValueError(f"it would start a model {n} times a day with nothing deciding whether one is needed; "
+                         f"add a `script:` that prints only when there is something, or run it at most "
+                         f"{MOST_UNGATED_A_DAY} times a day")
+    try:
+        turns, most = int(d.get("max_turns", 0) or 0), int(d.get("max_model_runs_a_day", 0) or 0)
+    except ValueError:
+        raise ValueError("max_turns and max_model_runs_a_day are whole numbers")
+    return Routine(name, d["agent"], d["schedule"], str(d.get("enabled", "true")).lower() == "true", instruction,
+                   script, turns, most)
 
 
 def all_routines() -> tuple[dict[str, Routine], dict[str, str]]:
@@ -139,9 +198,17 @@ def zone() -> dt.tzinfo:
 def job_for(r: Routine, minute: dt.datetime | None) -> tuple[uuid.UUID, dict]:
     """The job id and payload of one run. With no minute it is a run asked for by hand."""
     key = minute.strftime("%Y-%m-%dT%H:%M") if minute else uuid.uuid4().hex
-    return uuid.uuid5(SPACE, f"{r.name}@{key}"), {
-        "instruction": f"{SILENT}\n\n{r.instruction}", "reply_thread": f"agent/{r.agent}",
-        "routine": r.name, "due": key if minute else "by hand"}
+    payload = {"instruction": f"{SILENT}\n\n{r.instruction}" if r.instruction else "", "reply_thread": f"agent/{r.agent}",
+               "routine": r.name, "due": key if minute else "by hand"}
+    if r.script:
+        payload["script"] = r.script
+        if r.instruction:
+            payload["instruction"] = f"{SILENT}\n\n{FOUND}\n\n{r.instruction}"
+    if r.max_turns:
+        payload["max_turns"] = r.max_turns
+    if r.max_model_runs_a_day:
+        payload["max_model_runs_a_day"] = r.max_model_runs_a_day
+    return uuid.uuid5(SPACE, f"{r.name}@{key}"), payload
 
 
 class Scheduler:

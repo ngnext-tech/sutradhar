@@ -248,10 +248,11 @@ def say(conn: psycopg.Connection, w: Writer, recipient: str, thread: str, text: 
 
 def enqueue_job(conn: psycopg.Connection, created_by: str, kind: str, agent: str | None = None,
                 ticket: str | None = None, runner: str | None = None, payload: dict | None = None,
-                job_id: uuid.UUID | None = None) -> uuid.UUID:
+                job_id: uuid.UUID | None = None, not_before=None) -> uuid.UUID:
+    """`not_before`: the job is not handed to a runner until that time (a reminder)."""
     job_id = job_id or uuid.uuid4()
     conn.execute(
-        "insert into jobs (id, kind, ticket_id, agent, runner, payload, created_by) "
-        "values (%s, %s, %s, %s, %s, %s, %s) on conflict (id) do nothing",
-        (job_id, kind, ticket, agent, runner, psycopg.types.json.Jsonb(payload or {}), created_by))
+        "insert into jobs (id, kind, ticket_id, agent, runner, payload, created_by, not_before) "
+        "values (%s, %s, %s, %s, %s, %s, %s, coalesce(%s, now())) on conflict (id) do nothing",
+        (job_id, kind, ticket, agent, runner, psycopg.types.json.Jsonb(payload or {}), created_by, not_before))
     return job_id

@@ -13,6 +13,10 @@
                                                            a full interactive session on that machine
   sut routines | sut routine NAME                          the scheduled routines | run one now
   sut notify "text" [--url /ticket/T-0001] [--urgent]    a notification on the owner's devices
+  sut remind WHEN "text" [--as FACE] [--ticket T-0001]    a reminder to the owner at that time; no model runs.
+                                         WHEN: 2026-12-08 09:00 | 2026-12-08 | tomorrow 09:00 | +3h | +2d
+  sut reminders | sut reminders --cancel ID              what is waiting | take one back
+  sut usage [--days 7]                   what our own runs used: runs, model runs, turns, tokens
   sut rules [AREA]                       the rule files there are | the rules of one area, to
                                          read before working in it (posting, mail, engineering ...)
 
@@ -125,6 +129,10 @@ def main() -> int:
     sub.add_parser("routines"); p = sub.add_parser("routine"); p.add_argument("name")
     p = sub.add_parser("notify"); p.add_argument("text"); p.add_argument("--url", default=""); p.add_argument("--urgent", action="store_true")
     p = sub.add_parser("rules"); p.add_argument("area", nargs="?", default="")
+    p = sub.add_parser("remind"); p.add_argument("when"); p.add_argument("text")
+    p.add_argument("--as", dest="face", default=""); p.add_argument("--ticket", default="")
+    p = sub.add_parser("reminders"); p.add_argument("--cancel", default="")
+    p = sub.add_parser("usage"); p.add_argument("--days", type=int, default=7)
     a = ap.parse_args()
     if a.cmd == "rules":                # local files; no key and no network needed
         return rules(a.area)
@@ -192,6 +200,31 @@ def main() -> int:
         elif a.cmd == "routine":
             j = api.call("POST", f"/api/routines/{a.name}/run", {})
             print(f"queued now for {j['agent']}: job {j['id']}")
+        elif a.cmd == "remind":
+            face = a.face or api.w.name
+            j = api.call("POST", "/api/jobs", {"agent": face, "kind": "remind", "when": a.when, "ticket": a.ticket,
+                                               "payload": {"text": a.text, "reply_thread": f"agent/{face}"}})
+            print(f"reminder set for {j['due']}, to be said under {face} (id {j['id'][:8]})")
+        elif a.cmd == "reminders":
+            if a.cancel:
+                full = [r["id"] for r in api.call("GET", "/api/reminders")["reminders"] if r["id"].startswith(a.cancel)]
+                if len(full) != 1:
+                    print(f"{len(full)} waiting reminders start with {a.cancel!r}; give more of the id", file=sys.stderr)
+                    return 1
+                api.call("POST", f"/api/reminders/{full[0]}/cancel", {})
+                print("taken back")
+            else:
+                rs = api.call("GET", "/api/reminders")["reminders"]
+                for r in rs:
+                    print(f"{r['id'][:8]}  {r['due']:<22} {r['face']:<12} {r['ticket']:<7} {r['text'][:90]}")
+                if not rs:
+                    print("no reminder is waiting")
+        elif a.cmd == "usage":
+            d = api.call("GET", f"/api/usage?days={a.days}")
+            print(f"since {d['since']}:  what / agent / runs / model runs / silent / failed / turns / tokens / CLI's cost figure")
+            for r in d["rows"]:
+                print(f"{r['what'][:30]:<30} {r['agent']:<12} {r['runs']:>4} {r['model_runs']:>4} {r['silent']:>4} "
+                      f"{r['failed']:>3} {r['turns']:>5} {r['tokens']:>10,} {r['cost_usd']:>7.2f}")
         elif a.cmd == "call":
             payload = {"instruction": a.instruction, "reply_thread": f"agent/{a.agent}"}
             j = api.call("POST", "/api/jobs", {"agent": a.agent, "kind": "call", "ticket": a.ticket, "payload": payload})
