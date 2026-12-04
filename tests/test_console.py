@@ -1115,6 +1115,7 @@ def test_the_owner_opens_a_file_an_agent_named_or_attached(site, monkeypatch, tm
     from pathlib import Path
     client, console, remote, _ = site
     client.post("/login", data={"password": "a long password"})
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     work = tmp_path / "sutradhar" / "work"; work.mkdir(parents=True)
     (work / "part-B.md").write_text("# Triage part B\n\n| Proposal | Count |\n|---|---|\n| KEEP | 45 |\n", encoding="utf-8")
     (tmp_path / ".ssh").mkdir(); (tmp_path / ".ssh" / "id_ed25519").write_text("KEY", encoding="utf-8")
