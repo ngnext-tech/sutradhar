@@ -53,7 +53,7 @@ SHELL = [
                           r"|\b(vercel|netlify)\s+.*--prod\b|\bdocker[\s-]compose\s+(up|down|restart|pull|rm)\b"
                           r"|(^|[;&|\s])(sh|bash|pwsh|powershell)\s+\S*deploy\S*|(^|[;&|\s])\./\S*deploy\S*"),
     ("production.service", r"\bsystemctl\s+(restart|stop|start|reload|enable|disable|mask|kill)\b"
-                           r"|\bservice\s+\S+\s+(restart|stop|start)\b|(^|[;&|\s])(sudo\s+)?(reboot|shutdown|poweroff)\b"
+                           r"|\bservice\s+\S+\s+(restart|stop|start)\b|(^|[;&|(]\s*)(sudo\s+)?(reboot|shutdown|poweroff)(\s|$)"
                            r"|\b(Restart|Stop|Start)-Service\b|\b(Restart|Stop)-Computer\b|\bpm2\s+(restart|stop|delete|reload)\b"
                            r"|\bnginx\s+-s\s+(reload|stop)\b|\bdocker\s+(restart|stop|kill)\b"),
     ("post.code", r"\bgit\s+push\b|\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bcargo\s+publish\b|\bdocker\s+push\b"
@@ -88,7 +88,20 @@ SHELLS = {"bash": "-c", "sh": "-c", "zsh": "-c", "dash": "-c", "pwsh": "-command
 READONLY = {"cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ag", "ls", "dir", "wc", "sort",
             "uniq", "cut", "echo", "printf", "stat", "file", "which", "type", "pwd", "date", "diff", "cmp", "jq",
             "tree", "get-content", "select-string", "get-childitem", "sut"}
-GIT_READS = {"log", "show", "diff", "status", "grep", "rev-parse", "ls-files", "blame", "describe"}
+READONLY |= {"journalctl", "dmesg", "uptime", "hostname", "uname", "id", "whoami", "df", "du", "free", "ps", "pgrep",
+             "lsblk", "ip", "ss", "nproc", "lscpu", "test", "true", "false", "sleep", "basename", "dirname", "realpath",
+             "readlink", "sha256sum", "md5sum", "tr", "awk", "column", "nl", "tac", "rev", "zcat", "zgrep", "strings"}
+# Programs that only read when given one of these first words.
+READ_VERBS = {
+    "git": {"log", "show", "diff", "status", "grep", "rev-parse", "ls-files", "blame", "describe", "remote", "fetch"},
+    "systemctl": {"status", "show", "is-active", "is-enabled", "is-failed", "list-units", "list-unit-files", "list-timers",
+                  "list-dependencies", "cat", "get-default"},
+    "docker": {"ps", "images", "logs", "inspect", "version", "info", "stats", "top", "port"},
+    "virsh": {"list", "dominfo", "domstate", "nodeinfo", "version"},
+    "onevm": {"list", "show", "top"}, "onehost": {"list", "show"}, "onedatastore": {"list", "show"},
+    "crontab": {"-l"}, "ufw": {"status"}, "apt": {"list", "show", "policy"}, "dpkg": {"-l", "-s", "-L", "-S"},
+}
+GIT_READS = READ_VERBS["git"]
 
 
 def _split(cmd: str) -> list[list[str]]:
@@ -209,15 +222,15 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False) -> list[str]:
             parts = [_simple(c) for c in pipe]
         except ValueError:
             out.append(mark + raw); continue
-        reads = all(prog in READONLY or (prog == "git" and args[:1] and args[0] in GIT_READS) for prog, args in parts)
+        reads = all(prog in READONLY or (prog in READ_VERBS and args[:1] and args[0] in READ_VERBS[prog])
+                    for prog, args in parts)
         writes = re.search(r"(?<![0-9&])>(?!&|\s*/dev/null|\s*\$null)|[0-9]>(?!&|\s*/dev/null|\s*\$null)|\$\(|`|<\(", raw)
         if reads and not writes:
             continue
         # A pipeline that only runs things inside a container does not touch the machine's services.
         boxed = inside or all(prog in ("docker", "podman") and args[:1] == ["exec"] for prog, args in parts)
         m = INSIDE if boxed else ""
-        out.append(m + raw)
-        out.append(m + " | ".join(" ".join([prog, *args]) for prog, args in parts))
+        inners, shells = [], []
         for prog, args in parts:
             if prog in SHELLS:
                 inner = _shell_inside([prog, *args])
@@ -227,8 +240,26 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False) -> list[str]:
                 inner = _after_target(args, {"-i", "-p", "-o", "-l", "-J", "-F", "-L", "-R", "-D", "-b", "-c", "-E", "-m", "-S", "-W"})
             else:
                 inner = " ".join(args) if prog == "eval" else ""
-            if inner and depth < 4:
-                out += _texts(inner, depth + 1, boxed)
+            inners.append(inner)
+            shells.append(" ".join([prog, *args]).replace(inner, " ") if inner else " ".join([prog, *args]))
+        # Text piped into a shell is commands: `echo "rm -rf x" | bash`, `printf ... | ssh host sh`.
+        last_prog, last_inner = parts[-1][0], inners[-1].split()[:1]
+        fed = last_prog in SHELLS and not inners[-1] or (last_prog == "ssh" and (not inners[-1] or last_inner[0] in SHELLS))
+        if fed and len(parts) > 1 and depth < 4:
+            for prog, args in parts[:-1]:
+                if prog in ("echo", "printf", "cat"):
+                    out += _texts(" ".join(args), depth + 1, boxed)
+        if any(inners) and depth < 4:
+            # The command carried inside is read by itself, as commands. The carrier is judged
+            # without it, so that words inside the carried command's own arguments (a search
+            # pattern, say) are not mistaken for commands of the carrier.
+            out.append(m + " | ".join(shells))
+            for inner in inners:
+                if inner:
+                    out += _texts(inner, depth + 1, boxed)
+        else:
+            out.append(m + raw)
+            out.append(m + " | ".join(shells))
     for head, body in docs:
         # What a here-document holds is judged by what it is fed to: file content written by
         # `cat` or `tee` is data; fed to a shell it is commands; fed to anything else (an

@@ -230,3 +230,19 @@ def test_what_is_data_and_what_runs_inside_a_container():
     assert kind("ssh host 'rm -rf /srv/x'") == "delete.files" and kind("ssh host ls -la") is None
     for c in ("if true; then rm -rf /x; fi", "ls | xargs -n1 rm", "find . -exec rm {} +"):
         assert kind(c) == "delete.files", c
+
+
+def test_reading_is_not_stopped_and_carried_commands_are_read():
+    from sutradhar_agent.gate import classify
+    kind = lambda c: (classify("Bash", {"command": c}) or [None])[0]
+    for c in ("ssh host 'grep -n -E \"mkdir|rm \" /usr/local/sbin/backup.sh | head'",
+              "journalctl -b -1 --no-pager | grep -i -E 'poweroff|shutdown|reboot' | tail -25",
+              "systemctl list-units --all --no-pager | grep host-one", "hostname; uptime -s; virsh list --all",
+              "docker exec lab bash -c 'grep \"systemctl restart\" notes'", "echo hello | ssh host cat"):
+        assert kind(c) is None, c                    # only reading: the words read are not commands
+    assert kind("ssh host 'grep -E \"a|rm \" f; systemctl restart nginx'") == "production.service"
+    assert kind("ssh host sudo reboot") == "production.service" and kind("shutdown -h now") == "production.service"
+    assert kind("bash -c 'grep \"rm \" f && rm -rf /x'") == "delete.files"
+    assert kind("echo 'reboot now' | ssh host bash") == "production.service"      # text piped into a shell is commands
+    assert kind("echo 'rm -rf /x' | bash") == "delete.files"
+    assert kind("sudo -n systemctl stop some-service") == "production.service"
