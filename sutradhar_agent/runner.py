@@ -32,7 +32,7 @@ HOW = """## How you work here
     sut tickets --status open      list tickets (also --lane NAME)
     sut note T-0001 "text"         add a log line under your name
     sut set T-0001 key=value --note "why"    change fields
-    sut new --title .. --ask .. --done-means .. --next-step .. --lane ..   open a ticket
+    sut new --title .. --ask .. --done-means .. --next-step .. --lane ..   open a ticket (title and next step in plain words; then a note with the plain account and the technical details)
     sut rules                      the areas that have rule files; `sut rules AREA` prints one
     sut call AGENT "what to do" --ticket T-0001    start a run as another named agent (see the shared rules for when)
     sut open --on MACHINE --folder PATH "first message"    open a full interactive session, as yourself, on the machine the owner names (also --as AGENT, --name NAME). Use this when the owner asks you to open or start a session; do not start one any other way.
