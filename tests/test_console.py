@@ -1136,3 +1136,31 @@ def test_the_owner_opens_a_file_an_agent_named_or_attached(site, monkeypatch, tm
     got = client.get("/file", params={"path": up["path"]})
     assert got.content == b"%PDF-1.4 a draft" and got.headers["content-type"] == "application/pdf" and "inline" in got.headers["content-disposition"]
     assert client.post("/api/files?name=x.txt", content=b"unsigned").status_code == 401
+
+
+def test_the_owner_gives_a_file_and_an_agent_elsewhere_fetches_it(site, monkeypatch, tmp_path):
+    from pathlib import Path
+    client, console, remote, _ = site
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    up = "0123456789abcdef01234567"
+    assert client.post(f"/give?upload={up}&offset=0&name=a.png&last=1", content=b"x").status_code in (303, 401, 403)   # the owner only
+    client.post("/login", data={"password": "a long password"})
+    assert client.post(f"/give?upload={up}&offset=0&name=shot.png", content=b"PNG first ").json() == {"have": 10}
+    late = client.post(f"/give?upload={up}&offset=0&name=shot.png", content=b"PNG first ")
+    assert late.status_code == 409 and late.json()["have"] == 10
+    done = client.post(f"/give?upload={up}&offset=10&name=My%20shot.png&last=1", content=b"and last").json()
+    assert done["name"] == "My_shot.png" and done["bytes"] == 18 and done["path"].endswith("My_shot.png")
+    seen = client.get("/file", params={"path": done["path"]})
+    assert seen.content == b"PNG first and last" and seen.headers["content-type"] == "image/png"
+    assert client.post("/give?upload=nope&offset=0&name=a.png&last=1", content=b"x").status_code == 400
+    assert client.post(f"/give?upload={up}&offset=0&name=a.png&last=1", content=b"x",
+                       headers={"origin": "https://elsewhere.example"}).status_code == 403
+
+    helper = Via(client, remote["helper"])
+    q = "/api/files/get?path=" + __import__("urllib.parse").parse.quote(done["path"])
+    r = client.get(q + "&offset=4", headers=signing.sign_request(remote["helper"], "GET", q + "&offset=4", b""))
+    assert r.content == b"first and last" and r.headers["x-file-bytes"] == "18"
+    assert client.get(q).status_code == 401
+    other = tmp_path / "sutradhar" / "work"; other.mkdir(parents=True); (other / "r.md").write_text("x", encoding="utf-8")
+    q2 = "/api/files/get?path=" + __import__("urllib.parse").parse.quote(str(other / "r.md"))
+    assert client.get(q2, headers=signing.sign_request(remote["helper"], "GET", q2, b"")).status_code == 400

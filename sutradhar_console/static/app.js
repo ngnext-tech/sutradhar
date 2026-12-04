@@ -99,17 +99,86 @@
       });
   }
 
+  // Giving a file: a photo, a video, any file, from the phone or the PC. It is sent in
+  // pieces as soon as it is chosen, and its path on the server goes into the message.
+  function giver(form) {
+    var input = form.querySelector(".give input"), list = form.querySelector(".given");
+    if (!input || !list) { return { busy: function () { return false; }, lines: function () { return ""; }, clear: function () {} }; }
+    var items = [], PIECE = 16 * 1024 * 1024;
+    function uid() {
+      var a = new Uint8Array(12), out = ""; crypto.getRandomValues(a);
+      for (var i = 0; i < a.length; i++) { out += ("0" + a[i].toString(16)).slice(-2); }
+      return out;
+    }
+    function piece(it, id, off, tries) {
+      var f = it.file, end = Math.min(off + PIECE, f.size), last = end >= f.size ? 1 : 0;
+      return fetch("/give?upload=" + id + "&offset=" + off + "&last=" + last + "&name=" + encodeURIComponent(f.name),
+                   { method: "POST", body: f.slice(off, end), credentials: "same-origin", headers: { "Content-Type": "application/octet-stream" } })
+        .then(function (r) {
+          if (r.redirected) { throw new Error("You are signed out. Sign in again, then attach."); }
+          return r.json().then(function (j) {
+            if (r.status === 409 && typeof j.have === "number" && j.have !== off) { return piece(it, id, j.have, 0); }
+            if (!r.ok) { var e = new Error(j.detail || "It was not sent."); e.final = true; throw e; }
+            if (last) { return j; }
+            it.note.textContent = f.name + " · " + Math.round(100 * j.have / f.size) + "%";
+            return piece(it, id, j.have, 0);
+          });
+        }, function () {                                  // the network dropped: the same piece again, a few times
+          if (tries >= 4) { throw new Error("The connection dropped. Try again."); }
+          return new Promise(function (ok) { setTimeout(ok, 2000); }).then(function () { return piece(it, id, off, tries + 1); });
+        });
+    }
+    function add(file) {
+      var li = document.createElement("li"), note = document.createElement("span"), x = document.createElement("button");
+      var it = { file: file, note: note, path: "", busy: true };
+      note.textContent = file.name + " · sending"; x.type = "button"; x.textContent = "×"; x.setAttribute("aria-label", "Remove " + file.name);
+      x.addEventListener("click", function () { items.splice(items.indexOf(it), 1); li.remove(); list.hidden = !items.length; });
+      li.append(note, x); list.append(li); list.hidden = false; items.push(it);
+      piece(it, uid(), 0, 0).then(function (j) {
+        it.path = j.path; it.size = j.size; it.name = j.name; note.textContent = file.name + " · " + j.size + " · ready";
+      }).catch(function (e) { li.classList.add("bad"); note.textContent = file.name + " · " + e.message; })
+        .finally(function () { it.busy = false; });
+    }
+    function addAll(fl) { for (var i = 0; i < fl.length; i++) { add(fl[i]); } }
+    input.addEventListener("change", function () { addAll(input.files); input.value = ""; });
+    form.addEventListener("paste", function (ev) {
+      var fl = ev.clipboardData && ev.clipboardData.files;
+      if (fl && fl.length) { ev.preventDefault(); addAll(fl); }
+    });
+    form.addEventListener("dragover", function (ev) { ev.preventDefault(); form.classList.add("over"); });
+    form.addEventListener("dragleave", function () { form.classList.remove("over"); });
+    form.addEventListener("drop", function (ev) {
+      ev.preventDefault(); form.classList.remove("over");
+      if (ev.dataTransfer && ev.dataTransfer.files.length) { addAll(ev.dataTransfer.files); }
+    });
+    return {
+      busy: function () { return items.some(function (it) { return it.busy; }); },
+      lines: function () {
+        return items.filter(function (it) { return it.path; })
+          .map(function (it) { return "Attached: `" + it.path + "` (" + it.size + ")"; }).join("\n");
+      },
+      clear: function () { items.length = 0; list.textContent = ""; list.hidden = true; }
+    };
+  }
+  function withFiles(text, given) {
+    var t = text.trim(), l = given.lines();
+    return t && l ? t + "\n\n" + l : t || l;
+  }
+
   // Answer boxes: save in place, say what happened, keep the reader's position.
   var words = { answer: "Answered. Now open.", done: "Recorded as done.", drop: "Dropped.", note: "Note added." };
   // The buttons are named "action", so form.action is a button, not the URL: read the attribute.
   document.querySelectorAll("form.answer").forEach(function (form) {
+    var given = giver(form);
     form.addEventListener("submit", function (ev) {
       ev.preventDefault();
       var action = ev.submitter ? ev.submitter.value : "answer";
       var card = form.closest(".card"), out = form.querySelector(".result"), text = form.elements.text;
-      var buttons = form.querySelectorAll("button");
+      if (given.busy()) { out.hidden = false; out.classList.add("bad"); out.textContent = "A file is still being sent. Wait for it, then press again."; return; }
+      var buttons = form.querySelectorAll(".acts > button");
       buttons.forEach(function (b) { b.disabled = true; });
-      post(form.getAttribute("action"), { action: action, text: text.value }).then(function (j) {
+      post(form.getAttribute("action"), { action: action, text: withFiles(text.value, given) }).then(function (j) {
+        given.clear();
         out.hidden = false; out.classList.remove("bad");
         out.textContent = j.queued ? "Kept on this machine. It is stored when the server is back." : words[action];
         text.value = "";
@@ -140,7 +209,7 @@
   // Talk: send without leaving, then watch for the reply.
   var thread = document.getElementById("thread"), say = document.getElementById("say");
   if (thread && say) {
-    var agent = thread.dataset.agent, pending = document.getElementById("pending");
+    var agent = thread.dataset.agent, pending = document.getElementById("pending"), given = giver(say);
     function add(m) {
       if (thread.querySelector('[data-id="' + m.id + '"]')) { return; }
       var li = document.createElement("li"); li.className = m.sender === "owner" ? "me" : "them"; li.dataset.id = m.id;
@@ -164,9 +233,11 @@
     }
     say.addEventListener("submit", function (ev) {
       ev.preventDefault();
-      var text = say.elements.text; if (!text.value.trim()) { return; }
-      var b = say.querySelector("button"); b.disabled = true;
-      post(say.getAttribute("action"), { text: text.value }).then(function () { text.value = ""; poll(); })
+      var text = say.elements.text, whole = withFiles(text.value, given);
+      if (given.busy()) { pending.hidden = false; pending.textContent = "A file is still being sent. Wait for it, then send."; return; }
+      if (!whole) { return; }
+      var b = say.querySelector("button[type=submit]"); b.disabled = true;
+      post(say.getAttribute("action"), { text: whole }).then(function () { text.value = ""; given.clear(); poll(); })
         .catch(function (e) { pending.hidden = false; pending.textContent = e.message; })
         .finally(function () { b.disabled = false; });
     });

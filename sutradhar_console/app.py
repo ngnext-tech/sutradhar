@@ -786,6 +786,37 @@ def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(o
                 changed=dt.datetime.fromtimestamp(st.st_mtime, routines.zone()).strftime("%d %b %Y %H:%M"))
 
 
+@app.post("/give")
+async def give(request: Request, upload: str = "", offset: int = 0, name: str = "", last: int = 0,
+               _: str = Depends(owner)):
+    """The owner gives a file, in pieces. The last piece gives it its name and its place."""
+    try:
+        if offset == 0:
+            files.clear_stale(time.time())
+        have = await files.take_piece(upload, offset, request.stream())
+        if not last:
+            return {"have": have}
+        f = files.finish(upload, name)
+    except files.Held as e:
+        return JSONResponse({"detail": "this piece does not follow what is held", "have": e.have}, status_code=409)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"path": str(f), "name": f.name, "bytes": have, "size": files.human(have)}
+
+
+@app.get("/api/files/get")
+def api_file_get(path: str, offset: int = 0, ctx=Depends(signed)):
+    """An agent on another machine fetches a file the console keeps, a part at a time."""
+    try:
+        f = files.in_store(path)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    with open(f, "rb") as fh:
+        fh.seek(offset)
+        return Response(fh.read(8 * 1024 * 1024), media_type="application/octet-stream",
+                        headers={"X-File-Bytes": str(f.stat().st_size)})
+
+
 @app.post("/api/files")
 async def api_file_attach(request: Request, name: str = ""):
     """An agent attaches a file from its own machine. Signed; kept on the server."""

@@ -17,7 +17,9 @@
 <article class="card" data-ticket="{{ t.id }}">
   <form class="answer" method="post" action="/ticket/{{ t.id }}/answer">
     <textarea name="text" rows="3" placeholder="Your answer or note, in your words" aria-label="Answer"></textarea>
+    <ul class="given" hidden></ul>
     <div class="acts">
+      <label class="give" title="Attach a photo, a video or any file"><input type="file" multiple hidden>Attach</label>
       {% if t.status == "waiting-owner" %}<button name="action" value="answer" type="submit">Answer</button>{% endif %}
       {% if t.status not in ("done", "dropped") %}
       <button name="action" value="done" type="submit" class="alt">Already done</button>
@@ -30,7 +32,7 @@
 <h2>Log</h2>
 <ol class="log">
 {% for e in events %}
-  <li><span class="who w-{{ e.writer }}">{{ e.writer }}</span> <time datetime="{{ e.at.isoformat() }}">{{ e.at.strftime("%Y-%m-%d %H:%M") }}</time><p class="pre">{{ e.what }}</p></li>
+  <li><span class="who w-{{ e.writer }}">{{ e.writer }}</span> <time datetime="{{ e.at.isoformat() }}">{{ e.at.strftime("%Y-%m-%d %H:%M") }}</time><div class="pre md">{{ e.what }}</div></li>
 {% endfor %}
 </ol>
 {% if old_log %}<details><summary>Log from the ticket file, before the database</summary><pre class="oldlog">{{ old_log }}</pre></details>{% endif %}

@@ -20,6 +20,8 @@
   sut approvals | sut approvals --withdraw ID --why "text"   what waits for the owner's word | take your own request back
   sut attach FILE [--ticket T-0001]      put a file from this machine where the owner can open it (up to 100 MB);
                                          prints the path to give him. A file already on the server needs no attaching
+  sut fetch PATH [--to DIR]              bring a file the owner gave (a path under the console's files folder on the
+                                         server) to this machine; prints where it is. Not needed on the server
   sut lookup "words"                     what is already on record about them: tickets, the owner's own words, rules
   sut rules [AREA]                       the rule files there are | the rules of one area, to
                                          read before working in it (posting, mail, engineering ...)
@@ -135,6 +137,7 @@ def main() -> int:
     p = sub.add_parser("set"); p.add_argument("id"); p.add_argument("pairs", nargs="+"); p.add_argument("--note", default="")
     p.add_argument("--looked", action="store_true", help="you read what the lookup showed and it does not answer the question")
     p = sub.add_parser("lookup"); p.add_argument("words")
+    p = sub.add_parser("fetch"); p.add_argument("path"); p.add_argument("--to", default="")
     p = sub.add_parser("attach"); p.add_argument("file"); p.add_argument("--ticket", default="")
     p = sub.add_parser("new")
     for f in ("title", "ask", "done-means", "next-step", "lane"):
@@ -184,6 +187,23 @@ def main() -> int:
         elif a.cmd == "note":
             e = api.event(a.id, "ticket.note", {"text": a.text})
             print(QUEUED if e.get("queued") else f"{e['ticket']} #{e['seq']} noted by {e['writer']}")
+        elif a.cmd == "fetch":
+            from pathlib import Path
+            if Path(a.path).is_file():
+                print(a.path)                      # this is the server: the file is already here
+                return 0
+            folder = Path(a.to).expanduser() if a.to else Path(os.environ.get("NG_NEXT_SUTRADHAR_DATA", ".")) / "given"
+            folder.mkdir(parents=True, exist_ok=True)
+            out, have = folder / a.path.replace(chr(92), "/").rsplit("/", 1)[-1], 0
+            with open(out, "wb") as fh:
+                while True:
+                    data = api.call_bytes("GET", f"/api/files/get?path={urllib.parse.quote(a.path)}&offset={have}", timeout=300)
+                    if not data:
+                        break
+                    fh.write(data); have += len(data)
+                    if len(data) < 8 * 1024 * 1024:
+                        break
+            print(out)
         elif a.cmd == "attach":
             from pathlib import Path
             f = Path(a.file).expanduser()

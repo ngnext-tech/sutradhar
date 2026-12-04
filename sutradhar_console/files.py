@@ -89,6 +89,106 @@ def save(name: str, data: bytes) -> Path:
     return folder / safe
 
 
+# ---------------------------------------------------------------- what the owner gives
+#
+# The owner gives a file from his phone or PC: a screenshot, a video, a document. The
+# browser sends it in pieces, because the tunnel in front of the console refuses one
+# request larger than 100 MB. Each piece says where in the file it starts; the console
+# takes it only if that is exactly how much it already holds, so a piece sent twice or
+# out of order is refused and the browser carries on from what is held.
+
+PIECE_UP_TO = 64 * 1024 * 1024            # the largest single piece
+GIVEN_UP_TO = 4 * 1024 * 1024 * 1024      # the largest file the owner may give
+KEEP_FREE = 5 * 1024 * 1024 * 1024        # never fill the disk below this
+UPLOAD_ID = re.compile(r"^[a-f0-9]{16,32}$")
+
+
+class Held(Exception):
+    """The piece does not start where the held part ends. Carries how much is held."""
+
+    def __init__(self, have: int):
+        super().__init__(f"{have} bytes are held")
+        self.have = have
+
+
+def incoming() -> Path:
+    return store() / ".incoming"
+
+
+def given_name(name: str) -> str:
+    """A safe name with no spaces, so that its path is one word in a message. A name that
+    looks like it holds a secret would never be served back, so it is given a plain one."""
+    safe = NAME.sub("_", Path(name.replace("\\", "/")).name).strip(". ").replace(" ", "_") or "file"
+    if SECRET.search(safe):
+        safe = "file" + Path(safe).suffix.lower()
+    if SECRET.search(safe):
+        safe = "file"
+    return safe
+
+
+def held(upload: str) -> int:
+    if not UPLOAD_ID.match(upload or ""):
+        raise ValueError("not an upload")
+    part = incoming() / upload
+    return part.stat().st_size if part.is_file() else 0
+
+
+def clear_stale(now: float, older_than: float = 2 * 86400) -> None:
+    """Pieces of an upload that was never finished are not kept for ever."""
+    if incoming().is_dir():
+        for part in incoming().iterdir():
+            if part.is_file() and UPLOAD_ID.match(part.name) and now - part.stat().st_mtime > older_than:
+                part.unlink()
+
+
+async def take_piece(upload: str, offset: int, chunks, free=None) -> int:
+    """Append one piece, read as a stream, to what is held. Returns how much is now held."""
+    import shutil
+    have = held(upload)
+    if offset != have:
+        raise Held(have)
+    incoming().mkdir(parents=True, exist_ok=True)
+    room = (free if free is not None else shutil.disk_usage(incoming()).free) - KEEP_FREE
+    part, got = incoming() / upload, 0
+    try:
+        with open(part, "ab") as fh:
+            async for chunk in chunks:
+                got += len(chunk)
+                if got > PIECE_UP_TO:
+                    raise ValueError("one piece is too large")
+                if have + got > GIVEN_UP_TO:
+                    raise ValueError(f"larger than {human(GIVEN_UP_TO)}")
+                if got > room:
+                    raise ValueError("the server's disk is too full for this file")
+                fh.write(chunk)
+    except BaseException:
+        with open(part, "ab") as fh:          # a broken piece is not kept: back to what was held
+            fh.truncate(have)
+        raise
+    return have + got
+
+
+def finish(upload: str, name: str) -> Path:
+    """The whole file has arrived: give it its name and its place."""
+    if held(upload) == 0:
+        raise ValueError("the file is empty")
+    folder = store() / uuid.uuid4().hex[:12]
+    folder.mkdir(parents=True, exist_ok=False)
+    f = folder / given_name(name)
+    (incoming() / upload).replace(f)
+    return f
+
+
+def in_store(raw: str) -> Path:
+    """A file the console itself keeps (given by the owner or attached by an agent)."""
+    p = allowed(raw)
+    try:
+        p.relative_to(store().resolve())
+    except ValueError:
+        raise ValueError("only files given through the console are fetched this way")
+    return p
+
+
 def human(n: int) -> str:
     for unit in ("bytes", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":

@@ -138,3 +138,7 @@ body.chat main { padding-bottom: 6rem; }
 .md th { white-space: nowrap; } a.filelink code { text-decoration: underline; text-underline-offset: 2px; }
 pre.file, .md.file { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 0.8rem 1rem; overflow-x: auto; }
 pre.file { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9em; }
+.give { cursor: pointer; padding: 0.55rem 0.7rem; border: 1px solid var(--line); border-radius: 10px; background: var(--card); font-weight: 600; font-size: 0.9rem; white-space: nowrap; }
+.say { flex-wrap: wrap; } .given { flex-basis: 100%; list-style: none; margin: 0; padding: 0; font-size: 0.88rem; }
+.given li { display: flex; gap: 0.5rem; align-items: baseline; padding: 0.15rem 0; } .given li span { flex: 1; overflow-wrap: anywhere; } .given li.bad { color: var(--warn); }
+.given button { padding: 0 0.4rem; background: none; border: 0; color: var(--soft); font-size: 1rem; } .say.over, form.answer.over { outline: 2px dashed var(--accent); outline-offset: 4px; }

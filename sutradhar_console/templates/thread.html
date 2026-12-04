@@ -14,7 +14,9 @@
 </ol>
 <p id="pending" class="pending" role="status" {{ 'hidden' if not pending }}>Queued for {{ agent.runner or "a runner" }}…</p>
 <form id="say" class="say" method="post" action="/talk/{{ agent.name }}">
-  <textarea name="text" rows="2" placeholder="Message {{ agent.name }}" aria-label="Message" required></textarea>
+  <ul class="given" hidden></ul>
+  <label class="give" title="Attach a photo, a video or any file"><input type="file" multiple hidden>Attach</label>
+  <textarea name="text" rows="2" placeholder="Message {{ agent.name }}" aria-label="Message"></textarea>
   <button type="submit">Send</button>
 </form>
 {% endblock %}
