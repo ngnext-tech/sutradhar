@@ -894,6 +894,7 @@ def test_a_request_nobody_can_use_leaves_the_waiting_list(site):
 
 def test_a_short_reply_in_talk_is_bound_or_asked_about(site):
     client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})            # make sure the owner is signed in
     helper = Via(client, remote["helper"])
 
     def waiting(title):
@@ -937,6 +938,7 @@ def test_a_short_reply_in_talk_is_bound_or_asked_about(site):
 def test_a_run_on_message_becomes_one_ticket_per_ask(site, monkeypatch):
     from sutradhar_agent import adapters, runner
     client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})            # make sure the owner is signed in
     api = Via(client, remote["runner-t"])
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state = 'queued'")
@@ -967,12 +969,12 @@ def test_a_run_on_message_becomes_one_ticket_per_ask(site, monkeypatch):
     with console.S.pool.connection() as c:
         reply = c.execute("select sender, recipient from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
     assert (reply["sender"], reply["recipient"]) == ("helper", "owner")
-    runner.handle({**job, "id": job["id"]}, api, "runner-t", 60) if False else None
 
 
 def test_what_is_on_record_is_shown_before_the_owner_is_asked(site, capsys, monkeypatch):
     from sutradhar_agent import cli
     client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})            # make sure the owner is signed in
     helper = Via(client, remote["helper"])
     client.post("/talk/helper", data={"text": "The warehouse gate code is 4471 until January."}, headers={"x-requested-with": "fetch"})
     found = helper.call("GET", "/api/lookup?q=what+is+the+warehouse+gate+code")
