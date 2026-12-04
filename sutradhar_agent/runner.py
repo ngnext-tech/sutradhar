@@ -33,10 +33,12 @@ HOW = """## How you work here
     sut note T-0001 "text"         add a log line under your name
     sut set T-0001 key=value --note "why"    change fields
     sut new --title .. --ask .. --done-means .. --next-step .. --lane ..   open a ticket
-    sut call AGENT "what to do" --ticket T-0001    hand a step to another named agent
+    sut rules                      the areas that have rule files; `sut rules AREA` prints one
+    sut call AGENT "what to do" --ticket T-0001    start a run as another named agent (see the shared rules for when)
     sut open --on MACHINE --folder PATH "first message"    open a full interactive session, as yourself, on the machine the owner names (also --as AGENT, --name NAME). Use this when the owner asks you to open or start a session; do not start one any other way.
     sut routines                   the scheduled routines; `sut routine NAME` runs one now
     sut notify "text"              a notification on the owner's phone and other devices. This is the only way to notify the owner; do not use any other notification tool.
+- You do the whole of what you are asked, yourself. Before working in an area that is not your usual one, read its rules with `sut rules AREA`.
 - Your final answer is recorded under your name. Say what you did and what you found, with evidence: a path, a link, a commit, or the output of a check. Do not call something done unless you checked it.
 - If a step is blocked, say exactly what blocked it. If the owner must decide something, ask it as one plain question at the end."""
 

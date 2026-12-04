@@ -13,6 +13,8 @@
                                                            a full interactive session on that machine
   sut routines | sut routine NAME                          the scheduled routines | run one now
   sut notify "text" [--url /ticket/T-0001] [--urgent]    a notification on the owner's devices
+  sut rules [AREA]                       the rule files there are | the rules of one area, to
+                                         read before working in it (posting, mail, engineering ...)
 
 Who you are comes from NG_NEXT_SUTRADHAR_WRITER; every write is signed with that writer's key.
 """
@@ -22,6 +24,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import sys
 
 from .client import ApiError, Client, Offline
@@ -75,6 +78,31 @@ def offline(a, api) -> int:
     return 2
 
 
+def rules_dir():
+    """Where rule files are read on this machine: the working copy if it keeps one (it
+    mirrors the server), else the data folder."""
+    from . import profiles
+    if os.environ.get("NG_NEXT_SUTRADHAR_PROFILE_DIR"):
+        return profiles.base_dir() / "rules"
+    wc = profiles.data_dir() / "working-copy" / "rules"
+    return wc if wc.is_dir() else profiles.data_dir() / "rules"
+
+
+def rules(area: str) -> int:
+    d = rules_dir()
+    names = sorted(p.stem for p in d.glob("*.md")) if d.is_dir() else []
+    if not area:
+        print(chr(10).join(names) if names else "no rule files on this machine")
+        return 0
+    f = d / f"{area}.md"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", area) or not f.is_file():
+        print(f"no rule file for {area!r}. There are: {', '.join(names) or 'none'}. "
+              "Work by the shared rules, and say in your answer that this area has no rule file.", file=sys.stderr)
+        return 1
+    print(f.read_text(encoding="utf-8").strip())
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="sut", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -96,7 +124,10 @@ def main() -> int:
     p.add_argument("--quiet", action="store_true", help="do not tell the owner when it is open (for practice launches)")
     sub.add_parser("routines"); p = sub.add_parser("routine"); p.add_argument("name")
     p = sub.add_parser("notify"); p.add_argument("text"); p.add_argument("--url", default=""); p.add_argument("--urgent", action="store_true")
+    p = sub.add_parser("rules"); p.add_argument("area", nargs="?", default="")
     a = ap.parse_args()
+    if a.cmd == "rules":                # local files; no key and no network needed
+        return rules(a.area)
 
     try:
         api = Client()

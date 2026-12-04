@@ -87,3 +87,17 @@ def test_briefs_of_an_earlier_team_become_profiles(tmp_path):
     assert pr.title == "Keeps the books: invoices, taxes" and pr.runner == "runner-home" and pr.cwd == "/work"
     assert "machinery is paused" in pr.brief and pr.brief.rstrip().endswith("Rules here.")
     assert (dest / "kept.md").read_text(encoding="utf-8").endswith("Mine.\n")
+
+
+def test_rules_of_an_area_are_printed_from_this_machines_copy(tmp_path, monkeypatch, capsys):
+    from sutradhar_agent import cli
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_PROFILE_DIR", raising=False)
+    (tmp_path / "rules").mkdir(); (tmp_path / "rules" / "posting.md").write_text("Old copy.", encoding="utf-8")
+    assert cli.rules("posting") == 0 and "Old copy." in capsys.readouterr().out
+    wc = tmp_path / "working-copy" / "rules"; wc.mkdir(parents=True)
+    (wc / "posting.md").write_text("Drafts first.", encoding="utf-8"); (wc / "mail.md").write_text("x", encoding="utf-8")
+    assert cli.rules("posting") == 0 and "Drafts first." in capsys.readouterr().out      # the mirror wins
+    assert cli.rules("") == 0 and capsys.readouterr().out.split() == ["mail", "posting"]
+    assert cli.rules("finance") == 1 and "no rule file" in capsys.readouterr().err
+    assert cli.rules("../settings") == 1
