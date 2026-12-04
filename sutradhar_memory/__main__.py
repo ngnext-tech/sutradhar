@@ -6,7 +6,8 @@
   python -m sutradhar_memory inventory [--out FILE]   count what every transcript holds; reads only, stores nothing
   python -m sutradhar_memory load [--workers N]       read everything new in the archive into the store
   python -m sutradhar_memory docs                     bring the copy of Sutradhar's own files up to date
-  python -m sutradhar_memory corpus FILE --place P    add what only a corpus export holds (see docs/SEARCH.md)
+  python -m sutradhar_memory corpus-need KEYS --place P --out NEED    which turns of a corpus no file gave
+  python -m sutradhar_memory corpus FILE --place P    store those turns, marked as not an original transcript
   python -m sutradhar_memory prompts FILE             add the owner's prompts for threads that are lost
   python -m sutradhar_memory counts                   what the store holds now
   python -m sutradhar_memory search "words" [--open REF]
@@ -101,41 +102,82 @@ def counts(c) -> dict:
     }
 
 
-def add_corpus(c, path: str, place: str) -> dict:
-    """Add the turns of a corpus export that no transcript file gave. A turn is taken as
-    already held when a message with the same time exists; the rest are stored and marked
-    as coming from the corpus. The export is JSON lines: session, idx, ts, role, text,
-    command, output, tool, folder."""
-    seen, done = load.bit(place), {"turns": 0, "held": 0, "added": 0, "sessions": 0}
-    c.execute("create temp table mem_turn (session text, idx int, at timestamptz, role text, said text, command text, output text, "
-              "tool text, folder text) on commit drop")
-    with open(path, encoding="utf-8") as fh, c.cursor().copy(
-            "copy mem_turn (session, idx, at, role, said, command, output, tool, folder) from stdin") as cp:
+def corpus_need(c, path: str, place: str) -> tuple[dict, dict]:
+    """Which turns of a corpus no transcript file gave. `path` is the key export: one line
+    per turn, [session, position, time].
+
+    A turn is held already when a stored message has its exact time: that message is then
+    marked as also found in this corpus. A turn with no such message is wanted only if its
+    session has no file at all, or if it lies before the first or after the last message
+    the files gave for that session (a file that is an old snapshot of a longer thread).
+    A turn inside that span is something the reader left out on purpose (what a CLI puts
+    around a message), not lost history. Grok records no times: its sessions are taken
+    whole from the corpus only when no file gave them."""
+    seen = load.bit(place)
+    c.execute("create temp table mem_key (session text, idx int, at timestamptz) on commit drop")
+    n = 0
+    with open(path, encoding="utf-8") as fh, c.cursor().copy("copy mem_key (session, idx, at) from stdin") as cp:
         for line in fh:
-            t = json.loads(line)
-            at = t.get("ts") if isinstance(t.get("ts"), str) and load.WHEN.match(t["ts"]) else None
-            cp.write_row((t["session"], t["idx"], at, t.get("role") or "agent", parse.clean(t.get("text"))[:parse.TEXT_UP_TO],
-                          parse.clean(t.get("command"))[:parse.COMMAND_UP_TO], parse.trim_output(t.get("output") or ""),
-                          t.get("tool") or "claude", t.get("folder") or ""))
-            done["turns"] += 1
-    c.execute("create index on mem_turn (at)")
-    c.execute("analyze mem_turn")
-    # A turn whose time is the time of a stored message is that message: mark where it was also found.
-    done["held"] = c.execute("with t as (select distinct at from mem_turn where at is not null) "
-                             "update mem_messages m set seen = m.seen | %s from t where m.at = t.at and m.seen & %s = 0", (seen, seen)).rowcount
-    c.execute("delete from mem_turn t using mem_messages m where t.at is not null and m.at = t.at")
-    c.execute("delete from mem_turn where said = '' and command = '' and output = ''")
-    rows = c.execute("insert into mem_messages (key, at, role, said, command, output, origin, seen) "
-                     "select distinct on (k) k, at, role, said, command, output, 'corpus', %s from "
-                     "(select 'm:' || md5(session || '|' || coalesce(at::text, idx::text) || '|' || role || '|' || left(said, 2000) || left(command, 500)) as k, * from mem_turn) x "
-                     "order by k on conflict (key) do update set seen = mem_messages.seen | excluded.seen", (seen,)).rowcount
-    done["added"] = rows
-    c.execute("insert into mem_in (session, key, seq) select session, "
-              "'m:' || md5(session || '|' || coalesce(at::text, idx::text) || '|' || role || '|' || left(said, 2000) || left(command, 500)), idx "
-              "from mem_turn on conflict do nothing")
-    sids = [r["session"] for r in c.execute("select distinct session from mem_turn")]
-    for r in c.execute("select session, min(tool) as tool, min(folder) as folder from mem_turn group by session").fetchall():
-        load.note_session(c, r["session"], r["tool"], "main", r["folder"], "")
+            sid, idx, ts = json.loads(line)
+            cp.write_row((sid, idx, ts if isinstance(ts, str) and load.WHEN.match(ts) else None))
+            n += 1
+    c.execute("create index on mem_key (at)")
+    c.execute("create index on mem_key (session)")
+    c.execute("analyze mem_key")
+    held = c.execute("update mem_messages m set seen = m.seen | %s from (select distinct at from mem_key where at is not null) t "
+                     "where m.at = t.at and m.seen & %s = 0", (seen, seen)).rowcount
+    c.execute("delete from mem_key k using mem_messages m where k.at is not null and m.at = k.at")
+    rows = c.execute(
+        "with span as (select i.session, min(m.at) as a, max(m.at) as b, count(*) as n from mem_in i join mem_messages m on m.key = i.key "
+        "  where m.origin = 'file' and i.session in (select distinct session from mem_key) group by i.session) "
+        "select k.session, k.idx, (s.session is null) as whole from mem_key k left join span s on s.session = k.session "
+        "where s.session is null or (k.at is not null and (k.at < s.a - interval '1 second' or k.at > s.b + interval '1 second')) "
+        "order by k.session, k.idx").fetchall()
+    need: dict = {}
+    for r in rows:
+        if r["whole"]:
+            need[r["session"]] = "all"
+        elif need.get(r["session"]) != "all":
+            need.setdefault(r["session"], []).append(r["idx"])
+    inside = c.execute("select count(*) as n from mem_key").fetchone()["n"] - len(rows)
+    return need, {"turns_in_corpus": n, "messages_marked_as_also_in_this_corpus": held,
+                  "sessions_with_no_file": sum(1 for v in need.values() if v == "all"),
+                  "sessions_longer_in_corpus_than_in_files": sum(1 for v in need.values() if v != "all"),
+                  "turns_wanted_from_longer_sessions": sum(len(v) for v in need.values() if v != "all"),
+                  "turns_inside_a_file_span_left_out": inside}
+
+
+def add_corpus(c, path: str, place: str) -> dict:
+    """Store the turns of a corpus export (made from what `corpus-need` asked for). They are
+    marked as coming from the corpus: not an original transcript."""
+    seen, rows, sids, done = load.bit(place), [], {}, {"turns": 0, "added": 0, "empty": 0}
+    held = {r["id"] for r in c.execute("select id from mem_sessions")}
+
+    def flush():
+        if rows:
+            done["added"] += load.store(c, rows, seen, "corpus")
+            rows.clear()
+
+    for line in open(path, encoding="utf-8"):
+        t = json.loads(line)
+        done["turns"] += 1
+        text = parse.said_by_user(t.get("text") or "") if t.get("role") == "user" else (t.get("text") or "")
+        if not (text.strip() or t.get("command") or t.get("output")):
+            done["empty"] += 1
+            continue
+        sid = t["session"]
+        key = "m:" + hashlib.sha1(f"{sid}|{t.get('ts') or t['idx']}|{t['role']}|{text[:2000]}|{(t.get('command') or '')[:500]}".encode("utf-8", "replace")).hexdigest()[:32]
+        rows.append({"key": key, "session": sid, "at": t.get("ts"), "role": t["role"], "text": parse.clean(text)[:parse.TEXT_UP_TO],
+                     "command": parse.clean(t.get("command"))[:parse.COMMAND_UP_TO], "output": parse.trim_output(t.get("output") or ""),
+                     "seq": t["idx"]})
+        if sid not in sids:
+            sids[sid] = (t.get("tool") or "claude", t.get("folder") or "",
+                         " ".join(text.split())[:120] if t["role"] == "user" else "")
+        if len(rows) >= load.BATCH:
+            flush()
+    flush()
+    for sid, (tool, folder, title) in sids.items():
+        load.note_session(c, sid, tool, "main", folder, title if sid not in held else "")
     load.tally(c, sids)
     done["sessions"] = len(sids)
     return done
@@ -179,6 +221,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("load"); p.add_argument("--workers", type=int, default=6)
     sub.add_parser("docs"); sub.add_parser("counts")
     p = sub.add_parser("corpus"); p.add_argument("file"); p.add_argument("--place", required=True)
+    p = sub.add_parser("corpus-need"); p.add_argument("file"); p.add_argument("--place", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("prompts"); p.add_argument("file")
     p = sub.add_parser("search"); p.add_argument("q", nargs="?", default=""); p.add_argument("--open", default="")
     p.add_argument("--in", dest="where", default="all"); p.add_argument("--limit", type=int, default=8)
@@ -202,6 +245,10 @@ def main(argv=None) -> int:
         with connect() as c:
             if a.cmd == "counts":
                 print(json.dumps(counts(c), indent=1))
+            elif a.cmd == "corpus-need":
+                need, said = corpus_need(c, a.file, a.place)
+                Path(a.out).write_text(json.dumps(need), encoding="utf-8")
+                print(json.dumps(said, indent=1))
             elif a.cmd == "corpus":
                 print(json.dumps(add_corpus(c, a.file, a.place)))
             elif a.cmd == "prompts":
