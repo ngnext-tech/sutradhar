@@ -1142,6 +1142,7 @@ def test_the_owner_gives_a_file_and_an_agent_elsewhere_fetches_it(site, monkeypa
     from pathlib import Path
     client, console, remote, _ = site
     up = "0123456789abcdef01234567"
+    client.post("/logout")
     assert client.post(f"/give?upload={up}&offset=0&name=a.png&last=1", content=b"x").status_code in (303, 401, 403)   # the owner only
     client.post("/login", data={"password": "a long password"})
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
