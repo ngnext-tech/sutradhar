@@ -18,6 +18,7 @@
   sut reminders | sut reminders --cancel ID              what is waiting | take one back
   sut usage [--days 7]                   what our own runs used: runs, model runs, turns, tokens
   sut approvals | sut approvals --withdraw ID --why "text"   what waits for the owner's word | take your own request back
+  sut lookup "words"                     what is already on record about them: tickets, the owner's own words, rules
   sut rules [AREA]                       the rule files there are | the rules of one area, to
                                          read before working in it (posting, mail, engineering ...)
 
@@ -31,6 +32,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 
 from .client import ApiError, Client, Offline
 
@@ -83,6 +85,19 @@ def offline(a, api) -> int:
     return 2
 
 
+def show_lookup(d: dict, out=None) -> None:
+    out = out or sys.stdout
+    if not (d.get("tickets") or d.get("said") or d.get("rules")):
+        print("nothing on record for: " + " ".join(d.get("words", [])), file=out)
+        return
+    for t in d.get("tickets", []):
+        print(f"ticket  {t['id']} [{t['status']}] {t['title'][:110]}", file=out)
+    for s in d.get("said", []):
+        print(f"he said {s['at']} in {s['where']}: {s['text'][:200]}", file=out)
+    for r in d.get("rules", []):
+        print(f"rule    {r['file']}: {r['line'][:200]}", file=out)
+
+
 def rules_dir():
     """Where rule files are read on this machine: the working copy if it keeps one (it
     mirrors the server), else the data folder."""
@@ -116,6 +131,8 @@ def main() -> int:
     p = sub.add_parser("tickets"); p.add_argument("--status", default=""); p.add_argument("--lane", default="")
     p = sub.add_parser("note"); p.add_argument("id"); p.add_argument("text")
     p = sub.add_parser("set"); p.add_argument("id"); p.add_argument("pairs", nargs="+"); p.add_argument("--note", default="")
+    p.add_argument("--looked", action="store_true", help="you read what the lookup showed and it does not answer the question")
+    p = sub.add_parser("lookup"); p.add_argument("words")
     p = sub.add_parser("new")
     for f in ("title", "ask", "done-means", "next-step", "lane"):
         p.add_argument(f"--{f}", required=True)
@@ -164,8 +181,23 @@ def main() -> int:
         elif a.cmd == "note":
             e = api.event(a.id, "ticket.note", {"text": a.text})
             print(QUEUED if e.get("queued") else f"{e['ticket']} #{e['seq']} noted by {e['writer']}")
+        elif a.cmd == "lookup":
+            show_lookup(api.call("GET", "/api/lookup?q=" + urllib.parse.quote(a.words)))
         elif a.cmd == "set":
             payload = {"set": parse_set(a.pairs)}
+            if payload["set"].get("status") == "waiting-owner" and api.w.name != "owner":
+                # Asking the owner: first, what is already on record. Not skippable by forgetting.
+                asked = " ".join([a.note, str(payload["set"].get("next_step", ""))]).strip()
+                found = api.call("GET", "/api/lookup?q=" + urllib.parse.quote(asked)) if asked else {}
+                hits = [t for t in found.get("tickets", []) if t["id"] != a.id] + found.get("said", []) + found.get("rules", [])
+                if hits and not a.looked:
+                    print("Before this goes to the owner: this is already on record and may answer it.", file=sys.stderr)
+                    show_lookup({**found, "tickets": [t for t in found.get("tickets", []) if t["id"] != a.id]}, sys.stderr)
+                    print("If one of these answers it, act on that and do not ask him. If none does, repeat the command "
+                          "with --looked.", file=sys.stderr)
+                    return 3
+                a.note = (a.note + " " if a.note else "") + ("(Looked up before asking: the records found did not answer it.)"
+                                                            if hits else "(Looked up before asking: nothing on record.)")
             if a.note:
                 payload["note"] = a.note
             e = api.event(a.id, "ticket.changed", payload)

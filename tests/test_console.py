@@ -890,3 +890,110 @@ def test_a_request_nobody_can_use_leaves_the_waiting_list(site):
         a = c.execute("select state, answer from approvals where id = %s", (from_run,)).fetchone()
     assert a["state"] == "withdrawn" and "scheduled run" in a["answer"]
     assert ask("rm -rf other-of-this-test/")["approval"] != by_hand                               # asking again makes a new request
+
+
+def test_a_short_reply_in_talk_is_bound_or_asked_about(site):
+    client, console, remote, _ = site
+    helper = Via(client, remote["helper"])
+
+    def waiting(title):
+        tid = helper.call("GET", "/api/next-ticket-id")["id"]
+        fields = {"id": tid, "title": title, "status": "waiting-owner", "lane": "general", "asked": "2026-12-04", "source": "test",
+                  "ask": title, "done_means": "It is done", "next_step": "Yes or no: " + title, "waiting_on": "owner", "due": "", "evidence": []}
+        helper.event(tid, "ticket.created", {"fields": fields})
+        return tid
+
+    def say(text):
+        r = client.post("/talk/helper", data={"text": text}, headers={"x-requested-with": "fetch"})
+        assert r.status_code == 200
+        with console.S.pool.connection() as c:
+            last = c.execute("select sender, body from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
+            job = c.execute("select payload from jobs where id = %s", (r.json()["id"],)).fetchone()
+        return r.json(), last, job
+
+    with console.S.pool.connection() as c:                       # start from nothing pending in this thread
+        for t in console.pending_for(c, "helper"):
+            console.owner_decision(c, t["id"], "drop", "cleared for the test")
+    a = waiting("Post the reply to the publisher")
+    out, last, job = say("yes")
+    assert last["sender"] == "console" and a in last["body"] and "recorded as your answer" in last["body"]
+    assert job["payload"]["bound"][0]["id"] == a
+    with console.S.pool.connection() as c:
+        t = c.execute("select status from tickets where id = %s", (a,)).fetchone()
+        e = c.execute("select writer, payload from events where ticket_id = %s order by seq desc limit 1", (a,)).fetchone()
+    assert t["status"] == "open" and e["writer"] == "owner" and e["payload"]["note"] == "yes"       # his words, on the ticket
+
+    b, d = waiting("Release the form fix"), waiting("Send the brochure")
+    out, last, job = say("ok do it")
+    assert out.get("asked") == "which" and job is None                    # two pending: no guess, no agent started
+    assert "nothing was assumed" in last["body"] and f"1. {b}" in last["body"] and f"2. {d}" in last["body"]
+    out, last, job = say("2")
+    assert [x["id"] for x in job["payload"]["bound"]] == [d]
+    assert [p["id"] for p in helper.call("GET", "/api/pending?agent=helper")["pending"]] == [b]
+    out, last, job = say("What happened to the brief you promised, and is the site up?")
+    assert "bound" not in job["payload"] and last["sender"] == "owner"     # an ordinary message goes to the agent
+
+
+def test_a_run_on_message_becomes_one_ticket_per_ask(site, monkeypatch):
+    from sutradhar_agent import adapters, runner
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state = 'queued'")
+    msg = "Post the launch article on LinkedIn today, also check why Bing is not showing us well and put that in my todo"
+    answer = json.dumps([{"words": "Post the launch article on LinkedIn today", "title": "Post the launch article", "done_means": "It is posted", "lane": "social"},
+                         {"words": "check why Bing is not showing us well", "title": "Find why Bing hides us", "done_means": "The reason is found", "lane": "web"}])
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "run_process", lambda argv, prompt, *a: (0, json.dumps({"result": answer}), ""))
+    started = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, *a: (started.append(prompt), adapters.Result(True, "Done.", 0))[1])
+    r = client.post("/talk/helper", data={"text": msg}, headers={"x-requested-with": "fetch"})
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == r.json()["id"] and job["kind"] == "talk"
+    runner.handle(job, api, "runner-t", 60)
+    assert started == []                                                   # nothing was worked on before the list went back
+    with console.S.pool.connection() as c:
+        listing = c.execute("select sender, body from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
+        made = c.execute("select id, title, fields->>'ask' as ask, fields->>'lane' as lane from tickets "
+                         "where fields->>'source' like %s order by id desc limit 2", ("%split at intake into 2 asks%",)).fetchall()[::-1]
+        calls = c.execute("select ticket_id, payload from jobs where kind = 'call' and state = 'queued' order by created_at").fetchall()
+    assert [m["ask"] for m in made] == ["Post the launch article on LinkedIn today", "check why Bing is not showing us well"]
+    assert listing["sender"] == "helper" and "2 separate asks" in listing["body"] and made[0]["id"] in listing["body"]
+    assert '"put in my todo"' in listing["body"]                           # the words that fitted no ask are shown to him
+    assert [c["ticket_id"] for c in calls] == [m["id"] for m in made] and all(c["payload"]["for_owner"] for c in calls)
+    first = api.call("POST", "/api/jobs/claim")["job"]
+    runner.handle(first, api, "runner-t", 60)
+    assert len(started) == 1 and "ask 1 of 2" in started[0] and "do only this one" in started[0]
+    with console.S.pool.connection() as c:
+        reply = c.execute("select sender, recipient from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
+    assert (reply["sender"], reply["recipient"]) == ("helper", "owner")
+    runner.handle({**job, "id": job["id"]}, api, "runner-t", 60) if False else None
+
+
+def test_what_is_on_record_is_shown_before_the_owner_is_asked(site, capsys, monkeypatch):
+    from sutradhar_agent import cli
+    client, console, remote, _ = site
+    helper = Via(client, remote["helper"])
+    client.post("/talk/helper", data={"text": "The warehouse gate code is 4471 until January."}, headers={"x-requested-with": "fetch"})
+    found = helper.call("GET", "/api/lookup?q=what+is+the+warehouse+gate+code")
+    assert found["words"] == ["warehouse", "gate", "code"] and any("4471" in s["text"] for s in found["said"])
+    assert helper.call("GET", "/api/lookup?q=zzqx+nothing+matches+qqzx")["said"] == []
+    tid = helper.call("GET", "/api/next-ticket-id")["id"]
+    helper.event(tid, "ticket.created", {"fields": {"id": tid, "title": "Open the warehouse", "status": "open", "lane": "general",
+                 "asked": "2026-12-04", "source": "test", "ask": "Open the warehouse", "done_means": "It is open",
+                 "next_step": "Go there", "waiting_on": "", "due": "", "evidence": []}})
+    monkeypatch.setattr(cli, "Client", lambda: helper)
+
+    def run(*argv):
+        monkeypatch.setattr("sys.argv", ["sut", *argv])
+        return cli.main(), capsys.readouterr()
+
+    code, out = run("set", tid, "status=waiting-owner", "waiting_on=owner", "--note", "What is the warehouse gate code?")
+    assert code == 3 and "already on record" in out.err and "4471" in out.err         # stopped: he already said it
+    with console.S.pool.connection() as c:
+        assert c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"] == "open"
+    code, out = run("set", tid, "status=waiting-owner", "waiting_on=owner", "--looked", "--note", "Which warehouse, the old one or the new one?")
+    assert code == 0
+    with console.S.pool.connection() as c:
+        e = c.execute("select payload from events where ticket_id = %s order by seq desc limit 1", (tid,)).fetchone()
+    assert "Looked up before asking" in e["payload"]["note"]

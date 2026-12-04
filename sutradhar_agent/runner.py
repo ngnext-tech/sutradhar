@@ -12,6 +12,7 @@ should make and starts a model only when a job says so.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import threading
@@ -21,7 +22,7 @@ from pathlib import Path
 
 from sutradhar_db import signing
 
-from . import adapters, local, profiles, sessions, shipper
+from . import adapters, intake, local, profiles, sessions, shipper
 from .client import ApiError, Client, Offline
 
 REPO = Path(__file__).resolve().parent.parent
@@ -41,7 +42,8 @@ HOW = """## How you work here
     sut notify "text"              a notification on the owner's phone and other devices. This is the only way to notify the owner; do not use any other notification tool.
 - You do the whole of what you are asked, yourself. Before working in an area that is not your usual one, read its rules with `sut rules AREA`.
 - Your final answer is recorded under your name. Say what you did and what you found, with evidence: a path, a link, a commit, or the output of a check. Do not call something done unless you checked it.
-- If a step is blocked, say exactly what blocked it. If the owner must decide something, ask it as one plain question at the end."""
+- If a step is blocked, say exactly what blocked it. If the owner must decide something, ask it as one plain question at the end.
+- Before any question to the owner, look at what is already on record: `sut lookup "the words of your question"`. Putting a ticket in his hands (`sut set T-0001 status=waiting-owner ...`) runs that lookup for you and stops if something on record may already answer it."""
 
 
 LOG_FILE = None
@@ -49,6 +51,43 @@ LOG_FILE = None
 
 class ScriptFailed(Exception):
     pass
+
+
+def split_message(job: dict, api: Client, pr, me, thread: str, cwd: str) -> bool:
+    """If the owner's last message holds two or more asks: open a ticket for each in his own
+    words, list them back to him, and queue each as its own piece of work. True if it did.
+    One ask, or a split that cannot be checked against his words, is left to the agent whole."""
+    msgs = api.call("GET", f"/api/threads?thread={thread}&limit=1")["messages"]
+    text = msgs[-1]["text"] if msgs and msgs[-1]["sender"] == "owner" else ""
+    if not intake.needs_split(text):
+        return False
+    argv = [adapters.find("claude"), "-p", "--output-format", "json", "--model", "haiku", "--max-turns", "2",
+            "--settings", json.dumps(adapters.gate_settings())]
+    code, out, err = adapters.run_process(argv, intake.split_prompt(text), cwd,
+                                          adapters.child_env({"PYTHONPATH": str(REPO)}), 120)
+    d = adapters.parse_claude_json(out) or {}
+    asks, leftover = intake.read_split(str(d.get("result") or ""), text)
+    if len(asks) < 2:
+        return False
+    jid, ids = job["id"], []
+    for n, a in enumerate(asks):
+        tid = api.call("GET", "/api/next-ticket-id")["id"]
+        fields = {"id": tid, "title": a["title"], "status": "open", "lane": a["lane"], "asked": time.strftime("%Y-%m-%d"),
+                  "source": f"the owner's message in {thread}, split at intake into {len(asks)} asks",
+                  "ask": a["words"], "done_means": a["done_means"] or "To be written by the agent before it starts; if it cannot be, the next step is a question",
+                  "next_step": f"{pr.name} starts on it", "waiting_on": "", "due": "", "evidence": []}
+        api.event(tid, "ticket.created", {"fields": fields}, signer=me, event_id=uuid.uuid5(uuid.UUID(jid), f"ask-{n}"))
+        ids.append(tid)
+    api.message("owner", thread, intake.listing(asks, ids, leftover), signer=me, message_id=uuid.uuid5(uuid.UUID(jid), "listing"))
+    for n, (a, tid) in enumerate(zip(asks, ids)):
+        others = ", ".join(t for t in ids if t != tid)
+        api.call("POST", "/api/jobs", {"id": str(uuid.uuid5(uuid.UUID(jid), f"work-{n}")), "agent": pr.name, "kind": "call", "ticket": tid,
+                                       "payload": {"for_owner": True, "reply_thread": thread, "instruction": (
+                                           f"This is ask {n + 1} of {len(asks)} from one message of the owner's. His words for it: "
+                                           + json.dumps(a["words"]) + f". It is ticket {tid}; the other asks are {others} and are being "
+                                           "worked on separately, so do only this one. His whole message, for context only: " + json.dumps(text))}})
+    log(f"job {jid[:8]} intake: {len(asks)} asks split into {', '.join(ids)}" + (f"; left over: {leftover[:60]}" if leftover else ""))
+    return True
 
 
 def run_script(script: str, api: Client, name: str, timeout: int) -> str:
@@ -117,6 +156,10 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client) -> tuple[str, str
                 "title", "status", "lane", "ask", "done_means", "next_step", "waiting_on", "due", "evidence"))
             + f"\n\nLast log lines:\n{lines}")
     ask = p.get("instruction", "")
+    if p.get("bound"):
+        parts.append("## What his reply was bound to\n\nBefore you were started, the owner's short reply was recorded as his "
+                     "answer on: " + "; ".join(f"{b['id']} ({b['title']})" for b in p["bound"])
+                     + ". Read each with `sut ticket` and act on his answer there. Do not ask him what he meant.")
     if p.get("thread"):
         msgs = api.call("GET", f"/api/threads?thread={p['thread']}&limit=12")["messages"]
         if msgs and not ask:
@@ -165,8 +208,9 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     p = job.get("payload") or {}
     thread = p.get("thread") or p.get("reply_thread") or ""
 
-    # A routine is queued by the console's clock, but its result is for the owner.
-    to = "owner" if job.get("kind") == "routine" else job["created_by"]
+    # A routine is queued by the console's clock, but its result is for the owner. So is
+    # one ask split out of a message of his.
+    to = "owner" if job.get("kind") == "routine" or p.get("for_owner") else job["created_by"]
 
     def fail(reason: str) -> None:
         log(f"job {jid[:8]} failed: {reason}")
@@ -233,6 +277,14 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     cwd = pr.cwd or str(Path.home())
     if not Path(cwd).is_dir():
         return fail(f"folder {cwd} does not exist on {name}")
+
+    # A message of the owner's that may hold several asks is split before any work starts.
+    if job.get("kind") == "talk" and not p.get("bound") and pr.cli == "claude":
+        try:
+            if split_message(job, api, pr, me, thread, cwd):
+                return finish({"model": True, "split": True})
+        except (ApiError, Offline, OSError, ValueError) as e:      # intake must never lose the message
+            log(f"job {jid[:8]} intake could not split the message ({e}); the agent gets it whole")
 
     prompt, ask = build_prompt(pr, job, api)
     rid = str(uuid.uuid4())

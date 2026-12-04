@@ -32,6 +32,7 @@ from psycopg_pool import ConnectionPool
 from sutradhar_agent import profiles
 from sutradhar_db import export, signing, store
 
+from sutradhar_agent import intake
 from . import access, archive, auth, decisions, push, routines
 
 HERE = Path(__file__).resolve().parent
@@ -337,12 +338,74 @@ def thread_messages(c: psycopg.Connection, thread: str, after: str = "", limit: 
     return rows[::-1]
 
 
+def pending_for(c: psycopg.Connection, agent: str) -> list[dict]:
+    """What waits on the owner in this agent's thread: the tickets that this agent put in
+    his hands, oldest first. The order is the numbering he may answer with."""
+    return c.execute(
+        "select t.id, t.title, t.fields->>'next_step' as next_step from tickets t where t.status = 'waiting-owner' and "
+        "(select e.writer from events e where e.ticket_id = t.id and "
+        " (e.payload->'set'->>'status' = 'waiting-owner' or e.payload->'fields'->>'status' = 'waiting-owner') "
+        " order by e.seq desc limit 1) = %s order by t.id", (agent,)).fetchall()
+
+
+@app.get("/api/pending")
+def api_pending(agent: str, ctx=Depends(signed)):
+    with S.pool.connection() as c:
+        return {"pending": pending_for(c, agent)}
+
+
+STOP_WORDS = set("about after again also been before being could does doing done each from have having here into just "
+                 "know like make many more most much need only other over please same should some such than that their "
+                 "them then there these they this those what when where which while will with would your yours owner "
+                 "ticket tickets".split())
+
+
+@app.get("/api/lookup")
+def api_lookup(q: str, ctx=Depends(signed)):
+    """What is already on record about these words: tickets, the owner's own messages and
+    the rule files. Plain matching; no model. So that nobody asks him what he already said."""
+    import re as _re
+    words = list(dict.fromkeys(w for w in _re.findall(r"[a-z0-9][a-z0-9.@_-]{3,}", q.lower()) if w not in STOP_WORDS))[:10]
+    if not words:
+        return {"words": [], "tickets": [], "said": [], "rules": []}
+    like = [f"%{w}%" for w in words]
+    score = " + ".join(["(case when hay ilike %s then 1 else 0 end)"] * len(words))
+    need = 1 if len(words) < 3 else 2
+    with S.pool.connection() as c:
+        tickets = c.execute(
+            f"select id, status, title, n from (select id, status, title, {score} as n from "
+            "(select id, status, title, title || ' ' || fields::text as hay from tickets) x) y "
+            "where n >= %s order by n desc, id desc limit 6", (*like, need)).fetchall()
+        said = c.execute(
+            f"select thread, at, body, n from (select thread, at, body, {score} as n from "
+            "(select thread, at, body, body as hay from messages where sender = 'owner') x) y "
+            "where n >= %s order by n desc, at desc limit 5", (*like, need)).fetchall()
+        notes = c.execute(
+            f"select ticket_id, writer, at, txt, n from (select ticket_id, writer, at, txt, {score} as n from "
+            "(select ticket_id, writer, at, coalesce(payload->>'text', payload->>'note', '') as txt, "
+            " coalesce(payload->>'text', payload->>'note', '') as hay from events where writer = 'owner') x) y "
+            "where n >= %s order by n desc, at desc limit 5", (*like, need)).fetchall()
+    rules = []
+    folder = profiles.base_dir() / "rules"
+    for f in sorted(folder.glob("*.md")) if folder.is_dir() else []:
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if sum(w in line.lower() for w in words) >= max(2, need):
+                rules.append({"file": f.stem, "line": line.strip()[:240]})
+    return {"words": words,
+            "tickets": [{"id": t["id"], "status": t["status"], "title": t["title"]} for t in tickets],
+            "said": [{"where": s["thread"], "at": s["at"].isoformat()[:16], "text": " ".join(s["body"].split())[:240]} for s in said]
+                    + [{"where": n["ticket_id"], "at": n["at"].isoformat()[:16], "text": " ".join(n["txt"].split())[:240]} for n in notes],
+            "rules": rules[:6]}
+
+
 def shown_as(sender: str, face: str) -> str:
     """How a message's writer is shown in a face's thread. The owner and the agent itself
     are shown as they are. A script or a runner speaking in that thread is shown under the
     face, with the real writer beside it; the stored sender is never changed."""
     if not face or sender in ("owner", face):
         return sender
+    if sender == "console":
+        return "the console"
     return f"{face} · script ({sender})" if sender.startswith("runner-") else f"{face} · {sender}"
 
 
@@ -379,8 +442,22 @@ def talk_send(request: Request, agent: str, text: str = Form(...), _: str = Depe
     mid = uuid.uuid4()
     with S.pool.connection() as c:
         store.say(c, S.owner, agent, thread_of(agent), text, message_id=mid)
-        store.enqueue_job(c, "owner", "talk", agent=agent, runner=pr.runner or None,
-                          payload={"thread": thread_of(agent), "message": str(mid)}, job_id=mid)
+        payload = {"thread": thread_of(agent), "message": str(mid)}
+        # A short reply is bound to what is pending by rule, before any agent reads it.
+        pending = pending_for(c, agent) if intake.is_short_reply(text) else []
+        how, ids = intake.resolve(text, pending)
+        if how == "which":
+            store.say(c, S.console, "owner", thread_of(agent), intake.which_text(pending))
+            if request.headers.get("x-requested-with") == "fetch":
+                return JSONResponse({"id": str(mid), "asked": "which"})
+            return RedirectResponse(f"/talk/{agent}", status_code=303)
+        if how == "bind":
+            items = [p for p in pending if p["id"] in ids]
+            for p in items:
+                owner_decision(c, p["id"], "answer", text)
+            store.say(c, S.console, "owner", thread_of(agent), intake.bound_text(text, items))
+            payload["bound"] = [{"id": p["id"], "title": p["title"]} for p in items]
+        store.enqueue_job(c, "owner", "talk", agent=agent, runner=pr.runner or None, payload=payload, job_id=mid)
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"id": str(mid)})
     return RedirectResponse(f"/talk/{agent}", status_code=303)
