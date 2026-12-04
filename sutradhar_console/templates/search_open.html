@@ -1,0 +1,19 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "search" %}
+{% block title %}Session · Sutradhar{% endblock %}
+{% block main %}
+<p class="crumb"><a href="javascript:history.back()">Back</a></p>
+<h1 class="tt">{{ s.title or "Session" }}</h1>
+<p class="meta">{{ s.tool }} · {{ s.kind }} · {{ s.folder }} · session {{ s.session }}</p>
+<p class="hint">Showing {{ around }} messages each side of the hit. <a href="/search/open?ref={{ ref | urlencode }}&amp;around={{ around * 3 }}&amp;session={{ s.session | urlencode }}">Show more</a></p>
+<ol class="thread turns">
+{% for m in s.messages %}
+  <li class="{{ 'me' if m.who == 'user' else 'them' }}{{ ' hit' if m.hit }}" {{ 'id="hit"' if m.hit }}><span class="who">{{ m.who }}</span> <span class="meta">{{ m.at }}{% if m.note %} · {{ m.note }}{% endif %}</span>
+    {% if m.said %}<div class="pre md">{{ m.said }}</div>{% endif %}
+    {% if m.command %}<pre class="file">{{ m.command }}</pre>{% endif %}
+    {% if m.output %}<details><summary>What came back</summary><pre class="file">{{ m.output }}</pre></details>{% endif %}
+  </li>
+{% endfor %}
+</ol>
+{% endblock %}

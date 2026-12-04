@@ -129,6 +129,7 @@ REVIEW_CLOSING = (
     "done by {who}, on evidence that could not be checked by rule: {what}. Check it by your own means, read-only: read the "
     "log, open the page, look at the file, whatever the claim rests on. Then add one note to the ticket that starts with "
     "\"" + MARK + ":\" and says either that the closing holds, with what you saw, or that it does not, with what you saw. "
+    "A closing that states facts about the present with no source and no check made now does not hold: say which fact. "
     "If it does not hold, reopen the ticket: `sut set {tid} status=open --note \"...\"`. Do not redo the work. Do not ask "
     "the owner anything. Keep your final answer to two lines.")
 REVIEW_OUTBOUND = (

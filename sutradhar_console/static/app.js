@@ -216,7 +216,12 @@
       var who = document.createElement("span"); who.className = "who"; who.textContent = m.who || m.sender;
       var t = document.createElement("time"); t.setAttribute("datetime", m.at);
       var body = document.createElement("div"); body.className = "pre md"; body.textContent = m.body; formatted(body);
-      li.append(who, " ", t, body); thread.append(li); localTimes(li);
+      li.append(who, " ", t, body);
+      if (m.searched && m.searched.length) {
+        var sp = document.createElement("p"); sp.className = "searched"; sp.textContent = "Searched before answering: " + m.searched.join(", ");
+        li.append(sp);
+      }
+      thread.append(li); localTimes(li);
       li.scrollIntoView({ block: "end" });
     }
     function poll() {

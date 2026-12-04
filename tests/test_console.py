@@ -30,7 +30,7 @@ def site(tmp_path_factory):
         '---\nname: helper\ntitle: "A test agent"\ncli: claude\nrunner: runner-t\n---\nYou help.\n',
         encoding="utf-8")
     os.environ.update(NG_NEXT_SUTRADHAR_KEYS=str(root / "keys"), NG_NEXT_SUTRADHAR_CONF=str(root / "conf"),
-                      NG_NEXT_SUTRADHAR_DATA=str(root / "data"), NG_NEXT_SUTRADHAR_DB=db)
+                      NG_NEXT_SUTRADHAR_DATA=str(root / "data"), NG_NEXT_SUTRADHAR_DB=db, NG_NEXT_SUTRADHAR_MEMORY="0")
     store.init_db(db)
     store.migrate(db)
     made = []
@@ -1165,3 +1165,75 @@ def test_the_owner_gives_a_file_and_an_agent_elsewhere_fetches_it(site, monkeypa
     other = tmp_path / "sutradhar" / "work"; other.mkdir(parents=True); (other / "r.md").write_text("x", encoding="utf-8")
     q2 = "/api/files/get?path=" + __import__("urllib.parse").parse.quote(str(other / "r.md"))
     assert client.get(q2, headers=signing.sign_request(remote["helper"], "GET", q2, b"")).status_code == 400
+
+
+def test_search_finds_it_in_the_ledger_in_the_files_and_in_past_sessions(site, monkeypatch, tmp_path):
+    import json as _json
+    from sutradhar_memory import load as memload, search as memsearch
+    client, console, remote, root = site
+    client.post("/login", data={"password": "a long password"})
+    sid = "9a9a9a9a-1111-2222-3333-444444444444"
+    arch = tmp_path / "archive"
+    def transcript(place, extra=()):
+        f = arch / place / "claude" / "-proj" / f"{sid}.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        recs = [{"type": "user", "uuid": "m1", "timestamp": "2026-09-22T11:00:00.000Z", "cwd": "/ops",
+                 "message": {"content": "Set up login alerts on the zebrafish gateway"}},
+                {"type": "assistant", "uuid": "m2", "timestamp": "2026-09-22T11:02:00.000Z",
+                 "message": {"content": [{"type": "text", "text": "Live. A message is sent when someone started a session on a host. Automation keys never alert. api_key=ABCDEFGH12345678"},
+                                         {"type": "tool_use", "name": "Bash", "input": {"command": "cat /etc/zebrafish/keys.registry"}}]}},
+                *extra]
+        f.write_text("".join(_json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+    transcript("runner-laptop")
+    transcript("runner-home", extra=[{"type": "user", "uuid": "m3", "timestamp": "2026-09-22T11:05:00.000Z",
+                                      "message": {"content": "Good. Add the zebrafish key for 10.9.8.7 too"}}])
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_ARCHIVE", str(arch))
+    got = memload.sweep(console.S.pool.connection)
+    assert got["files"] == 2 and got["read"] == 5 and got["new"] == 3 and got["failed"] == 0       # the same two messages are stored once
+    assert memload.sweep(console.S.pool.connection)["read"] == 0                                    # nothing new: nothing read
+    with console.S.pool.connection() as c:
+        seen = {r["key"]: r["seen"] for r in c.execute("select key, seen from mem_messages where key in ('m1', 'm2', 'm3')")}
+        assert seen == {"m1": 3, "m2": 3, "m3": 2}                                                   # found on both machines, or on one
+        assert c.execute("select messages from mem_sessions where id = %s", (sid,)).fetchone()["messages"] == 3
+    # Sutradhar's own files
+    data = root / "data" / "routines"; data.mkdir(parents=True, exist_ok=True)
+    (data / "zebrafish-watch.md").write_text("---\nname: zebrafish-watch\n---\nLogs in to the zebrafish gateway each hour from 10.9.8.7.", encoding="utf-8")
+    assert memload.sweep_docs(console.S.pool.connection, [root / "data"]) >= 1
+    # the ledger
+    helper = Via(client, remote["helper"])
+    helper.event("T-0001", "ticket.note", {"text": "The zebrafish watch replaced the old alert ticket."})
+
+    res = helper.call("GET", "/api/search?q=zebrafish&job=job-1")
+    kinds = [h["kind"] for h in res["own"]]
+    assert "note" in kinds and "file" in kinds and res["chats"] and res["loose"] is False
+    assert res["text"].index("Sutradhar itself") < res["text"].index("Session history")             # its own things first
+    exact = helper.call("GET", "/api/search?q=" + __import__("urllib.parse").parse.quote('"started a session on" 10.9.8.7'))
+    assert exact["chats"] == [] and exact["loose"] is False or exact["loose"] is True              # no one message holds both
+    one = helper.call("GET", "/api/search?q=" + __import__("urllib.parse").parse.quote('"started a session on"'))
+    hit = one["chats"][0]
+    assert hit["session"] == sid and hit["who"] == "agent" and "started a session on" in hit["line"] and "ABCDEFGH12345678" not in hit["line"]
+    assert helper.call("GET", "/api/search?q=10.9.8.7")["chats"][0]["ref"] == "c:m3"
+    assert helper.call("GET", "/api/search?q=keys.registry&where=chats")["chats"][0]["ref"] == "c:m2"   # found in a command
+    assert helper.call("GET", "/api/search?q=zebrafish&where=chats&since=2026-10-01")["chats"] == []
+    opened = helper.call("GET", "/api/search/open?ref=c:m2&around=5")
+    assert [m["key"] for m in opened["messages"]] == ["m1", "m2", "m3"] and opened["messages"][1]["hit"] is True
+    assert "ABCDEFGH12345678" not in _json.dumps(opened)
+    nothing = helper.call("GET", "/api/search?q=quokkawombat")
+    assert nothing["own"] == [] and nothing["chats"] == [] and "Nothing found" in nothing["text"]
+    assert client.get("/api/search?q=zebrafish").status_code == 401
+
+    # every search is recorded, and the owner sees what was searched for his message
+    with console.S.pool.connection() as c:
+        assert c.execute("select count(*) as n from mem_searches where writer = 'helper' and job = 'job-1'").fetchone()["n"] == 1
+    page = client.get("/search", params={"q": "zebrafish"})
+    assert page.status_code == 200 and "Sutradhar itself" in page.text and "Session history" in page.text and "open the session here" in page.text
+    shown = client.get("/search/open", params={"ref": "c:m2"})
+    assert shown.status_code == 200 and "Set up login alerts" in shown.text and "ABCDEFGH12345678" not in shown.text
+    sent = client.post("/talk/helper", data={"text": "why does the zebrafish alert fire for 10.9.8.7"}, headers={"x-requested-with": "fetch"}).json()
+    helper.call("GET", "/api/search?q=10.9.8.7&job=" + sent["id"])
+    assert "Searched before answering" in client.get("/talk/helper").text
+    polled = client.get("/talk/helper/messages").json()["messages"]
+    assert [m for m in polled if m["id"] == sent["id"]][0]["searched"] == ["10.9.8.7"]
+    client.post("/logout")
+    assert client.get("/search", params={"q": "zebrafish"}).status_code in (303, 401, 403)
+    client.post("/login", data={"password": "a long password"})

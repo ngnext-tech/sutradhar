@@ -17,6 +17,7 @@ import os
 import sys
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 
@@ -39,6 +40,7 @@ HOW = """## How you work here
     sut open --on MACHINE --folder PATH "first message"    open a full interactive session, as yourself, on the machine the owner names (also --as AGENT, --name NAME). Use this when the owner asks you to open or start a session; do not start one any other way.
     sut routines                   the scheduled routines; `sut routine NAME` runs one now
     sut remind WHEN "text" --ticket T-0001    a reminder to the owner at that time (2026-12-08 09:00, tomorrow 09:00, +3h, +2d). If you promise a follow-up, set it with this in the same breath, or do not promise it.
+    sut search "words"             search the ledger, Sutradhar's own files and every past session of every CLI on both machines (`sut search --open c:KEY` shows what surrounds a hit)
     sut notify "text"              a notification on the owner's phone and other devices. This is the only way to notify the owner; do not use any other notification tool.
 - You do the whole of what you are asked, yourself. Before working in an area that is not your usual one, read its rules with `sut rules AREA`.
 - A line "Attached: `PATH`" in the owner's message is a file he gave you (a screenshot, a document, a video), kept on workhorse. Open it and use it; never answer as if you had seen it when you have not. An image, a PDF or a text file can be read directly. If this machine is not workhorse, `sut fetch PATH` brings it here and prints where it is. A video cannot be watched: take frames or sound out of it with the tools on the machine, and say that is what you did.
@@ -46,7 +48,11 @@ HOW = """## How you work here
 - Answer what was said to you now. If the owner's message is a greeting, a thanks or a remark with no ask in it, answer in a line or two in your own voice and stop; do not report on other work or ask him to decide something from an earlier run.
 - Your final answer is recorded under your name. Say what you did and what you found, with evidence: a path, a link, a commit, or the output of a check. Do not call something done unless you checked it.
 - If a step is blocked, say exactly what blocked it. If the owner must decide something, ask it as one plain question at the end.
-- Before any question to the owner, look at what is already on record: `sut lookup "the words of your question"`. Putting a ticket in his hands (`sut set T-0001 status=waiting-owner ...`) runs that lookup for you and stops if something on record may already answer it."""
+- Search before you investigate and before you ask the owner. The order is fixed: first what Sutradhar itself runs and knows (the search lists tickets, notes, messages and its own files first), then past sessions, then one check on the live system. Search the exact text first: the words of an alert or an error, a path, an address or an id, as written; a phrase goes in double quotes. Stop at five searches: then act on what is known, or ask.
+- A search hit is a lead, not proof. It carries a date; what it says may no longer be true. Before you act on anything about the present state of a machine or a service, check it there. In your answer, mark each fact as from the record (name the ticket, or the session and its date) or as checked now. A statement about what exists, what a store holds or how something is set is measured, cited, or marked "not checked". No guess is written as a fact.
+- When your work uncovers a lasting fact (which key is on which machine, where a script lives, what a service does on a login), write it as a note on the ticket in plain words with the names in it, so the next search finds it in one step. When a search finds nothing, say what you searched for.
+- Never search for, or print, the value of a password, a key or a token.
+- Putting a ticket in the owner's hands (`sut set T-0001 status=waiting-owner ...`) runs a search on your question first and stops if something on record may already answer it."""
 
 
 LOG_FILE = None
@@ -142,6 +148,31 @@ def log(*a) -> None:
         print(line, flush=True)
 
 
+def records_for(ask: str, api: Client, jid: str) -> str:
+    """Search the exact things named in the owner's message before the agent starts, and
+    give it what was found. Rule-based, no model: so that no agent starts without the
+    background, whether or not it would have searched."""
+    out = []
+    exact = intake.exact_things(ask)[:4]
+    rest = [w for w in intake.search_terms(ask) if w not in exact][:5]
+    for q in exact + ([" ".join(rest)] if len(rest) >= 2 else []):
+        try:
+            res = api.call("GET", "/api/search?" + urllib.parse.urlencode({"q": q, "limit": 3, "job": jid}), timeout=60)
+        except (ApiError, Offline, OSError):
+            return ""
+        hits = res.get("own", [])[:4] + res.get("chats", [])[:3]
+        if hits:
+            out.append(f"Searched {q}:\n" + "\n".join(
+                f"- {h['kind']} {h.get('ref', '')} {h.get('at', '')} {h.get('who', '')}: {h['line'][:320]}" for h in hits))
+        else:
+            out.append(f"Searched {q}: nothing on record.")
+    if not out:
+        return ""
+    return ("## What the records already hold\n\nBefore you were started, these exact things in his message were searched "
+            "for you. Each line is a lead with a date, not proof. Open one with `sut search --open REF` or `sut ticket`, "
+            "and search further yourself.\n\n" + "\n\n".join(out))
+
+
 def build_prompt(pr: profiles.Profile, job: dict, api: Client) -> tuple[str, str]:
     """The text given to the model, and the ask on its own (for the run summary)."""
     p = job.get("payload") or {}
@@ -172,6 +203,9 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client) -> tuple[str, str
         if msgs:
             parts.append("## Conversation so far, oldest first\n\n" + "\n\n".join(
                 f"{m['sender']} ({m['at'][:16]}): {m['text']}" for m in msgs))
+    found = records_for(ask, api, job["id"]) if job.get("kind") == "talk" and job.get("created_by") == "owner" else ""
+    if found:
+        parts.append(found)
     parts.append(f"## The ask, from {job['created_by']}\n\n{ask}")
     return "\n\n".join(x for x in parts if x), ask
 

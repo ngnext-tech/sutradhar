@@ -33,6 +33,7 @@ from sutradhar_agent import profiles
 from sutradhar_db import export, signing, store
 
 from sutradhar_agent import intake
+from sutradhar_memory import load as memload, search as memsearch
 from . import access, archive, auth, decisions, files, proof, push, routines
 
 HERE = Path(__file__).resolve().parent
@@ -70,6 +71,21 @@ def housekeeping() -> None:
                 sweep(c, time.time())
         except Exception:
             pass
+
+
+def keep_memory() -> None:
+    """Keep what is searched current: read what is new in the archive every minute, and
+    Sutradhar's own files every five. Each file is its own transaction."""
+    n = 0
+    while True:
+        time.sleep(60)
+        try:
+            memload.sweep(S.pool.connection, log=lambda s: None, budget=45)
+            if n % 5 == 0:
+                memload.sweep_docs(S.pool.connection)
+        except Exception:
+            pass
+        n += 1
 
 
 RUNNER_QUIET = 600            # seconds without a runner asking for work before the owner is told
@@ -133,6 +149,8 @@ def startup() -> None:
     S.push = push.Sender(S.pool, push_contact)
     S.routines = routines.Scheduler(queue_routine)
     threading.Thread(target=housekeeping, daemon=True).start()
+    if os.environ.get("NG_NEXT_SUTRADHAR_MEMORY", "1") != "0":
+        threading.Thread(target=keep_memory, daemon=True).start()
 
 
 @contextlib.asynccontextmanager
@@ -374,8 +392,15 @@ def thread_messages(c: psycopg.Connection, thread: str, after: str = "", limit: 
          + ("and recorded_at > %s " if after else "") + "order by recorded_at desc limit %s")
     rows = c.execute(q, (thread, after, limit) if after else (thread, limit)).fetchall()
     face = thread.partition("/")[2] if thread.startswith("agent/") else ""
+    mine = [str(r["id"]) for r in rows if r["sender"] == "owner"]
+    ran: dict[str, list] = {}
+    if mine:                      # what was searched for each of his messages (the job carries the message's id)
+        for s in c.execute("select job, q from mem_searches where job = any(%s) order by id", (mine,)):
+            if s["q"] not in ran.setdefault(s["job"], []):
+                ran[s["job"]].append(s["q"])
     for r in rows:
         r["who"] = shown_as(r["sender"], face)
+        r["searched"] = ran.get(str(r["id"]), [])[:12]
     return rows[::-1]
 
 
@@ -460,7 +485,7 @@ def talk_poll(agent: str, after: str = "", _: str = Depends(owner)):
         msgs = thread_messages(c, thread_of(agent), after)
         jobs = c.execute("select state, claimed_by from jobs where agent = %s and kind = 'talk' "
                          "and state in ('queued', 'claimed') order by created_at", (agent,)).fetchall()
-    return {"messages": [{"id": str(m["id"]), "sender": m["sender"], "who": m["who"], "body": m["body"],
+    return {"messages": [{"id": str(m["id"]), "sender": m["sender"], "who": m["who"], "body": m["body"], "searched": m["searched"],
                           "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat()} for m in msgs],
             "pending": [{"state": j["state"], "runner": j["claimed_by"]} for j in jobs]}
 
@@ -767,6 +792,63 @@ def api_lookup(q: str, ctx=Depends(signed)):
             "said": [{"where": s["thread"], "at": s["at"].isoformat()[:16], "text": " ".join(s["body"].split())[:240]} for s in said]
                     + [{"where": n["ticket_id"], "at": n["at"].isoformat()[:16], "text": " ".join(n["txt"].split())[:240]} for n in notes],
             "rules": rules[:6]}
+
+
+def run_search(c, who: str, q: str, where: str = "all", limit: int = 8, since: str = "", until: str = "", tool: str = "",
+               folder: str = "", session: str = "", by: str = "", digests: int = 0, job: str = "") -> dict:
+    """One search, recorded with who ran it and for which job."""
+    def day(s):
+        try:
+            return dt.datetime.fromisoformat(s).replace(tzinfo=routines.zone()) if s else None
+        except ValueError:
+            raise HTTPException(400, f"not a date: {s} (write it as 2026-12-05)")
+    if where not in ("all", "ledger", "files", "chats"):
+        raise HTTPException(400, "search in: all, ledger, files or chats")
+    res = memsearch.search(c, q, where, max(1, min(int(limit), 30)), since=day(since), until=day(until), tool=tool,
+                           folder=folder, session=session, who=by, digests=bool(digests))
+    c.execute("insert into mem_searches (writer, job, q, hits) values (%s, %s, %s, %s)",
+              (who, job[:80], q[:500], len(res["own"]) + len(res["chats"])))
+    return res
+
+
+@app.get("/api/search")
+def api_search(q: str, where: str = "all", limit: int = 8, since: str = "", until: str = "", tool: str = "", folder: str = "",
+               session: str = "", by: str = "", digests: int = 0, job: str = "", ctx=Depends(signed)):
+    """Search the ledger, Sutradhar's own files and all session history. See docs/SEARCH.md."""
+    with S.pool.connection() as c:
+        res = run_search(c, ctx[0], q, where, limit, since, until, tool, folder, session, by, digests, job)
+    return {**res, "text": memsearch.as_text(res)}
+
+
+@app.get("/api/search/open")
+def api_search_open(ref: str, around: int = 6, session: str = "", ctx=Depends(signed)):
+    with S.pool.connection() as c:
+        got = memsearch.open_chat(c, ref.removeprefix("c:"), max(1, min(int(around), 40)), session)
+    if not got:
+        raise HTTPException(404, "no such message in the store")
+    return got
+
+
+@app.get("/search", response_class=HTMLResponse)
+def search_page(request: Request, q: str = "", where: str = "all", digests: int = 0, _: str = Depends(owner)):
+    res = None
+    if q.strip():
+        with S.pool.connection() as c:
+            res = run_search(c, "owner", q, where, 12, digests=digests)
+            held = c.execute("select count(*) as n, max(at) as newest from mem_messages").fetchone()
+    else:
+        with S.pool.connection() as c:
+            held = c.execute("select count(*) as n, max(at) as newest from mem_messages").fetchone()
+    return page(request, "search.html", q=q, where=where, digests=digests, res=res, held=held)
+
+
+@app.get("/search/open", response_class=HTMLResponse)
+def search_open_page(request: Request, ref: str, around: int = 10, session: str = "", _: str = Depends(owner)):
+    with S.pool.connection() as c:
+        got = memsearch.open_chat(c, ref.removeprefix("c:"), max(1, min(int(around), 80)), session)
+    if not got:
+        raise HTTPException(404, "no such message in the store")
+    return page(request, "search_open.html", s=got, ref=ref, around=around)
 
 
 @app.get("/file")

@@ -22,6 +22,7 @@
 <nav class="tabs" aria-label="Sections">
   <a href="/waiting" class="{{ 'on' if tab == 'waiting' }}"><span>Waiting</span>{% if waiting_count %}<b>{{ waiting_count }}</b>{% endif %}</a>
   <a href="/talk" class="{{ 'on' if tab == 'talk' }}"><span>Talk</span></a>
+  <a href="/search" class="{{ 'on' if tab == 'search' }}"><span>Search</span></a>
   <a href="/activity" class="{{ 'on' if tab == 'activity' }}"><span>Activity</span></a>
 </nav>
 {% endblock %}

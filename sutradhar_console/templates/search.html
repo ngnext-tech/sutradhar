@@ -1,0 +1,39 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "search" %}
+{% block title %}Search · Sutradhar{% endblock %}
+{% block main %}
+<h1 class="tt">Search</h1>
+<form class="find" method="get" action="/search">
+  <input type="search" name="q" value="{{ q }}" placeholder="Words, a name, or an exact phrase in quotes" aria-label="Search" autofocus>
+  <select name="where" aria-label="Where">
+    <option value="all" {{ 'selected' if where == 'all' }}>Everything</option>
+    <option value="ledger" {{ 'selected' if where == 'ledger' }}>Tickets and Talk</option>
+    <option value="files" {{ 'selected' if where == 'files' }}>Sutradhar's files</option>
+    <option value="chats" {{ 'selected' if where == 'chats' }}>Session history</option>
+  </select>
+  <button type="submit">Search</button>
+</form>
+<p class="hint">An address, a path or a file name is matched exactly as written. Put a phrase in double quotes to match it exactly.
+{{ "{:,}".format(held.n) }} messages of session history are held{% if held.newest %}, the newest from <time datetime="{{ held.newest.isoformat() }}">{{ held.newest.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}.</p>
+{% if res %}
+{% if res.said %}<p>{{ res.said }}</p>{% else %}
+{% if res.loose %}<p class="pending">No place holds every part of this. These hold some of it.</p>{% endif %}
+{% if not res.own and not res.chats %}<p>Nothing found for: {{ res.parts | join(", ") }}.</p>{% endif %}
+{% if res.own %}<h2>Sutradhar itself</h2>
+<ol class="hits">{% for h in res.own %}
+  <li><p class="meta">{% if h.kind == "ticket" %}<a href="/ticket/{{ h.ref }}">Ticket {{ h.ref }}</a> · {{ h.who }} · {{ h.title }}
+    {% elif h.kind == "note" %}Note on <a href="/ticket/{{ h.ref }}">{{ h.ref }}</a> · {{ h.who }} · {{ h.at }}
+    {% elif h.kind == "talk" %}{% if h.ref.startswith("agent/") %}<a href="/talk/{{ h.ref[6:] }}">Talk with {{ h.ref[6:] }}</a>{% else %}{{ h.ref }}{% endif %} · {{ h.who }} · {{ h.at }}
+    {% else %}File <a href="/file?path={{ h.ref | urlencode }}">{{ h.ref }}</a> · changed {{ h.at }}{% endif %}</p>
+    <p class="pre">{{ h.line }}</p></li>{% endfor %}
+</ol>{% endif %}
+{% if res.chats %}<h2>Session history</h2>
+<ol class="hits">{% for h in res.chats %}
+  <li><p class="meta">{{ h.at or "no time" }} · {{ h.tool }} · {{ h.who }} · <a href="/search/open?ref={{ h.ref | urlencode }}">open the session here</a>{% if h.note %} · {{ h.note }}{% endif %}</p>
+    <p class="meta">{{ h.title }}{% if h.folder %} · {{ h.folder }}{% endif %}</p>
+    <p class="pre">{{ h.line }}</p></li>{% endfor %}
+</ol>{% endif %}
+{% if not digests and where in ("all", "chats") %}<p class="hint"><a href="/search?q={{ q | urlencode }}&amp;where={{ where }}&amp;digests=1">Also search machine-made digests of sessions</a></p>{% endif %}
+{% endif %}{% endif %}
+{% endblock %}

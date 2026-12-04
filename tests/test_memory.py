@@ -1,0 +1,114 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Tests for what is searched: reading transcripts, reading a query, masking. No database."""
+import json
+
+from sutradhar_agent import intake
+from sutradhar_memory import load, parse, search
+
+
+def L(*records):
+    return [json.dumps(r) for r in records]
+
+
+def test_a_claude_transcript_is_read_by_message_id():
+    sid = "11111111-2222-3333-4444-555555555555"
+    lines = L(
+        {"type": "summary", "summary": "Tracing an alert"},
+        {"type": "user", "uuid": "u1", "timestamp": "2026-12-04T10:00:00.000Z", "cwd": "/work",
+         "message": {"role": "user", "content": "<system-reminder>skills list</system-reminder>Why did the alert name my PC?"}},
+        {"type": "assistant", "uuid": "a1", "timestamp": "2026-12-04T10:00:05.000Z", "cwd": "/work",
+         "message": {"role": "assistant", "content": [{"type": "text", "text": "I will look at the login record."},
+                                                     {"type": "tool_use", "name": "Bash", "input": {"command": "journalctl -t ssh-audit", "description": "x"}}]}},
+        {"type": "user", "uuid": "t1", "timestamp": "2026-12-04T10:00:06.000Z",
+         "message": {"role": "user", "content": [{"type": "tool_result", "content": "login from 192.0.2.31"}]}},
+        {"type": "file-history-snapshot", "messageId": "x"},
+        {"type": "user", "uuid": "c1", "isCompactSummary": True, "message": {"role": "user", "content": "Earlier: we traced an alert."}},
+        "not json at all" and {"type": "user", "message": {"content": "no uuid: not kept"}},
+    )
+    got = list(parse.claude(lines, f"-proj/{sid}.jsonl"))
+    assert got[0] == {"title": "Tracing an alert", "session": sid}
+    msgs = {m["key"]: m for m in got[1:]}
+    assert set(msgs) == {"u1", "a1", "t1", "c1"}
+    assert msgs["u1"]["text"] == "Why did the alert name my PC?" and msgs["u1"]["role"] == "user" and msgs["u1"]["session"] == sid
+    assert msgs["a1"]["command"] == "Bash: journalctl -t ssh-audit" and msgs["a1"]["role"] == "agent"
+    assert msgs["t1"]["role"] == "tool" and "192.0.2.31" in msgs["t1"]["output"]
+    assert msgs["c1"]["role"] == "summary"
+    # A subagent's file is its own session, tied to the thread it ran under.
+    sub = list(parse.claude(L({"type": "user", "uuid": "s1", "message": {"content": "Find the script"}}), f"-proj/{sid}/subagents/agent-ab12.jsonl"))
+    assert sub[0]["session"] == f"{sid}:agent-ab12" and sub[0]["role"] == "brief"
+
+
+def test_a_codex_transcript_has_no_ids_so_a_fork_repeats_the_same_keys():
+    a, b = "aaaaaaaa-1111-2222-3333-444444444444", "bbbbbbbb-1111-2222-3333-444444444444"
+    def rollout(sid):
+        return L({"timestamp": "2026-03-17T16:18:54.906Z", "type": "session_meta", "payload": {"id": sid, "cwd": "/home/x/router"}},
+                 {"timestamp": "2026-03-17T16:18:54.907Z", "type": "response_item", "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "rules"}]}},
+                 {"timestamp": "2026-03-17T16:18:54.907Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "# AGENTS.md instructions for /x"}]}},
+                 {"timestamp": "2026-03-17T16:19:00.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "read the router config"}]}},
+                 {"timestamp": "2026-03-17T16:19:01.000Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell", "call_id": "c1", "arguments": json.dumps({"command": ["cat", "router.rsc"]})}},
+                 {"timestamp": "2026-03-17T16:19:02.000Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": json.dumps({"output": "/ip address add"})}},
+                 {"timestamp": "2026-03-17T16:19:03.000Z", "type": "event_msg", "payload": {"type": "token_count"}},
+                 {"timestamp": "2026-03-17T16:19:04.000Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "It sets one address."}]}})
+    one = [m for m in parse.codex(rollout(a), f"2026/03/17/rollout-2026-03-17T16-18-54-{a}.jsonl") if "key" in m]
+    two = [m for m in parse.codex(rollout(b), f"rollout-{b}.jsonl.zst") if "key" in m]
+    assert [m["role"] for m in one] == ["user", "agent", "agent"] and one[0]["text"] == "read the router config"
+    assert one[1]["command"] == "shell: cat router.rsc" and one[1]["output"] == "/ip address add" and one[0]["folder"] == "/home/x/router"
+    assert [m["key"] for m in one] == [m["key"] for m in two] and one[0]["session"] == a and two[0]["session"] == b
+
+
+def test_a_grok_transcript_has_no_ids_and_no_times():
+    lines = L({"type": "system", "content": "You are an agent"},
+              {"type": "user", "content": [{"type": "text", "text": "<user_info>\nWorkspace Path: /tmp\nToday's date: 2026-11-29\n</user_info>\n<rules>many</rules>"}]},
+              {"type": "user", "content": [{"type": "text", "text": "<user_query>\nCheck the draft\n</user_query>"}]},
+              {"type": "reasoning", "id": "rs_1", "summary": []},
+              {"type": "assistant", "content": "I will read it.", "tool_calls": [{"id": "k1", "name": "read_file", "arguments": "{\"target_file\":\"/tmp/draft.md\"}"}]},
+              {"type": "tool_result", "tool_call_id": "k1", "content": "the draft text"},
+              {"type": "assistant", "content": "ok"}, {"type": "assistant", "content": "ok"})
+    got = list(parse.grok(lines, "%2Ftmp/01a2-session/chat_history.jsonl"))
+    assert [m["role"] for m in got] == ["user", "agent", "agent", "agent", "agent"]
+    assert got[0]["text"] == "Check the draft" and got[0]["at"].startswith("2026-11-29") and got[0]["folder"] == "/tmp"
+    assert got[2]["command"].startswith("read_file: /tmp/draft.md") and got[2]["output"] == "the draft text"
+    assert got[3]["key"] != got[4]["key"] and got[0]["session"] == "01a2-session"       # the same words twice are two messages
+    again = list(parse.grok(lines, "%2Ftmp/01a2-session/chat_history.jsonl"))
+    assert [m["key"] for m in got] == [m["key"] for m in again]
+
+
+def test_which_files_are_transcripts_and_what_is_never_indexed(tmp_path):
+    assert load.wanted("claude", "a.jsonl") and not load.wanted("claude", "a.jsonl.replaced-20261201T000000Z")
+    assert load.wanted("codex", "rollout-x.jsonl.zst") and not load.wanted("claude", "x.jsonl.zst")
+    assert load.wanted("grok", "chat_history.jsonl") and not load.wanted("grok", "events.jsonl")
+    for name in ("routines/watch.md", "rules/team.md", ".hidden/x.md", "tickets/T-0001.md", "before-2026/old.md", "api-token.md", "settings.json", "work/a/report.md"):
+        f = tmp_path / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x", encoding="utf-8")
+    got = sorted(str(f.relative_to(tmp_path)).replace("\\", "/") for f in load.doc_files([tmp_path]))
+    assert got == ["routines/watch.md", "rules/team.md", "work/a/report.md"]
+    assert len(load.pieces("a\n\n" + "b" * 5000 + "\n\nc")) >= 2 and "".join(load.pieces("one\n\ntwo")) == "one\n\ntwo"
+
+
+def test_how_a_query_is_read():
+    parts = search.read_query('why "started a session on" 192.0.2.31 host_memory_watch.py alert the')
+    assert [p["shown"] for p in parts] == ["started a session on", "192.0.2.31", "host_memory_watch.py", "alert"]
+    assert search.tsquery(parts) == "(started <-> a <-> session <-> on) & (192 <-> 0 <-> 2 <-> 31) & (host <-> memory <-> watch <-> py) & alert:*"
+    assert search.tsquery(search.read_query("key 231"), every=False) == "key | 231"
+    assert search.read_query("the of and") == [] and search.read_query("") == []
+    line = search.excerpt(["nothing here", "x " * 300 + "login from 192.0.2.31 as root " + "y " * 300], parts)
+    assert "192.0.2.31" in line and line.startswith("… ") and len(line) < 420
+
+
+def test_secrets_are_masked_in_what_is_shown():
+    shown = search.mask("export API_KEY=abcd1234efgh5678 then password: hunter2hunter2 and sk-abcdefghijklmnopqrstuv\n"
+                        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY----- the key is on workhorse")
+    for secret in ("abcd1234efgh5678", "hunter2hunter2", "sk-abcdefghijklmnopqrstuv", "AAAA"):
+        assert secret not in shown
+    assert "the key is on workhorse" in shown and "password" in shown
+
+
+def test_the_exact_things_in_a_message_are_found_without_a_model():
+    got = intake.exact_things('look at T-0043 and `host_memory_watch.py` in /home/x/data/routines, also "started a session on" for sutra.example.tech from 192.0.2.31')
+    assert got == ["T-0043", "host_memory_watch.py", "/home/x/data/routines", '"started a session on"', "sutra.example.tech", "192.0.2.31"]
+    assert intake.exact_things("thanks, all good") == []
+    terms = intake.search_terms("why does the turnstile alert name my desk when workhorse logs in from 192.0.2.31")
+    assert terms[0] == "192.0.2.31" and "turnstile" in terms and "workhorse" in terms and "does" not in terms

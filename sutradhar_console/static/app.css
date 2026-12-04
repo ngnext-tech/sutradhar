@@ -142,3 +142,6 @@ pre.file { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9em; }
 .say { flex-wrap: wrap; } .given { flex-basis: 100%; list-style: none; margin: 0; padding: 0; font-size: 0.88rem; }
 .given li { display: flex; gap: 0.5rem; align-items: baseline; padding: 0.15rem 0; } .given li span { flex: 1; overflow-wrap: anywhere; } .given li.bad { color: var(--warn); }
 .given button { padding: 0 0.4rem; background: none; border: 0; color: var(--soft); font-size: 1rem; } .say.over, form.answer.over { outline: 2px dashed var(--accent); outline-offset: 4px; }
+.find { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0.6rem 0; } .find input[type=search] { flex: 1 1 14rem; } .find select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem; }
+.hits { list-style: none; padding: 0; margin: 0; } .hits li { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 0.6rem 0.8rem; margin: 0.6rem 0; } .hits .pre { margin: 0.3rem 0 0; overflow-wrap: anywhere; }
+.searched { font-size: 0.8rem; color: var(--soft); margin: 0.4rem 0 0; } .thread li.hit { border-color: var(--accent); border-width: 2px; } .turns li { max-width: 100%; } .turns pre.file { margin: 0.4rem 0 0; }

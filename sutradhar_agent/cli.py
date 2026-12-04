@@ -22,6 +22,11 @@
                                          prints the path to give him. A file already on workhorse needs no attaching
   sut fetch PATH [--to DIR]              bring a file the owner gave (a path under the console's files folder on the
                                          workhorse) to this machine; prints where it is. Not needed on workhorse
+  sut search "words" [--in ledger|files|chats] [--since 2026-11-01] [--until ..] [--tool claude|codex|grok]
+             [--folder TEXT] [--by owner|agent|tool] [--limit N]
+                                         search the ledger, Sutradhar's own files and all session history. An address,
+                                         a path or an id is matched exactly; put a phrase in double quotes
+  sut search --open c:KEY [--around N]   the messages around a hit in its session
   sut lookup "words"                     what is already on record about them: tickets, the owner's own words, rules
   sut rules [AREA]                       the rule files there are | the rules of one area, to
                                          read before working in it (posting, mail, engineering ...)
@@ -38,6 +43,7 @@ import re
 import sys
 import urllib.parse
 
+from . import intake
 from .client import ApiError, Client, Offline
 
 
@@ -137,6 +143,11 @@ def main() -> int:
     p = sub.add_parser("set"); p.add_argument("id"); p.add_argument("pairs", nargs="+"); p.add_argument("--note", default="")
     p.add_argument("--looked", action="store_true", help="you read what the lookup showed and it does not answer the question")
     p = sub.add_parser("lookup"); p.add_argument("words")
+    p = sub.add_parser("search"); p.add_argument("words", nargs="?", default=""); p.add_argument("--open", default="")
+    p.add_argument("--in", dest="where", default="all"); p.add_argument("--since", default=""); p.add_argument("--until", default="")
+    p.add_argument("--tool", default=""); p.add_argument("--folder", default=""); p.add_argument("--by", default="")
+    p.add_argument("--limit", type=int, default=8); p.add_argument("--around", type=int, default=6)
+    p.add_argument("--session", default=""); p.add_argument("--digests", action="store_true")
     p = sub.add_parser("fetch"); p.add_argument("path"); p.add_argument("--to", default="")
     p = sub.add_parser("attach"); p.add_argument("file"); p.add_argument("--ticket", default="")
     p = sub.add_parser("new")
@@ -217,6 +228,20 @@ def main() -> int:
             if a.ticket:
                 api.event(a.ticket, "ticket.note", {"text": f"Attached: {r['path']} ({f.name}, {r['bytes']} bytes)"})
             print(r["path"])
+        elif a.cmd == "search":
+            if a.open:
+                s = api.call("GET", f"/api/search/open?ref={urllib.parse.quote(a.open)}&around={a.around}&session={urllib.parse.quote(a.session)}", timeout=60)
+                print(f"session {s['session']} ({s['tool']}, {s['kind']}) in {s['folder'] or '?'}: {s['title']}")
+                for m in s["messages"]:
+                    print(f"\n{'>>' if m['hit'] else '--'} {m['at'] or 'no time'} {m['who']}" + (f" ({m['note']})" if m["note"] else ""))
+                    for part, label in ((m["said"], ""), (m["command"], "ran: "), (m["output"], "came back: ")):
+                        if part:
+                            print(label + part[:3000])
+            else:
+                q = urllib.parse.urlencode({"q": a.words, "where": a.where, "limit": a.limit, "since": a.since, "until": a.until,
+                                            "tool": a.tool, "folder": a.folder, "by": a.by, "session": a.session,
+                                            "digests": int(a.digests), "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")})
+                print(api.call("GET", "/api/search?" + q, timeout=90)["text"])
         elif a.cmd == "lookup":
             show_lookup(api.call("GET", "/api/lookup?q=" + urllib.parse.quote(a.words)))
         elif a.cmd == "set":
@@ -224,16 +249,19 @@ def main() -> int:
             if payload["set"].get("status") == "waiting-owner" and api.w.name != "owner":
                 # Asking the owner: first, what is already on record. Not skippable by forgetting.
                 asked = " ".join([a.note, str(payload["set"].get("next_step", ""))]).strip()
-                found = api.call("GET", "/api/lookup?q=" + urllib.parse.quote(asked)) if asked else {}
-                hits = [t for t in found.get("tickets", []) if t["id"] != a.id] + found.get("said", []) + found.get("rules", [])
+                terms = " ".join(intake.search_terms(asked)[:6])
+                found = api.call("GET", "/api/search?" + urllib.parse.urlencode(
+                    {"q": terms, "limit": 6, "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")}), timeout=90) if terms else {}
+                hits = [h for h in found.get("own", []) if h.get("ref") != a.id] + found.get("chats", [])
                 if hits and not a.looked:
                     print("Before this goes to the owner: this is already on record and may answer it.", file=sys.stderr)
-                    show_lookup({**found, "tickets": [t for t in found.get("tickets", []) if t["id"] != a.id]}, sys.stderr)
+                    print(found["text"], file=sys.stderr)
                     print("If one of these answers it, act on that and do not ask him. If none does, repeat the command "
                           "with --looked.", file=sys.stderr)
                     return 3
-                a.note = (a.note + " " if a.note else "") + ("(Looked up before asking: the records found did not answer it.)"
-                                                            if hits else "(Looked up before asking: nothing on record.)")
+                a.note = (a.note + " " if a.note else "") + (
+                    f"(Searched before asking: {terms}. What was found did not answer it.)" if hits
+                    else f"(Searched before asking: {terms}. Nothing on record.)" if terms else "")
             if a.note:
                 payload["note"] = a.note
             e = api.event(a.id, "ticket.changed", payload)

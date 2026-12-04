@@ -77,7 +77,7 @@ def command_of(name: str, args) -> str:
         except ValueError:
             return clean(f"{name}: {args}")[:COMMAND_UP_TO]
     if isinstance(args, dict):
-        for k in ("command", "cmd", "script", "query", "pattern", "file_path", "path", "url", "prompt"):
+        for k in ("command", "cmd", "script", "query", "pattern", "file_path", "target_file", "path", "url", "prompt"):
             v = args.get(k)
             if isinstance(v, list):
                 v = " ".join(str(x) for x in v)

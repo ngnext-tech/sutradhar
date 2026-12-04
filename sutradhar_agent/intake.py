@@ -143,3 +143,58 @@ def listing(asks: list[dict], ids: list[str], leftover: str) -> str:
         out.append(f"\nNot placed in any ticket (tell me if this was an ask too): \"{leftover}\"")
     out.append("\nIf I split it wrongly, say so and name the number.")
     return "\n".join(out)
+
+
+# ---------------------------------------------------------------- what to search for
+
+EXACT = [
+    re.compile(r'"([^"\n]{4,120})"'),                                   # a quoted phrase
+    re.compile(r"`([^`\n]{3,120})`"),                                   # something in code marks
+    re.compile(r"\bT-\d{4}\b"),                                         # a ticket
+    re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"),                         # an address
+    re.compile(r"(?:[A-Za-z]:\\|~/|/)[\w.@%+-]+(?:[\\/][\w.@%+-]+)+"),  # a path
+    re.compile(r"\b[\w-]+\.(?:py|sh|ps1|md|json|ya?ml|toml|conf|service|timer|sql|js|ts|html|css|log|txt)\b"),   # a file name
+    re.compile(r"\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)+\.[a-z]{2,}\b"),  # a host name
+    re.compile(r"\b[A-Za-z]+[-_][A-Za-z0-9_-]*[A-Za-z0-9]\b"),          # a name with a dash or underscore in it
+    re.compile(r"\b(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{4,}\b"),   # letters and digits together
+]
+PLAIN = re.compile(r"[A-Za-z][A-Za-z0-9']{3,}")
+COMMON = set("""about after again alert also another answer anything asked because been before being below between both
+check could does doing done each every first from getting give going have here into just know like look made make
+many more most much must need needs next only other over please problem same send should show some still such
+take tell than that their them then there these they thing this those through time today under until very want
+were what when where which while will with would your yours message comes sshes which process session script
+laptop server getting started update change issue working work""".split())
+
+
+def exact_things(text: str) -> list[str]:
+    """The exact things a message names, each worth a search of its own: quoted text,
+    ticket numbers, addresses, paths, file names, host names, names with a dash in them.
+    In the order they occur, each once. No model is used."""
+    found: list[tuple[int, str]] = []
+    taken: list[tuple[int, int]] = []
+    for rx in EXACT:
+        for m in rx.finditer(text or ""):
+            a, b = m.span()
+            if any(a < y and x < b for x, y in taken):
+                continue
+            taken.append((a, b))
+            found.append((a, m.group(1) if m.groups() else m.group(0)))
+    out: list[str] = []
+    for _, t in sorted(found):
+        t = " ".join(t.split()).strip(".,;:")
+        if len(t) >= 3 and t.lower() not in (x.lower() for x in out):
+            out.append(f'"{t}"' if " " in t else t)
+    return out
+
+
+def search_terms(text: str) -> list[str]:
+    """What to search for when a question is about to go to the owner: the exact things
+    it names, then its less common words."""
+    out = exact_things(text)
+    seen = {w.lower() for w in out}
+    for w in PLAIN.findall(text or ""):
+        if w.lower() not in COMMON and w.lower() not in seen and not any(w.lower() in s for s in seen):
+            seen.add(w.lower())
+            out.append(w)
+    return out[:10]
