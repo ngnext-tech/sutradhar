@@ -1,0 +1,12 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Shared by all tests."""
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def no_real_proof_run(monkeypatch):
+    """A job handled in a test must not start the real CLI to prove the check is called."""
+    from sutradhar_agent import runner
+    monkeypatch.setattr(runner, "gate_unproven", lambda: "")

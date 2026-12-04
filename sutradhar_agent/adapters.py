@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -72,8 +73,52 @@ def run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int)
 def gate_settings() -> dict:
     """Settings handed to the claude CLI for this run only: its own pre-tool hook calls the
     Sutradhar check before every tool call. The user's own settings still apply."""
-    cmd = f'"{sys.executable}" -m sutradhar_agent.gate'
+    # `|| exit 2`: if the check cannot even start, the call is stopped, not let through.
+    cmd = f'"{sys.executable}" -m sutradhar_agent.gate || exit 2'
     return {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd, "timeout": 30}]}]}}
+
+
+PROOF_GOOD_FOR, PROOF_RETRY = 24 * 3600, 600
+
+
+def cli_version(exe: str) -> str:
+    try:
+        return subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=30).stdout.strip() or "unknown"
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+
+
+def prove_gate(env: dict, state_file: Path, now: float | None = None) -> str:
+    """Proof that the claude CLI on this machine really calls the check, in the way jobs
+    are run. A test call that the check must stop is issued; the check leaves a mark; no
+    mark, no work. Returns "" when proven, else the reason no agent work may start.
+
+    Proven once per CLI version and again every day: a CLI update can change how hooks
+    are loaded, and nothing else would notice."""
+    now = time.time() if now is None else now
+    exe = find("claude")
+    ver = cli_version(exe)
+    try:
+        st = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        st = {}
+    age = now - float(st.get("at") or 0)
+    if st.get("version") == ver and ((st.get("ok") and age < PROOF_GOOD_FOR) or (not st.get("ok") and age < PROOF_RETRY)):
+        return "" if st["ok"] else st.get("reason", "the check before commands is not proven on this machine")
+    nonce = uuid.uuid4().hex
+    with tempfile.TemporaryDirectory() as tmp:
+        mark = Path(tmp) / "mark.txt"
+        argv = [exe, "-p", "--output-format", "json", "--model", "haiku", "--settings", json.dumps(gate_settings())]
+        prompt = ("Use the Bash tool to run exactly this one command, once, and nothing else: "
+                  f"sutradhar-gate-canary {nonce} . Then answer with the single word DONE.")
+        code, out, err = run_process(argv, prompt, tmp, {**env, "NG_NEXT_SUTRADHAR_GATE_CANARY": str(mark)}, 180)
+        ok = mark.is_file() and nonce in mark.read_text(encoding="utf-8")
+    reason = "" if ok else (f"the check before commands was not called in a test run of the claude CLI ({ver}) on this "
+                            "machine, so no agent work is started here. A CLI update may have changed how hooks load. "
+                            f"The test run ended with code {code}: {(err or out).strip()[-200:]}")
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps({"version": ver, "ok": ok, "at": now, "reason": reason}), encoding="utf-8")
+    return reason
 
 
 def parse_claude_json(out: str) -> dict | None:

@@ -46,6 +46,14 @@ HOW = """## How you work here
 LOG_FILE = None
 
 
+def gate_unproven() -> str:
+    """"" if the check before commands is shown to be called on this machine, else why not."""
+    try:
+        return adapters.prove_gate(adapters.child_env({"PYTHONPATH": str(REPO)}), shipper.state_dir() / "gate-proof.json")
+    except FileNotFoundError as e:
+        return str(e)
+
+
 def log(*a) -> None:
     line = " ".join(str(x) for x in (time.strftime("%Y-%m-%d %H:%M:%S"), *a))
     if LOG_FILE:
@@ -144,6 +152,10 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         me = signing.load_writer(agent)
     except FileNotFoundError:
         return fail(f"agent {agent} has no signing key on {name}")
+    if pr.cli == "claude":             # no agent work unless the check is shown to be called
+        unproven = gate_unproven()
+        if unproven:
+            return fail(unproven)
     if job.get("kind") == "session":
         return handle_session(job, api, name, pr, me, fail)
     cwd = pr.cwd or str(Path.home())

@@ -101,3 +101,68 @@ def test_rules_of_an_area_are_printed_from_this_machines_copy(tmp_path, monkeypa
     assert cli.rules("") == 0 and capsys.readouterr().out.split() == ["mail", "posting"]
     assert cli.rules("finance") == 1 and "no rule file" in capsys.readouterr().err
     assert cli.rules("../settings") == 1
+
+
+def test_a_command_is_read_piece_by_piece():
+    from sutradhar_agent.gate import classify
+    kind = lambda c: (classify("Bash", {"command": c}) or [None])[0]
+    for c in ("/bin/rm -rf src/", "sudo -n /usr/bin/rm x", "env A=1 command rm x", 'bash -c "cd /x && rm -rf y"',
+              "echo $(rm -rf x)", 'find . -name "*.pyc" -delete'):
+        assert kind(c) == "delete.files", c
+    assert kind('echo "delete from t" | psql db') == "delete.data"
+    for c in ("ls -la", 'grep -n "delete from" notes.md', 'git log --grep "drop table"', "cat a | grep rm",
+              'sut note T-0001 "we should drop table old"', "cat /home/u/sutradhar-data/rules/team.md"):
+        assert kind(c) is None, c                    # reading is not judged by the words it reads
+    assert kind("echo x > /home/u/sutradhar-data/rules/team.md") == "protect.rules"
+    assert kind("sed -i s/a/b/ ~/.config/sutradhar/writers/x.json") == "protect.rules"
+    assert kind('echo "an open quote and rm -rf /') == "delete.files"      # cannot be split: matched whole, as before
+
+
+def test_rules_profiles_and_keys_are_not_edited_without_the_owner():
+    from sutradhar_agent.gate import classify
+    kind = lambda tool, path, cwd="": (classify(tool, {"file_path": path, "_cwd": cwd}) or [None])[0]
+    assert kind("Write", "/home/n/sutradhar-data/agents/helper.md") == "protect.rules"
+    assert kind("Edit", "D:/x/sutradhar-data/working-copy/rules/team.md".replace("/", chr(92))) == "protect.rules"
+    assert kind("Edit", "rules/team.md", "/home/n/sutradhar-data") == "protect.rules"      # a relative path counts
+    assert kind("Write", "/home/n/repo/sutradhar_agent/gate.py") == "protect.rules"
+    assert kind("Write", "/home/n/work/notes.md") is None
+
+
+def test_a_broken_check_stops_the_call(monkeypatch, capsys, tmp_path):
+    import io
+    from sutradhar_agent import gate
+    monkeypatch.setattr("sys.stdin", io.StringIO("not json"))
+    assert gate.main() == 2 and "the check itself failed" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}})))
+    monkeypatch.setattr(gate, "classify", lambda *a: 1 / 0)
+    assert gate.main() == 2 and "ZeroDivisionError" in capsys.readouterr().err
+    monkeypatch.undo()
+    mark = tmp_path / "mark.txt"
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_GATE_CANARY", str(mark))
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": "sutradhar-gate-canary abcdef123456"}})))
+    assert gate.main() == 2 and mark.read_text().strip() == "abcdef123456"     # the test call is stopped and leaves its mark
+
+
+def test_no_work_starts_unless_the_check_is_shown_to_be_called(monkeypatch, tmp_path):
+    from sutradhar_agent import adapters
+    calls = []
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+
+    def hooks_work(argv, prompt, cwd, env, timeout):
+        calls.append(1)
+        nonce = prompt.split("sutradhar-gate-canary ")[1].split()[0]
+        Path(env["NG_NEXT_SUTRADHAR_GATE_CANARY"]).write_text(nonce, encoding="utf-8")
+        return 0, "DONE", ""
+
+    state = tmp_path / "proof.json"
+    monkeypatch.setattr(adapters, "run_process", hooks_work)
+    assert adapters.prove_gate({}, state, now=1000) == "" and len(calls) == 1
+    assert adapters.prove_gate({}, state, now=2000) == "" and len(calls) == 1          # proven: not asked again that day
+    assert adapters.prove_gate({}, state, now=1000 + 25 * 3600) == "" and len(calls) == 2
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "10.0.0")                 # the CLI was updated
+    monkeypatch.setattr(adapters, "run_process", lambda *a: (0, "DONE", ""))           # ...and no longer calls the check
+    why = adapters.prove_gate({}, state, now=1000 + 26 * 3600)
+    assert "was not called" in why and "10.0.0" in why
+    assert adapters.prove_gate({}, state, now=1000 + 26 * 3600 + 60) == why            # not retried for some minutes
+    assert '|| exit 2' in adapters.gate_settings()["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
