@@ -26,6 +26,11 @@
     if (last < text.length) { parent.append(text.slice(last)); }
   }
   var ITEM = /^\s*(?:[-*]|\d+[.)])\s+/, HEAD = /^#{1,6}\s+/, FENCE = /^\s*```/;
+  var ROW = /^\s*\|.*\|\s*$/, RULE = /^\s*\|[\s:|-]+\|\s*$/;
+  function cells(line) {
+    var t = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+    return t.split(/(?<!\\)\|/).map(function (c) { return c.trim().replace(/\\\|/g, "|"); });
+  }
   function formatted(el) {
     if (el.classList.contains("done")) { return; }
     var lines = el.textContent.replace(/\r/g, "").split("\n"), out = document.createDocumentFragment(), i = 0, node, item;
@@ -37,6 +42,21 @@
         i++; node = document.createElement("pre"); item = document.createElement("code");
         item.textContent = code.join("\n"); node.append(item); out.append(node);
       } else if (!ln.trim()) { i++;
+      } else if (ROW.test(ln) && i + 1 < lines.length && RULE.test(lines[i + 1])) {
+        // A table: a row of cells, a rule under it, then more rows.
+        node = document.createElement("table"); var first = true, wrap = document.createElement("div");
+        wrap.className = "tablewrap";
+        while (i < lines.length && ROW.test(lines[i])) {
+          if (!RULE.test(lines[i])) {
+            var tr = document.createElement("tr");
+            cells(lines[i]).forEach(function (c) {
+              var td = document.createElement(first ? "th" : "td"); inline(td, c); tr.append(td);
+            });
+            node.append(tr); first = false;
+          }
+          i++;
+        }
+        wrap.append(node); out.append(wrap);
       } else if (HEAD.test(ln)) {
         node = document.createElement("h3"); inline(node, ln.replace(HEAD, "")); out.append(node); i++;
       } else if (ITEM.test(ln)) {
@@ -49,7 +69,8 @@
         out.append(node);
       } else {
         node = document.createElement("p");
-        while (i < lines.length && lines[i].trim() && !ITEM.test(lines[i]) && !HEAD.test(lines[i]) && !FENCE.test(lines[i])) {
+        while (i < lines.length && lines[i].trim() && !ITEM.test(lines[i]) && !HEAD.test(lines[i]) && !FENCE.test(lines[i])
+               && !(ROW.test(lines[i]) && i + 1 < lines.length && RULE.test(lines[i + 1]))) {
           if (node.childNodes.length) { node.append(document.createElement("br")); }
           inline(node, lines[i]); i++;
         }
