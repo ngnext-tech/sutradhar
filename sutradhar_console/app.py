@@ -496,9 +496,12 @@ def talk(request: Request, agent: str, _: str = Depends(owner)):
         msgs = thread_messages(c, thread_of(agent))
         pending = waiting_line(waiting_jobs(c, agent), pr.cwd)
         cards = approvals_of(c, agent, msgs[0]["recorded_at"] if msgs else None)
-    # An approval request stands in the thread at the time it was made, between the messages.
-    items = sorted([(m["recorded_at"], 0, "said", m) for m in msgs] + [(a["requested_at"], 1, "asks", a) for a in cards],
-                   key=lambda x: x[:2])
+    # A request that still waits for him stands at the foot of the thread, where he reads and
+    # types, however long ago it was made. Once answered it stands at the time it was made.
+    foot = dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+    items = sorted([(m["recorded_at"], 0, "said", m) for m in msgs]
+                   + [(foot if a["state"] == "pending" else a["requested_at"], 1, "asks", a) for a in cards],
+                   key=lambda x: (x[0], x[1], x[3].get("requested_at") or x[0]))
     return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending, back=f"/talk/{agent}",
                 items=[(kind, x) for _, _, kind, x in items])
 
@@ -545,6 +548,9 @@ def talk_poll(agent: str, after: str = "", _: str = Depends(owner)):
     card = templates.get_template("_approval.html")
     pr = profiles.all_profiles().get(agent)
     return {"status": waiting_line(jobs, pr.cwd if pr else ""),
+            # A page left open (an installed app is resumed, not reloaded) learns here that the
+            # console has changed under it, and loads itself again.
+            "version": VERSION,
             "messages": [{"id": str(m["id"]), "sender": m["sender"], "who": m["who"], "body": m["body"], "searched": m["searched"],
                           "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat(), "ticket": m["ticket_id"] or ""} for m in msgs],
             "pending": [{"state": j["state"], "runner": j["claimed_by"], "kind": j["kind"], "ticket": j["ticket_id"]} for j in jobs],

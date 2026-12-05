@@ -4,6 +4,9 @@
 // Sutradhar console. Small on purpose: every form also works without this file.
 (function () {
   "use strict";
+  // The version this page was loaded with, from the script's own address.
+  var loadedAs = "";
+  try { loadedAs = new URL(document.currentScript.src).searchParams.get("v") || ""; } catch (e) { loadedAs = ""; }
   var fmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   function localTimes(root) {
     (root || document).querySelectorAll("time[datetime]").forEach(function (t) {
@@ -227,7 +230,8 @@
         var sp = document.createElement("p"); sp.className = "searched"; sp.textContent = "Searched before answering: " + m.searched.join(", ");
         li.append(sp);
       }
-      thread.append(li); localTimes(li);
+      var open = thread.querySelector("li.ask article.urgent");
+      thread.insertBefore(li, open ? open.closest("li") : null); localTimes(li);
       li.scrollIntoView({ block: "end" });
     }
     function poll() {
@@ -235,6 +239,11 @@
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (j) {
           if (!j) { return; }
+          if (j.version && loadedAs && j.version !== loadedAs && sessionStorage.getItem("reloadedFor") !== j.version
+              && !say.elements.text.value.trim() && !given.busy()) {
+            sessionStorage.setItem("reloadedFor", j.version);      // once per version: no loop if the page cannot change
+            location.reload(); return;
+          }
           j.messages.forEach(function (m) { add(m); thread.dataset.cursor = m.cursor; });
           pending.hidden = !j.status;
           if (j.status) { pending.textContent = j.status; }
@@ -278,6 +287,7 @@
         });
     });
     setInterval(poll, 3000);
+    document.addEventListener("visibilitychange", function () { if (!document.hidden) { poll(); } });
     var asked = /^#approval-[0-9a-f-]+$/.test(location.hash) ? document.getElementById(location.hash.slice(1)) : null;
     var last = asked || thread.lastElementChild; if (last) { last.scrollIntoView({ block: asked ? "center" : "end" }); }
   }

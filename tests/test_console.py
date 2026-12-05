@@ -498,6 +498,14 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
         assert f'id="approval-{one}"' in page and "helper wants to: delete.files" in page and "rm -rf lab-in-the-chat/" in page
         assert f'name="back" value="{back}"' in page
     assert card(one)["stamp"] == "pending-0" and 'value="approve"' in card(one)["html"]
+    # A request that still waits stands at the foot of the thread, below every message, however old it is:
+    # the owner looked at the foot of the chat for one made ninety minutes earlier and did not find it.
+    with console.S.pool.connection() as c:
+        c.execute("update approvals set requested_at = now() - interval '90 minutes' where id = %s", (one,))
+        store.say(c, console.S.console, "owner", "agent/helper", "A later message in the thread.")
+    chat = client.get("/talk/helper").text
+    assert chat.index(f'id="approval-{one}"') > chat.rindex('data-id="')
+    assert client.get("/talk/helper/messages").json()["version"] == console.VERSION      # an open page learns of a new console
 
     # 2. Answered once in the chat: both places say so; nothing runs yet.
     r = answer(one, "approve", "/talk/helper")
@@ -511,6 +519,7 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
     assert r.headers["location"] == "/waiting"
     chat, waiting = client.get("/talk/helper").text, client.get("/waiting").text
     assert "(2 of 2). The step runs next" in chat and "You said: yes, that folder" in chat and 'value="approve"' not in card(one)["html"]
+    assert chat.index(f'id="approval-{one}"') < chat.rindex('data-id="')        # answered: back at the time it was made
     assert "Approvals you answered in the last day" in waiting and "(2 of 2). The step runs next" in waiting
     assert card(one)["stamp"] == "approved-2"
     (s,) = step(one)
