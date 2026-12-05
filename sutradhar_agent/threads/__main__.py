@@ -31,6 +31,8 @@ def main(argv=None) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--tools", default="claude")
     p.add_argument("--cache", default="", help="remember comparisons of files that have not changed")
+    p.add_argument("--live-laptop", default="", help="a JSON file: the ids of the Claude threads on the laptop now")
+    p.add_argument("--live-home", default="", help="workhorse's own Claude projects folder, to see what is there now")
     p = sub.add_parser("needs")
     p.add_argument("--plan", required=True)
     p.add_argument("--side", required=True, choices=planner.SIDES)
@@ -55,6 +57,8 @@ def main(argv=None) -> int:
     p.add_argument("--artifacts", default="", help="this machine's corpus artifact folder")
     p.add_argument("--remote-artifacts", default="~/agents_artifacts")
     p.add_argument("--dry", action="store_true")
+    p.add_argument("--bring-back", action="store_true",
+                   help="also reinstall threads a machine once held and no longer does (after a reset or a loss)")
     a = ap.parse_args(argv)
 
     if a.cmd == "sync":
@@ -66,7 +70,8 @@ def main(argv=None) -> int:
         state = Path(a.state) if a.state else state_dir() / "thread-sync"
         try:
             out = sync.one_pass(remote, state, Path(a.map), Path(a.backup),
-                                artifacts=(Path(a.artifacts), a.remote_artifacts) if a.artifacts else None, apply=not a.dry)
+                                artifacts=(Path(a.artifacts), a.remote_artifacts) if a.artifacts else None, apply=not a.dry,
+                                bring_back=a.bring_back)
         except Exception as e:      # a scheduled run has no screen: the log is where a failure is seen
             state.mkdir(parents=True, exist_ok=True)
             with open(state / "sync.log", "a", encoding="utf-8") as f:
@@ -78,8 +83,13 @@ def main(argv=None) -> int:
 
     if a.cmd == "plan":
         fmap = FolderMap.load(a.map)
+        live = {}
+        if a.live_laptop:
+            live["laptop"] = set(json.loads(Path(a.live_laptop).read_text(encoding="utf-8")))
+        if a.live_home:
+            live["workhorse"] = set(claude.threads(a.live_home))
         made = planner.make(a.laptop, a.home, fmap, tuple(a.tools.split(",")), log=lambda s: print(s, file=sys.stderr),
-                            cache_file=a.cache or None)
+                            cache_file=a.cache or None, live={"claude": live} if live else None)
         Path(a.out).write_text(json.dumps(made, ensure_ascii=False, indent=0), encoding="utf-8")
         print(json.dumps(made["summary"], indent=1))
         return 0

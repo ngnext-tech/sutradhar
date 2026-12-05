@@ -335,7 +335,7 @@ def install(session: str, src_dir, src_cwd: str, dst_root, side: str, fmap: Fold
     now = now or time.time()
     for s, d in jobs:
         if not d.exists():
-            n = _write_translated(s, d, f) if apply else sum(1 for line in open(s, "rb") if line.strip())
+            n = _write_translated(s, d, f) if apply else len(keys(s))
             res["files"].append({"file": str(d), "action": "create", "lines": n})
             res["lines"] += n
             continue

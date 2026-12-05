@@ -113,10 +113,16 @@ def sync_artifacts(remote: Remote, local: Path, remote_dir: str) -> dict:
 
 
 def one_pass(remote: Remote, state: Path, map_file: Path, backup: Path, root: Path | None = None,
-             artifacts: tuple[Path, str] | None = None, apply: bool = True, log=print) -> dict:
+             artifacts: tuple[Path, str] | None = None, apply: bool = True, log=print, bring_back: bool = False) -> dict:
     state.mkdir(parents=True, exist_ok=True)
     out = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "applied": apply}
-    q = shlex.quote
+    root = root or Path.home() / ".claude" / "projects"
+    live = ""
+    if not bring_back:
+        # what each machine holds now, so that a thread removed on a machine is not brought back from the archive
+        remote.ssh(f"mkdir -p {remote.work} && cat > {remote.work}/live-laptop.json",
+                   stdin=json.dumps(sorted(claude.threads(root))).encode("utf-8"))
+        live = f" --live-laptop {remote.work}/live-laptop.json --live-home ~/.claude/projects"
     # the laptop's folder map is the one that is edited; workhorse gets a copy when it changed
     local_map = map_file.read_bytes()
     if remote.ssh(f"cat {remote.fmap} 2>/dev/null || true") != local_map:
@@ -124,7 +130,7 @@ def one_pass(remote: Remote, state: Path, map_file: Path, backup: Path, root: Pa
         out["map_sent"] = True
     plan_file = f"{remote.work}/plan-latest.json"
     summary = remote.threads(f"plan --laptop {remote.archive}/runner-laptop --home {remote.archive}/runner-home "
-                             f"--map {remote.fmap} --out {plan_file} --cache {remote.work}/plan-cache.json")
+                             f"--map {remote.fmap} --out {plan_file} --cache {remote.work}/plan-cache.json" + live)
     out["plan"] = json.loads(summary)
     there = remote.threads(f"install --plan {plan_file} --side workhorse --source {remote.archive}/runner-laptop "
                            f"--backup {remote.backup}/claude --report {remote.work}/install-workhorse-latest.json --json"
@@ -143,7 +149,6 @@ def one_pass(remote: Remote, state: Path, map_file: Path, backup: Path, root: Pa
     shutil.rmtree(stage, ignore_errors=True)
     remote.tar_out(f"{remote.archive}/runner-home", names, stage)
     fmap = FolderMap(plan["map"])
-    root = root or Path.home() / ".claude" / "projects"
     held = claude.threads(root) if todo else {}
     results = []
     for t in todo:

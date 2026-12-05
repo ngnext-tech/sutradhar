@@ -71,7 +71,14 @@ def _compare_both(cp: dict, subs: dict) -> tuple[str, list, list]:
     return status, sorted(need), notes
 
 
-def plan_claude(laptop_root, home_root, fmap: FolderMap, log=lambda s: None, cache: dict | None = None) -> list[dict]:
+def plan_claude(laptop_root, home_root, fmap: FolderMap, log=lambda s: None, cache: dict | None = None,
+                live: dict | None = None) -> list[dict]:
+    """`live` says which threads each machine holds right now: {"laptop": set of ids, "workhorse": set}.
+    The archive never forgets, so without it a thread someone removed on a machine would be
+    brought back from the archive at the next pass. A thread that is in a machine's half of the
+    archive but no longer on that machine was removed (or lost) there: a routine pass neither
+    reinstalls it there nor spreads its archived copy. Leave `live` out to bring such threads back."""
+    live = live or {}
     held = {"laptop": claude.threads(laptop_root), "workhorse": claude.threads(home_root)}
     out = []
     ids = sorted(held["laptop"].keys() | held["workhorse"].keys())
@@ -119,6 +126,11 @@ def plan_claude(laptop_root, home_root, fmap: FolderMap, log=lambda s: None, cac
                     cache[sid] = {"sig": sig, "status": status, "install_on": need, "notes": notes}
             e["status"], e["install_on"] = status, list(need)
             e["notes"] += notes
+        removed = [s for s in SIDES if cp[s] and live.get(s) is not None and sid not in live[s]]
+        if removed and e["status"] != "out of scope":
+            e["status"] = "removed on both machines" if len(removed) == 2 else \
+                "removed on the laptop" if removed == ["laptop"] else "removed on workhorse"
+            e["install_on"] = []
         out.append(e)
     log(f"claude: {len(ids)} threads, {compared} compared line by line, the rest known from before or held by one machine")
     return out
@@ -132,7 +144,8 @@ def summary(threads: list[dict]) -> dict:
             "with_notes": sum(1 for t in threads if t["notes"])}
 
 
-def make(laptop_root, home_root, fmap: FolderMap, tools=("claude",), log=lambda s: None, cache_file=None) -> dict:
+def make(laptop_root, home_root, fmap: FolderMap, tools=("claude",), log=lambda s: None, cache_file=None,
+         live: dict | None = None) -> dict:
     cache = None
     if cache_file:
         p = Path(cache_file)
@@ -140,7 +153,7 @@ def make(laptop_root, home_root, fmap: FolderMap, tools=("claude",), log=lambda 
     threads = []
     if "claude" in tools:
         threads += plan_claude(Path(laptop_root) / "claude", Path(home_root) / "claude", fmap, log,
-                               None if cache is None else cache.setdefault("claude", {}))
+                               None if cache is None else cache.setdefault("claude", {}), (live or {}).get("claude"))
     if cache_file:
         tmp = Path(str(cache_file) + ".tmp")
         tmp.write_text(json.dumps(cache), encoding="utf-8")

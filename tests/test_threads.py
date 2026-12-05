@@ -92,7 +92,7 @@ def test_marks_equal_across_machines(fmap, tmp_path):
     win = [rec("D:\\work\\routers", str(i)) for i in range(5)]
     write(tmp_path / "w.jsonl", win)
     with open(tmp_path / "l.jsonl", "wb") as f:
-        for line in open(tmp_path / "w.jsonl", "rb"):
+        for line in (tmp_path / "w.jsonl").read_bytes().splitlines(keepends=True):
             f.write(claude.translate_line(line, fmap.to_linux))
     assert claude.marks(tmp_path / "w.jsonl") == claude.marks(tmp_path / "l.jsonl")
     a, b = claude.keys(tmp_path / "w.jsonl"), claude.keys(tmp_path / "l.jsonl")
@@ -126,7 +126,7 @@ def test_install_creates_then_appends_then_refuses(fmap, tmp_path):
     done = claude.install(**kw, apply=True)
     placed = dst / encode_claude(cwd) / f"{SID}.jsonl"
     assert done["action"] == "create" and done["made_folder"] == cwd and os.path.isdir(cwd)
-    got = [json.loads(x) for x in open(placed, encoding="utf-8")]
+    got = [json.loads(x) for x in placed.read_text(encoding="utf-8").splitlines()]
     want = cwd if cwd.startswith("/") else "/home/me/routers"      # on Linux the test folder is itself the working folder
     assert [g["cwd"] for g in got] == [want] * 3 and got[0]["message"] == win[0]["message"]
     assert (placed.parent / SID / "subagents" / "agent-a.jsonl").is_file()
@@ -137,12 +137,12 @@ def test_install_creates_then_appends_then_refuses(fmap, tmp_path):
     write(src / encode_claude("D:\\work\\routers") / f"{SID}.jsonl", win)   # the laptop went on
     more = claude.install(**kw, apply=True)
     assert more["action"] == "append" and more["lines"] == 1
-    assert len(open(placed, "rb").read().splitlines()) == 4
+    assert len(placed.read_bytes().splitlines()) == 4
     assert (tmp_path / "before" / encode_claude(cwd) / f"{SID}.jsonl").is_file()
     os.utime(placed, (old, old))
     write(src / encode_claude("D:\\work\\routers") / f"{SID}.jsonl", win[:2] + [rec("D:\\work\\routers", "other")] * 3)
     assert claude.install(**kw, apply=True)["action"] == "refuse"
-    assert len(open(placed, "rb").read().splitlines()) == 4             # left as it was
+    assert len(placed.read_bytes().splitlines()) == 4                   # left as it was
 
 
 def test_plan_statuses(fmap, tmp_path):
@@ -167,3 +167,32 @@ def test_command_line_loads():
     with pytest.raises(SystemExit) as stop:
         cli.main(["sync", "--help"])
     assert stop.value.code == 0
+
+
+def test_a_removed_thread_is_not_brought_back(fmap, tmp_path):
+    """The archive keeps every file for ever. A thread someone removed on a machine must not
+    come back from it, nor be spread to the other machine from its archived copy."""
+    win = [rec("D:\\work\\routers", str(i)) for i in range(3)]
+    tree(tmp_path, "laptop", "D:\\work\\routers", win)                   # in the laptop's half of the archive
+    (tmp_path / "home" / "claude").mkdir(parents=True)
+    other = "cccccccc-2222-3333-4444-555555555555"
+    write(tmp_path / "home" / "claude" / encode_claude("/home/me/jobs/y") / f"{other}.jsonl", [rec("/home/me/jobs/y", "a")])
+    lin = [json.loads(claude.translate_line(json.dumps(r).encode(), fmap.to_linux)) for r in win]
+    both = "dddddddd-2222-3333-4444-555555555555"
+    write(tmp_path / "laptop" / "claude" / encode_claude("D:\\work\\routers") / f"{both}.jsonl", win)
+    write(tmp_path / "home" / "claude" / encode_claude("/home/me/routers") / f"{both}.jsonl", lin[:2])
+
+    def plan(live):
+        made = planner.make(tmp_path / "laptop", tmp_path / "home", fmap, live={"claude": live} if live else None)
+        return {t["session"]: (t["status"], t["install_on"]) for t in made["threads"]}
+
+    everything = plan(None)
+    assert everything[SID] == ("only on the laptop", ["workhorse"])
+    assert everything[both] == ("the laptop is ahead", ["workhorse"])
+    now = plan({"laptop": {both}, "workhorse": {other, both}})           # SID was removed on the laptop
+    assert now[SID] == ("removed on the laptop", [])
+    assert now[other] == ("only on the workhorse", ["laptop"])
+    assert now[both] == ("the laptop is ahead", ["workhorse"])
+    gone = plan({"laptop": {SID, both}, "workhorse": {other}})           # `both` was removed on workhorse
+    assert gone[both] == ("removed on workhorse", [])
+    assert gone[SID] == ("only on the laptop", ["workhorse"])
