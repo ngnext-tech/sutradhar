@@ -1210,6 +1210,10 @@ def test_only_connected_jobs_wait_for_each_other(site, monkeypatch):
     # 1. One ticket: in order. Another ticket: at once.
     a1, a2, b1 = call(A), call(A), call(B)
     assert links(a1) == [f"ticket:{A}"]
+    with console.S.pool.connection() as c:         # the links are made the same whoever asks, whatever its search path
+        c.execute("set local search_path = pg_catalog")
+        assert c.execute("select sutradhar.job_links('call', 'T-0001', %s) as l", (console.Jsonb({"cwd": "D:/X/", "from_message": "m"}),)
+                         ).fetchone()["l"] == ["ticket:T-0001", "message:m", "folder:d:/x"]
     assert claim() == a1 and claim() == b1 and claim() is None
     done(b1)
     assert claim() is None                         # the agent has room again, and the second job on A still waits for the first
