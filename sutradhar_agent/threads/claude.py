@@ -314,6 +314,8 @@ def install(session: str, src_dir, src_cwd: str, dst_root, side: str, fmap: Fold
     src_dir, dst_root = Path(src_dir), Path(dst_root)
     src = src_dir / f"{session}.jsonl"
     res = {"session": session, "tool": TOOL, "action": "none", "lines": 0, "files": [], "made_folder": ""}
+    if not src_cwd:
+        return {**res, "action": "skip", "why": "the thread records no working folder"}
     if fmap.out_of_scope(src_cwd):
         return {**res, "action": "skip", "why": "folder is out of scope"}
     here = threads(dst_root).get(session, []) if here is None else here
@@ -362,5 +364,9 @@ def install(session: str, src_dir, src_cwd: str, dst_root, side: str, fmap: Fold
     if res["action"] in ("create", "append") and not os.path.isdir(cwd):
         res["made_folder"] = cwd
         if apply:
-            os.makedirs(cwd, exist_ok=True)
+            try:
+                os.makedirs(cwd, exist_ok=True)
+            except OSError as e:            # a folder this user may not make; the thread is installed all the same
+                res["made_folder"] = ""
+                res["folder_not_made"] = f"{cwd}: {e.strerror}"
     return res

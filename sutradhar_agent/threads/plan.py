@@ -58,7 +58,9 @@ def plan_claude(laptop_root, home_root, fmap: FolderMap, log=lambda s: None) -> 
             if added:
                 e["notes"].append("pair added to the folder map: " + " = ".join(added))
             e["status"] = "only on the " + have
-            e["install_on"] = ["workhorse" if have == "laptop" else "laptop"]
+            e["install_on"] = ["workhorse" if have == "laptop" else "laptop"] if cwd else []
+            if not cwd:
+                e["notes"].append("the thread records no working folder, so it cannot be placed on the other machine")
         else:
             lc, wc = cp["laptop"]["cwd"], cp["workhorse"]["cwd"]
             if is_windows(lc) and is_linux(wc) and fmap.to_linux(lc) != wc and fmap.to_windows(wc) != lc:
