@@ -97,6 +97,9 @@ def msg(key, session, at, role, text="", command="", output="", folder="") -> di
 
 # ---------------------------------------------------------------- claude
 
+REBUILT_MARK = '"rebuiltFromCorpus":true'      # on every record of a thread re-made from the corpus
+
+
 def claude_session(rel: str) -> tuple[str, str]:
     """(session a file belongs to, kind) from its path below the projects folder."""
     parts = rel.replace("\\", "/").split("/")
@@ -112,6 +115,10 @@ def claude(lines, rel: str):
     session, kind = claude_session(rel)
     for line in lines:
         if not line.strip():
+            continue
+        if REBUILT_MARK in line:
+            # written by another tool from its own database to make a lost thread
+            # resumable: a shortened rendering of what the store already holds from the corpus
             continue
         try:
             r = json.loads(line)
