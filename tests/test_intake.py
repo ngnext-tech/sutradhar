@@ -47,3 +47,44 @@ def test_a_split_is_trusted_only_where_it_is_his_own_words():
     whole = intake.read_split('[{"words": "' + msg + '", "title": "t"}]', msg)
     assert len(whole[0]) == 1 and whole[1] == ""
     assert "copied exactly" in intake.split_prompt(msg) and msg in intake.split_prompt(msg)
+
+
+def test_the_folders_a_message_names_are_read_as_written():
+    win, lin = "D:" + chr(92) + "projects" + chr(92) + "reader", "/home/me/projects/site"
+    assert intake.named_folders(f"T-0042 in {win}") == [win]
+    assert intake.named_folders(f"do it in {lin}, not in ~/old/place.") == [lin, "~/old/place"]
+    spaced = "D:" + chr(92) + "House Drawings"
+    assert intake.named_folders(f'the drawings are in "{spaced}" and in `{lin}`') == [spaced, lin]
+    # not paths: a choice written with a slash, a web address, a date, a fraction
+    assert intake.named_folders("yes and/or no, see https://example.com/a/b on 5/12, about 1/2 of it") == []
+
+
+def test_folders_come_only_from_past_sessions_and_the_model_may_pick_only_from_them():
+    hits = [{"folder": "/home/me/site", "session": "s1", "at": "2026-11-02 10:00", "title": "Fix the form", "tool": "claude"},
+            {"folder": "/home/me/site", "session": "s2", "at": "2026-12-01 09:00", "title": "New landing page", "tool": "codex"},
+            {"folder": "/home/me/site", "session": "s2", "at": "2026-12-01 09:05", "title": "New landing page", "tool": "codex"},
+            {"folder": "/home/me/router", "session": "s3", "at": "2026-12-04 08:00", "title": "Router rules", "tool": "codex"},
+            {"folder": "/home/me", "session": "s4", "at": "2026-12-05 08:00", "title": "A job of the agent", "tool": "claude"},
+            {"folder": "/gone/away", "session": "s5", "at": "2026-12-05 08:00", "title": "x", "tool": "claude"},
+            {"folder": "", "session": "s6", "at": "", "title": "", "tool": "claude"}]
+    here = lambda p: p if p in ("/home/me/site", "/home/me/router", "/home/me") else ""
+    cands = intake.folder_candidates(hits, here, home="/home/me/")
+    assert [(c["folder"], c["sessions"]) for c in cands] == [("/home/me/site", 2), ("/home/me/router", 1)]   # the agent's own folder and a folder that is not here are left out
+    assert cands[0]["last"] == "2026-12-01 09:05" and cands[0]["titles"] == ["Fix the form", "New landing page"]
+    text = intake.folder_prompt("Put the new price on the landing page", cands)
+    assert "1. /home/me/site (2 past session(s) matched, the last on 2026-12-01: Fix the form; New landing page)" in text
+    assert "2. /home/me/router" in text and "0 is a good answer" in text
+    ok = '{"folder": 1, "why": "the landing page lives in the site project"}'
+    assert intake.read_folder_choice(ok, cands) == ("/home/me/site", "the landing page lives in the site project")
+    for bad in ('{"folder": 0, "why": "a general question"}', '{"folder": 3}', '{"folder": "/etc"}', "the site folder", "", '{"folder": -1}'):
+        assert intake.read_folder_choice(bad, cands) == ("", ""), bad
+    assert intake.folder_candidates([], here) == []
+
+
+def test_the_listing_says_where_an_ask_starts_when_it_is_not_the_agents_own_folder():
+    asks = [{"title": "Fix the form", "words": "fix the form on the site", "folder": "/home/me/site"},
+            {"title": "Say what T-0044 was", "words": "tell me what was 0044", "folder": ""}]
+    text = intake.listing(asks, ["T-0301", "T-0302"], "")
+    assert "1. T-0301: Fix the form" in text and "   starts in: `/home/me/site`" in text and text.count("starts in:") == 1
+    assert "If a folder is wrong, send the ticket number and the right folder." in text
+    assert "folder is wrong" not in intake.listing([{"title": "a", "words": "b c"}, {"title": "d", "words": "e f"}], ["T-1", "T-2"], "")

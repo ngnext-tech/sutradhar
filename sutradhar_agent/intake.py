@@ -137,11 +137,14 @@ def read_split(raw: str, text: str) -> tuple[list[dict], str]:
 
 
 def listing(asks: list[dict], ids: list[str], leftover: str) -> str:
+    """An ask that starts in a folder other than the agent's own says which (`folder` on the ask)."""
     out = [f"I read {len(asks)} separate asks in your message. Each has its own ticket and is being worked on:\n"]
-    out += [f"{i}. {t}: {a['title']}\n   your words: \"{a['words']}\"" for i, (a, t) in enumerate(zip(asks, ids), 1)]
+    out += [f"{i}. {t}: {a['title']}\n   your words: \"{a['words']}\""
+            + (f"\n   starts in: `{a['folder']}`" if a.get("folder") else "") for i, (a, t) in enumerate(zip(asks, ids), 1)]
     if leftover:
         out.append(f"\nNot placed in any ticket (tell me if this was an ask too): \"{leftover}\"")
-    out.append("\nIf I split it wrongly, say so and name the number.")
+    out.append("\nIf I split it wrongly, say so and name the number."
+               + (" If a folder is wrong, send the ticket number and the right folder." if any(a.get("folder") for a in asks) else ""))
     return "\n".join(out)
 
 
@@ -198,3 +201,85 @@ def search_terms(text: str) -> list[str]:
             seen.add(w.lower())
             out.append(w)
     return out[:10]
+
+
+# ---------------------------------------------------------------- the folder a task starts in
+#
+# Work starts in the folder of its subject, not always in the agent's one folder. The order:
+# a folder the owner names; the folder recorded on the ticket; else the folders in which past
+# sessions on the same words ran, found by search, of which a small model may pick one or
+# none. The model cannot name a folder of its own: only a number from the list is read.
+
+QUOTED_PATH = re.compile(r'["`]((?:[A-Za-z]:[\\/]|~/|/)[^"`\n]{1,200})["`]')
+BARE_PATH = re.compile(r"(?:(?<![A-Za-z])[A-Za-z]:[\\/]|(?<![\w/.:~])~/|(?<![\w/.:~])/)[\w.@%+-]+(?:[\\/][\w.@%+-]+)*")
+
+
+def named_folders(text: str) -> list[str]:
+    """The paths a message names, as written, in the order they occur. A path with a space
+    in it is read only inside quotes or code marks."""
+    found: list[tuple[int, str]] = []
+    taken: list[tuple[int, int]] = []
+    for rx in (QUOTED_PATH, BARE_PATH):
+        for m in rx.finditer(text or ""):
+            a, b = m.span()
+            if any(a < y and x < b for x, y in taken):
+                continue
+            taken.append((a, b))
+            found.append((a, (m.group(1) if m.groups() else m.group(0)).strip().rstrip(".,;:")))
+    out: list[str] = []
+    for _, p in sorted(found):
+        if len(p) >= 3 and p not in out:
+            out.append(p)
+    return out
+
+
+def folder_candidates(hits: list[dict], to_here, home: str = "", limit: int = 5) -> list[dict]:
+    """The folders on this machine in which past sessions on the subject ran. `hits` are
+    search hits of session history (each with folder, session, at, title, tool); `to_here`
+    gives the folder on this machine for a folder as recorded, or "" when there is none.
+    The agent's own folder is left out: it is where work starts when nothing else is found.
+    Most sessions first, then the most recent."""
+    same = lambda p: p.replace("/", "\\").rstrip("\\").lower()
+    seen: dict[str, dict] = {}
+    for h in hits:
+        f = to_here(str(h.get("folder") or "").strip())
+        if not f or (home and same(f) == same(home)):
+            continue
+        c = seen.setdefault(same(f), {"folder": f, "ids": set(), "last": "", "titles": [], "tools": set()})
+        c["ids"].add(h.get("session") or h.get("ref") or len(c["ids"]))
+        c["last"] = max(c["last"], str(h.get("at") or ""))
+        if h.get("tool"):
+            c["tools"].add(str(h["tool"]))
+        title = " ".join(str(h.get("title") or "").split())[:90]
+        if title and title not in c["titles"] and len(c["titles"]) < 2:
+            c["titles"].append(title)
+    ranked = sorted(seen.values(), key=lambda c: (len(c["ids"]), c["last"]), reverse=True)[:limit]
+    return [{"folder": c["folder"], "sessions": len(c["ids"]), "last": c["last"], "titles": c["titles"],
+             "tools": sorted(c["tools"])} for c in ranked]
+
+
+def folder_prompt(ask: str, cands: list[dict]) -> str:
+    lines = [f"{i}. {c['folder']} ({c['sessions']} past session(s) matched, the last on {c['last'][:10] or 'an unknown day'}"
+             + (": " + "; ".join(c["titles"]) if c["titles"] else "") + ")" for i, c in enumerate(cands, 1)]
+    return (
+        "Below is one thing the owner of a small company asked his assistant to do, and a numbered list of folders on "
+        "this machine in which past work sessions that used the same words took place.\n\n"
+        "Decide in which of these folders this work belongs: the folder of the project the ask is about. A session "
+        "that only mentioned the words is not the project. Answer with JSON only, no other text: "
+        "{\"folder\": N, \"why\": \"one short plain line\"} where N is the number of one folder in the list, or 0 when "
+        "none of them is clearly the project this ask is about (a general question, a lookup, or work on something "
+        "else). 0 is a good answer; do not guess. Do not use any tool.\n\n"
+        "--- the ask ---\n" + ask.strip() + "\n--- folders ---\n" + "\n".join(lines) + "\n--- end ---")
+
+
+def read_folder_choice(raw: str, cands: list[dict]) -> tuple[str, str]:
+    """(the folder picked, why), or ("", "") for none. Only a number of the list counts."""
+    m = re.search(r"\{.*\}", raw or "", re.S)
+    try:
+        d = json.loads(m.group(0)) if m else {}
+        n = int(d.get("folder") or 0) if isinstance(d, dict) else 0
+    except (ValueError, TypeError):
+        return "", ""
+    if not 1 <= n <= len(cands):
+        return "", ""
+    return cands[n - 1]["folder"], " ".join(str(d.get("why") or "").split())[:200]

@@ -395,7 +395,7 @@ WORKING_ON = {"talk": "your message", "routine": "a scheduled run", "session": "
 
 def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
     """Every job of this agent that has not ended, of every kind: the running ones first."""
-    return c.execute("select state, claimed_by, kind, ticket_id, not_before > now() as held from jobs where agent = %s "
+    return c.execute("select state, claimed_by, kind, ticket_id, not_before > now() as held, result->>'cwd' as folder from jobs where agent = %s "
                      "and state in ('queued', 'claimed') order by (state = 'claimed') desc, created_at", (agent,)).fetchall()
 
 
@@ -416,13 +416,17 @@ def approvals_of(c: psycopg.Connection, agent: str, since: dt.datetime | None = 
         "order by a.requested_at desc limit 30", (agent, since)).fetchall()[::-1]
 
 
-def waiting_line(jobs: list[dict]) -> str:
+def waiting_line(jobs: list[dict], home: str = "") -> str:
     """The one line the Talk page shows about this agent's work. A message that waits behind a
-    running task is not "waiting for a runner": the line names what is running and counts the rest."""
+    running task is not "waiting for a runner": the line names what is running and counts the rest.
+    Work that was started outside the agent's own folder (`home`) says where."""
+    same = lambda p: (p or "").replace("/", "\\").rstrip("\\").lower()
     running = [j for j in jobs if j["state"] == "claimed"]
     queued = [j for j in jobs if j["state"] == "queued"]
     if running:
-        what = " and ".join(j["ticket_id"] or WORKING_ON.get(j["kind"], "a task") for j in running)
+        what = " and ".join((j["ticket_id"] or WORKING_ON.get(j["kind"], "a task"))
+                            + (f" in {j['folder']}" if j.get("folder") and same(j["folder"]) != same(home) else "")
+                            for j in running)
         line = f"{running[0]['claimed_by']} is working on {what}…"
         if queued:
             line += f" {len(queued)} more {'is' if len(queued) == 1 else 'are'} waiting behind it."
@@ -489,7 +493,7 @@ def talk(request: Request, agent: str, _: str = Depends(owner)):
         raise HTTPException(404, "no such agent")
     with S.pool.connection() as c:
         msgs = thread_messages(c, thread_of(agent))
-        pending = waiting_line(waiting_jobs(c, agent))
+        pending = waiting_line(waiting_jobs(c, agent), pr.cwd)
         cards = approvals_of(c, agent, msgs[0]["recorded_at"] if msgs else None)
     # An approval request stands in the thread at the time it was made, between the messages.
     items = sorted([(m["recorded_at"], 0, "said", m) for m in msgs] + [(a["requested_at"], 1, "asks", a) for a in cards],
@@ -511,7 +515,8 @@ def talk_send(request: Request, agent: str, text: str = Form(...), _: str = Depe
         store.say(c, S.owner, agent, thread_of(agent), text, message_id=mid)
         payload = {"thread": thread_of(agent), "message": str(mid)}
         # A short reply is bound to what is pending by rule, before any agent reads it.
-        pending = pending_for(c, agent) if intake.is_short_reply(text) else []
+        # ("T-0042 in D:\x" names a folder for a ticket: that is for the agent, not an answer to bind.)
+        pending = pending_for(c, agent) if intake.is_short_reply(text) and not intake.named_folders(text) else []
         how, ids = intake.resolve(text, pending)
         if how == "which":
             store.say(c, S.console, "owner", thread_of(agent), intake.which_text(pending))
@@ -537,7 +542,8 @@ def talk_poll(agent: str, after: str = "", _: str = Depends(owner)):
         jobs = waiting_jobs(c, agent)
         cards = approvals_of(c, agent, dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1))
     card = templates.get_template("_approval.html")
-    return {"status": waiting_line(jobs),
+    pr = profiles.all_profiles().get(agent)
+    return {"status": waiting_line(jobs, pr.cwd if pr else ""),
             "messages": [{"id": str(m["id"]), "sender": m["sender"], "who": m["who"], "body": m["body"], "searched": m["searched"],
                           "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat()} for m in msgs],
             "pending": [{"state": j["state"], "runner": j["claimed_by"], "kind": j["kind"], "ticket": j["ticket_id"]} for j in jobs],
@@ -1122,7 +1128,7 @@ def api_claim(ctx=Depends(signed)):
 @app.post("/api/jobs/{jid}/heartbeat")
 def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
     who = runner_only(ctx[0])
-    extra = {k: str(v)[:200] for k, v in (ctx[1] or {}).items() if k in ("session", "cli")} if isinstance(ctx[1], dict) else {}
+    extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd")} if isinstance(ctx[1], dict) else {}
     with S.pool.connection() as c:
         n = c.execute("update jobs set heartbeat_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
                       "where id = %s and claimed_by = %s and state = 'claimed'", (Jsonb(extra), jid, who)).rowcount
@@ -1424,7 +1430,9 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                                    f"{json.dumps(a['detail'], ensure_ascii=False)}\nCarry out exactly that action now, "
                                    "unchanged (it will pass the check once), then report what happened.",
                     "reply_thread": p.get("thread") or p.get("reply_thread") or f"agent/{j['agent']}",
-                    "approval": str(aid), **how})
+                    "approval": str(aid), **how,
+                    # the same folder as the job it was stopped in: its session lives under that folder
+                    **({"cwd": str(was["cwd"]), "cwd_why": "the folder of the job this step was stopped in"} if was.get("cwd") else {})})
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"outcome": outcome})
     return RedirectResponse(back, status_code=303)

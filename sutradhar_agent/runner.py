@@ -79,19 +79,32 @@ def split_message(job: dict, api: Client, pr, me, thread: str, cwd: str) -> bool
     if len(asks) < 2:
         return False
     jid, ids = job["id"], []
+    # Where each ask starts, found for all of them at once; shown to him in the listing.
+    place = lambda a: choose_folder(a["words"], api, jid, cwd)
+    if PLACE_TOGETHER:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            placed = list(pool.map(place, asks))
+    else:
+        placed = [place(a) for a in asks]
+    for a, (folder, why) in zip(asks, placed):
+        a["folder"], a["folder_why"] = (folder, why) if folder != cwd else ("", "")
     for n, a in enumerate(asks):
         tid = api.call("GET", "/api/next-ticket-id")["id"]
         fields = {"id": tid, "title": a["title"], "status": "open", "lane": a["lane"], "asked": time.strftime("%Y-%m-%d"),
                   "source": f"the owner's message in {thread}, split at intake into {len(asks)} asks",
                   "ask": a["words"], "done_means": a["done_means"] or "To be written by the agent before it starts; if it cannot be, the next step is a question",
-                  "next_step": f"{pr.name} starts on it", "waiting_on": "", "due": "", "evidence": []}
+                  "next_step": f"{pr.name} starts on it", "waiting_on": "", "due": "", "evidence": [],
+                  **({"folder": a["folder"]} if a["folder"] else {})}
         api.event(tid, "ticket.created", {"fields": fields}, signer=me, event_id=uuid.uuid5(uuid.UUID(jid), f"ask-{n}"))
         ids.append(tid)
     api.message("owner", thread, intake.listing(asks, ids, leftover), signer=me, message_id=uuid.uuid5(uuid.UUID(jid), "listing"))
     for n, (a, tid) in enumerate(zip(asks, ids)):
         others = ", ".join(t for t in ids if t != tid)
         api.call("POST", "/api/jobs", {"id": str(uuid.uuid5(uuid.UUID(jid), f"work-{n}")), "agent": pr.name, "kind": "call", "ticket": tid,
-                                       "payload": {"for_owner": True, "reply_thread": thread, "instruction": (
+                                       "payload": {"for_owner": True, "reply_thread": thread,
+                                                   **({"cwd": a["folder"], "cwd_why": a["folder_why"]} if a["folder"] else {}),
+                                                   "instruction": (
                                            f"This is ask {n + 1} of {len(asks)} from one message of the owner's. His words for it: "
                                            + json.dumps(a["words"]) + f". It is ticket {tid}; the other asks are {others} and are being "
                                            "worked on separately, so do only this one. His whole message, for context only: " + json.dumps(text))}})
@@ -173,7 +186,125 @@ def records_for(ask: str, api: Client, jid: str) -> str:
             "and search further yourself.\n\n" + "\n\n".join(out))
 
 
-def build_prompt(pr: profiles.Profile, job: dict, api: Client) -> tuple[str, str]:
+# ---------------------------------------------------------------- the folder a job starts in
+
+SIDE = "laptop" if os.name == "nt" else "workhorse"
+PLACE_TOGETHER = True        # the asks of one message are placed at the same time (tests place them one by one)
+
+
+def folder_map():
+    """The owner's map between the two machines' folders, or None when this machine has none."""
+    try:
+        from .threads.pathmap import FolderMap
+        return FolderMap.load(profiles.data_dir() / "reference" / "folder-map.json")
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def here_folder(p: str, fmap=None) -> str:
+    """The folder `p` on this machine, if it is one. A path written for the other machine is
+    taken through the folder map; a file gives the folder it is in. "" when there is none."""
+    from .threads.pathmap import is_linux, is_windows
+    p = (p or "").strip().strip('"`')
+    if not p:
+        return ""
+    if p.startswith("~/"):
+        p = str(Path.home() / p[2:])
+    other = is_linux if os.name == "nt" else is_windows
+    if other(p):
+        p = fmap.to(SIDE, p) if fmap else ""
+        if not p or other(p):
+            return ""
+    try:
+        q = Path(p)
+        return str(q) if q.is_dir() else str(q.parent) if q.is_file() else ""
+    except OSError:
+        return ""
+
+
+def pick_folder(text: str, cands: list[dict], cwd: str) -> tuple[str, str]:
+    """One small model call that may choose one of the folders search found, or none."""
+    try:
+        exe = adapters.find("claude")
+    except FileNotFoundError:
+        return "", ""
+    if gate_unproven("claude"):
+        return "", ""
+    argv = [exe, "-p", "--output-format", "json", "--model", "haiku", "--max-turns", "2",
+            "--settings", json.dumps(adapters.gate_settings())]
+    code, out, err = adapters.run_process(argv, intake.folder_prompt(text, cands), cwd,
+                                          adapters.child_env({"PYTHONPATH": str(REPO)}), 90)
+    return intake.read_folder_choice(str((adapters.parse_claude_json(out) or {}).get("result") or ""), cands)
+
+
+def choose_folder(text: str, api: Client, jid: str, home: str, ticket_folder: str = "") -> tuple[str, str]:
+    """(the folder this work starts in, why). A folder the owner names comes first, then the
+    one recorded on the ticket, then the folders past sessions on the same words ran in, of
+    which a model may pick one. Anything that fails ends in the agent's own folder."""
+    try:
+        fmap = folder_map()
+        for p in intake.named_folders(text):
+            f = here_folder(p, fmap)
+            if f:
+                return f, "named in the owner's message"
+        f = here_folder(ticket_folder, fmap)
+        if f:
+            return f, "the folder recorded on the ticket"
+        exact = intake.exact_things(text)[:2]
+        rest = [w for w in intake.search_terms(text) if w not in exact][:6]
+        hits: list[dict] = []
+        for q in exact + ([" ".join(rest)] if rest else []):
+            res = api.call("GET", "/api/search?" + urllib.parse.urlencode({"q": q, "where": "chats", "limit": 12, "job": jid}),
+                           timeout=60)
+            hits += res.get("chats", [])
+        # A user's whole home folder or a drive is not a project: sessions started there say nothing.
+        wide = {str(Path.home()).rstrip("\\/").lower(), ""}
+        project = lambda p: "" if p.rstrip("\\/").lower() in wide or len(Path(p).parts) < 2 else p
+        cands = intake.folder_candidates(hits, lambda p: project(here_folder(p, fmap)), home)
+        if not cands:
+            return home, ""
+        picked, why = pick_folder(text, cands, home)
+        if picked:
+            return picked, "past sessions on this subject ran there" + (f" ({why})" if why else "")
+        return home, ""
+    except (ApiError, Offline, OSError, ValueError) as e:
+        log(f"job {jid[:8]} the folder could not be chosen ({e}); it starts in the agent's own folder")
+        return home, ""
+
+
+def job_folder(job: dict, api: Client, home: str, me=None) -> tuple[str, str]:
+    """Where this job starts: the folder it was queued with, else its ticket's, else, for a
+    message of the owner's, the folder of its subject."""
+    p = job.get("payload") or {}
+    fmap = folder_map()
+    if p.get("cwd"):
+        f = here_folder(str(p["cwd"]), fmap)
+        return (f, str(p.get("cwd_why") or "set when the job was queued")) if f else (home, "")
+    ticket = ""
+    for tid in [job.get("ticket_id")] + [b.get("id") for b in p.get("bound") or []]:
+        if tid and not ticket:
+            try:
+                ticket = str(api.call("GET", f"/api/tickets/{tid}?log=1")["fields"].get("folder") or "")
+            except (ApiError, Offline, KeyError):
+                pass
+    if job.get("kind") == "talk" and job.get("created_by") == "owner" and p.get("thread") and not p.get("bound"):
+        msgs = api.call("GET", f"/api/threads?thread={p['thread']}&limit=1")["messages"]
+        text = msgs[-1]["text"] if msgs and msgs[-1]["sender"] == "owner" else ""
+        f, why = choose_folder(text, api, job["id"], home, ticket)
+        # "T-0042 in D:\x": the folder he names for a ticket is recorded on it, for the work that follows.
+        if why == "named in the owner's message" and me is not None:
+            for tid in dict.fromkeys(t.upper() for t in intake.TICKET.findall(text)):
+                try:
+                    api.event(tid, "ticket.changed", {"set": {"folder": f}, "note": "The owner named the folder for this work."},
+                              signer=me, event_id=uuid.uuid5(uuid.UUID(job["id"]), f"folder-{tid}"))
+                except (ApiError, Offline):
+                    pass
+        return f, why
+    f = here_folder(ticket, fmap)
+    return (f, "the folder recorded on the ticket") if f else (home, "")
+
+
+def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "") -> tuple[str, str]:
     """The text given to the model, and the ask on its own (for the run summary)."""
     p = job.get("payload") or {}
     parts = [f"You are {pr.name}: {pr.title}".rstrip(": "), pr.brief]
@@ -206,6 +337,8 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client) -> tuple[str, str
     found = records_for(ask, api, job["id"]) if job.get("kind") == "talk" and job.get("created_by") == "owner" else ""
     if found:
         parts.append(found)
+    if where:
+        parts.append("## Where you were started\n\n" + where)
     parts.append(f"## The ask, from {job['created_by']}\n\n{ask}")
     return "\n\n".join(x for x in parts if x), ask
 
@@ -318,9 +451,9 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         return fail(unproven)
     if job.get("kind") == "session":
         return handle_session(job, api, name, pr, me, fail)
-    cwd = pr.cwd or str(Path.home())
-    if not Path(cwd).is_dir():
-        return fail(f"folder {cwd} does not exist on {name}")
+    home = cwd = pr.cwd or str(Path.home())
+    if not Path(home).is_dir():
+        return fail(f"folder {home} does not exist on {name}")
 
     # A message of the owner's that may hold several asks is split before any work starts.
     if job.get("kind") == "talk" and not p.get("bound") and pr.cli == "claude":
@@ -330,7 +463,16 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         except (ApiError, Offline, OSError, ValueError) as e:      # intake must never lose the message
             log(f"job {jid[:8]} intake could not split the message ({e}); the agent gets it whole")
 
-    prompt, ask = build_prompt(pr, job, api)
+    # The work starts in the folder of its subject; the agent's own folder when none is found.
+    try:
+        cwd, why = job_folder(job, api, home, me)
+    except (ApiError, Offline, OSError, ValueError, KeyError) as e:
+        log(f"job {jid[:8]} the folder could not be chosen ({e}); it starts in {home}")
+        cwd, why = home, ""
+    where = "" if cwd == home else (
+        f"This work was started in `{cwd}` and not in your usual folder `{home}`: {why}. If it belongs somewhere else, "
+        "say so in your answer and name the folder.")
+    prompt, ask = build_prompt(pr, job, api, where)
     rid = str(uuid.uuid4())
     api.call("POST", "/api/runs", {"id": rid, "job_id": jid, "ticket": job.get("ticket_id"), "agent": agent,
                                    "cli": pr.cli, "model": pr.model, "cwd": cwd})
@@ -377,7 +519,11 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                 api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": env["NG_NEXT_SUTRADHAR_SESSION_ID"], "cli": pr.cli})
             except (ApiError, Offline):
                 pass
-    log(f"job {jid[:8]} {job['kind']} for {agent} via {pr.cli} in {cwd}")
+    try:
+        api.call("POST", f"/api/jobs/{jid}/heartbeat", {"cwd": cwd})
+    except (ApiError, Offline):
+        pass
+    log(f"job {jid[:8]} {job['kind']} for {agent} via {pr.cli} in {cwd}" + (f" ({why})" if cwd != home else ""))
     try:
         res = run(pr, prompt, cwd, env, timeout)
     except FileNotFoundError as e:

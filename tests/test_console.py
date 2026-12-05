@@ -1090,6 +1090,87 @@ def test_a_run_on_message_becomes_one_ticket_per_ask(site, monkeypatch):
     assert (reply["sender"], reply["recipient"]) == ("helper", "owner")
 
 
+def test_work_starts_in_the_folder_of_its_subject(site, monkeypatch, tmp_path):
+    """Every job of an agent started in that agent's one folder, whatever it was about."""
+    from sutradhar_agent import adapters, runner
+    import dataclasses
+    from pathlib import Path
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    home = str(tmp_path / "home"); site_dir = str(tmp_path / "site"); router = str(tmp_path / "router")
+    for d in (home, site_dir, router):
+        Path(d).mkdir()
+    pr = runner.profiles.all_profiles()["helper"]
+    monkeypatch.setattr(runner.profiles, "all_profiles", lambda: {"helper": dataclasses.replace(pr, cwd=home)})
+    monkeypatch.setattr(runner, "folder_map", lambda: None)
+    seen, picks = [], []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
+        seen.append((cwd, prompt)), adapters.Result(True, "Done.", 0))[1])
+
+    def run(text=None, **call):
+        if text is not None:
+            jid = client.post("/talk/helper", data={"text": text}, headers={"X-Requested-With": "fetch"}).json()["id"]
+        else:
+            jid = helper.call("POST", "/api/jobs", {"agent": "helper", "kind": "call", **call})["id"]
+        job = api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]
+        assert job["id"] == jid
+        runner.handle(job, api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            return seen[-1], c.execute("select result from jobs where id = %s", (jid,)).fetchone()["result"]
+
+    # 1. A folder he names: the work starts there, the agent is told why, the job records it.
+    (cwd, prompt), result = run(f"Tidy the notes in {site_dir}")
+    assert cwd == site_dir and result["cwd"] == site_dir
+    assert "## Where you were started" in prompt and "named in the owner's message" in prompt and f"`{home}`" in prompt
+    line = console.waiting_line([{"state": "claimed", "claimed_by": "runner-t", "kind": "talk", "ticket_id": None, "held": False,
+                                  "folder": site_dir}], home)
+    assert line == f"runner-t is working on your message in {site_dir}…"
+    assert console.waiting_line([{"state": "claimed", "claimed_by": "runner-t", "kind": "talk", "ticket_id": None, "held": False,
+                                  "folder": home + "/"}], home) == "runner-t is working on your message…"
+
+    # 2. A ticket and a folder in one short message: the folder is recorded on the ticket, and
+    #    later work on that ticket starts there without being told again.
+    with console.S.pool.connection() as c:
+        tid = store.next_ticket_id(c)
+    helper.event(tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "title": "Router rules", "status": "open", "waiting_on": ""}})
+    (cwd, _), _ = run(f"{tid} in {router}")
+    assert cwd == router
+    with console.S.pool.connection() as c:
+        assert c.execute("select fields->>'folder' as f from tickets where id = %s", (tid,)).fetchone()["f"] == router
+    assert f"<code>{router}</code>" in client.get(f"/ticket/{tid}").text
+    (cwd, prompt), _ = run(ticket=tid, payload={"instruction": "Carry on with the rules."})
+    assert cwd == router and "the folder recorded on the ticket" in prompt
+
+    # 3. Nothing named: the folders past sessions on the same words ran in are found by search, and a
+    #    model may pick one of them. It is asked only when there is something to pick from.
+    hits = [{"folder": site_dir, "session": "s1", "at": "2026-12-01 09:00", "title": "New landing page", "tool": "claude"},
+            {"folder": home, "session": "s2", "at": "2026-12-02 09:00", "title": "A job of the agent", "tool": "claude"},
+            {"folder": str(tmp_path / "gone"), "session": "s3", "at": "2026-12-03 09:00", "title": "x", "tool": "claude"}]
+    real = api.call
+    monkeypatch.setattr(api, "call", lambda method, path, data=None, timeout=30: (
+        {"chats": list(found), "own": []} if path.startswith("/api/search?") and "where=chats" in path else real(method, path, data)))
+    monkeypatch.setattr(runner, "pick_folder", lambda text, cands, cwd: (picks.append([c["folder"] for c in cands]), answer)[1])
+    found, answer = hits, (site_dir, "the landing page is in the site project")
+    (cwd, prompt), _ = run("Put the new price on the landing page")
+    assert cwd == site_dir and picks[-1] == [site_dir]                    # his own folder and a folder that is gone were not offered
+    assert "past sessions on this subject ran there (the landing page is in the site project)" in prompt
+    answer = ("", "")
+    (cwd, prompt), _ = run("Put the new price on the landing page")
+    assert cwd == home and "Where you were started" not in prompt         # the model said none: the agent's own folder
+    found, n = [], len(picks)
+    (cwd, _), _ = run("What is the capital of France exactly")
+    assert cwd == home and len(picks) == n                                # nothing to pick from: no model call
+
+    # 4. A job queued with a folder starts there; a folder that is not on this machine is not used.
+    (cwd, _), _ = run(payload={"instruction": "x", "cwd": router, "cwd_why": "set by a test"})
+    assert cwd == router
+    (cwd, _), _ = run(payload={"instruction": "x", "cwd": str(tmp_path / "nowhere")})
+    assert cwd == home
+
+
 def test_what_is_on_record_is_shown_before_the_owner_is_asked(site, capsys, monkeypatch):
     from sutradhar_agent import cli
     client, console, remote, _ = site

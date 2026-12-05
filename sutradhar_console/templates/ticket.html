@@ -11,6 +11,7 @@
   <dt>Next step</dt><dd class="pre">{{ f.next_step or "(none)" }}</dd>
   {% if f.waiting_on %}<dt>Waiting on</dt><dd>{{ f.waiting_on }}</dd>{% endif %}
   {% if f.due %}<dt>Due</dt><dd>{{ f.due }}</dd>{% endif %}
+  {% if f.folder %}<dt>Starts in</dt><dd><code>{{ f.folder }}</code></dd>{% endif %}
   <dt>Source</dt><dd class="pre">{{ f.source }}</dd>
   {% if f.evidence %}<dt>Evidence</dt><dd><ul>{% for e in f.evidence %}<li class="pre">{{ e }}</li>{% endfor %}</ul></dd>{% endif %}
 </dl>
