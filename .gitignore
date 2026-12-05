@@ -15,3 +15,7 @@ __pycache__/
 .venv/
 tmp/
 *.log
+
+# Tool-session folders (worktrees, local settings)
+.claude/
+.playwright-mcp/
