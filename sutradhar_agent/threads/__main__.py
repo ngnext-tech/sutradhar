@@ -67,13 +67,15 @@ def main(argv=None) -> int:
     fmap = FolderMap(plan["map"])
     root = Path(a.root) if a.root else Path.home() / ".claude" / "projects"
     results = []
+    held = claude.threads(root)
     for t in todo:
         src_dir = Path(a.source) / t["tool"] / t[other]["dir"]
         if not (src_dir / f"{t['session']}.jsonl").is_file():
             results.append({"session": t["session"], "action": "skip", "why": "the other machine's file is not in --source"})
             continue
         try:
-            results.append(claude.install(t["session"], src_dir, t[other]["cwd"], root, a.side, fmap, a.backup, a.apply))
+            results.append(claude.install(t["session"], src_dir, t[other]["cwd"], root, a.side, fmap, a.backup, a.apply,
+                                                here=held.get(t["session"], [])))
         except Exception as e:      # one bad thread must not stop the rest; it is reported
             results.append({"session": t["session"], "action": "error", "why": repr(e)})
     count = {}

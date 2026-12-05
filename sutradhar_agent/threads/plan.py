@@ -63,7 +63,7 @@ def plan_claude(laptop_root, home_root, fmap: FolderMap, log=lambda s: None) -> 
             lc, wc = cp["laptop"]["cwd"], cp["workhorse"]["cwd"]
             if is_windows(lc) and is_linux(wc) and fmap.to_linux(lc) != wc and fmap.to_windows(wc) != lc:
                 e["notes"].append("the two working folders are not a pair in the folder map")
-            rel = claude.compare(claude.marks(cp["laptop"]["file"]), claude.marks(cp["workhorse"]["file"]))
+            rel, _ = claude.relate(claude.keys(cp["laptop"]["file"]), claude.keys(cp["workhorse"]["file"]))
             need = set()
             if rel == "differ":
                 e["status"] = "both copies changed"
@@ -80,7 +80,7 @@ def plan_claude(laptop_root, home_root, fmap: FolderMap, log=lambda s: None) -> 
                     elif name not in ls:
                         need.add("laptop")
                     else:
-                        r = claude.compare(claude.marks(ls[name]), claude.marks(ws[name]))
+                        r, _ = claude.relate(claude.keys(ls[name]), claude.keys(ws[name]))
                         if r == "ahead":
                             need.add("workhorse")
                         elif r == "behind":

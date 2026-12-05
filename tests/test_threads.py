@@ -64,7 +64,7 @@ def test_out_of_scope(fmap):
 
 
 def rec(cwd, text, **more):
-    return {"type": "user", "uuid": text, "cwd": cwd, "message": {"role": "user", "content": f"look in {cwd} please: {text}"}, **more}
+    return {"type": "user", "uuid": "u-" + text, "cwd": cwd, "message": {"role": "user", "content": f"look in {cwd} please: {text}"}, **more}
 
 
 def write(path, records, spaced=False):
@@ -94,10 +94,15 @@ def test_marks_equal_across_machines(fmap, tmp_path):
     with open(tmp_path / "l.jsonl", "wb") as f:
         for line in open(tmp_path / "w.jsonl", "rb"):
             f.write(claude.translate_line(line, fmap.to_linux))
-    a, b = claude.marks(tmp_path / "w.jsonl"), claude.marks(tmp_path / "l.jsonl")
-    assert a == b and claude.compare(a, b) == "same"
-    assert claude.compare(a, b[:3]) == "ahead" and claude.compare(a[:2], b) == "behind"
-    assert claude.compare(a[:3] + a[:1], b) == "differ"
+    assert claude.marks(tmp_path / "w.jsonl") == claude.marks(tmp_path / "l.jsonl")
+    a, b = claude.keys(tmp_path / "w.jsonl"), claude.keys(tmp_path / "l.jsonl")
+    assert claude.relate(a, b) == ("same", 0)
+    assert claude.relate(a, list(reversed(b))) == ("same", 0)           # the order of lines is not the thread
+    assert claude.relate(a, b[:3]) == ("ahead", 3) and claude.relate(a[:2], b) == ("behind", 2)
+    assert claude.relate(a[:3] + [("zz", None)], b)[0] == "differ"       # each holds a record the other lacks
+    assert claude.relate([a[4]] + a[:4], b[:4])[0] == "differ"           # the extra record is not at the end
+    changed = [(a[0][0], b"other words")] + a[1:]
+    assert claude.relate(changed, b)[0] == "differ"                      # what was said differs
 
 
 def tree(tmp_path, name, cwd, records, subs=()):

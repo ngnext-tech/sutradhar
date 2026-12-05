@@ -171,6 +171,30 @@ def marks(path) -> list[bytes]:
         return [line_mark(line) for line in fh if line.strip()]
 
 
+def keys(path) -> list[tuple]:
+    """One (record id, mark of what was said) per line. The record id is the CLI's own `uuid`;
+    lines without one (state the CLI keeps beside the conversation) get None. What was said is
+    marked for the records a person or a model wrote, so a change to it is seen."""
+    out = []
+    with open(path, "rb") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except ValueError:
+                out.append((None, None))
+                continue
+            if not isinstance(r, dict) or not isinstance(r.get("uuid"), str):
+                out.append((None, None))
+                continue
+            said = None
+            if r.get("type") in ("user", "assistant"):
+                said = hashlib.sha1(json.dumps(r.get("message"), sort_keys=True, ensure_ascii=False).encode("utf-8")).digest()[:10]
+            out.append((r["uuid"], said))
+    return out
+
+
 def first_cwd(path, limit: int = 400) -> str:
     try:
         with open(path, "rb") as fh:
@@ -213,12 +237,36 @@ def threads(root) -> dict:
     return out
 
 
-def compare(a: list[bytes], b: list[bytes]) -> str:
-    """How copy `a` stands to copy `b`: "same", "ahead" (b is the start of a), "behind", "differ"."""
-    n = min(len(a), len(b))
-    if a[:n] != b[:n]:
-        return "differ"
-    return "same" if len(a) == len(b) else "ahead" if len(a) > len(b) else "behind"
+def relate(a: list[tuple], b: list[tuple]) -> tuple[str, int]:
+    """How copy `a` stands to copy `b`, by the records each holds:
+
+      "same"    both hold the same records (the order of lines may differ);
+      "ahead"   `a` holds everything `b` holds and goes on after it; the number returned is the
+                line of `a` from which `b` lacks everything;
+      "behind"  the reverse (the number is the line of `b`);
+      "differ"  each holds a record the other lacks, or the extra records are not all at the
+                end, or a record both hold says something different.
+    """
+    ia = {u: i for i, (u, _) in enumerate(a) if u}
+    ib = {u: i for i, (u, _) in enumerate(b) if u}
+    if not ia and not ib:
+        return ("same" if len(a) == len(b) else "differ"), 0
+    common = ia.keys() & ib.keys()
+    for u in common:
+        sa, sb = a[ia[u]][1], b[ib[u]][1]
+        if sa is not None and sb is not None and sa != sb:
+            return "differ", 0
+    if len(common) == len(ia) == len(ib):
+        return "same", 0
+    for x, ix, iy, name in ((a, ia, ib, "ahead"), (b, ib, ia, "behind")):
+        if len(common) == len(iy) and len(ix) > len(iy):
+            last = max((ix[u] for u in common), default=-1)
+            if not common and iy:
+                return "differ", 0
+            if all(i > last for u, i in ix.items() if u not in common):
+                return name, last + 1
+            return "differ", 0
+    return "differ", 0
 
 
 # ---------------------------------------------------------------- installing
@@ -254,58 +302,59 @@ def _write_translated(src: Path, dst: Path, f, skip_lines: int = 0, append: bool
 
 
 def install(session: str, src_dir, src_cwd: str, dst_root, side: str, fmap: FolderMap, backup, apply: bool = False,
-            dst_cwd: str = "", now: float | None = None) -> dict:
+            dst_cwd: str = "", now: float | None = None, here: list | None = None) -> dict:
     """Install one thread on this machine from the other machine's files.
 
     `src_dir` holds the other machine's copy: `<session>.jsonl` and, if any, `<session>/subagents/`.
-    `side` is this machine ("laptop" or "workhorse"). The thread goes under the folder name of
-    the mapped working folder; that folder is created if this machine does not have it. If the
-    thread is already here it is brought up to date only when the other copy continues it."""
+    `side` is this machine ("laptop" or "workhorse"). A thread that is new here goes under the
+    folder name of the mapped working folder, and that folder is created if this machine lacks
+    it. A thread that is already here stays where it is, with the working folder it has here,
+    and is brought up to date only when the other copy continues it. `here` is this machine's
+    copies of the thread if the caller has already listed them."""
     src_dir, dst_root = Path(src_dir), Path(dst_root)
     src = src_dir / f"{session}.jsonl"
     res = {"session": session, "tool": TOOL, "action": "none", "lines": 0, "files": [], "made_folder": ""}
     if fmap.out_of_scope(src_cwd):
         return {**res, "action": "skip", "why": "folder is out of scope"}
+    here = threads(dst_root).get(session, []) if here is None else here
     cwd = dst_cwd or fmap.to(side, src_cwd)
-    res["cwd"] = cwd
-    f = (lambda s: fmap.to(side, s))
-    here = [c for c in threads(dst_root).get(session, [])]
     placed = dst_root / encode_claude(cwd) / f"{session}.jsonl"
-    res["file"] = str(placed)
+    if here and not placed.exists():
+        cur = max(here, key=lambda c: c["size"])
+        placed = Path(cur["file"])
+        cwd = cur["cwd"] or cwd
+    use = fmap.with_pair(cwd, src_cwd) if side == "laptop" else fmap.with_pair(src_cwd, cwd)
+    f = (lambda s: use.to(side, s))
+    res["cwd"], res["file"] = cwd, str(placed)
     jobs = [(src, placed)]
     sub = src_dir / session
     if sub.is_dir():
         jobs += [(p, placed.parent / session / p.relative_to(sub)) for p in sorted(sub.rglob("*.jsonl"))]
     now = now or time.time()
     for s, d in jobs:
-        if d.exists():
-            if now - d.stat().st_mtime < IN_USE_SECONDS:
-                res["files"].append({"file": str(d), "action": "skip", "why": "in use here"})
-                continue
-            how = compare(marks(s), marks(d))
-            if how == "same" or how == "behind":
-                res["files"].append({"file": str(d), "action": "none", "why": "already here" if how == "same" else "this copy is ahead"})
-                continue
-            if how == "differ":
-                res["files"].append({"file": str(d), "action": "refuse", "why": "both copies changed"})
-                continue
-            have = len(marks(d))
+        if not d.exists():
+            n = _write_translated(s, d, f) if apply else sum(1 for line in open(s, "rb") if line.strip())
+            res["files"].append({"file": str(d), "action": "create", "lines": n})
+            res["lines"] += n
+            continue
+        if now - d.stat().st_mtime < IN_USE_SECONDS:
+            res["files"].append({"file": str(d), "action": "skip", "why": "in use here"})
+            continue
+        ks = keys(s)
+        how, start = relate(ks, keys(d))
+        if how in ("same", "behind"):
+            res["files"].append({"file": str(d), "action": "none", "why": "already here" if how == "same" else "this copy is ahead"})
+        elif how == "differ":
+            res["files"].append({"file": str(d), "action": "refuse", "why": "both copies changed"})
+        else:
             if apply:
                 b = Path(backup) / d.relative_to(dst_root)
                 b.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(d, b)
-                n = _write_translated(s, d, f, skip_lines=have, append=True)
+                n = _write_translated(s, d, f, skip_lines=start, append=True)
             else:
-                n = len(marks(s)) - have
+                n = len(ks) - start
             res["files"].append({"file": str(d), "action": "append", "lines": n})
-            res["lines"] += n
-        else:
-            if d is placed and here:
-                res["files"].append({"file": str(d), "action": "refuse",
-                                     "why": "the thread is here under another folder name: " + here[0]["dir"]})
-                continue
-            n = _write_translated(s, d, f) if apply else sum(1 for line in open(s, "rb") if line.strip())
-            res["files"].append({"file": str(d), "action": "create", "lines": n})
             res["lines"] += n
     acts = {x["action"] for x in res["files"]}
     res["action"] = "refuse" if "refuse" in acts else "create" if "create" in acts else "append" if "append" in acts \

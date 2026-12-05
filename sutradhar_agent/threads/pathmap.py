@@ -108,6 +108,17 @@ class FolderMap:
             return norm_windows(best[0] + ("\\" + rest if rest else ""))
         return norm_windows(self.returning + p.replace("/", "\\"))
 
+    def with_pair(self, windows: str, linux: str) -> "FolderMap":
+        """A copy of the map in which this one pair comes first, so that it wins both ways.
+        Used for a thread that already has a working folder on each machine."""
+        if not (is_windows(windows) and is_linux(linux)):
+            return self
+        data = dict(self.data)
+        data["pairs"] = [[norm_windows(windows), norm_linux(linux)]] + [list(x) for x in self.data.get("pairs", [])]
+        m = FolderMap(data)
+        m.pairs.sort(key=lambda x: 0)       # keeps the file order; the new pair is first
+        return m
+
     def learn(self, folder: str) -> list | None:
         """Make sure a folder has an image that leads back to it, adding a pair if it does not.
 
@@ -120,6 +131,8 @@ class FolderMap:
             l = self.to_linux(w)
             if self.to_windows(l).lower() == w.lower():
                 return None
+            if any(pw.lower() == w.lower() and mode == "to_linux" for pw, pl, mode in self.pairs):
+                return None                 # two laptop folders lead to one on purpose
             if any(pl == l and pw.lower() != w.lower() and mode != "to_linux" for pw, pl, mode in self.pairs):
                 rest = w[3:].replace("\\", "/")
                 l = norm_linux(f"{self.holding}/{w[0]}" + ("/" + rest if rest else ""))
