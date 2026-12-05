@@ -389,6 +389,33 @@ def thread_of(agent: str) -> str:
     return f"agent/{agent}"
 
 
+WORKING_ON = {"talk": "your message", "routine": "a scheduled run", "session": "opening a session"}
+
+
+def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
+    """Every job of this agent that has not ended, of every kind: the running ones first."""
+    return c.execute("select state, claimed_by, kind, ticket_id, not_before > now() as held from jobs where agent = %s "
+                     "and state in ('queued', 'claimed') order by (state = 'claimed') desc, created_at", (agent,)).fetchall()
+
+
+def waiting_line(jobs: list[dict]) -> str:
+    """The one line the Talk page shows about this agent's work. A message that waits behind a
+    running task is not "waiting for a runner": the line names what is running and counts the rest."""
+    running = [j for j in jobs if j["state"] == "claimed"]
+    queued = [j for j in jobs if j["state"] == "queued"]
+    if running:
+        what = " and ".join(j["ticket_id"] or WORKING_ON.get(j["kind"], "a task") for j in running)
+        line = f"{running[0]['claimed_by']} is working on {what}…"
+        if queued:
+            line += f" {len(queued)} more {'is' if len(queued) == 1 else 'are'} waiting behind it."
+        return line
+    if not queued:
+        return ""
+    if all(j["held"] for j in queued):
+        return "On hold. It starts again by itself…"
+    return "Queued. Waiting for a runner to pick it up…"
+
+
 def thread_messages(c: psycopg.Connection, thread: str, after: str = "", limit: int = 60) -> list[dict]:
     q = ("select id, sender, recipient, body, at, recorded_at from messages where thread = %s "
          + ("and recorded_at > %s " if after else "") + "order by recorded_at desc limit %s")
@@ -444,8 +471,7 @@ def talk(request: Request, agent: str, _: str = Depends(owner)):
         raise HTTPException(404, "no such agent")
     with S.pool.connection() as c:
         msgs = thread_messages(c, thread_of(agent))
-        pending = c.execute("select count(*) as n from jobs where agent = %s and kind = 'talk' "
-                            "and state in ('queued', 'claimed')", (agent,)).fetchone()["n"]
+        pending = waiting_line(waiting_jobs(c, agent))
     return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending)
 
 
@@ -485,11 +511,11 @@ def talk_send(request: Request, agent: str, text: str = Form(...), _: str = Depe
 def talk_poll(agent: str, after: str = "", _: str = Depends(owner)):
     with S.pool.connection() as c:
         msgs = thread_messages(c, thread_of(agent), after)
-        jobs = c.execute("select state, claimed_by from jobs where agent = %s and kind = 'talk' "
-                         "and state in ('queued', 'claimed') order by created_at", (agent,)).fetchall()
-    return {"messages": [{"id": str(m["id"]), "sender": m["sender"], "who": m["who"], "body": m["body"], "searched": m["searched"],
+        jobs = waiting_jobs(c, agent)
+    return {"status": waiting_line(jobs),
+"messages": [{"id": str(m["id"]), "sender": m["sender"], "who": m["who"], "body": m["body"], "searched": m["searched"],
                           "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat()} for m in msgs],
-            "pending": [{"state": j["state"], "runner": j["claimed_by"]} for j in jobs]}
+            "pending": [{"state": j["state"], "runner": j["claimed_by"], "kind": j["kind"], "ticket": j["ticket_id"]} for j in jobs]}
 
 
 # ---------------------------------------------------------------- activity

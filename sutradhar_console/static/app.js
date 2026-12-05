@@ -230,10 +230,8 @@
         .then(function (j) {
           if (!j) { return; }
           j.messages.forEach(function (m) { add(m); thread.dataset.cursor = m.cursor; });
-          pending.hidden = j.pending.length === 0;
-          if (j.pending.length) {
-            pending.textContent = j.pending[0].state === "claimed" ? (j.pending[0].runner + " is working on it…") : "Queued. Waiting for a runner to pick it up…";
-          }
+          pending.hidden = !j.status;
+          if (j.status) { pending.textContent = j.status; }
         }).catch(function () {});
     }
     say.addEventListener("submit", function (ev) {

@@ -112,12 +112,15 @@ def test_talk_queues_a_job_and_a_runner_answers(site):
     assert "helper" in client.get("/talk").text
     r = client.post("/talk/helper", data={"text": "What is next?"}, headers={"X-Requested-With": "fetch"})
     mid = r.json()["id"]
+    assert client.get("/talk/helper/messages").json()["status"] == "Queued. Waiting for a runner to pick it up…"
 
     assert client.post("/api/jobs/claim").status_code == 401                      # unsigned
     assert signed(client, helper, "POST", "/api/jobs/claim").status_code == 403    # not a runner
     job = signed(client, runner, "POST", "/api/jobs/claim").json()["job"]
     assert job["id"] == mid and job["agent"] == "helper" and job["state"] == "claimed"
     assert signed(client, runner, "POST", "/api/jobs/claim").json()["job"] is None
+    assert client.get("/talk/helper/messages").json()["status"] == "runner-t is working on your message…"
+    assert "runner-t is working on your message…" in client.get("/talk/helper").text
 
     seen = signed(client, runner, "GET", "/api/threads?thread=agent/helper").json()["messages"]
     assert [m["text"] for m in seen] == ["What is next?"]
@@ -131,7 +134,22 @@ def test_talk_queues_a_job_and_a_runner_answers(site):
 
     assert signed(client, runner, "POST", f"/api/jobs/{mid}/finish", {"state": "done"}).json() == {"ok": True}
     poll = client.get("/talk/helper/messages").json()
-    assert [m["sender"] for m in poll["messages"]] == ["owner", "helper"] and poll["pending"] == []
+    assert [m["sender"] for m in poll["messages"]] == ["owner", "helper"] and poll["pending"] == [] and poll["status"] == ""
+
+
+def test_the_talk_page_names_the_running_task_a_message_waits_behind():
+    """A message that waits behind a running task of the same agent was shown as "waiting for a
+    runner" while the runner was at work: the line read only chat jobs and only the oldest of them."""
+    from sutradhar_console.app import waiting_line
+    task = {"state": "claimed", "claimed_by": "runner-t", "kind": "call", "ticket_id": "T-0007", "held": False}
+    ask = {"state": "queued", "claimed_by": None, "kind": "call", "ticket_id": "T-0008", "held": False}
+    said = {"state": "queued", "claimed_by": None, "kind": "talk", "ticket_id": None, "held": False}
+    assert waiting_line([task, ask, said]) == "runner-t is working on T-0007… 2 more are waiting behind it."
+    assert waiting_line([task, said]) == "runner-t is working on T-0007… 1 more is waiting behind it."
+    assert waiting_line([dict(task, ticket_id=None)]) == "runner-t is working on a task…"
+    assert waiting_line([said]) == "Queued. Waiting for a runner to pick it up…"
+    assert waiting_line([dict(said, held=True)]) == "On hold. It starts again by itself…"
+    assert waiting_line([]) == ""
 
 
 def test_an_agent_writes_to_a_ticket_through_the_api(site):

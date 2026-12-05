@@ -12,7 +12,7 @@
   <li class="{{ 'me' if m.sender == 'owner' else 'them' }}" data-id="{{ m.id }}"><span class="who">{{ m.who }}</span> <time datetime="{{ m.at.isoformat() }}">{{ m.at.strftime("%Y-%m-%d %H:%M") }}</time><div class="pre md">{{ m.body }}</div>{% if m.searched %}<p class="searched">Searched before answering: {% for q in m.searched %}<a href="/search?q={{ q | urlencode }}">{{ q }}</a>{{ ", " if not loop.last }}{% endfor %}</p>{% endif %}</li>
 {% endfor %}
 </ol>
-<p id="pending" class="pending" role="status" {{ 'hidden' if not pending }}>Queued for {{ agent.runner or "a runner" }}…</p>
+<p id="pending" class="pending" role="status" {{ 'hidden' if not pending }}>{{ pending }}</p>
 <form id="say" class="say" method="post" action="/talk/{{ agent.name }}">
   <ul class="given" hidden></ul>
   <label class="give" title="Attach a photo, a video or any file"><input type="file" multiple hidden>Attach</label>
