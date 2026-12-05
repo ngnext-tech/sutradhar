@@ -165,27 +165,30 @@ def messages(tool: str, rel: str, f: Path, offset: int = 0):
     return parse.PARSERS[tool](lines, rel), used
 
 
-STAGE = ("create temp table if not exists mem_stage (key text, at timestamptz, role text, said text, command text, "
+STAGE = ("create temp table if not exists mem_stage2 (key text, at timestamptz, role text, said text, command text, copy boolean, "
          "output text, session text, seq bigint, seen int, origin text) on commit delete rows")
 
 
 def store(c: psycopg.Connection, rows: list[dict], seen: int, origin: str = "file") -> int:
-    """Put a batch of messages in. Returns how many were new."""
+    """Put a batch of messages in. Returns how many were new. A message marked `copy` is
+    one a fork's file repeats of its parent: the parent's own file stores it, and here it
+    is only listed under the fork. (Storing it again from every fork made twenty files
+    wait on one another for the same rows.)"""
     if not rows:
         return 0
     c.execute(STAGE)
-    with c.cursor().copy("copy mem_stage (key, at, role, said, command, output, session, seq, seen, origin) from stdin") as cp:
+    with c.cursor().copy("copy mem_stage2 (key, at, role, said, command, output, session, seq, seen, origin, copy) from stdin") as cp:
         for r in rows:
             at = r["at"] if isinstance(r["at"], str) and WHEN.match(r["at"]) else None
-            cp.write_row((r["key"], at, r["role"], r["text"], r["command"], r["output"], r["session"], r["seq"], seen, origin))
+            cp.write_row((r["key"], at, r["role"], r["text"], r["command"], r["output"], r["session"], r["seq"], seen, origin, bool(r.get("copy"))))
     new = c.execute(
         "with put as (insert into mem_messages (key, at, role, said, command, output, origin, seen) "
-        "select distinct on (key) key, at, role, said, command, output, origin, seen from mem_stage order by key "
+        "select distinct on (key) key, at, role, said, command, output, origin, seen from mem_stage2 where not copy order by key "
         "on conflict (key) do update set seen = mem_messages.seen | excluded.seen, "
         " output = case when mem_messages.output = '' then excluded.output else mem_messages.output end "
         "where (mem_messages.seen & excluded.seen) = 0 or (mem_messages.output = '' and excluded.output <> '') "
         "returning (xmax = 0) as fresh) select count(*) filter (where fresh) as n from put").fetchone()
-    c.execute("insert into mem_in (session, key, seq) select distinct on (session, key) session, key, seq from mem_stage "
+    c.execute("insert into mem_in (session, key, seq) select distinct on (session, key) session, key, seq from mem_stage2 "
               "order by session, key, seq on conflict do nothing")
     return new["n"] if isinstance(new, dict) else new[0]
 
@@ -288,6 +291,92 @@ def sweep(connect, only=None, log=print, budget: float = 0, keeper: bool = False
             done["files"] += 1
             done["read"] += read
             done["new"] += new
+        if budget and time.time() - start > budget:
+            break
+    return done
+
+
+# ---------------------------------------------------------------- what a session spent
+
+USE_STAGE = ("create temp table if not exists mem_use_stage (session text, unit text, model text, at timestamptz, fresh bigint, "
+             "cache_read bigint, cache_write bigint, output bigint, reasoning bigint, total bigint) on commit delete rows")
+
+
+def store_use(c: psycopg.Connection, rows: list[dict]) -> None:
+    if not rows:
+        return
+    c.execute(USE_STAGE)
+    with c.cursor().copy("copy mem_use_stage (session, unit, model, at, fresh, cache_read, cache_write, output, reasoning, total) from stdin") as cp:
+        for r in rows:
+            at = r["at"] if isinstance(r["at"], str) and WHEN.match(r["at"]) else None
+            cp.write_row((r["session"], r["unit"], r["model"], at, r["fresh"], r["cache_read"], r["cache_write"], r["output"],
+                          r["reasoning"], r["total"]))
+    c.execute("insert into mem_use (session, unit, model, at, fresh, cache_read, cache_write, output, reasoning, total) "
+              "select session, unit, max(model), min(at), max(fresh), max(cache_read), max(cache_write), max(output), max(reasoning), max(total) "
+              "from mem_use_stage group by session, unit "
+              "on conflict (session, unit) do update set fresh = greatest(mem_use.fresh, excluded.fresh), "
+              " cache_read = greatest(mem_use.cache_read, excluded.cache_read), cache_write = greatest(mem_use.cache_write, excluded.cache_write), "
+              " output = greatest(mem_use.output, excluded.output), reasoning = greatest(mem_use.reasoning, excluded.reasoning), "
+              " total = greatest(mem_use.total, excluded.total), model = case when mem_use.model = '' then excluded.model else mem_use.model end")
+
+
+def load_use_file(c: psycopg.Connection, place: str, tool: str, rel: str, f: Path) -> int:
+    """Read what is new in one transcript for usage. Returns the units read."""
+    from . import usage
+    size = f.stat().st_size
+    row = c.execute("select use_loaded, use_state from mem_files where place = %s and tool = %s and path = %s", (place, tool, rel)).fetchone()
+    loaded, state = (row["use_loaded"], row["use_state"]) if row else (0, None)
+    if size == loaded:
+        return 0
+    whole = f.name.endswith(".zst")
+    if size < loaded or whole:
+        loaded, state = 0, None
+    lines, used = lines_from(f, loaded)
+    if tool == "claude":
+        units, about = usage.claude(lines, rel)
+        state = None
+    else:
+        units, about, state = usage.codex(lines, rel, state)
+    for i in range(0, len(units), BATCH):
+        store_use(c, units[i:i + BATCH])
+    sids = {u["session"] for u in units} | {about["session"]}
+    for sid in sids:
+        if units:
+            c.execute("insert into mem_sessions (id, tool, kind) values (%s, %s, %s) on conflict (id) do nothing",
+                      (sid, tool, "subagent" if ":" in sid else "main"))
+        started = about["started"] if isinstance(about.get("started"), str) and WHEN.match(about["started"]) else None
+        c.execute("update mem_sessions set started = least(started, %s::timestamptz), "
+                  "parent = case when parent = '' then %s else parent end, "
+                  "first_model = case when first_model = '' then %s else first_model end where id = %s",
+                  (started, about.get("parent") or "", about.get("first_model") or "", sid))
+    c.execute("insert into mem_files (place, tool, path, use_loaded, use_state) values (%s, %s, %s, %s, %s::jsonb) "
+              "on conflict (place, tool, path) do update set use_loaded = excluded.use_loaded, use_state = excluded.use_state",
+              (place, tool, rel, size if whole else loaded + used, json.dumps(state) if state else None))
+    return len(units)
+
+
+def sweep_use(connect, only=None, log=print, budget: float = 0, keeper: bool = False) -> dict:
+    """One pass over the archive for usage: like `sweep`, each file its own transaction."""
+    done = {"files": 0, "units": 0, "failed": 0}
+    if keeper and hold_file().exists():
+        return done
+    start = time.time()
+    with connect() as c:
+        have = {(r["place"], r["tool"], r["path"]): r["use_loaded"] for r in c.execute("select place, tool, path, use_loaded from mem_files")}
+    for place, tool, rel, f in transcript_files():
+        if tool not in ("claude", "codex") or (only and not only(place, tool, rel)):
+            continue
+        try:
+            if have.get((place, tool, rel)) == f.stat().st_size:
+                continue
+            with connect() as c:
+                n = load_use_file(c, place, tool, rel, f)
+        except Exception as e:
+            done["failed"] += 1
+            log(f"usage: {place}/{tool}/{rel}: {e!r}")
+            continue
+        done["files"] += 1
+        done["units"] += n
         if budget and time.time() - start > budget:
             break
     return done

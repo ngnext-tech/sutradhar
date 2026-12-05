@@ -199,7 +199,7 @@ def codex(lines, rel: str, origin: dict | None = None):
             times[sig] = times.get(sig, 0) + 1
             was = origin.get((sig, times[sig]))
             if was:
-                m["key"], m["at"] = was
+                m["key"], m["at"], m["copy"] = was[0], was[1], True
         return m
 
     for line in lines:

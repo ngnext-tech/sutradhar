@@ -13,6 +13,8 @@
   python -m sutradhar_memory prompts HISTORY          add the owner's prompts for threads of which nothing else is left
   python -m sutradhar_memory counts                   what the store holds now
   python -m sutradhar_memory verify                   read every transcript again and check each message is in the store
+  python -m sutradhar_memory usage [--workers N]      read what every session spent in tokens from the archive
+  python -m sutradhar_memory tokens [--compare SESSIONS]   the monthly rollup; or the store beside the corpus, session by session
   python -m sutradhar_memory search "words" [--open REF]
   python -m sutradhar_memory test FOLDER              run the owner's cases against the store
 """
@@ -42,6 +44,48 @@ def _share(rel: str, n: int) -> int:
 def _load_part(args) -> dict:
     i, n = args
     return load.sweep(connect, only=lambda place, tool, rel: _share(rel, n) == i, log=lambda s: print(s, flush=True))
+
+
+def _use_part(args) -> dict:
+    i, n = args
+    return load.sweep_use(connect, only=lambda place, tool, rel: _share(rel, n) == i, log=lambda s: print(s, flush=True))
+
+
+def tokens_compare(c, path: str) -> dict:
+    """The store's figures per session beside the corpus's own (`path`: the session records
+    written by `corpus_export.py raw`). Says how many sessions agree to the token."""
+    import gzip
+    from . import tokens
+    mine = tokens.by_session(c)
+    alias = {}
+    for sid in mine:
+        if ":agent-" in sid:
+            alias[sid.rsplit(":", 1)[1]] = sid
+    files = {r["session"] for r in c.execute("select distinct session from mem_use where origin = 'file'")}
+    n = {"sessions_in_the_corpus_with_tokens": 0, "same_to_the_token": 0, "different": 0, "not_in_the_store": 0}
+    sums = {"corpus": 0, "store_same_sessions": 0}
+    worst = []
+    for line in gzip.open(path, "rt", encoding="utf-8"):
+        d = json.loads(line)
+        theirs = int((d.get("usage") or {}).get("total_tokens") or 0)
+        if not theirs:
+            continue
+        n["sessions_in_the_corpus_with_tokens"] += 1
+        sid = d["_id"] if d["_id"] in mine else alias.get(d["_id"], d["_id"])
+        sums["corpus"] += theirs
+        if sid not in mine or sid not in files and sid not in mine:
+            n["not_in_the_store"] += 1
+            continue
+        ours = sum(u["total_tokens"] for u in mine[sid].values())
+        sums["store_same_sessions"] += ours
+        if ours == theirs:
+            n["same_to_the_token"] += 1
+        else:
+            n["different"] += 1
+            worst.append((abs(ours - theirs), d["_id"], d.get("source_agent"), theirs, ours, (d.get("usage_dedup") or {}).get("basis") or ""))
+    worst.sort(reverse=True)
+    return {**n, **sums, "store_all_sessions": sum(u["total_tokens"] for m in mine.values() for u in m.values()),
+            "largest_differences": [{"session": w[1], "cli": w[2], "corpus": w[3], "store": w[4], "basis": w[5]} for w in worst[:15]]}
 
 
 def _count_file(args):
@@ -310,6 +354,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("load"); p.add_argument("--workers", type=int, default=6)
     sub.add_parser("docs"); sub.add_parser("counts")
     p = sub.add_parser("verify"); p.add_argument("--workers", type=int, default=8)
+    p = sub.add_parser("usage"); p.add_argument("--workers", type=int, default=6)
+    p = sub.add_parser("tokens"); p.add_argument("--compare", default="")
     p = sub.add_parser("corpus"); p.add_argument("file"); p.add_argument("--place", required=True)
     p = sub.add_parser("corpus-need"); p.add_argument("file"); p.add_argument("--place", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("corpus-unheld"); p.add_argument("file"); p.add_argument("--place", required=True); p.add_argument("--out", required=True)
@@ -331,6 +377,11 @@ def main(argv=None) -> int:
             parts = pool.map(_load_part, [(i, a.workers) for i in range(a.workers)])
         total = {k: sum(p[k] for p in parts) for k in parts[0]}
         print(json.dumps({**total, "seconds": round(time.time() - start)}))
+    elif a.cmd == "usage":
+        start = time.time()
+        with mp.Pool(a.workers) as pool:
+            parts = pool.map(_use_part, [(i, a.workers) for i in range(a.workers)])
+        print(json.dumps({**{k: sum(p[k] for p in parts) for k in parts[0]}, "seconds": round(time.time() - start)}))
     elif a.cmd == "verify":
         print(json.dumps(verify(a.workers), indent=1))
     elif a.cmd == "docs":
@@ -347,6 +398,9 @@ def main(argv=None) -> int:
                 out, said = corpus_unheld(c, a.file, a.place)
                 Path(a.out).write_text(json.dumps(out), encoding="utf-8")
                 print(json.dumps(said, indent=1))
+            elif a.cmd == "tokens":
+                from . import tokens
+                print(json.dumps(tokens_compare(c, a.compare) if a.compare else tokens.monthly(c), indent=1))
             elif a.cmd == "corpus-check":
                 from . import check
                 print(json.dumps(check.account(c, a.file, a.out), indent=1))
