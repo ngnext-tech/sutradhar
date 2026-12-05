@@ -159,3 +159,11 @@ def test_plan_statuses(fmap, tmp_path):
     assert by[SID]["status"] == "the laptop is ahead" and by[SID]["install_on"] == ["workhorse"]
     assert by[other]["status"] == "only on the workhorse" and by[other]["install_on"] == ["laptop"]
     assert by[secret]["status"] == "out of scope" and by[secret]["install_on"] == []
+
+
+def test_command_line_loads():
+    """The command module itself must import and parse: it was once shipped with a broken string."""
+    from sutradhar_agent.threads import __main__ as cli
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["sync", "--help"])
+    assert stop.value.code == 0

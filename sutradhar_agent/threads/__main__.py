@@ -70,8 +70,7 @@ def main(argv=None) -> int:
         except Exception as e:      # a scheduled run has no screen: the log is where a failure is seen
             state.mkdir(parents=True, exist_ok=True)
             with open(state / "sync.log", "a", encoding="utf-8") as f:
-                f.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "failed": repr(e)[:600]}) + "
-")
+                f.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "failed": repr(e)[:600]}) + "\n")
             raise
         if sys.stdout:
             print(json.dumps(out, indent=1, ensure_ascii=False))
