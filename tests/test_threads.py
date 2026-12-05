@@ -127,7 +127,8 @@ def test_install_creates_then_appends_then_refuses(fmap, tmp_path):
     placed = dst / encode_claude(cwd) / f"{SID}.jsonl"
     assert done["action"] == "create" and done["made_folder"] == cwd and os.path.isdir(cwd)
     got = [json.loads(x) for x in open(placed, encoding="utf-8")]
-    assert [g["cwd"] for g in got] == ["/home/me/routers"] * 3 and got[0]["message"] == win[0]["message"]
+    want = cwd if cwd.startswith("/") else "/home/me/routers"      # on Linux the test folder is itself the working folder
+    assert [g["cwd"] for g in got] == [want] * 3 and got[0]["message"] == win[0]["message"]
     assert (placed.parent / SID / "subagents" / "agent-a.jsonl").is_file()
     assert claude.install(**kw, apply=True)["action"] == "skip"         # just written: counts as in use
     for p in placed.parent.rglob("*.jsonl"):
