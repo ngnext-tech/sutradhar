@@ -63,9 +63,18 @@ def main(argv=None) -> int:
         r = a.remote_root
         remote = sync.Remote(a.host, f"{r}/app", f"{r}/venv/bin/python", f"{r}/work/thread-sync", f"{r}/archive",
                              a.remote_map, f"{r}/backups/thread-sync")
-        out = sync.one_pass(remote, Path(a.state) if a.state else state_dir() / "thread-sync", Path(a.map), Path(a.backup),
-                            artifacts=(Path(a.artifacts), a.remote_artifacts) if a.artifacts else None, apply=not a.dry)
-        print(json.dumps(out, indent=1, ensure_ascii=False))
+        state = Path(a.state) if a.state else state_dir() / "thread-sync"
+        try:
+            out = sync.one_pass(remote, state, Path(a.map), Path(a.backup),
+                                artifacts=(Path(a.artifacts), a.remote_artifacts) if a.artifacts else None, apply=not a.dry)
+        except Exception as e:      # a scheduled run has no screen: the log is where a failure is seen
+            state.mkdir(parents=True, exist_ok=True)
+            with open(state / "sync.log", "a", encoding="utf-8") as f:
+                f.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "failed": repr(e)[:600]}) + "
+")
+            raise
+        if sys.stdout:
+            print(json.dumps(out, indent=1, ensure_ascii=False))
         return 0
 
     if a.cmd == "plan":

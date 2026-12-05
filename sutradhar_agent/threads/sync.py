@@ -34,7 +34,9 @@ class Remote:
         self.archive, self.fmap, self.backup = archive, fmap, backup
 
     def ssh(self, command: str, stdin: bytes | None = None, timeout: int = 3600) -> bytes:
-        p = subprocess.run(["ssh", "-o", "BatchMode=yes", self.host, command], input=stdin, capture_output=True, timeout=timeout)
+        quiet = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}    # no console flash from a scheduled run
+        p = subprocess.run(["ssh", "-o", "BatchMode=yes", self.host, command], input=stdin, capture_output=True,
+                           timeout=timeout, **quiet)
         if p.returncode:
             raise RuntimeError(f"on {self.host}: {command[:80]}: {p.stderr.decode('utf-8', 'replace')[-400:]}")
         return p.stdout
