@@ -1,0 +1,91 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Settings: how an installation behaves, in one file its owner can read and change.
+
+The file is `settings.json` in the private data folder (`NG_NEXT_SUTRADHAR_DATA`). Nothing about a
+particular installation is in the repository. Every key has a default, so the file may hold
+only what differs. For one value the order is:
+
+1. an environment variable `NG_NEXT_SUTRADHAR_<KEY IN CAPITALS>` (for a service file or a test),
+2. for a runner: `"runners": {"<runner name>": {"<key>": ...}}` in the file,
+3. the key at the top of the file,
+4. the default below.
+
+The file is read again when it changes; no restart is needed for the keys read here. The
+keys, what each does and who reads it are listed in `docs/SETTINGS.md`. A test fails if a
+key is added here and not described there.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+DEFAULTS: dict = {
+    # What the texts call the machine that holds the ledger and the console.
+    "server_name": "the server",
+    # The queue. Jobs wait only for jobs they are connected to; these are the limits on the rest.
+    "per_agent": 2,                 # running jobs one agent may have at once
+    "parallel": 2,                  # jobs one runner works on at once
+    "job_timeout_seconds": 1800,    # how long one job may run before the runner stops it
+    "poll_seconds": 3.0,            # how often an idle runner asks for work
+    # What the console does about work that is not moving.
+    "stale_job_minutes": 3,         # a running job whose runner has not been heard from is put back
+    "runner_quiet_seconds": 600,    # the owner is told when a runner has not asked for work this long while work waits
+    # The named agent that reads what is about to go out to other people before the owner is asked.
+    # No agent of that name: nothing is reviewed.
+    "reviewer_agent": "reviewer",
+}
+
+_cache: dict = {"file": None, "mtime": None, "data": {}}
+
+
+def _file() -> Path | None:
+    d = os.environ.get("NG_NEXT_SUTRADHAR_DATA")
+    return Path(d) / "settings.json" if d else None
+
+
+def load() -> dict:
+    """The file's content, or {} when there is none or it cannot be read."""
+    f = _file()
+    try:
+        mtime = f.stat().st_mtime if f else None
+    except OSError:
+        mtime = None
+    if f is None or mtime is None:
+        return {}
+    if _cache["file"] != str(f) or _cache["mtime"] != mtime:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        _cache.update(file=str(f), mtime=mtime, data=data if isinstance(data, dict) else {})
+    return _cache["data"]
+
+
+def get(key: str, runner: str = ""):
+    """One setting, of the type of its default."""
+    default = DEFAULTS[key]
+    data = load()
+    for found in (os.environ.get("NG_NEXT_SUTRADHAR_" + key.upper()),
+                  ((data.get("runners") or {}).get(runner) or {}).get(key) if runner else None,
+                  data.get(key)):
+        if found is None or found == "":
+            continue
+        try:
+            return type(default)(found)
+        except (TypeError, ValueError):
+            continue
+    return default
+
+
+def server() -> str:
+    """What the machine that holds the ledger is called in texts: "the server" unless its owner named it."""
+    return str(get("server_name")).strip() or DEFAULTS["server_name"]
+
+
+def Server() -> str:
+    """The same, to start a sentence with."""
+    s = server()
+    return s[:1].upper() + s[1:]

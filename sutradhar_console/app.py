@@ -33,14 +33,13 @@ from psycopg_pool import ConnectionPool
 from sutradhar_agent import profiles
 from sutradhar_db import export, signing, store
 
-from sutradhar_agent import intake
+from sutradhar_agent import intake, settings
 from sutradhar_memory import load as memload, search as memsearch
 from . import access, archive, auth, decisions, files, proof, push, routines
 
 HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
 COOKIE = "sutradhar_session"
-STALE_JOB = "3 minutes"
 
 templates = Jinja2Templates(directory=HERE / "templates")
 
@@ -91,8 +90,6 @@ def keep_memory() -> None:
         n += 1
 
 
-PER_AGENT = max(1, int(os.environ.get("NG_NEXT_SUTRADHAR_PER_AGENT", "2")))   # jobs one agent may have running at once
-RUNNER_QUIET = 600            # seconds without a runner asking for work before the owner is told
 SEEN: dict = {}               # runner -> when it last asked for work
 TOLD_DOWN: set = set()        # runners the owner has been told about, until they are back
 TOLD_LIMIT: dict = {}         # (runner, cli) -> until when the owner need not be told again
@@ -109,7 +106,7 @@ def tell_owner(c, agent: str, text: str, ticket: str = "") -> None:
 def sweep(c, now: float) -> dict:
     """Once a minute: put back jobs whose runner stopped answering, and say what the owner
     should know about work that is not moving. Returns what it did, for tests."""
-    did = {"requeued": c.execute("select requeue_stale_jobs(%s::interval) as n", (STALE_JOB,)).fetchone()["n"],
+    did = {"requeued": c.execute("select requeue_stale_jobs(%s::interval) as n", (f"{max(1, settings.get('stale_job_minutes'))} minutes",)).fetchone()["n"],
            "gave_up": 0, "down": []}
     # A job that was given up after three attempts: said once, in the face's thread.
     for j in c.execute("select id, agent, ticket_id, kind, payload from jobs where state = 'failed' "
@@ -124,7 +121,7 @@ def sweep(c, now: float) -> dict:
                         "and runner is not null and not_before < now() - interval '10 minutes' group by runner").fetchall()
     for w in waiting:
         quiet = now - SEEN.get(w["runner"], STARTED)
-        if quiet > RUNNER_QUIET and w["runner"] not in TOLD_DOWN:
+        if quiet > settings.get("runner_quiet_seconds") and w["runner"] not in TOLD_DOWN:
             TOLD_DOWN.add(w["runner"])
             tell_owner(c, "", f"{w['runner']} has not asked for work for {int(quiet // 60)} minutes and {w['n']} job(s) wait for it. "
                        "The machine may be off, asleep or without network. The jobs stay queued and start by themselves when it is back.")
@@ -735,7 +732,8 @@ def api_event(ctx=Depends(signed)):
         try:
             now_waiting = (change or p.get("fields") or {}).get("status") == "waiting-owner"
             t = c.execute("select title, fields->>'next_step' as next_step from tickets where id = %s", (e["ticket_id"],)).fetchone()
-            reviewer = proof.REVIEWER if proof.REVIEWER in profiles.all_profiles() and e["writer"] != proof.REVIEWER else ""
+            who = proof.reviewer()
+            reviewer = who if who in profiles.all_profiles() and e["writer"] != who else ""
             if now_waiting and e["writer"] != "owner":      # a ticket someone else just put in the owner's hands
                 S.push.notify("Waiting on you", f"{e['ticket_id']} {t['title'] if t else ''}",
                               f"/ticket/{e['ticket_id']}", tag=e["ticket_id"])
@@ -1123,15 +1121,15 @@ def api_usage(days: int = 7, ctx=Depends(signed)):
 def api_claim(ctx=Depends(signed)):
     """The next job for this runner. A job waits only for a running or older job it is connected
     to (the same ticket, chat thread, message it was split from, routine, session or project
-    folder: `links`, set in the database). Anything else starts at once, up to PER_AGENT running
-    jobs for one agent. See migration 0011 and docs/SURVIVE.md."""
+    folder: `links`, set in the database). Anything else starts at once, up to `per_agent` running
+    jobs for one agent (a setting). See migration 0011 and docs/SURVIVE.md."""
     who = runner_only(ctx[0])
     SEEN[who] = time.time()
     with S.pool.connection() as c:
         if who in TOLD_DOWN:
             TOLD_DOWN.discard(who)
             tell_owner(c, "", f"{who} is back and taking work again.")
-        j = c.execute("select * from claim_next(%s, %s)", (who, PER_AGENT)).fetchone()
+        j = c.execute("select * from claim_next(%s, %s)", (who, max(1, settings.get("per_agent")))).fetchone()
     return {"job": jsonable(j) if j else None}
 
 

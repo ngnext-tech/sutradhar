@@ -23,7 +23,7 @@ from pathlib import Path
 
 from sutradhar_db import signing
 
-from . import adapters, intake, local, profiles, sessions, shipper
+from . import adapters, intake, local, profiles, sessions, settings, shipper
 from .client import ApiError, Client, Offline
 
 REPO = Path(__file__).resolve().parent.parent
@@ -592,12 +592,12 @@ PROOF_LOCK = threading.Lock()            # two jobs starting together must not b
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", default=os.environ.get("NG_NEXT_SUTRADHAR_RUNNER"), required=not os.environ.get("NG_NEXT_SUTRADHAR_RUNNER"))
-    ap.add_argument("--poll", type=float, default=3.0, help="seconds between checks when idle")
-    ap.add_argument("--timeout", type=int, default=1800, help="seconds a single job may run")
+    ap.add_argument("--poll", type=float, default=None, help="seconds between checks when idle (setting poll_seconds)")
+    ap.add_argument("--timeout", type=int, default=None, help="seconds a single job may run (setting job_timeout_seconds)")
     ap.add_argument("--once", action="store_true", help="take at most one job, then exit")
-    ap.add_argument("--parallel", type=int, default=int(os.environ.get("NG_NEXT_SUTRADHAR_PARALLEL", "2")),
+    ap.add_argument("--parallel", type=int, default=None,
                     help="how many jobs this runner works on at once (the console hands out only jobs that are "
-                         "not connected to one already running)")
+                         "not connected to one already running; setting parallel)")
     ap.add_argument("--no-archive", action="store_true", help="do not ship transcripts from this machine")
     ap.add_argument("--working-copy", action="store_true",
                     help="laptop: keep a working copy and an outbox, and read profiles from the copy")
@@ -606,6 +606,11 @@ def main() -> int:
     a = ap.parse_args()
     if not a.name.startswith("runner-"):
         sys.exit("a runner's name starts with runner-")
+    # What the command line does not say comes from the settings file, read again on each use,
+    # so a changed limit needs no restart.
+    parallel = lambda: max(1, a.parallel or settings.get("parallel", a.name))
+    timeout = lambda: a.timeout or settings.get("job_timeout_seconds", a.name)
+    poll = lambda: a.poll or settings.get("poll_seconds", a.name)
     global LOG_FILE
     if a.log:
         Path(a.log).parent.mkdir(parents=True, exist_ok=True)
@@ -627,7 +632,7 @@ def main() -> int:
     while True:
         for k in [k for k, (t, _) in active.items() if not t.is_alive()]:
             del active[k]
-        if len(active) >= max(1, a.parallel) and not a.once:
+        if len(active) >= parallel() and not a.once:
             time.sleep(1)
             continue
         try:
@@ -646,16 +651,16 @@ def main() -> int:
             time.sleep(30)
             continue
         if job and a.once:
-            work(job, Client(a.name), a.name, a.timeout)
+            work(job, Client(a.name), a.name, timeout())
         elif job:
             # Each job has its own connection to the console and its own thread.
-            t = threading.Thread(target=work, args=(job, Client(a.name), a.name, a.timeout), daemon=True)
+            t = threading.Thread(target=work, args=(job, Client(a.name), a.name, timeout()), daemon=True)
             active[job["id"]] = (t, job.get("agent") or "")
             t.start()
         if a.once:
             return 0
         if not job:
-            time.sleep(a.poll)
+            time.sleep(poll())
 
 
 if __name__ == "__main__":

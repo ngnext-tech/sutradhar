@@ -37,7 +37,10 @@ PATH = re.compile(r"(?<![\w:/.-])(~?/(?:home|srv|var|etc|opt|tmp|usr)/[^\s\"'`,;
 TICKET = re.compile(r"\bT-\d{4}\b")
 OUTBOUND = re.compile(r"\b(post(ed|ing)?|send|sent|sending|publish(ed|ing)?|repl(y|ies|ied)|e-?mail(ed|s)?|tweet|comment|"
                       r"outreach|newsletter|press release|dm|message to)\b", re.I)
-REVIEWER = "reviewer"
+def reviewer() -> str:
+    """The agent that reads what is about to go out to other people: the setting `reviewer_agent`."""
+    from sutradhar_agent import settings
+    return str(settings.get("reviewer_agent"))
 MARK = "Review by a fresh reader"
 
 
