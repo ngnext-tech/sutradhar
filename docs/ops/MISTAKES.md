@@ -1,0 +1,272 @@
+# Mistakes log
+
+Appended as mistakes are found, in the same commit as the fix. Each entry: what was expected, what happened, the wrong mental model, and the one-line rule that would have prevented it.
+
+## 2026-12-02: "the missing piece is a ledger"
+
+- **Expected:** the analysis would name the root cause of lost tasks.
+- **What happened:** the first conclusion was that no ledger existed outside the chat. The owner pointed out that a shared wiki had been set up as common memory from the start.
+- **Wrong mental model:** absence of a store, when the real problem was that using the store was optional. Measured afterwards: the chat bots wrote to the wiki about three times as often as they read it, and the two main bots almost never read it.
+- **Rule:** before proposing a new store, check whether one exists and measure how it was actually used. Enforcement beats existence.
+
+## 2026-12-03: a package install restarted an unrelated service
+
+- **Expected:** installing PostgreSQL on the server would touch only PostgreSQL. The owner's approval covered nothing else on that machine.
+- **What happened:** the install was simulated first to see which packages would change (11 new, none upgraded), but the distribution's `needrestart` hook then restarted `cron.service`, because cron was running against a library updated earlier. It was down for about a second. No other service was restarted; this was checked in the system journal.
+- **Wrong mental model:** "the package list is the whole effect of an install". Post-install hooks act on the rest of the machine.
+- **Rule:** on a machine that runs anything else, run package installs with `NEEDRESTART_SUSPEND=1`, and check the journal for restarts afterwards.
+
+## 2026-12-03: a git bundle of a branch does not carry HEAD
+
+- **Expected:** `git clone` of a bundle made with `git bundle create FILE main` would check out the code.
+- **What happened:** the clone came out empty ("remote HEAD refers to nonexistent ref").
+- **Wrong mental model:** a bundle is a whole repository. It holds only the refs named when it was made.
+- **Rule:** clone a bundle with `-b main`, or update an existing clone with `git fetch FILE main`.
+
+## 2026-12-03: the answer box posted to the wrong address
+
+- **Expected:** pressing Answer on the waiting page would save the owner's answer.
+- **What happened:** every answer came back "Not Found". The form's buttons are named `action`, and in a browser `form.action` then returns the button, not the form's address. The server tests passed because they post to the address directly.
+- **Wrong mental model:** "the endpoint is tested, so the page works". The page's script is a separate program and was not exercised until a real browser clicked the button. It was caught in the browser check on a scratch copy, before the owner saw it.
+- **Rule:** read a form's address with `getAttribute("action")`; and no page is called working until a browser has clicked through it.
+
+## 2026-12-03: assumed the shape of a CLI's JSON output
+
+- **Expected:** `claude -p --output-format json` prints one JSON object with the result.
+- **What happened:** the installed version prints a list of records with the result among them. The runner's handler crashed on the first real call; the fake CLI used in tests had hidden it.
+- **Wrong mental model:** remembering a tool's output format instead of looking at it. The flags had been checked against `--help`; the output had not been checked at all.
+- **Rule:** before parsing a tool's output, run the tool once and read what it prints. A fake in a test proves the code around the tool, not the tool.
+
+## 2026-12-03: `pkill -f` killed the shell that ran it
+
+- **Expected:** `pkill -f "port 8748"` over ssh would stop the scratch console.
+- **What happened:** it also matched the remote shell, whose own command line contained the same text, and the session died with no output. Twice: the second pattern still appeared later in the same command.
+- **Wrong mental model:** the pattern matches only the target. It matches every process whose command line contains it, including the one issuing it.
+- **Rule:** stop a process by its pid or its service name, not by a text pattern.
+
+## 2026-12-03: called a host open to the internet from a test that never left the building
+
+- **Expected:** fetching a site that is protected by an address rule with a web-fetch helper, and later with a "remote" helper, would show what an outside machine gets.
+- **What happened:** both helpers ran on the same machine and left from an address that the site's own rule allows. They got the page, and the owner was told the site was exposed. It was not: a check from a truly outside network was refused. The claim was withdrawn.
+- **Wrong mental model:** "a tool with web or remote in its name runs somewhere else". Where a request leaves from was assumed, not measured.
+- **Rule:** before saying anything is reachable or not "from outside", print the address the test leaves from and compare it with the site's own. If no outside vantage exists, say the outside check was not done.
+
+## 2026-12-03: the standby installer failed on its first real run, twice
+
+- **Expected:** `deploy/install-standby.ps1` would install the tunnel program and merge the settings.
+- **What happened:** first, a path came out as `sutradhar` + a backspace character + `in`, because the script text was written through a layer that turned `\b` into a control character; a folder with a broken name was created (removed). Second, a new parameter `$Settings` collided with the existing variable `$settings` (PowerShell names ignore case), so the scheduled task could not be registered. Both were caught by running the installer for real, before the owner used anything.
+- **Wrong mental model:** "the file I generated contains what I typed", and "a new parameter name is free if I have not used that spelling".
+- **Rule:** after generating a file that contains backslashes, scan it for control characters and read the lines back. In PowerShell, check a new parameter name against every variable in the script without regard to case. An installer is not done until it has run once on the real machine.
+
+## 2026-12-04: the standby console turned its owner away after a good sign-in
+
+- **Expected:** after a good sign-in under the standby's public name, the owner would see his waiting list.
+- **What happened:** he got "the standby console answers this machine only", on the laptop and on the phone. The web server's default is to trust the forwarding header from a caller on the same machine and report the visitor's address as the caller. The tunnel program adds that header, so every request through the tunnel looked like it came from elsewhere and the "this machine only" rule refused it. The checks before release had no sign-in, so they never got past the sign-in gate to this rule.
+- **Wrong mental model:** "the caller's address is the address of the connection". With a proxy in front and defaults untouched, it is whatever the header says.
+- **Rule:** when a rule depends on the caller's address, turn the server's proxy-header handling off (or set it on purpose) and test the rule with the forwarding header present.
+
+## 2026-12-04: notifications arrived minutes late
+
+- **Expected:** "Send a test" would put a notification on the owner's phone within seconds.
+- **What happened:** several tests arrived together minutes later. Only approvals were sent with the push header `Urgency: high`; everything else went as `normal`, which a phone's push service may hold until the phone next wakes.
+- **Wrong mental model:** "urgency is a ranking among my own messages". To the push service it is a delivery class, and anything below high can wait for the device.
+- **Rule:** a notification a person is waiting for is sent at high urgency. Delivery time is part of the feature: it is not checked until it has been timed on a real phone.
+
+## 2026-12-04: the first fix for late notifications was a guess
+
+- **Expected:** sending at high urgency (0.9.7) would make notifications arrive in seconds.
+- **What happened:** still late. Timing one request from the server showed the cause: the push service's name resolves to four IPv6 addresses before the IPv4 ones, and on a machine with no working IPv6 route Python tries each address with the full 15 second timeout. Every send left about 60 seconds late. The earlier reachability check had used `curl`, which races both families and so hid it.
+- **Wrong mental model:** "the delay is on the phone's side", decided without measuring the server's side; and "curl reached it, so the program will".
+- **Rule:** before explaining a delay, time each hop with the same client the program uses. A fix is not reported until the measured number has changed.
+
+
+## 2026-12-04: the console could not be installed from the phone
+
+- **Expected:** the phone's browser would offer to install the console as an app, since it has a manifest, icons and a service worker.
+- **What happened:** the browser said "This app cannot be installed" and showed a letter that is not the console's. A browser fetches a manifest without the sign-in cookie unless the page asks otherwise, so behind the sign-in gate the request was answered with a redirect to the login page, not the manifest.
+- **Wrong mental model:** "the owner is signed in, so everything the page links to loads". Installability was never tried on a real phone through the public name.
+- **Rule:** behind a sign-in gate the manifest link carries `crossorigin="use-credentials"`. "Installable" is claimed only after the install prompt was seen on a real device through the public name.
+
+## 2026-12-04: tabs of ended practice sessions printed rows of characters
+
+- **Expected:** a session tab whose CLI has ended is an ordinary PowerShell prompt.
+- **What happened:** the practice sessions were ended from outside (the process was stopped), so the CLI never turned off the terminal's mouse and focus reporting. Every mouse movement over the tab was then typed at the prompt as escape codes.
+- **Wrong mental model:** "when the process is gone the tab is clean". The terminal's modes belong to the tab, not to the process that set them.
+- **Rule:** whatever starts a full-screen program in a terminal also resets the terminal's modes after it, in a `finally`. A session is ended by asking it to exit, not by stopping its process, when a person will see the tab.
+
+## 2026-12-04: a reserved ticket number was also used by a ticket written as a file
+
+- **Expected:** the five numbers the laptop reserves for offline use belong to nobody else.
+- **What happened:** while the files were still the ledger, a session created two tickets as files by taking the highest number and adding one. Those two numbers were already in the laptop's reserved list. After an import the laptop could have opened a second ticket under the same number while offline.
+- **Wrong mental model:** "numbers come only from the database's counter". Until the cutover a second source of numbers existed (a person or session reading the folder), and the reserved list never looked at what tickets exist.
+- **Rule:** a reserved number is dropped as soon as a ticket with that number exists, before one is handed out and at every refresh. Two sources of the same number are closed by cutting over, not by care.
+
+## 2026-12-04: briefs written for an earlier system were imported whole, org chart included
+
+- **Expected:** a named agent is a name the owner remembers plus a small file of facts and rules; whoever is asked does the whole ask (`docs/ARCHITECTURE.md` decision 8: no inbox, no hierarchy, no relay).
+- **What happened:** the briefs written for an earlier agent system were copied in whole, under a note saying that system was not in use. They still told each agent whom it reports to, and to hand some kinds of work to another agent. Asked to post something that needs a small fix first, an agent would hand the fix on, which is the ceremony this tool exists to remove. Found by the owner's question, before any such run.
+- **Wrong mental model:** "old briefs are data, like tickets, and can be imported unchanged". They are instructions, and they carry the old organisation. Also: decision 8 was written only as what an agent is not, with no acceptance test, so nothing failed when the import contradicted it.
+- **Rule:** text written to instruct an earlier system is never imported as instructions; only its facts (accounts, voice, standing rules) are carried over, rewritten. A behaviour the design wants is stated as what to do and gets a test shown by output.
+
+## 2026-12-04: the check before commands was thinner than its description
+
+- **Expected:** "a check that runs before each command enforces the saved rules" (the architecture), and a failure of the check stops the call.
+- **What happened:** found by an outside review of the code, before any real miss. The check matched text only: `/bin/rm` was not caught, nor a wrapper such as `command rm`. If the check crashed, or could not start, the CLI treated that as "no objection" and ran the call; only a clean refusal stopped anything. Nothing would have noticed a CLI update that stopped calling hooks. And it stopped a harmless search because the text searched for contained the words of a database delete, leaving a false approval card.
+- **Wrong mental model:** "the hook is the CLI's feature, so it is a wall". It is a guardrail whose strength is its weakest path: the crash path and the not-called path had never been tried. The tests showed that listed commands were stopped, not that unlisted spellings and failures were.
+- **Rule:** a guard is tested on how it fails, not only on what it catches: a crash, a missing interpreter and "never called" must each end as stopped, and each has a test. What a guard cannot see is written beside what it can.
+
+## 2026-12-04: the hook command that stops a call under one shell let it through under another
+
+- **Expected:** the same hook command works for both model CLIs on both machines.
+- **What happened:** the codex CLI on Windows runs hooks through PowerShell. There the command written for a POSIX shell did not pass on the check's exit code, the CLI marked the hook "failed", and by its design a failed hook lets the call run. The new start-of-work proof refused to start any work, which is how it was found; nothing real ran.
+- **Wrong mental model:** "a hook command is a string the CLI runs". It is a string a particular shell runs, and each CLI on each system picks its own shell and has its own meaning for a hook that fails.
+- **Rule:** a guard is proven per CLI, per machine and per version by a real call that must be stopped and a real failure that must stop, never by reading the configuration. The proof exists so that work does not start when the guard is not there.
+
+## A test wrote into the real files folder (2026-12-04)
+
+- Expected: the test for giving a file writes only under its own temporary home.
+- What happened: the test client was still signed in from the test before it, and the temporary home was set after the first request. That request, meant to be refused, was accepted and left a one-byte file in the console's real files folder. It was removed by hand.
+- Wrong model: "each test starts signed out". The console fixture is shared by the whole file, so sign-in state carries over.
+- Rule: a test that writes files sets the sign-in state it needs itself (signed out first), and sets its temporary home before the first request that can be accepted.
+
+## A read-only routine set off a login alert every hour (2026-12-04)
+
+- Expected: an hourly read-only watch on another machine would be silent unless it found a fault, as the owner asked.
+- What happened: the routine logged in over ssh with a key that a person's own machine also used. The far machine alerts on every login and names the key, so the owner got an alert each hour that read as his own login. Another session needed dozens of tool calls to trace it back to this routine.
+- Wrong model: "a read-only command is invisible". A login is itself an event on the far machine, with its own watchers.
+- Rule: before a routine logs in to another machine, find out what that machine does on a login (alerts, audit) and which key it will see; a routine uses its own key, limited to its one command, and the owner is told what he will see before it is switched on.
+
+## Three guesses about what a store holds, told to the owner as facts (2026-12-05)
+
+- Expected: statements to the owner about which copy of the session history is complete would be measured.
+- What happened: (1) "the corpus on the server is the fuller one" (a corpus is an older index of sessions made by another tool, see `docs/SEARCH.md`), said because it had more sessions; measured, each machine's corpus had sessions the other lacked. (2) "the archive already has every transcript"; measured, it lacked one CLI's compressed sessions, every session of another CLI, and everything removed from disk before it began. (3) "ticket pages probably link file paths"; they did not. The owner caught the first two.
+- Wrong model: "larger means complete" and "built to copy everything means it holds everything".
+- Rule: a statement about what a store holds is measured, cited, or marked "not checked". Now rule 5 for every agent in `docs/SEARCH.md`.
+
+## The reader was changed after part of the history was loaded (2026-12-05)
+
+- Expected: a message has one key however often its file is read.
+- What happened: for a CLI that gives no ids, the key is a hash that includes how a tool call is written down. That wording was improved after one machine's sessions of that CLI had been loaded and before the other machine's were. The check that reads every transcript again then found messages "missing": they were stored under the old wording's keys. That CLI's sessions were removed from the store and read again; the check then found none missing.
+- Wrong model: "the reader only affects what is shown". Where there is no id, the reader's output is the identity.
+- Rule: after any change to a reader that can change a key, remove that CLI's sessions from the store and read them again, then run `python -m sutradhar_memory verify`.
+
+## A place name written the wrong way round marked every message of one machine wrongly (2026-12-05)
+
+- Expected: a command given a corpus as the place marks messages as "also found in that corpus".
+- What happened: the place was typed as `server-corpus`; the name is `corpus-server`. The code took any name it did not know for a machine's files, so every message that only the laptop's files hold was marked "found in the server's files". No words were changed. The mark was set again from the files themselves the same hour (the count then equalled what the files hold).
+- Wrong model: "an unknown name can fall back to a sensible default". For a mark that says where something came from, a guess is a false record.
+- Rule: a place is one of the known names or the command stops. `load.bit` now refuses anything else.
+
+## The check that reads every transcript again could not see what the reader itself dropped (2026-12-05)
+
+- Expected: "every message of every transcript is in the store", as `verify` reported.
+- What happened: `verify` reads the files with the same reader that loaded them, so what the reader loses, both sides lose. Putting every corpus turn in a class by its content (`corpus-check`), against the tool that made the corpus as a second reader, found three faults:
+  1. Lines were split with `splitlines`, which also breaks at the other line-break characters of Unicode. A record holding one inside its text (a fetched web page, a pasted post) was cut in two and dropped.
+  2. A Codex call's key was its time, kind and command line. Several calls of the same command in the same millisecond, in different folders, became one message, and all but one result was lost.
+  3. A forked Codex session's file begins with its parent's first record. The reader took the last such record as the file's session, so a fork's messages were listed under its parent, the fork itself listed nothing, and the parent's history, written again in every fork, was stored again each time.
+- Wrong model: "a check that re-reads the source proves the store". It proves the loader, not the reader. A reader is proven only against something that reads independently.
+- Rule: a claim that nothing is missing needs a second, independent reading of the source. `corpus-unheld` then `corpus-check` is that reading; it is run after any change to a reader, beside `verify`.
+
+## A staging table that is emptied "at commit" was filled many times in one transaction (2026-12-05)
+
+- Expected: each batch of a file's messages is put in once.
+- What happened: a file is one transaction of many batches, and the staging table is emptied only when the transaction ends. Every batch therefore put in all the earlier batches of the same file again. Nothing wrong was stored (putting a message in twice changes nothing), but a large file took many times longer than it should, and with twenty forks of one session being read at once the processes waited on one another for the same rows for minutes.
+- Wrong model: "on commit delete rows" read as "after each use".
+- Rule: a staging table is emptied at the start of every batch. Where several files hold the same messages (a fork and its parent), only one of them writes the message; the others only list it.
+
+## A wait that looked for a process found itself (2026-12-05)
+
+- Expected: `while pgrep -f "NAME"; do sleep; done` over ssh ends when the process ends.
+- What happened: the pattern also matches the shell that runs the loop, because the pattern is on its own command line. The loop never ended, and counts taken the same way were too high by the number of watchers.
+- Rule: write the pattern so it cannot match itself (`"[N]AME"`), or wait on a file the job writes when it is done.
+
+## A patch through a shell heredoc broke a string, and it was shipped untested (2026-12-05)
+
+- Expected: a small change to the thread sync's command module, made by a script fed through a heredoc in Git Bash, leaves the file valid.
+- What happened: the heredoc turned a backslash-n inside a Python string into a real line break. The module no longer parsed. It was committed and moved to the server without a test run, because the tests of the package did not import the command module. No service loads that module, so nothing running was affected; the next command found it.
+- Wrong mental model: "the tests passed a minute ago" was taken for "this commit is tested". The known trap (backslashes in a heredoc) was met a second time the same day.
+- Rule: a file that holds a backslash is changed with the editor tool, never through a heredoc; and the tests are run after the last change and before every commit that is moved to a server. The command module now has its own test.
+
+## The sync brought back threads that had been removed, because the archive never forgets (2026-12-05)
+
+- Expected: the two-way sync installs on a machine the threads it lacks.
+- What happened: "lacks" was decided from the archive, which keeps every transcript for ever. Two proof forks this session had made and removed on one machine came back on the other at the next pass. The same would have happened to any thread the owner removes on purpose.
+- Wrong mental model: "the archive mirrors each machine". It mirrors everything each machine ever had. Presence in the archive is history, not presence on the machine.
+- Rule: what a machine holds is asked of the machine at the time of the pass. A thread that is in a machine's half of the archive and no longer on that machine was removed or lost there; a routine pass does not reinstall it and does not spread its archived copy. Bringing threads back after a loss is a separate, deliberate command (`sync --bring-back`).
+
+## A commit said its tests passed when two had failed (2026-12-05)
+
+- Expected: `pytest ... | tail && git commit` commits only when the tests pass.
+- What happened: the exit code of a pipe is that of its last command, so `tail` hid two failures (unclosed files, which count as failures when warnings are errors) and the commit was made with a message that claimed a clean run. In the same change a test written through a heredoc lost its backslashes and passed by accident. Caught before the commit left the laptop; the commit was redone with a true message.
+- Wrong mental model: a chain of `&&` was trusted to carry a test result through a pipe.
+- Rule: the test run is its own step, read before the commit is made; never `test | tail && commit`.
+
+## The Talk page said "waiting for a runner" while the runner was at work (2026-12-05)
+
+- Expected: the line under a thread tells the owner whether his agent is working or waiting.
+- What happened: he sent one message with two asks. The first ask ran for thirty minutes as a task; his next message waited behind it, as the rule of one job per agent says it should. The page showed "Queued. Waiting for a runner to pick it up…" the whole time, and he had to ask in another session whether anything was stuck.
+- Wrong mental model: "what waits in a thread is chat". The line read only chat jobs, and only the oldest of them, so a running task of the same agent did not exist for it.
+- Rule: a status line is built from every job that can hold the thing up, not from the kind of job the page itself creates. It names what is running and counts what waits behind it. The line is made in one place on the server (`waiting_line`) and tested there.
+
+## An approval was asked where the owner was not, and his yes waited in line (2026-12-05)
+
+- Expected: the owner sees a request for approval where he is talking to the agent, and his yes takes effect at once.
+- What happened: he was in the agent's chat. The request stood only on "Waiting on me". He approved it there ten minutes later; the approved step was queued as a new job at the back of that agent's line and ran twenty minutes after his yes, in a fresh session that knew nothing of the work it belonged to. The chat showed neither the request nor the decision: the decision was stored in a thread no page shows.
+- Wrong mental model: "one page for everything that waits on him" was read as "the only place a request may appear", and an approved step was treated as new work instead of the continuation of stopped work.
+- Rule: a request is shown where the conversation is and on the waiting list, from one record, so the two cannot disagree; every state of it (asked, approved once, approved, let through, refused, withdrawn) is readable in both. A step the owner approved goes to the front of the line and is carried out in the session that was stopped on it.
+
+## Every job started in the agent's one folder (2026-12-05)
+
+- Expected: work on a project starts in that project's folder, where its own instructions, memory and history are.
+- What happened: a job started wherever the agent's profile said, whatever it was about. The owner asked why the system did not use what it knew: it held a search over every past session with the folder each ran in, and a map of folders between the two machines, and used neither to place work.
+- Wrong mental model: "an agent has a folder". A face has a home; a piece of work has a subject, and the subject has a folder.
+- Rule: where work starts is decided per job from what is on record (his words, the ticket, past sessions), shown to the owner, and correctable in one line. A model may choose among folders that code found, never name one.
+
+## One line for everything sent to one agent (2026-12-05)
+
+- Expected: a new task, or a question, sent to an agent that is busy with something else starts at once.
+- What happened: the runner could work on two jobs, but never two for one agent, "so its thread stays in order". With most work sent to one agent, a second ask, the owner's next message and a later task each waited twenty to thirty minutes behind one long task that had nothing to do with them, and that task was then cut at the runner's limit for one job.
+- Wrong mental model: "one face, one thing at a time" was taken as the way to keep order. Order matters between things that are connected; a face is not a connection.
+- Rule: a job waits only for a job it shares something with (a ticket, a chat thread, the message it was split from, a routine, a session, a project folder). The connections are data on the job, set in one place, and the queue reads them.
+
+## A database function that worked only for callers with the right search path (2026-12-05)
+
+- Expected: the functions added by migration 0011 work for every session.
+- What happened: one called another by its bare name. The console sets its search path, so the tests and the live queue worked; my own check after applying the migration, run as the administrator, failed with "function does not exist". An insert into `jobs` from any session without that path would have failed in the trigger. Found minutes after 0011 went on, before any job was queued from such a session; fixed by migration 0012.
+- Wrong mental model: "the tests pass, so the functions are right". The tests share the console's session settings, so they could not see a dependence on them.
+- Rule: a function in the database carries its own search path (`set search_path = ...`) or names what it calls in full; and what a migration adds is tried once from a bare administrator session before it is called done.
+
+## The README stood still for 125 commits (2026-12-05)
+
+- Expected: the first file a newcomer opens says what the tool is and does now.
+- What happened: the README was last changed at 0.8.0 on 2026-12-03. Two days and 125 commits later, at 0.9.40, it still said "early, not yet used in anger" and "tickets live in files", and its layout named none of the code packages and none of the documents written since. The architecture page still said "nothing below is built yet". The owner asked why it was lagging.
+- Wrong mental model: "the state file is the truth, so the documents are current". The rules named three files to change with every commit, and those were kept; a file no rule and no test named was never looked at again.
+- Rule: what must stay true is checked by a test, not remembered. `tests/test_docs.py` fails when the README's version is not the one in `VERSION`, when a document or a package is missing from it, or when a status line still says nothing is built.
+
+## The approval card was in the chat, but not where he looks (2026-12-05)
+
+- Expected: the owner opens the agent's chat and sees the request that waits for him.
+- What happened: on the first real use he did not see it and answered on the waiting list instead. Two causes, both mine. The card was placed at the time the request was made; that request was ninety minutes old and five messages up, and a chat is read at its foot. And the chat is an installed app on his phone, which is resumed, not reloaded: a page opened before the new version went on kept running the old script, which draws no cards at all. The rest worked: his approval started the step three seconds later, in the session that had been stopped.
+- Wrong mental model: "the card belongs at its place in time", and "a page is loaded when it is looked at". The browser check before shipping used a fresh page and a fresh request, so it could not show either.
+- Rule: what waits on the owner stands where he reads, not where it happened. A page that stays open must learn that the server changed and load itself again. A check of a page includes the old page and the old item, not only the fresh ones.
+
+## Real folder names, an address and a routine's name were in test files (2026-12-05)
+
+- Expected: no private data in the repository, as its first rule says.
+- What happened: a test written the same day used two real project folder names as examples, and an older test of the search used a real internal address and the real name of a routine, all copied from a live installation. Found by a sweep of every tracked file for names, addresses and domains, made before the repository was made public; nothing else was found in code or tests.
+- Wrong mental model: "an example is not data". An example copied from a real machine is real data.
+- Rule: examples in code and tests are made up. Before a release, and before a remote exists, every tracked file and the history are swept for names, addresses and domains.
+
+## A sweep by pattern called the repository clean; a reader found seventy passages (2026-12-05)
+
+- Expected: before a private repository is made public, a sweep of every file and of the whole history for names, addresses, domains and keys shows what must not go out.
+- What happened: the sweep found a handful of strings in tests and nothing else, and the repository was reported as close to ready. A second pass, by a reader told to look for prose that describes one installation, found about seventy passages in documents and comments: how machines were connected, what was shared between them, other software and teams, counts from real data, incidents told with identifying detail. None of it matched a pattern, because none of it was a name, an address or a key.
+- Wrong mental model: "private data is strings". Most of what describes an installation is ordinary sentences.
+- Rule: a release check has two parts, a sweep by pattern and a full reading by someone told what to look for. Prose that has a history cannot be proven clean version by version, so documents enter a public history as they stand at release, while code keeps its history. What one installation is like is written in that installation's own folder from the first day, not in the tool's repository.
+
+## What a running runner hands its children was changed in the folder it starts them from (2026-12-06)
+
+- Expected: a change to the environment variables a runner hands its child processes is prepared and tested apart, then switched in at a moment when no job runs.
+- What happened: the change was made in the checkout a running runner starts its child processes from, while that runner had a job in hand. For 75 seconds a child started by that runner would have been given its variables by the old code, still in the runner's memory, and would have run the new code from the folder, which did not read them: `sut` would have failed for want of a writer, and the check before commands would have stopped every high-risk call with "the check could not be made" (it fails closed, so nothing would have run unchecked). The job's own record shows it made no call in that time. The checkout was put back and the work moved to a separate one.
+- Wrong mental model: "a running Python process has its code in memory, so the files under it can be edited". True of the runner itself. Not true of `sut` and of the check, which are started fresh from those files for every call.
+- Rule: the checkout a runner runs from is changed only by the ship step, and only when no job is running. Anything that changes what a parent hands to the processes it starts (variable names, arguments, file formats) is built in a separate checkout.

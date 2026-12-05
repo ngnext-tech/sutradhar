@@ -54,3 +54,24 @@ def test_no_tracked_file_uses_one_owners_own_word_for_the_server():
         if word in name.lower() or word in data.decode("utf-8", "replace").lower():
             found.append(name)
     assert not found, f"write \"the server\" (or use settings.server()) in: {', '.join(found)}"
+
+
+def test_every_environment_variable_carries_the_prefix():
+    """The tool's variables are NG_NEXT_SUTRADHAR_<NAME>. A name without the prefix is one the
+    code does not read: a document or a service file that uses it sets nothing. Not read:
+    `db/migrations/` (a migration that was applied is not rewritten)."""
+    bare = re.compile(r"(?<![A-Za-z0-9_])" + "SUTRADHAR" + "_")        # in two pieces, so that this file does not hold it
+    try:
+        out = subprocess.run(["git", "ls-files", "-z"], cwd=REPO, capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("this copy is not a git checkout")
+    found = []
+    for name in filter(None, out.decode("utf-8").split("\0")):
+        if name.startswith("db/migrations/") or not (REPO / name).is_file():
+            continue
+        data = (REPO / name).read_bytes()
+        if b"\0" in data:               # a binary file
+            continue
+        if bare.search(data.decode("utf-8", "replace")):
+            found.append(name)
+    assert not found, f"an environment variable without the NG_NEXT_ prefix is named in: {', '.join(found)}"

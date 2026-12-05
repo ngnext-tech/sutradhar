@@ -1,0 +1,72 @@
+# Contributing
+
+Changes are welcome: a fix, a test, a document made clearer, an adapter for another command-line agent, an install script for another kind of machine.
+
+## Before you start
+
+- Read `docs/state/NOW.md` (what is built, the known limits, the open design questions) and `docs/DESIGN.md` (the guardrails that bind everything in this repository).
+- For anything larger than a fix, open an issue first and say what you want to change and why. It saves you work if the answer is "not this way".
+- No private data in this repository, ever: no names of people or clients, no keys, no ticket content, nothing that describes one installation. Examples in code, tests and documents are made up.
+- A behaviour another owner could reasonably want different is a setting (`docs/SETTINGS.md`), not a constant in code.
+- A change comes with its test. The suite is `python -m pytest -q tests`; most of it needs a local PostgreSQL and builds its own throwaway database (`docs/INSTALL.md`).
+- A mistake found while you work is written into `docs/ops/MISTAKES.md` in the same commit as its fix, as a lesson that holds for any installation.
+- When behaviour changes, the document that describes it changes in the same commit.
+
+## The licence of what you contribute
+
+Sutradhar is licensed under the GNU Affero General Public License, version 3 or (at your option) any later version (`LICENSE`). What you contribute comes in under the same licence. You keep the copyright in your work. There is no contributor licence agreement to sign.
+
+## Sign-off: the Developer Certificate of Origin
+
+Every commit you offer carries a line that says who certifies it:
+
+```
+Signed-off-by: Your Name <you@example.org>
+```
+
+`git commit -s` adds it from your git settings. Use the name you are known by and an address you can be reached at; a no-reply address from your code host is accepted. With that line you certify the Developer Certificate of Origin, version 1.1, whose text follows (also at https://developercertificate.org). A commit without the line is not merged. No program checks it; the maintainer reads it at review.
+
+```
+Developer Certificate of Origin
+Version 1.1
+
+Copyright (C) 2004, 2006 The Linux Foundation and its contributors.
+
+Everyone is permitted to copy and distribute verbatim copies of this
+license document, but changing it is not allowed.
+
+
+Developer's Certificate of Origin 1.1
+
+By making a contribution to this project, I certify that:
+
+(a) The contribution was created in whole or in part by me and I
+    have the right to submit it under the open source license
+    indicated in the file; or
+
+(b) The contribution is based upon previous work that, to the best
+    of my knowledge, is covered under an appropriate open source
+    license and I have the right under that license to submit that
+    work with modifications, whether created in whole or in part
+    by me, under the same open source license (unless I am
+    permitted to submit under a different license), as indicated
+    in the file; or
+
+(c) The contribution was provided directly to me by some other
+    person who certified (a), (b) or (c) and I have not modified
+    it.
+
+(d) I understand and agree that this project and the contribution
+    are public and that a record of the contribution (including all
+    personal information I submit with it, including my sign-off) is
+    maintained indefinitely and may be redistributed consistent with
+    this project or the open source license(s) involved.
+```
+
+## Security
+
+Do not open a public issue for something that lets one person read or change another's ledger, or that gets past the check before commands. Write to the contact address in `README.md` instead, and say how to reproduce it.
+
+## Contact
+
+The address is in `README.md`, under "Contact".

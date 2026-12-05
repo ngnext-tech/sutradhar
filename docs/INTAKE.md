@@ -1,0 +1,59 @@
+# Intake: what happens to the owner's message before any agent starts
+
+Status: built 2026-12-04 (0.9.22, step 4 of the sequence in `docs/state/NOW.md`). Code: `sutradhar_agent/intake.py` (the rules, pure functions), `talk_send`, `pending_for` and `/api/lookup` in `sutradhar_console/app.py`, `split_message` in `sutradhar_agent/runner.py`, `sut lookup` and the guard in `sut set`. Tests: `tests/test_intake.py`, three in `tests/test_console.py`.
+
+These answer the first failures measured before the tool was built (`docs/DESIGN.md`): the last ask of a run-on message lost, a short reply bound to the wrong thing, and the owner asked for what he had already said. An outside review found no product that does the first two.
+
+## 1. A short reply is bound by rule
+
+A reply of a few words ("yes", "post all", "2", "ok do it") only makes sense against something already asked. In a Talk thread, what is pending is exact: **the tickets that this thread's agent put in the owner's hands and that still wait on him**, oldest first.
+
+| His reply | What happens |
+|---|---|
+| names the item (`T-0123`, or its number in the list) | bound to that one |
+| says all, both or everything | bound to every pending item of the thread |
+| anything else, and exactly one item is pending | bound to it |
+| anything else, and several are pending | **nothing is assumed**: the console answers with the numbered list and asks which |
+| names a ticket that is not pending there, or a number not in the list | asked which |
+| a bare `?` | not a reply: it goes to the agent as a question |
+
+Binding is done by the console, before any agent reads the message and with no model. It records his words as his answer on the ticket, signed with his key, the same as typing them in that ticket's answer box. The console then says in the thread what the reply was bound to, and the agent is started and told the same. A longer message is never treated as a reply.
+
+## 2. A run-on message becomes one ticket per ask
+
+When a message is long enough to hold several asks (joined with and, also, then; several sentences), the runner makes one small model call that lists the asks. That list is not trusted as it comes:
+
+- **Each ask must be his own words, found in the message as written.** An ask the model paraphrased or made up is thrown out.
+- **Words that ended up in no ask are shown to him,** not dropped ("Not placed in any ticket: ...").
+- Two or more asks: one ticket each, with his words as the ask, and the numbered list goes back to him before any work starts. Each ask is then queued as its own job for the same agent.
+- One ask, or a split that cannot be checked: the message goes to the agent whole, as before. Intake never loses a message; if it fails, it steps aside.
+
+Shown live on the server: a five-part message was split into its four asks in four seconds.
+
+## 3. What is on record is shown before he is asked
+
+- `sut lookup "words"` searches tickets, the owner's own messages and notes, and the rule files, by plain matching. No model.
+- Putting a ticket in his hands (`sut set T-0001 status=waiting-owner ...`) runs that lookup on the question first. If anything on record may answer it, the command stops and shows it; the agent either acts on what is there or repeats the command with `--looked`. Either way the note records that the look was made.
+
+## 4. Work starts in the folder of its subject (0.9.39, 2026-12-05)
+
+Before this, every job of an agent started in that agent's one folder, whatever it was about, so the project's own instructions and history were not in front of the model. Now the folder is chosen before the work starts, in this order:
+
+1. **A folder the owner names** in his message. A path written for the other machine is taken through the folder map (`<data folder>/reference/folder-map.json`); a file gives the folder it is in. A short message with a ticket and a folder ("T-0042 in FOLDER") is not bound as an answer: it goes to the agent, and the folder is recorded on that ticket.
+2. **The folder recorded on the ticket** (`folder` in its fields, shown on the ticket page as "Starts in"). Later work on the ticket starts there without being told again.
+3. **Search, then a small model.** The ask's exact things and its less common words are searched in session history only. The folders those sessions ran in are the candidates, kept only if they exist on this machine; the agent's own folder, a user's whole home folder and a drive are left out. Most sessions first, then the most recent, five at most. If there is at least one, a small model is shown the ask and the numbered list and answers with a number or 0. Only a number from the list is read, so it cannot name a folder of its own; 0, a bad answer or any failure means the agent's own folder. With no candidate no model is called.
+
+What the owner sees: each ask of a split message says "starts in" when that is not the agent's own folder, and how to correct it; the line under the thread says "working on T-0042 in FOLDER"; the ticket page shows the folder. The agent is told where it was started and why, and to say so if the work belongs elsewhere. The folder a job ran in is kept on the job, and a step the owner approves later is carried out in that same folder.
+
+Asks of one message are placed at the same time. A job queued by another agent or by a routine is not searched for: it starts in the folder it was queued with, else its ticket's, else the agent's own.
+
+## Limits
+
+- Binding covers tickets. An approval card is answered on the waiting page, where it is already tied to the exact action.
+- "Pending in this thread" means tickets the agent itself put in his hands. A ticket another writer made waiting is answered on the waiting page.
+- The split uses a model, so it can miss a boundary. What it cannot do is invent an ask or silently drop words: both are checked by rule. He is told to correct the split by number.
+- The lookup matches words, not meaning. It errs towards showing too much.
+- Splitting runs for agents on the claude CLI. A codex agent gets the message whole.
+- Session transcripts are not searched (that is a later step, when use shows the need).
+- The folder is a judgement from past sessions: a subject worked on in two folders, or never before on this machine, can land in the wrong one or in the agent's own. It is shown before or as the work starts, and corrected with the ticket number and the folder.
+- The folder is chosen per machine: a folder that exists only on the other machine is not used.

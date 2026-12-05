@@ -1,0 +1,48 @@
+# Routines
+
+Status: built 2026-12-04. Code: `sutradhar_console/routines.py`. Tests: `tests/test_routines.py`, and one in `tests/test_console.py`.
+
+A routine is work a named agent does on a schedule. It is one file in the private data folder, `routines/<name>.md`: front matter with `name`, `agent`, `schedule` and `enabled`, then the instruction. The format is described at the top of the code file.
+
+- **Schedule:** five fields as in cron (minute, hour, day of month, month, day of week). Times are in the zone named by `timezone` in `settings.json`.
+- **When due:** the console queues an ordinary job for the agent. The job id is made from the routine's name and the minute, so a run is never queued twice. A minute that passes while the console is down is skipped.
+- **Result:** the agent's answer goes to the owner in that agent's thread and reaches his devices. An answer that is the single word NOTHING is not sent. A failed run is told to the owner.
+- **By hand:** `sut routines` lists them with the last run; `sut routine NAME` runs one now, enabled or not.
+- **Turning one off:** set `enabled: false` in its file. No restart is needed; files are read at every look at the clock.
+- **A file that cannot be read** is named once in the console's log and in `sut routines`.
+
+## Limits today
+
+- A runner does a set number of jobs at once (the setting `parallel`, `docs/SETTINGS.md`). A long routine holds one of those places until it ends (at most the runner's job limit, the setting `job_timeout_seconds`); two runs of the same routine wait for each other (`docs/SURVIVE.md`).
+- No page in the console lists routines yet.
+- A routine carried over from an earlier system with its old instruction wants rewriting. Text written to instruct another system is not an instruction here (`docs/ops/MISTAKES.md`, 2026-12-04).
+
+## Scripts decide when (0.9.20, 2026-12-04)
+
+A routine may name a script. The script runs first, on the agent's machine, with no model.
+
+| The routine has | What happens when it is due |
+|---|---|
+| an instruction only | The agent is started, as before. Allowed at most four times a day |
+| a script and an instruction | The script runs. If it prints nothing (or NOTHING) the run ends, silently. If it prints something, the agent is started and given what the script found |
+| a script only | The script runs. What it prints is the report, posted in the agent's thread. No model at all |
+
+- **Where scripts live:** `routines/scripts/` in the data folder, which only the owner changes (the check before commands protects it). The `script:` line is a command; if its first word is a file in that folder it is run from there, a `.py` file with the runner's own Python. The script gets `NG_NEXT_SUTRADHAR_STATE_DIR`, a folder of its own to remember things in (for example the time of its last look).
+- **Face and writer:** a script's report is shown in the thread and on the phone under the face the routine belongs to, marked as a script, with the runner's name beside it. In the ledger the sender is the runner that ran the script. So you see the name you know, and the record says what really wrote it.
+- **A routine that would start a model more than four times a day with no script is refused,** and named with its reason in `sut routines`. This is the pattern that costs most and is abandoned first.
+- **Limits:** `max_turns` caps one model run (default 60 for a routine). `max_model_runs_a_day` caps the day (default 12); past it the run fails with what the script found, so nothing is lost silently.
+- A failing script is reported in the thread like any failed job.
+
+## Reminders
+
+    sut remind WHEN "text" [--as FACE] [--ticket T-0001]
+    sut reminders            what is waiting
+    sut reminders --cancel ID
+
+`WHEN` is `2026-12-08 09:00`, `2026-12-08` (09:00), `tomorrow 09:00`, `+3h`, `+2d` or `+45m`, in the owner's time zone. A reminder is a queued job that no runner is given before its time. When due, the runner says it in the face's thread, which reaches the owner's devices, and notes it on the ticket if one was named. No model runs. Agents are told: a follow-up you promise is set with this in the same breath, or not promised.
+
+## What our own runs use
+
+    sut usage [--days 7]
+
+Per routine or kind of job and per agent: runs, how many started a model, how many ended silently at the script, failures, turns, tokens, and the cost figure the CLI itself reports (on a flat plan that figure is an estimate, not a bill). Read from what each CLI printed at the end of its run. Runs before 0.9.20 carry no figures.

@@ -1,0 +1,104 @@
+# NOW
+
+The state of the project. Read this first.
+
+The state of a particular installation (what runs where, since when, what waits on its owner) is not kept in this repository. It lives in that installation's private data folder, in `state/NOW.md` and `state/INFRA.md`.
+
+## Version
+
+0.9.45 (`VERSION`).
+
+## What is built
+
+| Part | In one line | Read |
+|---|---|---|
+| Ledger | Every change to a ticket is a signed, chained event in PostgreSQL; tickets are what the events add up to | `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md` |
+| Console | "Waiting on me", a chat with each named agent, search, activity; installable on a phone | `docs/ARCHITECTURE.md` |
+| Sign-in | A password set with a one-time code, or Cloudflare Access verified by the console itself | `docs/INSTALL.md`, `sutradhar_console/access.py` |
+| Runners | One per machine; they take jobs and start the official `claude` or `codex` CLI | `docs/SURVIVE.md` |
+| Queue | A job waits only for a job it is connected to; a cut-off run carries on; a plan's limit is a wait | `docs/SURVIVE.md` |
+| Intake | Short replies bound by rule; a run-on message split into one ticket per ask; work starts in the folder of its subject | `docs/INTAKE.md` |
+| Check before commands | Deleting, paying, posting and changing production need the owner's own word | `docs/GATE.md` |
+| Proof behind "done" | A closing is checked by rule; outbound work is read by a second agent | `docs/PROOF.md` |
+| Routines and reminders | Scheduled work with a script in front that decides whether a model is needed | `docs/ROUTINES.md` |
+| Sessions | A full interactive `claude` session opened as a named agent on a named machine | `docs/SESSIONS.md` |
+| Archive and search | Every transcript kept unchanged; one search over ledger, files and session history | `docs/SEARCH.md` |
+| Second machine | Working copy, outbox for offline writes, nightly snapshots, a standby console | `sutradhar_agent/local.py`, `sutradhar_console/standby.py` |
+| Notifications | Web push to the owner's own devices | `sutradhar_console/push.py` |
+| Files | A file named in an answer opens in the console; the owner can give a file | `sutradhar_console/files.py` |
+| Thread sync | A `claude` session run on one machine can be opened on the other, in the matching folder | `sutradhar_agent/threads/` |
+| Nightly dump and export | A checked dump, 14 kept; every ticket as a file in a local git repository | `deploy/nightly.sh` |
+| Settings | One file in the data folder; every key has a default | `docs/SETTINGS.md` |
+
+## In flight
+
+- **Making the repository fit for strangers.** Done: one documented settings file (`docs/SETTINGS.md`), with the name of the server as a setting. In hand: an install guide (`docs/INSTALL.md`); installation state moved out of the repository. Code comments, some identifiers and several documents still carry the first installation's own names for its two machines.
+- **Not built yet, next in the planned order:** outbound routes (mail, posts), each send carrying a key so a retry cannot act twice; a container or operating-system sandbox around unattended runs.
+- **Thread sync** covers `claude` threads only. Nothing in this repository syncs `codex` or other CLIs' threads.
+
+## Known limits
+
+Each part's document has its own "Limits" section. The ones a contributor should know first:
+
+| Area | Limit | Read |
+|---|---|---|
+| Check before commands | The patterns are a net, not a proof. A script the agent writes and then runs is not seen. A session started by hand is not checked | `docs/GATE.md` |
+| Check, codex | A codex hook that errors lets the call run; everything rests on the hook ending with exit code 2. No full interactive codex session | `docs/GATE.md`, `docs/SESSIONS.md` |
+| Queue | Carrying on after a cut-off works for `claude` only. A plan's limit is recognised from the CLI's wording. Two jobs on one machine share its files. Two messages in one chat thread wait for each other | `docs/SURVIVE.md` |
+| Intake | The split uses a model and can miss a boundary. Lookup matches words, not meaning. Splitting runs for `claude` agents only. The folder choice is a judgement | `docs/INTAKE.md` |
+| Proof | "Answers" is not "is right". A file's existence is checked, not its content | `docs/PROOF.md` |
+| Routines | A minute that passes while the console is down is skipped. No console page lists routines | `docs/ROUTINES.md` |
+| Search | Words and phrases only, no search by meaning. A reader change that changes keys needs a reload and `verify` | `docs/SEARCH.md` |
+| Sessions | Cannot be listed or closed from the console. None on a machine without a runner | `docs/SESSIONS.md` |
+| Standby console | Answers on tickets only. The owner's key is protected by the operating system on Windows only | `sutradhar_console/standby.py`, `sutradhar_db/signing.py` |
+| Security | All writer credential files on the server are readable by one user. Port 8747 is plain HTTP. Through a public name Cloudflare can read what passes | `docs/INSTALL.md` |
+| Two machines | The code assumes one Linux server and one Windows second machine. Search tells them apart by the runner's name. No script installs a Linux second machine | `sutradhar_memory/load.py`, `deploy/` |
+| Install scripts | A fixed layout under the service user's home. `deploy/cf_access_setup.py` takes its credential from the environment; its token form has not been run against a live account | `docs/INSTALL.md` |
+| Legacy tools | The `corpus*`, `prompts` and `usage-corpus` commands of `sutradhar_memory` and `tools/import_personas.py` served one earlier private store. A fresh installation does not need them | `docs/SEARCH.md` |
+| Documents | The header of `db/migrations/0001_core.sql` names a `migrate` command; it is `init` | |
+| Licence | AGPL-3.0-or-later (`LICENSE`); contributions come in under it with a sign-off (`CONTRIBUTING.md`). The console has no page that offers its users the source, which the licence asks of anyone who runs a changed copy as a service for others | `README.md` |
+
+## Open design questions
+
+- **A sandbox for unattended runs.** The check cannot see inside a script. What is the smallest container or operating-system sandbox that keeps the official CLI and its login usable?
+- **Each agent handed only its own credential.** Today one user on the server can read every writer's file.
+- **More than two machines, or other pairs of systems.** The folder map, the thread sync and the search store each know two sides.
+- **Runners poll every three seconds.** A long-poll or a push from the console would be quieter.
+- **A long task sent as one chat message holds the next message back.** Order inside a thread is kept over speed. Behaviour of this kind should become a setting, not a fixed rule.
+- **Search by meaning.** To be added only if the word and phrase tests show misses.
+- **Loss of both machines at once** is an accepted risk today. An off-site copy is not built.
+- **What would change the design:** the CLI vendor shipping its own ledger of asks or approval by action type; headless runs on a subscription being metered or flagged; the check being bypassed once in real use (then it is a sandbox problem, not a pattern problem).
+
+## Working rules, learnt the hard way
+
+From `docs/ops/MISTAKES.md`. Each has a story there.
+
+- A guard is tested on how it fails, not only on what it catches. It is proven per CLI, per machine and per version by a real call, never by reading configuration.
+- Before parsing a tool's output, run the tool once and read what it prints.
+- What must stay true is checked by a test, not remembered (`tests/test_docs.py` fails when `README.md` falls behind).
+- The test run is its own step, read before the commit is made.
+- A database function carries its own search path. What a migration adds is tried once from a bare administrator session.
+- A statement about what a store holds is measured, cited, or marked "not checked".
+- A behaviour the design wants is stated as what to do and gets a test shown by output (`docs/DESIGN.md`, principle 9).
+- Examples in code and tests are made up. No names, addresses, domains or folder names of a real installation enter this repository.
+- A file that holds a backslash is changed with an editor, never through a shell heredoc.
+- Stop a process by its pid or its service name, not by a text pattern.
+
+## Constraints that bind every change
+
+- The seven terms guardrails in `docs/DESIGN.md`: only the unmodified official CLI, no login token read or stored, one person's own work.
+- Every write names its writer and is signed with that writer's key. Writers never share an identity.
+- Private data never enters this repository. It lives in the database and in the folder named by `NG_NEXT_SUTRADHAR_DATA`.
+- `README.md` changes in the same commit as the version, and a mistake is recorded in `docs/ops/MISTAKES.md` in the same commit as its fix.
+
+## Read next
+
+1. `README.md`
+2. `docs/DESIGN.md`
+3. `docs/ARCHITECTURE.md`
+4. `docs/INSTALL.md`, `docs/SETTINGS.md`
+5. `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md`
+6. `docs/GATE.md`
+7. `docs/INTAKE.md`, `docs/PROOF.md`, `docs/SURVIVE.md`
+8. `docs/ROUTINES.md`, `docs/SESSIONS.md`, `docs/SEARCH.md`
+9. `docs/ops/MISTAKES.md`

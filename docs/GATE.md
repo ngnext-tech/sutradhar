@@ -1,0 +1,91 @@
+# The check before commands
+
+Status: built and verified on 2026-12-03 (step 6 of the first cut). Code: `sutradhar_agent/gate.py`, the `/api/gate/check` and `/approval` routes in `sutradhar_console/app.py`, migration `0004_gate.sql`.
+
+## What happens
+
+1. The runner starts the `claude` CLI with one extra setting for that run: the CLI's own pre-tool hook calls `python -m sutradhar_agent.gate` before every tool call. The hook is the CLI's feature, so asking does not depend on the model remembering.
+2. The hook decides with plain patterns whether the call is one of the high-risk types. Most calls are not, and pass at once with no network call.
+3. For a high-risk type it asks the console what the owner's saved rule says:
+   - **never ask**: the call runs.
+   - **always ask**: the call is stopped and an approval appears on "Waiting on me". One approval lets that exact action run once.
+   - **ask twice**: the same, and the owner must approve two separate times.
+4. A stopped model is told why, and told not to look for another way. When the owner approves, the console queues a new call to the same agent to carry out exactly that action; it passes the check once.
+5. Each approval card also asks the second question: how that type is treated from now on. The answer is saved as the owner's rule and decides every later case. Every decision is stored as a message signed by the owner.
+
+A type nobody has ruled on yet is treated as "always ask" and marked as new on the card.
+
+## Types and the seed rules
+
+Seeded, all "ask twice", as agreed: `delete`, `pay`, `post`, `production`. Actions are classified into finer types so the owner can relax one without relaxing the rest; a finer type with no rule of its own uses its parent's.
+
+| Type | Examples the patterns catch |
+|---|---|
+| `delete.files` | `rm`, `Remove-Item`, `find -delete`, `docker rm`, `kubectl delete` |
+| `delete.temp` | the same, when every path is in a temporary folder |
+| `delete.git` | `git reset --hard`, `git clean`, forced or deleting pushes |
+| `delete.data` | `DROP TABLE`, `TRUNCATE`, `DELETE FROM`, `dropdb` |
+| `delete.remote` | connector tools whose name says delete, trash, remove, cancel |
+| `pay` | payment provider addresses; connector tools for payments, purchases, carts |
+| `post.code` | `git push`, publishing a package, pushing an image |
+| `post.public` | pull requests and issues, social and chat webhooks, sending mail from a shell |
+| `post.message` | connector tools that send, reply or forward |
+| `production.service` | `systemctl restart`, stopping services, reboot |
+| `production.deploy` | `kubectl apply`, `terraform apply`, `docker compose up`, deploy scripts |
+| `production.dns` | writes to DNS provider APIs |
+
+## Hardened on 2026-12-04 (0.9.17)
+
+After an outside review found the check thinner than this page said (`docs/ops/MISTAKES.md`).
+
+- **A broken check stops the call.** Unreadable input, an error inside the check, or the check failing to start all end as "stopped". Before, only a clean refusal stopped a call; a crash let it through.
+- **Proof at the start of work that the check is called at all.** Before a runner starts any `claude` job or session it needs a proof for the CLI version installed: a test run in which the model is told to issue one harmless marked command, which the check must stop and mark. No mark, no agent work on that machine, and the reason is reported. Proven once per CLI version and again every day. This is the guard against a CLI update that changes how hooks are loaded.
+- **Commands are read piece by piece.** A command is split into its separate commands; each is judged as written and with wrappers and the program's folder taken off, so `sudo -n /bin/rm x` is read as `rm x`. What is inside `bash -c "..."` is read too. A command that only reads is not judged by the words it reads, so searching a file for the words of a database delete is no longer stopped. A command that cannot be split is matched whole, as before.
+- **New type `protect.rules`:** changing a rule file, an agent profile, a routine, the settings, a key, or the check itself, through the edit tools or a shell command. Reading them is free. Nobody has ruled on this type yet, so it is "always ask".
+
+## The codex CLI (0.9.18, 2026-12-04)
+
+The codex CLI runs through Sutradhar without its own sandbox and approvals, as claude runs in its bypass mode, with this check in front of it. A profile may still name one of codex's sandbox modes.
+
+- **How it is attached:** for one run only, on the command line (`-c hooks.PreToolUse=...` and the flag that skips the hook's trust question). Nothing is written to codex's own configuration. The hook's input has the same shape as claude's, so the same check reads it. A file patch from codex is judged by the files it names: a deleted file is a delete, a protected file is `protect.rules`.
+- **What codex's hook does on failure,** from the CLI's own source and then seen live: a hook that errors or exits oddly is marked "failed" and **the call runs**. Only exit code 2 with a reason, or an explicit deny, stops a call. So everything depends on our command always ending in exit 2 with a reason when anything is wrong.
+- **Seen live:** codex on Windows runs hooks through PowerShell. The form used for claude (`"python" -m ... || exit 2`) failed there, the hook was marked failed, and the test call ran. The proof refused to start work because of it. The PowerShell form (`& "python" -m ...; if ($LASTEXITCODE -ne 0) { exit 2 }`) stops the call.
+- **The proof has two parts now, for both CLIs:** the marked call must be stopped and marked; then, with a check that cannot start, a harmless command that would create a file must create nothing. Per CLI, per version, per day.
+- **Inner time limit:** the check stops itself with a refusal after 22 seconds, inside the CLI's 30-second limit for a hook, so a hanging check does not turn into "no objection".
+
+Not covered, stated plainly: a hook launcher that cannot start at all (the shell itself missing), further input typed into a shell codex already has open (no new check is made for it), and a full interactive codex session, which is still not built.
+
+## Tuned from the first real false alarms (0.9.21, 2026-12-04)
+
+A scheduled run built a lab in a container and was stopped six times for things that were its own and reversible. From that:
+
+- **File deletes are judged by the program being run,** not by the word: `docker rm` and `git rm` are not file deletes. Shell keywords (`then rm ...`, `do rm ...`) and `-exec rm` are still read.
+- **New type `delete.container`:** removing a container or an image. It falls under the owner's rule for `delete` until he rules on it by itself. Volumes hold data and stay `delete.files`.
+- **Inside a container:** what `docker exec` runs is read, and is not the machine's own service or files: a reload of the container's web server is not a production change, a delete in there is `delete.container`. A command that also touches the machine is judged by its worse part.
+- **Here-documents:** content written to a file by `cat` or `tee` is data and is not judged; fed to a shell it is read as commands; fed to an interpreter or a database client it is matched whole.
+- **`ssh host "command"`:** the command for the other machine is read like any other.
+- **Second round, the same day (0.9.23):** an agent reading logs on another machine was stopped three times. Fixed at the cause: a command carried inside `ssh`, `bash -c` or `docker exec` is read by itself, and the carrier is judged without it, so words inside a search pattern are not taken for commands; programs and verbs that only read (`journalctl`, `systemctl status|list-units`, `docker ps|logs`, `virsh list` and the like) are known as such; `reboot` and `shutdown` count only as the program being run. One hole closed on the way: text piped into a shell (`echo "..." | bash`, `... | ssh host sh`) is read as commands.
+- **Withdrawn requests:** a request for approval made by a scheduled run is withdrawn when that run ends, because an approval arriving later could only start the action out of its context. The writer that asked may also take its own request back (`sut approvals --withdraw ID --why "..."`). The row stays in the database with who and why; the owner's list no longer shows it. A request from a job the owner or an agent started by hand stays until he answers: nothing expires by time.
+
+## Asked where the owner is (0.9.38, 2026-12-05)
+
+From a case on 5 Dec (`docs/ops/MISTAKES.md`): the owner was in an agent's chat, the request stood only on "Waiting on me", and his yes ran twenty minutes later.
+
+- **One record, two places.** The request is drawn as a card in the thread of the agent that asked and on "Waiting on me". While it waits, the card stands at the foot of the thread, below every message, however long ago it was asked (0.9.41: on the first real use it stood at the time it was asked, five messages up, and the owner did not find it); once answered it stands at the time it was asked. A thread page left open, as an installed app is, loads itself again when the console has a newer version, unless he is typing. Both are the same row of `approvals` drawn by the same template (`_approval.html`), with the same buttons and the same "from now on" question. Answered in either place, both read the same.
+- **Every state is readable:** asked; approved once (1 of 2); approved; let through (the check passed the step, with the time); refused, with his words; withdrawn. "Waiting on me" keeps a list of what he answered in the last day.
+- **The push opens the chat card** (`/talk/AGENT#approval-ID`) when the asker has a thread, else the waiting list.
+- **Only the buttons approve.** A typed "yes" in the chat is a message to the agent, never an approval.
+- **The approved step goes first** (migration `0010`: `jobs.front`, and `claim_job` orders by it).
+  - The job it was stopped in has ended: the step is carried out in that job's own model session, on the runner that holds it (`resume_session` in the payload; the session a job ran in is now kept on the job when it ends). The agent is given only the approval to read, and has what it knew.
+  - That job is still running: the step runs beside it at once in a session of its own (`beside` in the payload), the one exception to "never two jobs for one agent".
+- The agent's report of the step goes to its own thread when the stopped job named no thread.
+
+## Limits, stated plainly
+
+- The patterns are a net, not a proof. A command written in an unusual way can slip through, and a harmless one can be stopped. The list is in one file and is meant to grow from real misses.
+- **A script the agent writes and then runs is not seen.** Only the call that runs it is judged, not what is inside the file. The answer to that is a container or an operating-system sandbox around unattended runs, which is not built.
+- A shell command that changes a protected file through a relative path, after changing folder, is not recognised. The edit tools are.
+- It covers `claude` runs started by a runner. A session the owner starts by hand is not checked unless the same hook is added to that machine's own CLI settings, which is the owner's choice.
+- The `codex` CLI is under the check since 0.9.18 (see above), with the limits listed there. Without its sandbox the check is the only thing in front of it.
+- If the server cannot be reached, a high-risk action waits, except for types the owner has set to "never ask" (the laptop keeps a copy of the rules).
+- "The model judges whether a new kind of action is high risk" is not mechanised: only the listed types are caught automatically.

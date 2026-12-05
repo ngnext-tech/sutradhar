@@ -1,0 +1,49 @@
+# Runs that survive
+
+Status: built 2026-12-04 (0.9.25, step 7 of the sequence in `docs/state/NOW.md`). Code: `sweep`, the claim, heartbeat and hold routes in `sutradhar_console/app.py`; `limit_minutes` and the resume path in `sutradhar_agent/adapters.py`; the job loop in `sutradhar_agent/runner.py`; migration `0007`. Tests: one in `tests/test_console.py`, one in `tests/test_sessions.py`.
+
+## A run that is cut off carries on
+
+When a run starts, the runner records at once which model session it is in. If the runner is restarted or the machine goes down half way, the job stops sending its heartbeat; after three minutes the console puts it back in the queue, marked as interrupted and still carrying its session. The next attempt on the same machine reopens that session and is told to look at what is already done and finish, instead of starting again. After three attempts the job is given up and the owner is told.
+
+This holds for the claude CLI. A codex job that is cut off starts again from the beginning.
+
+## The subscription's limit is a wait, not a failure
+
+If a run ends because the CLI says the plan's limit was reached, the job is not failed. It goes back in the queue until the limit resets: the time the CLI names if it names one, otherwise 30 minutes, never more than six hours. The owner is told once per hold, not once per job, in the thread of the face concerned, and the jobs start again by themselves.
+
+## A runner that has gone quiet
+
+The console notes each time a runner asks for work. If a runner has not asked for ten minutes while jobs wait for it, the owner is told once, with how many jobs wait; the laptop being asleep is the usual cause. He is told again when it is back. Nothing is lost: the jobs stay queued.
+
+## More than one job at a time: only connected jobs wait (0.9.40, 2026-12-05)
+
+Until 0.9.40 a runner was never handed a second job for an agent it was busy with, so everything sent to one agent stood in one line. On 5 Dec a second ask, the owner's next message and a later task waited up to thirty minutes behind one long task they had nothing to do with (`docs/ops/MISTAKES.md`).
+
+Now a job waits only for a job it is connected to. Each job carries its links, set by the database when the job is queued (migration `0011`, column `jobs.links`):
+
+| Link | What it connects |
+|---|---|
+| `ticket:T-0042` | jobs on one ticket; a short reply bound to a ticket, with that ticket's work |
+| `thread:agent/NAME` | the chat messages of one thread, among themselves |
+| `message:ID` | the asks split out of one message, in the order he wrote them |
+| `routine:NAME` | one routine with its own earlier run |
+| `session:ID` | approved steps carried out in the same stopped session |
+| `folder:PATH` | work in one project folder, known when queued or added as the job starts; never the agent's own folder |
+
+`claim_next` hands a job out only if no running job and no older waiting job shares a link with it. A job that shares none starts at once, in its own model session. Limits on how much runs: a runner's own number of jobs at once (`--parallel N` or `NG_NEXT_SUTRADHAR_PARALLEL`; the default is 2, and `deploy/install-laptop.ps1` starts its runner with 3), and two running jobs for one agent (`NG_NEXT_SUTRADHAR_PER_AGENT` on the console), so one agent cannot use a subscription's limit alone. An approved step whose stopped job still runs is exempt from both rules (`docs/GATE.md`). Claims are taken one at a time, so two runners cannot be handed two connected jobs in the same instant.
+
+What follows from running at once:
+
+- An agent is told, at the start of each run, what else of its own is running or waiting (ticket and folder), so that it does not start it again and can say so when asked.
+- Answers can arrive in any order. Each answer about a ticket shows the ticket's number in the thread, and the line under the thread names everything that is running.
+- A waiting job is held by an older connected job even when that one cannot start yet (held for a subscription limit, or for a runner that is away): order inside a ticket or a thread is kept over speed.
+
+## Limits
+
+- Carrying on depends on the session's transcript being on that machine. If it is gone, the job starts again.
+- A job that was half way through an action outside the ledger (a file half written, a command half run) carries on from the model's memory of it. It is told to check before repeating; that is an instruction, not a guarantee. Outbound actions get a key against repeating in the outbound step.
+- The limit is recognised from the CLI's words. A new wording would be treated as an ordinary failure until the pattern is added.
+- Two jobs at once on one machine share that machine's files. Two agents told to change the same file at the same time are not kept apart.
+- Two chat messages in one thread are treated as connected, so a second message waits for the first one's run to end, however long that is. A long task sent as a single message therefore still holds his next message back; asks split out of a message do not.
+- Unconnected jobs of one agent can work in that agent's own folder at the same time.

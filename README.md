@@ -1,0 +1,104 @@
+# Sutradhar
+
+Sutradhar ("the one who holds the thread") keeps one person's work moving across many AI coding sessions without losing tasks.
+
+It is a ledger, a queue and a small console, plus the scripts and hooks that force every session to read the ledger and write to it. The model is replaceable: Claude Code, Codex or any other terminal agent works from the same ledger.
+
+Status: 0.9.45, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
+
+## Why it exists
+
+A team of chat-style AI bots was run for several weeks and the conversations were analysed afterwards. The work lived inside the conversations, and that is where it was lost:
+
+- One-line promises ("I'll send it when ready") had no mechanism behind them and were displaced minutes later.
+- Finished work was buried in long replies.
+- Decisions waiting on the owner had no single list.
+- A shared wiki existed as common memory, but reading it and writing to it were optional, so the bots mostly skipped reading.
+
+Sutradhar is built from those findings. See `docs/DESIGN.md`.
+
+## The idea in five lines
+
+1. Every ask becomes a ticket before anyone replies.
+2. Tickets live in the ledger, as signed events in a database, never in a model's memory or a chat.
+3. Sessions are disposable. Any session starts by reading the ledger; a hook makes that automatic.
+4. Scripts decide when something runs. A model is woken only when judgement is needed.
+5. The owner has one "waiting on me" view, with a comment per item.
+
+## What it does today
+
+| What | In short | Read |
+|---|---|---|
+| The ledger | Every change to a ticket is an event signed by the writer that made it; the tickets are what the events add up to | `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md` |
+| The console | "Waiting on me", a chat with each named agent, search, activity; works on a phone; notifications | `docs/ARCHITECTURE.md` |
+| Runners | One on each machine. They take jobs from the queue and start the official CLI for the named agent | `docs/SURVIVE.md` |
+| Intake | A short reply is bound to what is pending by rule; a message with several asks becomes one ticket each; work starts in the folder of its subject | `docs/INTAKE.md` |
+| The queue | A job waits only for a job it is connected to (a ticket, a chat thread, a project folder and so on); anything else starts at once | `docs/SURVIVE.md` |
+| The check before commands | Deleting, paying, posting and changing production need the owner's own word, asked in the agent's chat and on the waiting list | `docs/GATE.md` |
+| What stands behind "done" | A ticket is not closed on a sentence; what goes out to other people is read by a second agent first | `docs/PROOF.md` |
+| Routines | Work on a schedule, with a script in front that decides whether a model is needed at all; reminders with no model | `docs/ROUTINES.md` |
+| Sessions | A full interactive session opened as a named agent on the machine the owner names | `docs/SESSIONS.md` |
+| Archive and search | Every session transcript of every CLI on both machines is kept unchanged and can be searched together with the ledger | `docs/SEARCH.md` |
+| Settings | How an installation behaves is set in one file in its private data folder, not in code | `docs/SETTINGS.md` |
+| Thread sync | A session run on one machine can be opened in its own CLI on the other, in the matching folder | `sutradhar_agent/threads/__init__.py` |
+
+## Layout
+
+| Path | What |
+|---|---|
+| `docs/state/NOW.md` | The state of the project: what is built, what is in flight, known limits. Read first, always |
+| `docs/INSTALL.md` | Installing and running it: the server, a second machine, the optional parts, day-to-day commands |
+| `docs/ops/MISTAKES.md` | Mistakes log, appended as they happen |
+| `docs/DESIGN.md` | Principles, the failure-to-requirement table, terms guardrails |
+| `docs/ARCHITECTURE.md` | The shape of the system and the decisions behind it |
+| `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md` | The ledger: events, signatures, the ticket format |
+| `docs/INTAKE.md`, `docs/GATE.md`, `docs/PROOF.md`, `docs/ROUTINES.md`, `docs/SESSIONS.md`, `docs/SURVIVE.md`, `docs/SEARCH.md` | One document per part, each with its status, code and tests |
+| `docs/SETTINGS.md` | Every setting, its default and who reads it |
+| `db/migrations/` | The database schema, in order |
+| `sutradhar_db/` | The ledger in code: signing, storing, importing, exporting, verifying |
+| `sutradhar_console/` | The console: pages, the API the runners and agents use, routines, push, the check's rules |
+| `sutradhar_agent/` | The runner, the CLI adapters, intake, the check before commands, the `sut` command, thread sync (`threads/`) |
+| `sutradhar_memory/` | The archive's search store: reading transcripts, loading, searching, usage |
+| `bin/sut` | The command an agent or a session uses to read and write the ledger |
+| `deploy/` | Install scripts and service files for the two machines |
+| `tools/` | Small standalone scripts: the file-format checker, the mail watch, imports |
+| `tests/` | The test suite. Most of it needs a local PostgreSQL and builds its own throwaway database |
+| `CLAUDE.md`, `AGENTS.md` | Read-first pointers for Claude Code and Codex |
+| `CONTRIBUTING.md` | How to offer a change: the rules of this repository, the licence of contributions, the sign-off |
+
+## Running it
+
+Installing, the services and their commands are in `docs/INSTALL.md`. The ones used most, from the repo folder with `NG_NEXT_SUTRADHAR_DATA` set:
+
+```
+python -m sutradhar_db init        # create the database, apply migrations
+python -m sutradhar_db verify --as import   # signatures, chains, state
+python -m pytest -q tests          # the test suite, on its own database
+sut tickets --status waiting-owner # the ledger from a command line; `sut -h` lists every command
+```
+
+## Private data
+
+Private data (tickets, messages, agent profiles, rules, routines, anything naming people, clients or keys) is never stored in this repo. It lives in the database and in a separate folder named by the `NG_NEXT_SUTRADHAR_DATA` environment variable. So does the state of an installation: what runs on which machine, since when, and what waits on its owner are kept in that folder's `state/NOW.md` and `state/INFRA.md`, never here.
+
+## Using it with a subscription
+
+Sutradhar drives the official `claude` and `codex` command-line tools that you have signed in to yourself. It never reads, stores or forwards a login token, and it ships with no credentials. See the guardrails in `docs/DESIGN.md`.
+
+## Contributing
+
+Changes are welcome. `CONTRIBUTING.md` says how: what to read first, the rules of this repository, and the sign-off every commit carries (the Developer Certificate of Origin; `git commit -s`). What you contribute comes in under the licence below. There is no contributor licence agreement to sign.
+
+## Contact
+
+Questions about the project, a security problem you would rather not post in public, or a question about the licence: `sales@ngnext.tech`, the company's public contact address. Put "Sutradhar" in the subject. Bugs and proposals belong in the issue tracker.
+
+## Licence
+
+Copyright 2026 NG-NeXT Tech Private Limited.
+
+Sutradhar is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. The full text is in `LICENSE`.
+
+In short: you may use, change and share it. If you run a changed copy as a service for other people, you must offer them the source of your changed copy.
+
+SPDX-License-Identifier: AGPL-3.0-or-later
