@@ -4,11 +4,12 @@
 """Compares the two machines' copies of every thread and says what each machine lacks.
 
 Run where both copies are on disk: on workhorse, over the two halves of the archive. Nothing is
-written except the plan file.
+written except the plan file and, if asked, a cache of earlier comparisons.
 """
 from __future__ import annotations
 
 import collections
+import json
 import time
 from pathlib import Path
 
@@ -30,13 +31,52 @@ def _subs(copy: dict | None) -> dict:
     return {s.split("/", 1)[1]: d / s for s in copy["subs"]}
 
 
-def plan_claude(laptop_root, home_root, fmap: FolderMap, log=lambda s: None) -> list[dict]:
+def _sig(cp: dict, subs: dict) -> list:
+    """What a comparison depends on: the size and time of every file of both copies."""
+    out = []
+    for s in SIDES:
+        out.append([cp[s]["size"], int(cp[s]["mtime"])])
+        out.append(sorted([name, p.stat().st_size, int(p.stat().st_mtime)] for name, p in subs[s].items()))
+    return out
+
+
+def _compare_both(cp: dict, subs: dict) -> tuple[str, list, list]:
+    """(status, machines that need an install, notes) for a thread both machines hold."""
+    notes = []
+    rel, _ = claude.relate(claude.keys(cp["laptop"]["file"]), claude.keys(cp["workhorse"]["file"]))
+    if rel == "differ":
+        return "both copies changed", [], notes
+    need = set()
+    if rel == "ahead":
+        need.add("workhorse")
+    if rel == "behind":
+        need.add("laptop")
+    ls, ws = subs["laptop"], subs["workhorse"]
+    for name in sorted(ls.keys() | ws.keys()):
+        if name not in ws:
+            need.add("workhorse")
+        elif name not in ls:
+            need.add("laptop")
+        else:
+            r, _ = claude.relate(claude.keys(ls[name]), claude.keys(ws[name]))
+            if r == "ahead":
+                need.add("workhorse")
+            elif r == "behind":
+                need.add("laptop")
+            elif r == "differ":
+                notes.append("a helper run changed on both machines: " + name)
+    status = {"same": "same", "ahead": "the laptop is ahead", "behind": "workhorse is ahead"}[rel]
+    if need and status == "same":
+        status = "same, helper runs differ"
+    return status, sorted(need), notes
+
+
+def plan_claude(laptop_root, home_root, fmap: FolderMap, log=lambda s: None, cache: dict | None = None) -> list[dict]:
     held = {"laptop": claude.threads(laptop_root), "workhorse": claude.threads(home_root)}
     out = []
     ids = sorted(held["laptop"].keys() | held["workhorse"].keys())
-    for i, sid in enumerate(ids):
-        if i and i % 200 == 0:
-            log(f"claude: {i} of {len(ids)} threads compared")
+    compared = 0
+    for sid in ids:
         cp = {s: _primary(held[s].get(sid, [])) for s in SIDES}
         e = {"tool": "claude", "session": sid, "install_on": [], "notes": []}
         for s in SIDES:
@@ -65,34 +105,22 @@ def plan_claude(laptop_root, home_root, fmap: FolderMap, log=lambda s: None) -> 
             lc, wc = cp["laptop"]["cwd"], cp["workhorse"]["cwd"]
             if is_windows(lc) and is_linux(wc) and fmap.to_linux(lc) != wc and fmap.to_windows(wc) != lc:
                 e["notes"].append("the two working folders are not a pair in the folder map")
-            rel, _ = claude.relate(claude.keys(cp["laptop"]["file"]), claude.keys(cp["workhorse"]["file"]))
-            need = set()
-            if rel == "differ":
-                e["status"] = "both copies changed"
+            subs = {s: _subs(cp[s]) for s in SIDES}
+            sig = _sig(cp, subs)
+            hit = cache.get(sid) if cache is not None else None
+            if hit and hit["sig"] == sig:
+                status, need, notes = hit["status"], hit["install_on"], hit["notes"]
             else:
-                e["status"] = {"same": "same", "ahead": "the laptop is ahead", "behind": "workhorse is ahead"}[rel]
-                if rel == "ahead":
-                    need.add("workhorse")
-                if rel == "behind":
-                    need.add("laptop")
-                ls, ws = _subs(cp["laptop"]), _subs(cp["workhorse"])
-                for name in sorted(ls.keys() | ws.keys()):
-                    if name not in ws:
-                        need.add("workhorse")
-                    elif name not in ls:
-                        need.add("laptop")
-                    else:
-                        r, _ = claude.relate(claude.keys(ls[name]), claude.keys(ws[name]))
-                        if r == "ahead":
-                            need.add("workhorse")
-                        elif r == "behind":
-                            need.add("laptop")
-                        elif r == "differ":
-                            e["notes"].append("a helper run changed on both machines: " + name)
-                if need and e["status"] == "same":
-                    e["status"] = "same, helper runs differ"
-            e["install_on"] = sorted(need)
+                status, need, notes = _compare_both(cp, subs)
+                compared += 1
+                if compared % 100 == 0:
+                    log(f"claude: {compared} threads compared line by line")
+                if cache is not None:
+                    cache[sid] = {"sig": sig, "status": status, "install_on": need, "notes": notes}
+            e["status"], e["install_on"] = status, list(need)
+            e["notes"] += notes
         out.append(e)
+    log(f"claude: {len(ids)} threads, {compared} compared line by line, the rest known from before or held by one machine")
     return out
 
 
@@ -104,8 +132,17 @@ def summary(threads: list[dict]) -> dict:
             "with_notes": sum(1 for t in threads if t["notes"])}
 
 
-def make(laptop_root, home_root, fmap: FolderMap, tools=("claude",), log=lambda s: None) -> dict:
+def make(laptop_root, home_root, fmap: FolderMap, tools=("claude",), log=lambda s: None, cache_file=None) -> dict:
+    cache = None
+    if cache_file:
+        p = Path(cache_file)
+        cache = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
     threads = []
     if "claude" in tools:
-        threads += plan_claude(Path(laptop_root) / "claude", Path(home_root) / "claude", fmap, log)
+        threads += plan_claude(Path(laptop_root) / "claude", Path(home_root) / "claude", fmap, log,
+                               None if cache is None else cache.setdefault("claude", {}))
+    if cache_file:
+        tmp = Path(str(cache_file) + ".tmp")
+        tmp.write_text(json.dumps(cache), encoding="utf-8")
+        tmp.replace(cache_file)
     return {"made": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "map": fmap.data, "summary": summary(threads), "threads": threads}

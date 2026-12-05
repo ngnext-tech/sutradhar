@@ -6,6 +6,7 @@
   plan     compare both machines' copies (run on workhorse, over the archive) and write a plan
   needs    list the files one machine must be given to carry out its part of a plan
   install  carry out one machine's part of a plan; a dry run unless --apply is given
+  sync     one whole pass, driven from the laptop over ssh (see sync.py)
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ def main(argv=None) -> int:
     p.add_argument("--map", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--tools", default="claude")
+    p.add_argument("--cache", default="", help="remember comparisons of files that have not changed")
     p = sub.add_parser("needs")
     p.add_argument("--plan", required=True)
     p.add_argument("--side", required=True, choices=planner.SIDES)
@@ -42,11 +44,34 @@ def main(argv=None) -> int:
     p.add_argument("--only", default="", help="session ids, comma separated")
     p.add_argument("--apply", action="store_true")
     p.add_argument("--report", default="")
+    p.add_argument("--json", action="store_true", help="print the counts as one JSON object")
+    p = sub.add_parser("sync")
+    p.add_argument("--host", required=True, help="the ssh name of workhorse")
+    p.add_argument("--map", required=True, help="the folder map on this machine")
+    p.add_argument("--backup", required=True, help="where before-copies go on this machine")
+    p.add_argument("--state", default="", help="where this machine keeps the plan, reports and log")
+    p.add_argument("--remote-root", default="~/sutradhar", help="Sutradhar's folder on workhorse")
+    p.add_argument("--remote-map", default="~/sutradhar-data/reference/folder-map.json")
+    p.add_argument("--artifacts", default="", help="this machine's corpus artifact folder")
+    p.add_argument("--remote-artifacts", default="~/agents_artifacts")
+    p.add_argument("--dry", action="store_true")
     a = ap.parse_args(argv)
+
+    if a.cmd == "sync":
+        from . import sync
+        from ..shipper import state_dir
+        r = a.remote_root
+        remote = sync.Remote(a.host, f"{r}/app", f"{r}/venv/bin/python", f"{r}/work/thread-sync", f"{r}/archive",
+                             a.remote_map, f"{r}/backups/thread-sync")
+        out = sync.one_pass(remote, Path(a.state) if a.state else state_dir() / "thread-sync", Path(a.map), Path(a.backup),
+                            artifacts=(Path(a.artifacts), a.remote_artifacts) if a.artifacts else None, apply=not a.dry)
+        print(json.dumps(out, indent=1, ensure_ascii=False))
+        return 0
 
     if a.cmd == "plan":
         fmap = FolderMap.load(a.map)
-        made = planner.make(a.laptop, a.home, fmap, tuple(a.tools.split(",")), log=lambda s: print(s, file=sys.stderr))
+        made = planner.make(a.laptop, a.home, fmap, tuple(a.tools.split(",")), log=lambda s: print(s, file=sys.stderr),
+                            cache_file=a.cache or None)
         Path(a.out).write_text(json.dumps(made, ensure_ascii=False, indent=0), encoding="utf-8")
         print(json.dumps(made["summary"], indent=1))
         return 0
@@ -85,6 +110,9 @@ def main(argv=None) -> int:
            "folders_made": sorted({r["made_folder"] for r in results if r.get("made_folder")}), "results": results}
     if a.report:
         Path(a.report).write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    if a.json:
+        print(json.dumps({"count": count, "folders_made": out["folders_made"]}))
+        return 0
     print(json.dumps({k: out[k] for k in ("side", "applied", "count")}, indent=1))
     print("folders this machine lacks:", len(out["folders_made"]))
     return 0
