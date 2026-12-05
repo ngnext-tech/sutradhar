@@ -1,0 +1,33 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+<article class="card {{ 'urgent' if a.state == 'pending' else 'decided' }}" id="approval-{{ a.id }}" data-approval="{{ a.id }}" data-stamp="{{ a.state }}-{{ a.confirmations }}">
+  <h3>{{ a.requested_by }} {{ 'wants to' if a.state == 'pending' else 'asked to' }}: {{ a.action_type }}</h3>
+  <pre class="oldlog">{{ a.detail.command if a.detail.command else a.summary }}</pre>
+  {% if a.state == 'pending' %}
+  <p class="needs"><span>Rule now</span> {{ a.treatment }}{% if a.first_of_type %} (first time this type has come up){% endif %}{% if a.needed == 2 and a.confirmations == 1 %}. <b>Approved once (1 of 2). Approve again to let it run.</b>{% endif %}</p>
+  <form class="approval" method="post" action="/approval/{{ a.id }}">
+    <input type="hidden" name="back" value="{{ back }}">
+    <textarea name="text" rows="2" placeholder="Anything to add, in your words (optional)" aria-label="Words for this approval"></textarea>
+    <label class="treat">From now on, {{ a.action_type }}:
+      <select name="treat">
+        <option value="">keep the rule as it is</option>
+        <option value="ask twice">ask twice</option>
+        <option value="always ask">always ask</option>
+        <option value="never ask">never ask</option>
+      </select>
+    </label>
+    <div class="acts">
+      <button name="action" value="approve" type="submit">{{ "Approve again" if a.confirmations else "Approve" }}</button>
+      <button name="action" value="refuse" type="submit" class="alt">Refuse</button>
+    </div>
+    <p class="result" role="status" hidden></p>
+  </form>
+  {% elif a.state == 'approved' %}
+  <p class="needs outcome"><b>Approved</b> <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% if a.needed == 2 %} (2 of 2){% endif %}. The step runs next; {{ a.requested_by }} reports the result in its thread.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
+  {% elif a.state == 'used' %}
+  <p class="needs outcome"><b>Approved</b> <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% if a.needed == 2 %} (2 of 2){% endif %}. <b>Let through</b> <time datetime="{{ a.used_at.isoformat() }}">{{ a.used_at.strftime("%Y-%m-%d %H:%M") }}</time>: the step has run or is running; {{ a.requested_by }} reports the result in its thread.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
+  {% elif a.state == 'refused' %}
+  <p class="needs outcome"><b>Refused</b> <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>. It will not run.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
+  {% else %}
+  <p class="needs outcome"><b>Withdrawn</b>{% if a.decided_at %} <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}. Nothing to answer. {{ a.answer }}</p>
+  {% endif %}
+</article>

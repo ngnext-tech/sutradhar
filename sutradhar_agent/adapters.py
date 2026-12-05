@@ -224,7 +224,7 @@ def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Resul
     sid = resume or env.get("NG_NEXT_SUTRADHAR_SESSION_ID") or str(uuid.uuid4())
     argv = [find("claude"), "-p", "--output-format", "json", *(["--resume", sid] if resume else ["--session-id", sid]),
             "--settings", json.dumps(gate_settings())]
-    if resume:
+    if resume and not env.get("NG_NEXT_SUTRADHAR_RESUME_SAY"):     # carrying on after an interruption; else the caller's words
         prompt = CARRY_ON
     if profile.model:
         argv += ["--model", profile.model]

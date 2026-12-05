@@ -15,6 +15,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -315,17 +316,17 @@ def waiting(request: Request, _: str = Depends(owner)):
             "select id, title, lane, priority, fields->>'next_step' as needs, "
             "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked "
             "from tickets where status = 'waiting-owner' order by lane, id").fetchall()
-        approvals = c.execute(
-            "select a.*, coalesce((select treatment from risk_rules r where r.action_type = a.action_type), "
-            "(select treatment from risk_rules r where r.action_type = split_part(a.action_type, '.', 1)), "
-            "'always ask') as treatment from approvals a where a.state = 'pending' order by a.requested_at").fetchall()
+        approvals = c.execute(APPROVAL_ROWS + "where a.state = 'pending' order by a.requested_at").fetchall()
+        # What he answered in the last day, here or in a chat, with what became of it: no guessing.
+        answered = c.execute(APPROVAL_ROWS + "where a.state in ('approved', 'used', 'refused') "
+                             "and a.decided_at >= now() - interval '1 day' order by a.decided_at desc limit 30").fetchall()
     urgent = [r for r in rows if r["priority"] == "urgent"]
     lanes: dict[str, list] = {}
     for r in rows:
         if r["priority"] != "urgent":
             lanes.setdefault(r["lane"], []).append(r)
     return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) + len(approvals),
-                approvals=approvals)
+                approvals=approvals, answered=answered, back="/waiting")
 
 
 def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str) -> dict:
@@ -396,6 +397,23 @@ def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
     """Every job of this agent that has not ended, of every kind: the running ones first."""
     return c.execute("select state, claimed_by, kind, ticket_id, not_before > now() as held from jobs where agent = %s "
                      "and state in ('queued', 'claimed') order by (state = 'claimed') desc, created_at", (agent,)).fetchall()
+
+
+APPROVAL_ROWS = ("select a.*, coalesce((select treatment from risk_rules r where r.action_type = a.action_type), "
+                 "(select treatment from risk_rules r where r.action_type = split_part(a.action_type, '.', 1)), "
+                 "'always ask') as treatment from approvals a ")
+
+
+def approvals_of(c: psycopg.Connection, agent: str, since: dt.datetime | None = None) -> list[dict]:
+    """The approval requests an agent's thread shows, oldest first: every one still open, those
+    asked since `since`, and those answered or let through in the last hour (so that a card on
+    an open page learns its outcome). A request withdrawn more than a day ago is left out."""
+    since = since or dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)
+    return c.execute(
+        APPROVAL_ROWS + "where a.requested_by = %s and (a.state = 'pending' or a.requested_at >= %s "
+        "or a.decided_at >= now() - interval '1 hour' or a.used_at >= now() - interval '1 hour') "
+        "and not (a.state = 'withdrawn' and a.decided_at < now() - interval '1 day') "
+        "order by a.requested_at desc limit 30", (agent, since)).fetchall()[::-1]
 
 
 def waiting_line(jobs: list[dict]) -> str:
@@ -472,7 +490,12 @@ def talk(request: Request, agent: str, _: str = Depends(owner)):
     with S.pool.connection() as c:
         msgs = thread_messages(c, thread_of(agent))
         pending = waiting_line(waiting_jobs(c, agent))
-    return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending)
+        cards = approvals_of(c, agent, msgs[0]["recorded_at"] if msgs else None)
+    # An approval request stands in the thread at the time it was made, between the messages.
+    items = sorted([(m["recorded_at"], 0, "said", m) for m in msgs] + [(a["requested_at"], 1, "asks", a) for a in cards],
+                   key=lambda x: x[:2])
+    return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending, back=f"/talk/{agent}",
+                items=[(kind, x) for _, _, kind, x in items])
 
 
 @app.post("/talk/{agent}")
@@ -512,10 +535,16 @@ def talk_poll(agent: str, after: str = "", _: str = Depends(owner)):
     with S.pool.connection() as c:
         msgs = thread_messages(c, thread_of(agent), after)
         jobs = waiting_jobs(c, agent)
+        cards = approvals_of(c, agent, dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1))
+    card = templates.get_template("_approval.html")
     return {"status": waiting_line(jobs),
-"messages": [{"id": str(m["id"]), "sender": m["sender"], "who": m["who"], "body": m["body"], "searched": m["searched"],
+            "messages": [{"id": str(m["id"]), "sender": m["sender"], "who": m["who"], "body": m["body"], "searched": m["searched"],
                           "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat()} for m in msgs],
-            "pending": [{"state": j["state"], "runner": j["claimed_by"], "kind": j["kind"], "ticket": j["ticket_id"]} for j in jobs]}
+            "pending": [{"state": j["state"], "runner": j["claimed_by"], "kind": j["kind"], "ticket": j["ticket_id"]} for j in jobs],
+            # The cards of this agent's approval requests, as the page draws them: a card that
+            # is new is added, one whose stamp has changed (answered here or elsewhere) is redrawn.
+            "approvals": [{"id": str(a["id"]), "stamp": f"{a['state']}-{a['confirmations']}",
+                           "html": card.render(a=a, back=f"/talk/{agent}")} for a in cards]}
 
 
 # ---------------------------------------------------------------- activity
@@ -1129,7 +1158,9 @@ def api_finish(jid: uuid.UUID, ctx=Depends(signed)):
     if state not in ("done", "failed"):
         raise HTTPException(400, "state must be done or failed")
     with S.pool.connection() as c:
-        n = c.execute("update jobs set state = %s, finished_at = now(), result = %s "
+        # What was recorded while it ran (the model session it was in) is kept beside the outcome:
+        # a step the owner approves later is carried out in that session.
+        n = c.execute("update jobs set state = %s, finished_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
                       "where id = %s and claimed_by = %s and state = 'claimed'",
                       (state, Jsonb(d.get("result") or {}), jid, who)).rowcount
         # A scheduled run that has ended cannot use an approval that comes later, and the
@@ -1334,7 +1365,10 @@ def api_gate_check(ctx=Depends(signed)):
                   "first_of_type, needed) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                   (aid, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), who, job, first,
                    2 if treatment == "ask twice" else 1))
-    S.push.notify("Approval needed", f"{who} wants to: {typ}", "/waiting", tag=f"approval-{aid}", urgent=True)
+    # The push opens the request where it is asked: in the thread of the agent that asked, if it has one.
+    S.push.notify("Approval needed", f"{who} wants to: {typ}",
+                  f"/talk/{who}#approval-{aid}" if who in profiles.all_profiles() else "/waiting",
+                  tag=f"approval-{aid}", urgent=True)
     return {"allow": False, "approval": str(aid), "reason":
             f"BLOCKED by Sutradhar: this is a '{typ}' action, which needs the owner's own word ({treatment}). "
             "The owner has been asked on the console. " + STOP}
@@ -1342,8 +1376,11 @@ def api_gate_check(ctx=Depends(signed)):
 
 @app.post("/approval/{aid}")
 def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), text: str = Form(""),
-                    treat: str = Form(""), _: str = Depends(owner)):
+                    treat: str = Form(""), back: str = Form(""), _: str = Depends(owner)):
+    """The owner's answer to one request, from "Waiting on me" or from the card in the agent's
+    thread: the same record, so the two places cannot disagree."""
     text = text.strip()
+    back = back if re.fullmatch(r"/talk/[A-Za-z0-9_.-]+", back) else "/waiting"
     with S.pool.connection() as c:
         a = c.execute("select * from approvals where id = %s for update", (aid,)).fetchone()
         if not a or a["state"] != "pending":
@@ -1370,14 +1407,24 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                + (f" | {text}" if text else "")
         store.say(c, S.owner, a["requested_by"], f"gate/{aid}", said)
         if outcome == "approved" and a["job_id"]:      # hand the step back to the agent that was stopped
-            j = c.execute("select agent, ticket_id, runner, payload from jobs where id = %s", (a["job_id"],)).fetchone()
+            j = c.execute("select agent, kind, ticket_id, runner, payload, state, claimed_by, result from jobs where id = %s",
+                          (a["job_id"],)).fetchone()
             if j and j["agent"]:
-                p = j["payload"] or {}
-                store.enqueue_job(c, "owner", "call", agent=j["agent"], ticket=j["ticket_id"], runner=j["runner"], payload={
+                p, was = j["payload"] or {}, j["result"] or {}
+                # His yes does not wait behind whatever else is queued for that agent: the step
+                # goes to the front. If the job it was stopped in has ended, the step is carried
+                # out in that job's own session, on the machine that holds it, so the agent has
+                # its context. If that job is still running, the step runs beside it at once.
+                running = j["state"] == "claimed"
+                session = "" if running or j["kind"] == "session" else str(was.get("session") or was.get("session_id") or "")
+                how = {"beside": True} if running else {"resume_session": session} if session else {}
+                store.enqueue_job(c, "owner", "call", agent=j["agent"], ticket=j["ticket_id"], front=True,
+                                  runner=(j["claimed_by"] if session else None) or j["runner"], payload={
                     "instruction": "The owner approved this action, which you were stopped on earlier: "
                                    f"{json.dumps(a['detail'], ensure_ascii=False)}\nCarry out exactly that action now, "
                                    "unchanged (it will pass the check once), then report what happened.",
-                    "reply_thread": p.get("thread") or p.get("reply_thread") or ""})
+                    "reply_thread": p.get("thread") or p.get("reply_thread") or f"agent/{j['agent']}",
+                    "approval": str(aid), **how})
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"outcome": outcome})
-    return RedirectResponse("/waiting", status_code=303)
+    return RedirectResponse(back, status_code=303)

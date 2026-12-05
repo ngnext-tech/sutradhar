@@ -232,6 +232,14 @@
           j.messages.forEach(function (m) { add(m); thread.dataset.cursor = m.cursor; });
           pending.hidden = !j.status;
           if (j.status) { pending.textContent = j.status; }
+          // Approval cards: a new request is added, one answered here or elsewhere is redrawn.
+          (j.approvals || []).forEach(function (a) {
+            var have = document.getElementById("approval-" + a.id);
+            if (have && have.dataset.stamp === a.stamp) { return; }
+            var li = have ? have.closest("li") : document.createElement("li");
+            li.className = "them ask"; li.innerHTML = a.html; localTimes(li);
+            if (!have) { thread.append(li); li.scrollIntoView({ block: "end" }); }
+          });
         }).catch(function () {});
     }
     say.addEventListener("submit", function (ev) {
@@ -247,8 +255,25 @@
     say.elements.text.addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { say.requestSubmit(); }
     });
+    // An approval answered in the thread: saved in place, then the card is redrawn from the record.
+    // Without a known button nothing is assumed: the form is sent as it is.
+    thread.addEventListener("submit", function (ev) {
+      var form = ev.target;
+      if (!form.classList || !form.classList.contains("approval") || !ev.submitter) { return; }
+      ev.preventDefault();
+      var out = form.querySelector(".result"), buttons = form.querySelectorAll("button");
+      buttons.forEach(function (b) { b.disabled = true; });
+      post(form.getAttribute("action"), { action: ev.submitter.value, text: form.elements.text.value,
+                                          treat: form.elements.treat.value, back: form.elements.back.value })
+        .then(function () { poll(); })
+        .catch(function (e) {
+          out.hidden = false; out.classList.add("bad"); out.textContent = e.message;
+          buttons.forEach(function (b) { b.disabled = false; });
+        });
+    });
     setInterval(poll, 3000);
-    var last = thread.lastElementChild; if (last) { last.scrollIntoView({ block: "end" }); }
+    var asked = /^#approval-[0-9a-f-]+$/.test(location.hash) ? document.getElementById(location.hash.slice(1)) : null;
+    var last = asked || thread.lastElementChild; if (last) { last.scrollIntoView({ block: asked ? "center" : "end" }); }
   }
 
   var worker = ("serviceWorker" in navigator && window.isSecureContext) ? navigator.serviceWorker.register("/sw.js") : null;

@@ -455,6 +455,106 @@ def test_ask_twice_needs_two_approvals_and_runs_once(site):
     assert [x["sender"] for x in m] == ["owner", "owner"] and "approved: rm -rf site/build" in m[1]["body"]
 
 
+def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_places(site, monkeypatch):
+    """The owner was in an agent's chat while its request for approval stood only on "Waiting on
+    me"; his yes then waited twenty minutes behind the running job, and the chat said nothing."""
+    from sutradhar_agent import adapters, runner
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+    session = "11111111-2222-3333-4444-555555555555"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+    def say(text):
+        return client.post("/talk/helper", data={"text": text}, headers={"X-Requested-With": "fetch"}).json()["id"]
+
+    def ask(cmd, job):
+        typ, summary, detail = classify("Bash", {"command": cmd})
+        return helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                        "fingerprint": fingerprint(typ, detail), "job": job})
+
+    def card(aid):
+        return next(a for a in client.get("/talk/helper/messages").json()["approvals"] if a["id"] == aid)
+
+    def step(aid):
+        with console.S.pool.connection() as c:
+            return c.execute("select id, front, runner, payload, state from jobs where payload->>'approval' = %s", (aid,)).fetchall()
+
+    def answer(aid, action, back, text=""):
+        return client.post(f"/approval/{aid}", data={"action": action, "text": text, "treat": "", "back": back}, follow_redirects=False)
+
+    # The agent is stopped inside a job started from the chat; another message waits behind that job.
+    jid = say("Please clear out the old lab folder that the build left behind last week, all of it")
+    assert api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]["id"] == jid
+    api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": session, "cli": "claude"})
+    later = say("And after that tell me how much room the disk has left, in gigabytes please")
+    one = ask("rm -rf lab-in-the-chat/", jid)["approval"]
+
+    # 1. Asked in both places, with the same buttons; each form says where it returns to.
+    chat, waiting = client.get("/talk/helper").text, client.get("/waiting").text
+    for page, back in ((chat, "/talk/helper"), (waiting, "/waiting")):
+        assert f'id="approval-{one}"' in page and "helper wants to: delete.files" in page and "rm -rf lab-in-the-chat/" in page
+        assert f'name="back" value="{back}"' in page
+    assert card(one)["stamp"] == "pending-0" and 'value="approve"' in card(one)["html"]
+
+    # 2. Answered once in the chat: both places say so; nothing runs yet.
+    r = answer(one, "approve", "/talk/helper")
+    assert r.status_code == 303 and r.headers["location"] == "/talk/helper"
+    assert "Approved once (1 of 2)" in client.get("/talk/helper").text and "Approved once (1 of 2)" in client.get("/waiting").text
+    assert card(one)["stamp"] == "pending-1" and step(one) == []
+
+    # 3. Answered again on "Waiting on me" (a return address that is not a thread is not followed):
+    #    both places say approved, and the step is queued at the front, beside the job still running.
+    r = answer(one, "approve", "//elsewhere.example/talk/x", "yes, that folder")
+    assert r.headers["location"] == "/waiting"
+    chat, waiting = client.get("/talk/helper").text, client.get("/waiting").text
+    assert "(2 of 2). The step runs next" in chat and "You said: yes, that folder" in chat and 'value="approve"' not in card(one)["html"]
+    assert "Approvals you answered in the last day" in waiting and "(2 of 2). The step runs next" in waiting
+    assert card(one)["stamp"] == "approved-2"
+    (s,) = step(one)
+    assert s["front"] and s["payload"]["beside"] is True and s["payload"]["reply_thread"] == "agent/helper"
+    got = api.call("POST", "/api/jobs/claim", {"busy_agents": ["helper"]})["job"]      # the agent is busy, and it still starts
+    assert got["id"] == str(s["id"]) and got["id"] != later
+    assert api.call("POST", "/api/jobs/claim", {"busy_agents": ["helper"]})["job"] is None   # the message behind it still waits
+
+    # 4. The step passes the check once; the card says it was let through.
+    assert ask("rm -rf lab-in-the-chat/", got["id"])["allow"] is True
+    assert card(one)["stamp"] == "used-2" and "Let through" in client.get("/talk/helper").text
+    api.call("POST", f"/api/jobs/{got['id']}/finish", {"state": "done", "result": {"chars": 9}})
+
+    # 5. Stopped again, and the job ends before he answers: the session it ran in is kept on the
+    #    job, and the approved step is carried out in that session, before the message that waits.
+    two = ask("rm -rf other-lab-in-the-chat/", jid)["approval"]
+    api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {"chars": 12}})
+    answer(two, "approve", "/talk/helper"); answer(two, "approve", "/talk/helper")
+    (s,) = step(two)
+    assert s["front"] and s["payload"]["resume_session"] == session and "beside" not in s["payload"] and s["runner"] == "runner-t"
+    assert api.call("POST", "/api/jobs/claim", {"busy_agents": ["helper"]})["job"] is None    # not beside anything: one at a time
+    job = api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]
+    assert job["id"] == str(s["id"])                                                    # before the older message
+    seen = []
+    monkeypatch.setattr(runner, "session_here", lambda cwd, sid: sid == session)
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
+        seen.append((env.get("NG_NEXT_SUTRADHAR_RESUME"), env.get("NG_NEXT_SUTRADHAR_RESUME_SAY"), prompt)),
+        adapters.Result(True, "Removed the folder.", 0, session))[1])
+    runner.handle(job, api, "runner-t", 60)
+    assert seen[0][:2] == (session, "1") and seen[0][2].startswith("The owner approved this action")
+    assert "rm -rf other-lab-in-the-chat/" in seen[0][2] and "Standing rules" not in seen[0][2]
+    last = client.get("/talk/helper/messages").json()["messages"][-1]
+    assert last["sender"] == "helper" and last["body"] == "Removed the folder."
+
+    # 6. Refused in the chat: both places say so, and nothing is queued.
+    three = ask("rm -rf third-lab-in-the-chat/", jid)["approval"]
+    answer(three, "refuse", "/talk/helper", "leave that one")
+    chat, waiting = client.get("/talk/helper").text, client.get("/waiting").text
+    assert "It will not run. You said: leave that one" in chat and "It will not run. You said: leave that one" in waiting
+    assert card(three)["stamp"] == "refused-0" and step(three) == []
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_the_second_answer_becomes_the_rule(site):
     client, console, remote, _ = site
     from sutradhar_agent.gate import classify, fingerprint

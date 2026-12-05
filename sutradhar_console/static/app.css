@@ -145,3 +145,7 @@ pre.file { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9em; }
 .find { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0.6rem 0; } .find input[type=search] { flex: 1 1 14rem; } .find select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem; }
 .hits { list-style: none; padding: 0; margin: 0; } .hits li { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 0.6rem 0.8rem; margin: 0.6rem 0; } .hits .pre { margin: 0.3rem 0 0; overflow-wrap: anywhere; }
 .searched { font-size: 0.8rem; color: var(--soft); margin: 0.4rem 0 0; } .thread li.hit { border-color: var(--accent); border-width: 2px; } .turns li { max-width: 100%; } .turns pre.file { margin: 0.4rem 0 0; }
+.thread li.ask { max-width: 100%; padding: 0; border: 0; background: none; }
+.thread li.ask .card { margin: 0; }
+.card.decided { border-left: 4px solid var(--line); }
+.card .outcome { margin-bottom: 0; }

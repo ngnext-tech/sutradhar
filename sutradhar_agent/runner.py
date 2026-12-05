@@ -210,6 +210,12 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client) -> tuple[str, str
     return "\n\n".join(x for x in parts if x), ask
 
 
+def session_here(cwd: str, sid: str) -> bool:
+    """Whether this machine holds the transcript of that Claude session for that folder."""
+    slug = "".join(ch if ch.isalnum() else "-" for ch in str(Path(cwd).resolve()))
+    return bool(sid) and (Path.home() / ".claude" / "projects" / slug / f"{sid}.jsonl").is_file()
+
+
 def session_env(agent: str, api: Client, jid: str) -> dict:
     """What a session needs to act as its agent: identity for `sut`, and the check."""
     env = {k: v for k, v in os.environ.items() if k.startswith("NG_NEXT_SUTRADHAR_")}
@@ -351,11 +357,20 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     # half way the next attempt can carry on in the same session instead of starting again.
     before = job.get("result") or {}
     if pr.cli == "claude":
-        slug = "".join(ch if ch.isalnum() else "-" for ch in str(Path(cwd).resolve()))
-        old = str(before.get("session") or "")
-        if before.get("interrupted") and old and (Path.home() / ".claude" / "projects" / slug / f"{old}.jsonl").is_file():
+        old, stopped = str(before.get("session") or ""), str(p.get("resume_session") or "")
+        if before.get("interrupted") and session_here(cwd, old):
             env["NG_NEXT_SUTRADHAR_RESUME"] = old
             log(f"job {jid[:8]} was interrupted; carrying on in its session {old[:8]}")
+        elif session_here(cwd, stopped):
+            # A step the owner approved: carried out in the session of the job that was stopped
+            # on it, so the agent has what it knew then. It is given only his approval to read.
+            env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = stopped, "1"
+            prompt = ask
+            log(f"job {jid[:8]} carries out an approved step in the session it was stopped in, {stopped[:8]}")
+            try:
+                api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": stopped, "cli": pr.cli})
+            except (ApiError, Offline):
+                pass
         else:
             env["NG_NEXT_SUTRADHAR_SESSION_ID"] = str(uuid.uuid4())
             try:
