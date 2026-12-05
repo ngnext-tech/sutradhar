@@ -99,8 +99,9 @@ def test_a_fork_is_its_own_session_and_stores_its_parents_history_once(tmp_path,
     base.mkdir(parents=True)
     pf, ff = base / f"rollout-2026-03-20T12-00-00-{parent}.jsonl", base / f"rollout-2026-03-23T17-54-47-{fork}.jsonl"
     pf.write_text("\n".join(L({"timestamp": "2026-03-20T06:59:59.000Z", "type": "session_meta", "payload": {"id": parent, "cwd": "/w"}}, *history, *after)) + "\n", encoding="utf-8")
-    again = [dict(r, timestamp="2026-03-23T12:24:49.136Z") for r in history]        # the parent's history, written again at the fork
-    ff.write_text("\n".join(L({"timestamp": "2026-03-23T12:24:49.135Z", "type": "session_meta", "payload": {"id": fork, "forked_from_id": parent, "cwd": "/w"}},
+    again = [dict(r, timestamp="2026-03-23T12:24:49.136Z") for r in history[:4]]    # part of the parent's history, written again at the fork
+    spawned = {"subagent": {"thread_spawn": {"parent_thread_id": parent}}}          # one of the two ways a file names its parent
+    ff.write_text("\n".join(L({"timestamp": "2026-03-23T12:24:49.135Z", "type": "session_meta", "payload": {"id": fork, "source": spawned, "cwd": "/w"}},
                               {"timestamp": "2026-03-23T12:24:49.135Z", "type": "session_meta", "payload": {"id": parent, "cwd": "/w"}}, *again,
                               said("2026-03-23T12:24:56.701Z", "user", "You are the newly spawned agent."),
                               said("2026-03-23T12:25:10.000Z", "user", "continue"))) + "\n", encoding="utf-8")
@@ -111,11 +112,27 @@ def test_a_fork_is_its_own_session_and_stores_its_parents_history_once(tmp_path,
     was = [m for m in load.messages("codex", pf.name, pf)[0] if "key" in m]
     got = [m for m in load.messages("codex", ff.name, ff)[0] if "key" in m]
     assert {m["session"] for m in got} == {fork}
-    assert [m["key"] for m in got[:4]] == [m["key"] for m in was[:4]] and [m["at"] for m in got[:4]] == [m["at"] for m in was[:4]]
-    own = got[4:]
+    assert [m["key"] for m in got[:3]] == [m["key"] for m in was[:3]] and [m["at"] for m in got[:3]] == [m["at"] for m in was[:3]]
+    own = got[3:]                                                                   # after the first pause nothing is the parent's
     assert [m["text"] for m in own] == ["You are the newly spawned agent.", "continue"]
-    assert not {m["key"] for m in own} & {m["key"] for m in was}                    # the fork's own "continue" is not the parent's later one
+    assert not {m["key"] for m in own} & {m["key"] for m in was}                    # the fork's own "continue" is not the parent's second one
     assert own[1]["at"] == "2026-03-23T12:25:10.000Z"
+
+
+def test_a_corpus_turn_is_looked_for_in_what_the_store_holds_of_its_session():
+    from sutradhar_memory import check
+    s = check.Session()
+    s.add("read the router config", "", "")
+    s.add("", "shell_command: git rev-parse --short HEAD  [in /w/server]", "Exit code: 0\nOutput:\na77d3d2c\n")
+    s.add("", "apply_patch: *** Begin Patch", "Success. Updated the following files:\nA D:\\docs\\templates\\task.md\n")
+    s.close()
+    assert s.has_words("Read the router config!") and not s.has_words("something else")
+    assert s.has_result("Exit code: 0\nOutput:\na77d3d2c\n") and not s.has_result("Exit code: 0\nOutput:\ndb486c3a\n")
+    wrapped = json.dumps({"output": "Success. Updated the following files:\nA D:\\docs\\templates\\task.md\n", "metadata": {"exit_code": 0}})
+    assert s.has_result(wrapped) and s.has_result(wrapped.replace('", "', '","').replace('": "', '":"'))
+    assert s.has_call("shell_command", json.dumps({"command": "git rev-parse --short HEAD", "workdir": "/w/server"}))
+    assert not s.has_call("shell_command", json.dumps({"command": "git status"}))
+    assert check.unescape("D:\\\\templates\\\\new\\nline\\") == "D:\\templates\\new\nline"
 
 
 def test_a_grok_transcript_has_no_ids_and_no_times():

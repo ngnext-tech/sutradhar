@@ -26,7 +26,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import load, parse, search
+from . import check, load, parse, search
 
 
 def connect():
@@ -233,7 +233,7 @@ def add_corpus(c, path: str, place: str) -> dict:
             done["empty"] += 1
             continue
         sid = t["session"]
-        key = "m:" + hashlib.sha1(f"{sid}|{t.get('ts') or t['idx']}|{t['role']}|{text[:2000]}|{(t.get('command') or '')[:500]}".encode("utf-8", "replace")).hexdigest()[:32]
+        key = check.corpus_key(t, text)
         rows.append({"key": key, "session": sid, "at": t.get("ts"), "role": t["role"], "text": parse.clean(text)[:parse.TEXT_UP_TO],
                      "command": parse.clean(t.get("command"))[:parse.COMMAND_UP_TO], "output": parse.trim_output(t.get("output") or ""),
                      "seq": t["idx"]})

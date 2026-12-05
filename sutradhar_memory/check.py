@@ -17,6 +17,7 @@ are compared as beginnings. Words are compared after lowering and dropping punct
 from __future__ import annotations
 
 import collections
+import hashlib
 import json
 import re
 
@@ -32,13 +33,24 @@ def norm(s: str) -> str:
     return PUNCT.sub(" ", parse.clean(s).lower()).strip()
 
 
+ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|.)", re.S)
+CUT_ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{0,3})?$")
+PLAIN = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}
+
+
 def unescape(s: str) -> str:
-    """A cut-off piece of a JSON string, read as far as it can be."""
-    s = re.sub(r"\\u[0-9a-fA-F]{0,3}$|\\$", "", s)
-    try:
-        return json.loads('"' + s + '"')
-    except ValueError:
-        return s.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"').replace("\\\\", "\\")
+    """A cut-off piece of a JSON string, read as far as it can be. One pass from the left,
+    so that an escaped backslash before a letter is not taken for a line feed or a tab."""
+    def one(m):
+        e = m.group(1)
+        return chr(int(e[1:], 16)) if len(e) == 5 else PLAIN.get(e, e)
+    return ESCAPE.sub(one, CUT_ESCAPE.sub("", s))
+
+
+def corpus_key(t: dict, said: str) -> str:
+    """The key a corpus turn is stored under when it is added as "from the corpus"."""
+    return "m:" + hashlib.sha1(f"{t['session']}|{t.get('ts') or t['idx']}|{t['role']}|{said[:2000]}|{(t.get('command') or '')[:500]}"
+                               .encode("utf-8", "replace")).hexdigest()[:32]
 
 
 def begins(a: str, stored: list[str], whole: bool) -> bool:
@@ -94,7 +106,7 @@ class Session:
         if begins(a, self.outputs.get(a[:24], []), not cut):
             return True
         if WRAPPED.match(preview):                      # the CLI's own wrapping of an output; the store keeps what is inside
-            b = norm(unescape(WRAPPED.sub("", preview, 1).split('","metadata"')[0].rstrip('"} \n')))
+            b = norm(unescape(re.split(r'",\s*"metadata"', WRAPPED.sub("", preview, 1))[0].rstrip('"} \n')))
             if not b or begins(b, self.outputs.get(b[:24], []), False):
                 return True
             if len(b) < 24 and any(k.startswith(b) for k in self.outputs):
@@ -102,14 +114,15 @@ class Session:
         return False
 
     def has_call(self, name: str, args: str) -> bool:
-        try:
-            mine = parse.command_of(name, json.loads(args) if isinstance(args, str) and args.lstrip()[:1] in "{[" else args)
-            if mine in self.commands[0]:
-                return True
+        try:                                            # arguments kept whole: the very line the reader made
+            whole = json.loads(args) if isinstance(args, str) and args.lstrip()[:1] in "{[" else args
+            return parse.command_of(name, whole) in self.commands[0]
         except ValueError:
-            pass
+            pass                                        # cut at 500 characters: compare the beginning of what it ran
         m = MAIN.search(args or "")
-        piece = norm(unescape(m.group(1)) if m else (args or ""))[:60].rsplit(" ", 1)[0]
+        piece = norm(unescape(m.group(1)) if m else (args or ""))
+        if len(piece) > 60:
+            piece = piece[:60].rsplit(" ", 1)[0]
         return bool(piece) and norm(name) in self.commands_norm and piece in self.commands_norm
 
 
@@ -136,29 +149,43 @@ def account(c, path: str, out: str = "") -> dict:
         if not (norm(said) or norm(answer) or calls or results):
             n[(t["tool"], "wrapper" if norm(t.get("text") or "") else "nothing")] += 1
             continue
-        todo[t["session"]].append((t["idx"], t["tool"], said[:HEAD], answer[:HEAD], calls, results))
+        text = t.get("text") or ""
+        key = corpus_key(t, parse.said_by_user(text) if t["role"] == "user" else text)
+        todo[t["session"]].append((t["idx"], t["tool"], said[:HEAD], answer[:HEAD], calls, results, key))
     missing: dict[str, set] = collections.defaultdict(set)
     unknown = set()
     ids = sorted(todo)
     for i in range(0, len(ids), 150):
         part = ids[i:i + 150]
+        # A Claude subagent's file is named for the agent alone; the store lists it under
+        # its parent session and that name.
+        known_as = {sid: sid for sid in part}
+        agents = [sid for sid in part if sid.startswith("agent-")]
+        if agents:
+            for r in c.execute("select id from mem_sessions where id like any(%s)", (["%:" + a for a in agents],)):
+                known_as[r["id"]] = r["id"].rsplit(":", 1)[1]
         held: dict[str, Session] = collections.defaultdict(Session)
         with c.cursor(name="mem_account") as cur:
             cur.itersize = 5000
             cur.execute("select i.session, left(m.said, %s) as said, m.command, left(m.output, 900) as output "
-                        "from mem_in i join mem_messages m on m.key = i.key where i.session = any(%s)", (HEAD, part))
+                        "from mem_in i join mem_messages m on m.key = i.key where i.session = any(%s)", (HEAD, list(known_as)))
             for r in cur:
-                held[r["session"]].add(r["said"], r["command"], r["output"])
+                held[known_as[r["session"]]].add(r["said"], r["command"], r["output"])
+        stored = {r["key"] for r in c.execute("select key from mem_messages where key = any(%s)",
+                                               ([x[6] for sid in part for x in todo[sid]],))}
         for sid in part:
             s = held.get(sid)
             if s is None:
                 unknown.add(sid)
                 s = Session()
             s.close()
-            for idx, tool, said, answer, calls, results in todo[sid]:
+            for idx, tool, said, answer, calls, results, key in todo[sid]:
+                kind = "result" if results and not (norm(said) or calls) else "call" if calls and not norm(said) else "words"
+                if key in stored:
+                    n[(tool, "found: stored from the corpus before")] += 1
+                    continue
                 ok = (s.has_words(said) and s.has_words(answer) and all(s.has_call(a, b) for a, b in calls)
                       and all(s.has_result(r) for r in results))
-                kind = "result" if results and not (norm(said) or calls) else "call" if calls and not norm(said) else "words"
                 n[(tool, f"found: {kind}" if ok else f"missing: {kind}")] += 1
                 if not ok:
                     missing[sid].add(idx)

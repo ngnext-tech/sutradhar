@@ -17,6 +17,7 @@ A message has a key that is its own, not its place in a file:
 """
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import re
@@ -155,6 +156,13 @@ CODEX_SKIP = ("# AGENTS.md instructions", "<environment_context>", "<permissions
               "<turn_aborted>", "<skills_instructions>")
 
 
+def _seconds(at: str):
+    try:
+        return datetime.datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def _where(args) -> str:
     """The folder a command was run in, when the call names one: two calls of the same
     command in two folders are two different things."""
@@ -183,9 +191,11 @@ def codex(lines, rel: str, origin: dict | None = None):
     times: dict[str, int] = {}
     n = 0
 
+    copying, last = origin is not None, None
+
     def own(m: dict, sig: str) -> dict:
         m["sig"] = sig
-        if origin is not None:
+        if copying:
             times[sig] = times.get(sig, 0) + 1
             was = origin.get((sig, times[sig]))
             if was:
@@ -203,6 +213,12 @@ def codex(lines, rel: str, origin: dict | None = None):
             continue
         n += 1
         at = r.get("timestamp")
+        if copying and isinstance(at, str):
+            # The parent's history is written in one burst. The first pause of a second
+            # ends it: from there on every record is the fork's own, whatever it says.
+            now = _seconds(at)
+            copying = last is None or now is None or now - last <= 1.0
+            last = now if now is not None else last
         p = r.get("payload") if isinstance(r.get("payload"), dict) else (r if "payload" not in r else {})
         typ = r.get("type")
         if typ == "session_meta" or (typ is None and p.get("id") and "cwd" in p):

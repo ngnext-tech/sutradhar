@@ -124,7 +124,10 @@ def fork_of(lines) -> tuple[str, str]:
             except ValueError:
                 return "", ""
             p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
-            return (p.get("forked_from_id") or ""), str(r.get("timestamp") or p.get("timestamp") or "")
+            src = p.get("source") if isinstance(p.get("source"), dict) else {}
+            spawn = ((src.get("subagent") or {}) if isinstance(src.get("subagent"), dict) else {}).get("thread_spawn") or {}
+            parent = p.get("forked_from_id") or (spawn.get("parent_thread_id") if isinstance(spawn, dict) else "") or ""
+            return str(parent), str(r.get("timestamp") or p.get("timestamp") or "")
     return "", ""
 
 
