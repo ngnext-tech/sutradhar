@@ -177,6 +177,7 @@ def store(c: psycopg.Connection, rows: list[dict], seen: int, origin: str = "fil
     if not rows:
         return 0
     c.execute(STAGE)
+    c.execute("truncate mem_stage2")       # it is emptied only at commit, and a file is one transaction of many batches
     with c.cursor().copy("copy mem_stage2 (key, at, role, said, command, output, session, seq, seen, origin, copy) from stdin") as cp:
         for r in rows:
             at = r["at"] if isinstance(r["at"], str) and WHEN.match(r["at"]) else None
@@ -306,6 +307,7 @@ def store_use(c: psycopg.Connection, rows: list[dict], origin: str = "file") -> 
     if not rows:
         return
     c.execute(USE_STAGE)
+    c.execute("truncate mem_use_stage")
     with c.cursor().copy("copy mem_use_stage (session, unit, model, at, fresh, cache_read, cache_write, output, reasoning, total) from stdin") as cp:
         for r in rows:
             at = r["at"] if isinstance(r["at"], str) and WHEN.match(r["at"]) else None

@@ -65,7 +65,7 @@ def usage_from_corpus(c, folder: str) -> dict:
     real = lambda sid: not sid.endswith(".pre-move") and "srvtail" not in sid
     alias = {r["id"].rsplit(":", 1)[1]: r["id"] for r in c.execute("select id from mem_sessions where id like '%:agent-%'")}
     known = lambda sid: alias.get(sid, sid)
-    n = {"answers": 0, "claims": 0, "sessions": 0, "sessions_new_to_the_store": 0, "taken_whole": 0}
+    n = {"answers": 0, "claims": 0, "sessions": 0, "sessions_new_to_the_store": 0, "taken_whole": 0, "rest_of_an_estimate_kept": 0}
     rows: list[dict] = []
     f = Path(folder) / "claude_messages.jsonl.gz"
     if f.exists():
@@ -85,6 +85,8 @@ def usage_from_corpus(c, folder: str) -> dict:
                 load.store_use(c, rows, "corpus")
                 rows.clear()
         load.store_use(c, rows, "corpus")
+    from . import tokens
+    owned = tokens.by_session(c)
     have = {r["id"] for r in c.execute("select id from mem_sessions")}
     with_units = {r["session"] for r in c.execute("select distinct session from mem_use where unit not like 'corpus:%'")}
     tool = {"claude_code": "claude", "codex": "codex", "grok": "grok"}
@@ -103,6 +105,22 @@ def usage_from_corpus(c, folder: str) -> dict:
                   "where id = %s", (started, d.get("fork_parent_id") or "", sid))
         usage = d.get("usage") or {}
         theirs = int(usage.get("total_tokens") or 0)
+        if sid in with_units and (d.get("usage_dedup") or {}).get("basis") == "estimated_ratio" and theirs:
+            # The corpus knew this transcript was gone and kept an estimate of the whole. A
+            # shorter copy of the file exists: what it holds is counted from it, and the
+            # rest of the estimate is kept as one unit per model, so the spend is not lost.
+            ours = owned.get(sid, {})
+            rest = []
+            for m, u in (d.get("usage_by_model") or {}).items():
+                o = ours.get(m, {})
+                r = {k: max(0, int(u.get(f) or 0) - int(o.get(f) or 0)) for k, f in
+                     (("fresh", "fresh_input_tokens"), ("cache_read", "cache_read_tokens"), ("cache_write", "cache_write_tokens"), ("output", "output_tokens"))}
+                if sum(r.values()):
+                    rest.append({"session": sid, "unit": f"corpus:rest:{m}", "model": m, "at": None, **r, "reasoning": 0, "total": sum(r.values())})
+            if rest and not c.execute("select 1 from mem_use where session = %s and unit like 'corpus:rest:%%'", (sid,)).fetchone():
+                load.store_use(c, rest, "corpus")
+                n["rest_of_an_estimate_kept"] += 1
+            continue
         if sid in with_units or not theirs:
             continue
         # Two corpora may hold the same lost session, one as a counted or estimated figure
