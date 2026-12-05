@@ -14,6 +14,7 @@
   python -m sutradhar_memory counts                   what the store holds now
   python -m sutradhar_memory verify                   read every transcript again and check each message is in the store
   python -m sutradhar_memory usage [--workers N]      read what every session spent in tokens from the archive
+  python -m sutradhar_memory usage-corpus FOLDER      take over from a corpus the figures no transcript can give again
   python -m sutradhar_memory tokens [--compare SESSIONS]   the monthly rollup; or the store beside the corpus, session by session
   python -m sutradhar_memory search "words" [--open REF]
   python -m sutradhar_memory test FOLDER              run the owner's cases against the store
@@ -49,6 +50,69 @@ def _load_part(args) -> dict:
 def _use_part(args) -> dict:
     i, n = args
     return load.sweep_use(connect, only=lambda place, tool, rel: _share(rel, n) == i, log=lambda s: print(s, flush=True))
+
+
+def usage_from_corpus(c, folder: str) -> dict:
+    """Take over from a corpus what no transcript can give again (`folder`: what
+    `corpus_export.py raw` wrote).
+
+    Claude: the corpus's record of every answer and the sessions that hold it is taken
+    whole. An answer is a unit under its own id, so one the files also give is the same
+    unit and is not counted twice. Codex, and Claude sessions the corpus holds only as an
+    estimate: the corpus's figure per model is taken as one unit, and only for a session
+    of which the files give nothing."""
+    import gzip
+    real = lambda sid: not sid.endswith(".pre-move") and "srvtail" not in sid
+    alias = {r["id"].rsplit(":", 1)[1]: r["id"] for r in c.execute("select id from mem_sessions where id like '%:agent-%'")}
+    known = lambda sid: alias.get(sid, sid)
+    n = {"answers": 0, "claims": 0, "sessions": 0, "sessions_new_to_the_store": 0, "taken_whole": 0}
+    rows: list[dict] = []
+    f = Path(folder) / "claude_messages.jsonl.gz"
+    if f.exists():
+        for line in gzip.open(f, "rt", encoding="utf-8"):
+            d = json.loads(line)
+            if str(d["_id"]).startswith("row:"):
+                continue                       # an answer with no id of its own: not safe to match across sessions
+            n["answers"] += 1
+            for cl in d.get("claims") or []:
+                if not real(cl["s"]):
+                    continue
+                n["claims"] += 1
+                rows.append({"session": known(cl["s"]), "unit": f"c:{d['_id']}", "model": d.get("model") or "", "at": None,
+                             "fresh": int(d.get("fi") or 0), "cache_read": int(d.get("cr") or 0), "cache_write": int(d.get("cw") or 0),
+                             "output": int(d.get("ot") or 0), "reasoning": 0, "total": 0})
+            if len(rows) >= load.BATCH:
+                load.store_use(c, rows, "corpus")
+                rows.clear()
+        load.store_use(c, rows, "corpus")
+    have = {r["id"] for r in c.execute("select id from mem_sessions")}
+    with_units = {r["session"] for r in c.execute("select distinct session from mem_use where unit not like 'corpus:%'")}
+    tool = {"claude_code": "claude", "codex": "codex", "grok": "grok"}
+    for line in gzip.open(Path(folder) / "sessions.jsonl.gz", "rt", encoding="utf-8"):
+        d = json.loads(line)
+        if not real(d["_id"]):
+            continue
+        sid, n["sessions"] = known(d["_id"]), n["sessions"] + 1
+        if sid not in have:
+            c.execute("insert into mem_sessions (id, tool, kind, folder) values (%s, %s, 'main', %s) on conflict (id) do nothing",
+                      (sid, tool.get(d.get("source_agent"), "claude"), d.get("cwd") or ""))
+            have.add(sid)
+            n["sessions_new_to_the_store"] += 1
+        started = d.get("start_ts") if isinstance(d.get("start_ts"), str) and load.WHEN.match(d["start_ts"]) else None
+        c.execute("update mem_sessions set started = least(started, %s::timestamptz), parent = case when parent = '' then %s else parent end "
+                  "where id = %s", (started, d.get("fork_parent_id") or "", sid))
+        usage = d.get("usage") or {}
+        if sid in with_units or not int(usage.get("total_tokens") or 0):
+            continue
+        by_model = d.get("usage_by_model") or {d.get("model_primary") or "<unknown>": usage}
+        whole = [{"session": sid, "unit": f"corpus:{m}", "model": "" if m == "<unknown>" else m, "at": None,
+                  "fresh": int(u.get("fresh_input_tokens") or 0), "cache_read": int(u.get("cache_read_tokens") or 0),
+                  "cache_write": int(u.get("cache_write_tokens") or 0), "output": int(u.get("output_tokens") or 0),
+                  "reasoning": int(u.get("reasoning_tokens") or 0), "total": int(u.get("total_tokens") or 0)}
+                 for m, u in by_model.items() if isinstance(u, dict)]
+        load.store_use(c, whole, "corpus")
+        n["taken_whole"] += 1
+    return n
 
 
 def tokens_compare(c, path: str) -> dict:
@@ -356,6 +420,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("verify"); p.add_argument("--workers", type=int, default=8)
     p = sub.add_parser("usage"); p.add_argument("--workers", type=int, default=6)
     p = sub.add_parser("tokens"); p.add_argument("--compare", default="")
+    p = sub.add_parser("usage-corpus"); p.add_argument("folder")
     p = sub.add_parser("corpus"); p.add_argument("file"); p.add_argument("--place", required=True)
     p = sub.add_parser("corpus-need"); p.add_argument("file"); p.add_argument("--place", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("corpus-unheld"); p.add_argument("file"); p.add_argument("--place", required=True); p.add_argument("--out", required=True)
@@ -398,6 +463,8 @@ def main(argv=None) -> int:
                 out, said = corpus_unheld(c, a.file, a.place)
                 Path(a.out).write_text(json.dumps(out), encoding="utf-8")
                 print(json.dumps(said, indent=1))
+            elif a.cmd == "usage-corpus":
+                print(json.dumps(usage_from_corpus(c, a.folder), indent=1))
             elif a.cmd == "tokens":
                 from . import tokens
                 print(json.dumps(tokens_compare(c, a.compare) if a.compare else tokens.monthly(c), indent=1))

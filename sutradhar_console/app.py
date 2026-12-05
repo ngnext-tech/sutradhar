@@ -74,13 +74,15 @@ def housekeeping() -> None:
 
 
 def keep_memory() -> None:
-    """Keep what is searched current: read what is new in the archive every minute, and
-    Sutradhar's own files every five. Each file is its own transaction."""
+    """Keep what is searched current: read what is new in the archive every minute (the
+    messages, then what was spent in tokens), and Sutradhar's own files every five. Each
+    file is its own transaction."""
     n = 0
     while True:
         time.sleep(60)
         try:
             memload.sweep(S.pool.connection, log=lambda s: None, budget=45, keeper=True)
+            memload.sweep_use(S.pool.connection, log=lambda s: None, budget=15, keeper=True)
             if n % 5 == 0:
                 memload.sweep_docs(S.pool.connection)
         except Exception:

@@ -302,7 +302,7 @@ USE_STAGE = ("create temp table if not exists mem_use_stage (session text, unit 
              "cache_read bigint, cache_write bigint, output bigint, reasoning bigint, total bigint) on commit delete rows")
 
 
-def store_use(c: psycopg.Connection, rows: list[dict]) -> None:
+def store_use(c: psycopg.Connection, rows: list[dict], origin: str = "file") -> None:
     if not rows:
         return
     c.execute(USE_STAGE)
@@ -311,9 +311,9 @@ def store_use(c: psycopg.Connection, rows: list[dict]) -> None:
             at = r["at"] if isinstance(r["at"], str) and WHEN.match(r["at"]) else None
             cp.write_row((r["session"], r["unit"], r["model"], at, r["fresh"], r["cache_read"], r["cache_write"], r["output"],
                           r["reasoning"], r["total"]))
-    c.execute("insert into mem_use (session, unit, model, at, fresh, cache_read, cache_write, output, reasoning, total) "
-              "select session, unit, max(model), min(at), max(fresh), max(cache_read), max(cache_write), max(output), max(reasoning), max(total) "
-              "from mem_use_stage group by session, unit "
+    c.execute("insert into mem_use (session, unit, model, at, fresh, cache_read, cache_write, output, reasoning, total, origin) "
+              "select session, unit, max(model), min(at), max(fresh), max(cache_read), max(cache_write), max(output), max(reasoning), max(total), "
+              f" '{'corpus' if origin == 'corpus' else 'file'}' from mem_use_stage group by session, unit "
               "on conflict (session, unit) do update set fresh = greatest(mem_use.fresh, excluded.fresh), "
               " cache_read = greatest(mem_use.cache_read, excluded.cache_read), cache_write = greatest(mem_use.cache_write, excluded.cache_write), "
               " output = greatest(mem_use.output, excluded.output), reasoning = greatest(mem_use.reasoning, excluded.reasoning), "

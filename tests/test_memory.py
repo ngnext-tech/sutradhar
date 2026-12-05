@@ -135,6 +135,34 @@ def test_a_corpus_turn_is_looked_for_in_what_the_store_holds_of_its_session():
     assert check.unescape("D:\\\\templates\\\\new\\nline\\") == "D:\\templates\\new\nline"
 
 
+def test_usage_is_one_unit_per_answer_for_claude_and_per_step_for_codex():
+    from sutradhar_memory import usage
+    sid = "11111111-2222-3333-4444-555555555555"
+    part = lambda uuid, out: {"type": "assistant", "uuid": uuid, "timestamp": "2026-12-04T10:00:05.000Z", "message": {
+        "id": "msg_1", "model": "claude-opus-5-5", "usage": {"input_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 200, "output_tokens": out}}}
+    units, about = usage.claude(L({"type": "user", "uuid": "u1", "timestamp": "2026-12-04T10:00:00.000Z", "message": {"content": "hi"}},
+                                  part("a1", 5), part("a2", 40)), f"-proj/{sid}.jsonl")
+    assert about == {"session": sid, "started": "2026-12-04T10:00:00.000Z"} and len(units) == 1        # two records of one answer
+    assert (units[0]["unit"], units[0]["fresh"], units[0]["cache_read"], units[0]["cache_write"], units[0]["output"]) == ("c:msg_1", 10, 1000, 200, 40)
+
+    cid = "aaaaaaaa-1111-2222-3333-444444444444"
+    count = lambda ts, i, c, o, t: {"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {
+        "input_tokens": i, "cached_input_tokens": c, "output_tokens": o, "reasoning_output_tokens": 0, "total_tokens": t}}}}
+    lines = L({"timestamp": "2026-03-20T07:00:00.000Z", "type": "session_meta", "payload": {"id": cid, "timestamp": "2026-03-20T06:59:59.000Z", "forked_from_id": "p1"}},
+              count("2026-03-20T07:00:01.000Z", 100, 0, 10, 110),                           # before any model is named
+              {"timestamp": "2026-03-20T07:00:02.000Z", "type": "turn_context", "payload": {"model": "gpt-5.4"}},
+              count("2026-03-20T07:00:03.000Z", 300, 150, 30, 330),
+              count("2026-03-20T07:00:03.500Z", 300, 150, 30, 330),                         # said twice: no new spend
+              count("2026-03-20T07:00:04.000Z", 290, 150, 28, 318))                         # a step back: restored history
+    first, about, state = usage.codex(lines[:3], f"rollout-{cid}.jsonl")
+    more, about, state = usage.codex(lines[3:], f"rollout-{cid}.jsonl", state)
+    units = first + more
+    assert about["session"] == cid and about["parent"] == "p1" and about["first_model"] == "gpt-5.4" and about["started"] == "2026-03-20T06:59:59.000Z"
+    assert [(u["model"], u["fresh"], u["cache_read"], u["output"], u["total"]) for u in units] == [("", 100, 0, 10, 110), ("gpt-5.4", 50, 150, 20, 220)]
+    whole, _, _ = usage.codex(lines, f"rollout-{cid}.jsonl")
+    assert [u["unit"] for u in whole] == [u["unit"] for u in units]                        # read in two passes or in one: the same steps
+
+
 def test_a_grok_transcript_has_no_ids_and_no_times():
     lines = L({"type": "system", "content": "You are an agent"},
               {"type": "user", "content": [{"type": "text", "text": "<user_info>\nWorkspace Path: /tmp\nToday's date: 2026-11-29\n</user_info>\n<rules>many</rules>"}]},
