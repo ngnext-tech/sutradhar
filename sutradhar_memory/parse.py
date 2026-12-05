@@ -9,8 +9,9 @@ the raw file; this is what is searched.
 
 A message has a key that is its own, not its place in a file:
   claude  the record's uuid
-  codex   a hash of the record's time, kind and content (the CLI gives no id; a forked
-          session repeats its parent's records with the same time and content)
+  codex   for a call, the call's own id; for anything else a hash of the record's time,
+          kind and content (the CLI gives no id). What a forked session's file repeats of
+          its parent takes the parent's key (see `codex` below)
   grok    a hash of the session, the speaker, the content and how many times that same
           content has already occurred in the session (the CLI gives no id and no time)
 """
@@ -154,12 +155,43 @@ CODEX_SKIP = ("# AGENTS.md instructions", "<environment_context>", "<permissions
               "<turn_aborted>", "<skills_instructions>")
 
 
-def codex(lines, rel: str):
-    """Messages of one Codex rollout file."""
+def _where(args) -> str:
+    """The folder a command was run in, when the call names one: two calls of the same
+    command in two folders are two different things."""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return ""
+    wd = args.get("workdir") or args.get("cwd") if isinstance(args, dict) else ""
+    return f"  [in {wd}]" if isinstance(wd, str) and wd else ""
+
+
+def codex(lines, rel: str, origin: dict | None = None):
+    """Messages of one Codex rollout file.
+
+    A file belongs to the session its first record names. A forked session's file begins
+    with its parent's whole history, written again at the moment of the fork, the parent's
+    own first record included: those are the parent's messages, not new ones. `origin`
+    (made by `load.origin_of` from the parent's file) maps each of them to the parent's
+    key and time, so that it is stored once and listed under both sessions.
+
+    Every message carries `sig`: what it is, apart from when it was written."""
     found = SESSION_ID.findall(rel)
-    session, folder = (found[-1] if found else rel), ""
+    session, folder, named = (found[-1] if found else rel), "", False
     calls: dict[str, dict] = {}
+    times: dict[str, int] = {}
     n = 0
+
+    def own(m: dict, sig: str) -> dict:
+        m["sig"] = sig
+        if origin is not None:
+            times[sig] = times.get(sig, 0) + 1
+            was = origin.get((sig, times[sig]))
+            if was:
+                m["key"], m["at"] = was
+        return m
+
     for line in lines:
         if not line.strip():
             continue
@@ -174,9 +206,9 @@ def codex(lines, rel: str):
         p = r.get("payload") if isinstance(r.get("payload"), dict) else (r if "payload" not in r else {})
         typ = r.get("type")
         if typ == "session_meta" or (typ is None and p.get("id") and "cwd" in p):
-            session = p.get("id") or session
-            folder = p.get("cwd") or folder
-            yield {"session": session, "folder": folder}
+            if not named:                      # a later one is the parent's, repeated by a fork
+                session, folder, named = p.get("id") or session, p.get("cwd") or folder, True
+                yield {"session": session, "folder": folder}
             continue
         if typ == "turn_context":
             folder = p.get("cwd") or folder
@@ -195,12 +227,16 @@ def codex(lines, rel: str):
                     continue
                 text = said_by_user(text)
             if text.strip():
-                yield msg("x:" + _h(when, "message", role, text), session, at, "user" if role == "user" else "agent", text, folder=folder)
+                yield own(msg("x:" + _h(when, "message", role, text), session, at, "user" if role == "user" else "agent", text, folder=folder),
+                          _h("m", role, text))
         elif pt in ("function_call", "custom_tool_call", "local_shell_call"):
             args = p.get("arguments") if pt == "function_call" else p.get("input") if pt == "custom_tool_call" else (p.get("action") or {})
-            cmd = command_of(p.get("name") or "shell", args)
-            m = msg("x:" + _h(when, pt, cmd), session, at, "agent", "", cmd, "", folder)
+            cmd = (command_of(p.get("name") or "shell", args) + _where(args))[:COMMAND_UP_TO]
             cid = p.get("call_id") or p.get("id")
+            # A call has an id of its own: several calls of one command at one moment are
+            # several messages, each with its own result, and a copy of a call is the call.
+            m = own(msg("x:" + (_h("call", cid) if cid else _h(when, pt, cmd)), session, at, "agent", "", cmd, "", folder),
+                    _h("c", cid) if cid else _h("c", cmd))
             if cid:
                 if len(calls) > 400:
                     for old in list(calls)[:200]:
@@ -222,7 +258,7 @@ def codex(lines, rel: str):
                 m["output"] = trim_output(out)
                 yield m
             elif out.strip():
-                yield msg("x:" + _h(when, pt, out[:4000]), session, at, "tool", "", "", out, folder)
+                yield own(msg("x:" + _h(when, pt, out[:4000]), session, at, "tool", "", "", out, folder), _h("o", out[:4000]))
     yield from calls.values()
 
 

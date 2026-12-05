@@ -8,6 +8,8 @@
   python -m sutradhar_memory docs                     bring the copy of Sutradhar's own files up to date
   python -m sutradhar_memory corpus-need KEYS --place P --out NEED    which turns of a corpus no file gave
   python -m sutradhar_memory corpus FILE --place P    store those turns, marked as not an original transcript
+  python -m sutradhar_memory corpus-unheld KEYS --place P --out LIST   every turn no stored message has the time of
+  python -m sutradhar_memory corpus-check TURNS [--out MISSING]        put each of those in one class, by its content
   python -m sutradhar_memory prompts HISTORY          add the owner's prompts for threads of which nothing else is left
   python -m sutradhar_memory counts                   what the store holds now
   python -m sutradhar_memory verify                   read every transcript again and check each message is in the store
@@ -45,10 +47,8 @@ def _load_part(args) -> dict:
 def _count_file(args):
     place, tool, rel, f = args
     try:
-        lines, _ = load.lines_from(Path(f), 0)
-        parser = parse.PARSERS[tool]
         keys, sessions = [], set()
-        for m in parser(lines, rel):
+        for m in load.messages(tool, rel, Path(f))[0]:
             if "key" in m:
                 keys.append(int(hashlib.sha1(m["key"].encode()).hexdigest()[:15], 16))
                 sessions.add(m["session"])
@@ -92,8 +92,7 @@ def inventory(workers: int) -> dict:
 def _keys_of(args):
     place, tool, rel, f = args
     try:
-        lines, _ = load.lines_from(Path(f), 0)
-        return [(m["key"], m["session"]) for m in parse.PARSERS[tool](lines, rel) if "key" in m], ""
+        return [(m["key"], m["session"]) for m in load.messages(tool, rel, Path(f))[0] if "key" in m], ""
     except Exception as e:
         return [], f"{place}/{tool}/{rel}: {e!r}"
 
@@ -142,20 +141,9 @@ def counts(c) -> dict:
     }
 
 
-def corpus_need(c, path: str, place: str) -> tuple[dict, dict]:
-    """Which turns of a corpus no transcript file gave. `path` is the key export: one line
-    per turn, [session, position, time].
-
-    A turn is held already when a stored message has its exact time: that message is then
-    marked as also found in this corpus. For the rest, what the files cover of a session is
-    worked out: from the messages the files gave under that session's id, or, where the
-    files hold the thread under another id (a subagent, a thread spliced into another),
-    from the turns of it that were found by time. A turn is then wanted only if it lies
-    before the first or after the last moment covered (a file that is an old snapshot of a
-    longer thread). A turn inside is something the reader left out on purpose (what a CLI
-    puts around a message), not lost history. A session of which the files hold nothing
-    at all is wanted whole. Grok records no times: a Grok session is wanted whole only when
-    no file gave that session."""
+def _held_by_time(c, path: str, place: str) -> tuple[int, int]:
+    """Read a key export into a scratch table and mark each turn that a stored message
+    has the exact time of. Those messages are marked as also found in this corpus."""
     seen = load.bit(place)
     c.execute("create temp table mem_key (session text, idx int, at timestamptz, held boolean not null default false) on commit drop")
     n = 0
@@ -170,6 +158,36 @@ def corpus_need(c, path: str, place: str) -> tuple[dict, dict]:
     held = c.execute("update mem_messages m set seen = m.seen | %s from (select distinct at from mem_key where at is not null) t "
                      "where m.at = t.at and m.seen & %s = 0", (seen, seen)).rowcount
     c.execute("update mem_key k set held = true where k.at is not null and exists (select 1 from mem_messages m where m.at = k.at)")
+    return n, held
+
+
+def corpus_unheld(c, path: str, place: str) -> tuple[dict, dict]:
+    """Every turn of a corpus that no stored message has the exact time of: the ones
+    `corpus-check` must account for one by one. Same shape as what `corpus-need` writes."""
+    n, held = _held_by_time(c, path, place)
+    out: dict = {}
+    for r in c.execute("select session, idx from mem_key where not held order by session, idx"):
+        out.setdefault(r["session"], []).append(r["idx"])
+    left = sum(len(v) for v in out.values())
+    return out, {"turns_in_corpus": n, "held_by_time": n - left, "not_held_by_time": left, "in_sessions": len(out),
+                 "messages_marked_as_also_in_this_corpus": held}
+
+
+def corpus_need(c, path: str, place: str) -> tuple[dict, dict]:
+    """Which turns of a corpus no transcript file gave. `path` is the key export: one line
+    per turn, [session, position, time].
+
+    A turn is held already when a stored message has its exact time: that message is then
+    marked as also found in this corpus. For the rest, what the files cover of a session is
+    worked out: from the messages the files gave under that session's id, or, where the
+    files hold the thread under another id (a subagent, a thread spliced into another),
+    from the turns of it that were found by time. A turn is then wanted only if it lies
+    before the first or after the last moment covered (a file that is an old snapshot of a
+    longer thread). A turn inside is something the reader left out on purpose (what a CLI
+    puts around a message), not lost history. A session of which the files hold nothing
+    at all is wanted whole. Grok records no times: a Grok session is wanted whole only when
+    no file gave that session."""
+    n, held = _held_by_time(c, path, place)
     rows = c.execute(
         "with files as (select i.session, min(m.at) as a, max(m.at) as b from mem_in i join mem_messages m on m.key = i.key "
         "  where m.origin = 'file' and i.session in (select distinct session from mem_key) group by i.session), "
@@ -294,6 +312,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("verify"); p.add_argument("--workers", type=int, default=8)
     p = sub.add_parser("corpus"); p.add_argument("file"); p.add_argument("--place", required=True)
     p = sub.add_parser("corpus-need"); p.add_argument("file"); p.add_argument("--place", required=True); p.add_argument("--out", required=True)
+    p = sub.add_parser("corpus-unheld"); p.add_argument("file"); p.add_argument("--place", required=True); p.add_argument("--out", required=True)
+    p = sub.add_parser("corpus-check"); p.add_argument("file"); p.add_argument("--out", default="")
     p = sub.add_parser("prompts"); p.add_argument("file")
     p = sub.add_parser("search"); p.add_argument("q", nargs="?", default=""); p.add_argument("--open", default="")
     p.add_argument("--in", dest="where", default="all"); p.add_argument("--limit", type=int, default=8)
@@ -323,6 +343,13 @@ def main(argv=None) -> int:
                 need, said = corpus_need(c, a.file, a.place)
                 Path(a.out).write_text(json.dumps(need), encoding="utf-8")
                 print(json.dumps(said, indent=1))
+            elif a.cmd == "corpus-unheld":
+                out, said = corpus_unheld(c, a.file, a.place)
+                Path(a.out).write_text(json.dumps(out), encoding="utf-8")
+                print(json.dumps(said, indent=1))
+            elif a.cmd == "corpus-check":
+                from . import check
+                print(json.dumps(check.account(c, a.file, a.out), indent=1))
             elif a.cmd == "corpus":
                 print(json.dumps(add_corpus(c, a.file, a.place)))
             elif a.cmd == "prompts":

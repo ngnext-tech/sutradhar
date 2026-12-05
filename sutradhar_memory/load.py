@@ -10,6 +10,7 @@ is not stored again; the kinds of place it was found in are added to it.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import json
 import os
 import re
@@ -35,7 +36,15 @@ def archive_root() -> Path:
 
 
 def bit(place: str) -> int:
-    return PLACE_BIT.get(place, 1 if "laptop" in place else 2)
+    """The mark for a place a message was found in. A runner's name is a place of files:
+    one this module does not know by name is taken by which machine it is. Anything else
+    must be one of the names above: a misspelt corpus name was once taken for a machine's
+    files and marked 190,000 messages wrongly (docs/ops/MISTAKES.md, 2026-12-05)."""
+    if place in PLACE_BIT:
+        return PLACE_BIT[place]
+    if place.startswith("runner-"):
+        return 1 if "laptop" in place else 2
+    raise ValueError(f"unknown place {place!r}: one of {', '.join(PLACE_BIT)}")
 
 
 def wanted(tool: str, name: str) -> bool:
@@ -70,14 +79,87 @@ def transcript_files(root: Path | None = None):
 def lines_from(f: Path, offset: int):
     """(text lines from `offset`, bytes that were complete lines). A last line with no
     line end is left for the next pass: the CLI may still be writing it."""
+    # A record ends at a line feed and nowhere else. `splitlines` also breaks at the other
+    # line-break characters of Unicode, which a record may hold inside its text: such a
+    # record was cut in two and lost (docs/ops/MISTAKES.md, 2026-12-05).
     if f.name.endswith(".zst"):
         raw = subprocess.run(["zstd", "-dc", str(f)], capture_output=True, check=True).stdout
-        return raw.decode("utf-8", "replace").splitlines(), f.stat().st_size
+        return raw.decode("utf-8", "replace").split("\n"), f.stat().st_size
     with open(f, "rb") as fh:
         fh.seek(offset)
         raw = fh.read()
     end = raw.rfind(b"\n") + 1
-    return raw[:end].decode("utf-8", "replace").splitlines(), end
+    return raw[:end].decode("utf-8", "replace").split("\n"), end
+
+
+# ---------------------------------------------------------------- a forked Codex session
+
+_codex_files: dict[str, Path] = {}
+_codex_files_at = 0.0
+_origin_busy: set[str] = set()
+
+
+def codex_file(sid: str) -> Path | None:
+    """The archive's file of a Codex session, the largest copy if both machines have one."""
+    global _codex_files_at
+    if sid not in _codex_files and time.time() - _codex_files_at > 60:
+        found: dict[str, Path] = {}
+        for _place, tool, rel, f in transcript_files():
+            if tool == "codex":
+                ids = parse.SESSION_ID.findall(f.name)
+                if ids and (ids[-1] not in found or f.stat().st_size > found[ids[-1]].stat().st_size):
+                    found[ids[-1]] = f
+        _codex_files.clear()
+        _codex_files.update(found)
+        _codex_files_at = time.time()
+    return _codex_files.get(sid)
+
+
+def fork_of(lines) -> tuple[str, str]:
+    """(the parent a Codex file was forked from, the moment of the fork), or two empty texts."""
+    for line in lines[:5]:
+        if '"session_meta"' in line:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                return "", ""
+            p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+            return (p.get("forked_from_id") or ""), str(r.get("timestamp") or p.get("timestamp") or "")
+    return "", ""
+
+
+@functools.lru_cache(maxsize=4)
+def _origin_messages(sid: str) -> tuple:
+    f = codex_file(sid)
+    if f is None or sid in _origin_busy:
+        return ()
+    _origin_busy.add(sid)
+    try:
+        return tuple((m["sig"], m["key"], m["at"]) for m in messages("codex", f.name, f)[0] if "key" in m)
+    finally:
+        _origin_busy.discard(sid)
+
+
+def origin_of(parent: str, before: str) -> dict | None:
+    """What a fork may repeat of its parent: (what a message is, which time it occurs) ->
+    (the parent's key, the parent's time), for the parent's messages up to the fork."""
+    out: dict = {}
+    n: dict[str, int] = {}
+    for sig, key, at in _origin_messages(parent):
+        n[sig] = n.get(sig, 0) + 1
+        if at and at <= before:
+            out[(sig, n[sig])] = (key, at)
+    return out or None
+
+
+def messages(tool: str, rel: str, f: Path, offset: int = 0):
+    """(the messages in a transcript from `offset`, bytes that were complete lines)."""
+    lines, used = lines_from(f, offset)
+    if tool == "codex" and not offset:
+        parent, when = fork_of(lines)
+        if parent and when:
+            return parse.codex(lines, rel, origin_of(parent, when)), used
+    return parse.PARSERS[tool](lines, rel), used
 
 
 STAGE = ("create temp table if not exists mem_stage (key text, at timestamptz, role text, said text, command text, "
@@ -130,11 +212,13 @@ def load_file(c: psycopg.Connection, place: str, tool: str, rel: str, f: Path) -
         return 0, 0
     if size < loaded:                      # the file was replaced: read it again; what is stored is kept
         loaded, records = 0, 0
-    lines, used = lines_from(f, loaded)
     if tool == "grok" and loaded:          # no ids and no times: a Grok file is always read whole
-        lines, used, loaded, records = lines_from(f, 0)[0], size, 0, 0
-    parser = parse.PARSERS[tool]
-    msgs = parser(lines, rel)
+        loaded, records = 0, 0
+    if tool == "codex" and not loaded and time.time() - f.stat().st_mtime < 20:
+        return 0, 0                        # a fork's file is still being written with its parent's history: next pass
+    msgs, used = messages(tool, rel, f, loaded)
+    if tool == "grok":
+        used = size
     seen, read, new, batch = bit(place), 0, 0, []
     sessions: dict[str, dict] = {}
     for m in msgs:

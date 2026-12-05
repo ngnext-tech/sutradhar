@@ -58,6 +58,66 @@ def test_a_codex_transcript_has_no_ids_so_a_fork_repeats_the_same_keys():
     assert [m["key"] for m in one] == [m["key"] for m in two] and one[0]["session"] == a and two[0]["session"] == b
 
 
+def _call(ts, cid, command, folder):
+    return {"timestamp": ts, "type": "response_item", "payload": {"type": "function_call", "name": "shell_command", "call_id": cid,
+                                                                  "arguments": json.dumps({"command": command, "workdir": folder})}}
+
+
+def _out(ts, cid, text):
+    return {"timestamp": ts, "type": "response_item", "payload": {"type": "function_call_output", "call_id": cid, "output": text}}
+
+
+def test_calls_of_one_command_at_one_moment_each_keep_their_own_result():
+    sid = "aaaaaaaa-1111-2222-3333-444444444444"
+    lines = L({"timestamp": "2026-03-26T07:21:39.000Z", "type": "session_meta", "payload": {"id": sid, "cwd": "/w"}},
+              _call("2026-03-26T07:21:39.714Z", "c1", "git rev-parse --short HEAD", "/w/server"),
+              _call("2026-03-26T07:21:39.714Z", "c2", "git rev-parse --short HEAD", "/w/pet"),
+              _out("2026-03-26T07:21:40.620Z", "c1", "a77d3d2c"), _out("2026-03-26T07:21:40.623Z", "c2", "db486c3a"))
+    got = [m for m in parse.codex(lines, f"rollout-{sid}.jsonl") if "key" in m]
+    assert len({m["key"] for m in got}) == 2
+    assert {(m["command"], m["output"]) for m in got} == {("shell_command: git rev-parse --short HEAD  [in /w/server]", "a77d3d2c"),
+                                                          ("shell_command: git rev-parse --short HEAD  [in /w/pet]", "db486c3a")}
+
+
+def test_a_record_holding_a_unicode_line_break_is_one_record(tmp_path):
+    sid = "11111111-2222-3333-4444-555555555555"
+    rec = {"type": "user", "uuid": "u1", "timestamp": "2026-11-08T03:13:19.096Z", "message": {"role": "user", "content": "Target post Both, from one\u0085message"}}
+    f = tmp_path / f"{sid}.jsonl"
+    f.write_bytes((json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8"))
+    got = [m for m in load.messages("claude", f.name, f)[0] if "key" in m]
+    assert len(got) == 1 and got[0]["key"] == "u1" and "Both, from one" in got[0]["text"]
+
+
+def test_a_fork_is_its_own_session_and_stores_its_parents_history_once(tmp_path, monkeypatch):
+    parent, fork = "aaaaaaaa-1111-2222-3333-444444444444", "bbbbbbbb-1111-2222-3333-444444444444"
+    said = lambda ts, role, text: {"timestamp": ts, "type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}
+    history = [said("2026-03-20T07:00:00.000Z", "user", "read STARTER_PROMPT.md"), _call("2026-03-20T07:00:01.000Z", "c1", "cat STARTER_PROMPT.md", "/w"),
+               _out("2026-03-20T07:00:02.000Z", "c1", "start here"), said("2026-03-20T07:00:03.000Z", "user", "continue"),
+               said("2026-03-20T07:00:09.000Z", "user", "continue")]
+    after = [said("2026-03-23T12:30:00.000Z", "user", "continue"), said("2026-03-23T12:31:00.000Z", "assistant", "The parent went on alone.")]
+    base = tmp_path / "runner-home" / "codex"
+    base.mkdir(parents=True)
+    pf, ff = base / f"rollout-2026-03-20T12-00-00-{parent}.jsonl", base / f"rollout-2026-03-23T17-54-47-{fork}.jsonl"
+    pf.write_text("\n".join(L({"timestamp": "2026-03-20T06:59:59.000Z", "type": "session_meta", "payload": {"id": parent, "cwd": "/w"}}, *history, *after)) + "\n", encoding="utf-8")
+    again = [dict(r, timestamp="2026-03-23T12:24:49.136Z") for r in history]        # the parent's history, written again at the fork
+    ff.write_text("\n".join(L({"timestamp": "2026-03-23T12:24:49.135Z", "type": "session_meta", "payload": {"id": fork, "forked_from_id": parent, "cwd": "/w"}},
+                              {"timestamp": "2026-03-23T12:24:49.135Z", "type": "session_meta", "payload": {"id": parent, "cwd": "/w"}}, *again,
+                              said("2026-03-23T12:24:56.701Z", "user", "You are the newly spawned agent."),
+                              said("2026-03-23T12:25:10.000Z", "user", "continue"))) + "\n", encoding="utf-8")
+    monkeypatch.setattr(load, "archive_root", lambda: tmp_path)
+    load._codex_files.clear()
+    load._origin_messages.cache_clear()
+    monkeypatch.setattr(load, "_codex_files_at", 0.0)
+    was = [m for m in load.messages("codex", pf.name, pf)[0] if "key" in m]
+    got = [m for m in load.messages("codex", ff.name, ff)[0] if "key" in m]
+    assert {m["session"] for m in got} == {fork}
+    assert [m["key"] for m in got[:4]] == [m["key"] for m in was[:4]] and [m["at"] for m in got[:4]] == [m["at"] for m in was[:4]]
+    own = got[4:]
+    assert [m["text"] for m in own] == ["You are the newly spawned agent.", "continue"]
+    assert not {m["key"] for m in own} & {m["key"] for m in was}                    # the fork's own "continue" is not the parent's later one
+    assert own[1]["at"] == "2026-03-23T12:25:10.000Z"
+
+
 def test_a_grok_transcript_has_no_ids_and_no_times():
     lines = L({"type": "system", "content": "You are an agent"},
               {"type": "user", "content": [{"type": "text", "text": "<user_info>\nWorkspace Path: /tmp\nToday's date: 2026-11-29\n</user_info>\n<rules>many</rules>"}]},
