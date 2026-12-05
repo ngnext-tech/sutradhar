@@ -85,7 +85,7 @@ def test_briefs_of_an_earlier_team_become_profiles(tmp_path):
     assert r.returncode == 0 and "left alone" in r.stdout and "skipped" in r.stdout
     pr = profiles.load(dest / "helper.md")
     assert pr.title == "Keeps the books: invoices, taxes" and pr.runner == "runner-home" and pr.cwd == "/work"
-    assert "machinery is paused" in pr.brief and pr.brief.rstrip().endswith("Rules here.")
+    assert "is not in use here" in pr.brief and pr.brief.rstrip().endswith("Rules here.")
     assert (dest / "kept.md").read_text(encoding="utf-8").endswith("Mine.\n")
 
 

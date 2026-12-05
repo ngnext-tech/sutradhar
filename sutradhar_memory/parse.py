@@ -117,8 +117,8 @@ def claude(lines, rel: str):
         if not line.strip():
             continue
         if REBUILT_MARK in line:
-            # written by another tool from its own database to make a lost thread
-            # resumable: a shortened rendering of what the store already holds from the corpus
+            # a record that another tool rebuilt from a corpus so that a thread with no file
+            # left could be resumed: a shortened rendering of what the store already holds
             continue
         try:
             r = json.loads(line)

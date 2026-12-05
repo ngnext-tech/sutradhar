@@ -4,8 +4,8 @@
 """Claude Code threads: where they live, how one is told from another, how one is installed.
 
 Written by Claude Code for its own files. What decides placement, from the CLI's behaviour and
-from an earlier move between machines (when the same fields were translated and each thread was then
-resumed by the CLI itself):
+from an earlier move of threads between two machines (when the same fields were translated and
+each thread was then resumed by the CLI itself):
 
   * a thread is one file `<projects>/<folder name>/<session id>.jsonl`; the folder name is the
     working folder with every character that is not a letter or digit turned into a dash;
@@ -38,7 +38,7 @@ IN_USE_SECONDS = 3600
 
 def fix_record(r: dict, f, changes: list) -> None:
     """Apply `f` to every state field of one record that holds a folder. `changes` collects
-    (old, new) for each value that changed. The field set is the one proven in an earlier month."""
+    (old, new) for each value that changed. The field set is the one proven in that earlier move."""
 
     def setv(obj, k):
         old = obj.get(k)

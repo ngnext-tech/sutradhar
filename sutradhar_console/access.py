@@ -4,7 +4,7 @@
 """Sign-in through Cloudflare Access, checked by the console itself.
 
 When the console is published under a public name behind Cloudflare Access, Cloudflare
-signs the owner in (for example with a Microsoft account) and adds a signed statement of
+signs the owner in (with the identity provider set up there) and adds a signed statement of
 who it is to every request. This module verifies that statement: signature, audience,
 issuer, time and the one allowed address. The console therefore does not depend on the
 Access rule being right: a request that arrives under the public name without a valid

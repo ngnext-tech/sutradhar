@@ -1,7 +1,7 @@
 # Copyright 2026 NG-NeXT Tech Private Limited
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""The folder map between the Windows laptop and the server.
+"""The folder map between a Windows machine (the laptop) and a Linux one (the server).
 
 The map is data, kept outside the repository because folder names are private. Its shape:
 

@@ -53,8 +53,8 @@ def _use_part(args) -> dict:
 
 
 def usage_from_corpus(c, folder: str) -> dict:
-    """Take over from a corpus what no transcript can give again (`folder`: what
-    `corpus_export.py raw` wrote).
+    """Take over from a corpus what no transcript can give again (`folder`: a plain export of
+    that corpus: its session records and its record of each answer).
 
     Claude: the corpus's record of every answer and the sessions that hold it is taken
     whole. An answer is a unit under its own id, so one the files also give is the same
@@ -144,7 +144,7 @@ def usage_from_corpus(c, folder: str) -> dict:
 
 def tokens_compare(c, path: str) -> dict:
     """The store's figures per session beside the corpus's own (`path`: the session records
-    written by `corpus_export.py raw`). Says how many sessions agree to the token."""
+    from a plain export of that corpus). Says how many sessions agree to the token."""
     import gzip
     from . import tokens
     mine = tokens.by_session(c)

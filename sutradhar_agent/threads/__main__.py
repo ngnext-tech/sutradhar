@@ -55,7 +55,7 @@ def main(argv=None) -> int:
     p.add_argument("--remote-root", default="~/sutradhar", help="Sutradhar's folder on the server")
     p.add_argument("--remote-map", default="~/sutradhar-data/reference/folder-map.json")
     p.add_argument("--artifacts", default="", help="this machine's corpus artifact folder")
-    p.add_argument("--remote-artifacts", default="~/agents_artifacts")
+    p.add_argument("--remote-artifacts", default="", help="the same folder on the server; needed with --artifacts")
     p.add_argument("--dry", action="store_true")
     p.add_argument("--bring-back", action="store_true",
                    help="also reinstall threads a machine once held and no longer does (after a reset or a loss)")
@@ -70,7 +70,7 @@ def main(argv=None) -> int:
         state = Path(a.state) if a.state else state_dir() / "thread-sync"
         try:
             out = sync.one_pass(remote, state, Path(a.map), Path(a.backup),
-                                artifacts=(Path(a.artifacts), a.remote_artifacts) if a.artifacts else None, apply=not a.dry,
+                                artifacts=(Path(a.artifacts), a.remote_artifacts) if a.artifacts and a.remote_artifacts else None, apply=not a.dry,
                                 bring_back=a.bring_back)
         except Exception as e:      # a scheduled run has no screen: the log is where a failure is seen
             state.mkdir(parents=True, exist_ok=True)

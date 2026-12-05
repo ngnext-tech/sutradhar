@@ -3,8 +3,8 @@
 
 """What a session spent in tokens, read from its transcript, so that it can be counted once.
 
-The method is the one another tool arrived at (its `claude_usage.py` and
-`codex_usage.py`), kept the same so that the figures can be compared side by side:
+The method is the one used by the tool that made the corpus (see docs/SEARCH.md), kept the
+same so that the figures can be compared side by side:
 
   claude  One unit of spend is one answer of the model (its message id). The CLI writes a
           record per part of an answer and repeats the usage on each, so the largest value

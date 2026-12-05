@@ -6,7 +6,8 @@
 The laptop is the machine that can reach the other, so it drives:
   1. the server compares both machines' copies over the archive and installs what it lacks;
   2. the laptop fetches from the archive the threads it lacks and installs them;
-  3. the outside tool's artifact files each machine lacks are copied from the other.
+  3. if an artifact folder is named, the files in it that each machine lacks are copied from
+     the other.
 
 Nothing is deleted on either machine. A thread both machines changed is left alone and counted.
 ssh is run with BatchMode, so a pass fails at once instead of waiting for a password.

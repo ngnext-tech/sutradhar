@@ -3,10 +3,10 @@
 
 """The monthly rollup of tokens and what they would have cost by the public price lists.
 
-The shape of the result, the price table and the arithmetic are those of the owner's corpus
-tool (`corpus/tokens.py`), so that the two can be laid side by side; the source is the
-store's `mem_use` instead of the store. An estimate of what the API would have
-charged: NOT what was spent, because the account is on subscriptions.
+The shape of the result, the price table and the arithmetic follow the report of the tool
+that made the corpus (see docs/SEARCH.md), so that the two can be laid side by side; the
+source is the store's `mem_use`. An estimate of what the API would have charged: NOT what
+was spent when the CLIs run on subscriptions.
 
 Who a unit of spend belongs to is decided here, at the time of the report:
   claude  an answer listed by several sessions goes to the one that began earliest;
@@ -14,7 +14,7 @@ Who a unit of spend belongs to is decided here, at the time of the report:
 """
 from __future__ import annotations
 
-# USD per million tokens. Last reviewed 2026-10-16 (in the outside tool). An unknown model
+# USD per million tokens. Last reviewed 2026-10-16. An unknown model
 # takes DEFAULT and keeps its own name.
 PRICE: dict[str, dict[str, float]] = {
     "claude-fable-5-1":   {"input": 10.0, "output": 50.0, "cache_read": 0.25},
@@ -55,7 +55,7 @@ PRICE: dict[str, dict[str, float]] = {
 }
 DEFAULT = {"input": 5.0, "output": 20.0}
 ANTHROPIC_CACHE_READ, ANTHROPIC_CACHE_WRITE, OPENAI_CACHE_READ = 0.10, 1.25, 0.10
-AGENT = {"claude": "claude_code", "codex": "codex", "grok": "grok"}      # the names the outside tool's report uses
+AGENT = {"claude": "claude_code", "codex": "codex", "grok": "grok"}      # the names a corpus uses for the CLIs
 
 # Each session's own share, by model: one row per (session, model).
 OWNED = """
@@ -113,7 +113,7 @@ def _agent() -> dict:
 
 
 def by_session(c) -> dict[str, dict[str, dict]]:
-    """session -> model -> the six figures the outside tool keeps per session."""
+    """session -> model -> the six figures a corpus keeps per session."""
     out: dict = {}
     for r in c.execute(OWNED):
         out.setdefault(r["session"], {})[r["model"] or "<unknown>"] = {
@@ -168,7 +168,7 @@ def monthly(c) -> dict:
         for d in [b, *b["by_agent"].values(), *b["by_model"].values()]:
             d["cost_simple_usd"], d["cost_cache_aware_usd"] = round(d["cost_simple_usd"], 2), round(d["cost_cache_aware_usd"], 2)
         b["by_model"] = {k: v for k, v in b["by_model"].items() if v["tokens"]}
-    return {"notes": ["An estimate of what the API would have charged: NOT what was spent. The account is on subscriptions.",
+    return {"notes": ["An estimate of what the API would have charged: NOT what was spent when the CLIs run on a subscription.",
                       "cost_simple_usd: every input token at the model's input rate. cost_cache_aware_usd: with the published cache rates.",
                       "A session's month is the month it began. Only sessions with token figures are counted.",
                       "Grok transcripts carry no token figures."],

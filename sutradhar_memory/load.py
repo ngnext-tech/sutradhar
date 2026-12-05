@@ -39,7 +39,7 @@ def bit(place: str) -> int:
     """The mark for a place a message was found in. A runner's name is a place of files:
     one this module does not know by name is taken by which machine it is. Anything else
     must be one of the names above: a misspelt corpus name was once taken for a machine's
-    files and marked 190,000 messages wrongly (docs/ops/MISTAKES.md, 2026-12-05)."""
+    files and marked every message of one machine wrongly (docs/ops/MISTAKES.md, 2026-12-05)."""
     if place in PLACE_BIT:
         return PLACE_BIT[place]
     if place.startswith("runner-"):

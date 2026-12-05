@@ -139,7 +139,7 @@ def shape(t: dict) -> tuple[str, str, list, list]:
 
 
 def account(c, path: str, out: str = "") -> dict:
-    """Classify every turn in `path` (made by `corpus_export.py turns` from the list
+    """Classify every turn in `path` (an export of the turns named in the list
     `corpus-unheld` wrote). Turns not found are written to `out` in the form `corpus` reads."""
     n: dict = collections.Counter()
     todo: dict[str, list] = collections.defaultdict(list)
