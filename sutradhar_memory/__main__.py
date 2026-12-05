@@ -102,8 +102,17 @@ def usage_from_corpus(c, folder: str) -> dict:
         c.execute("update mem_sessions set started = least(started, %s::timestamptz), parent = case when parent = '' then %s else parent end "
                   "where id = %s", (started, d.get("fork_parent_id") or "", sid))
         usage = d.get("usage") or {}
-        if sid in with_units or not int(usage.get("total_tokens") or 0):
+        theirs = int(usage.get("total_tokens") or 0)
+        if sid in with_units or not theirs:
             continue
+        # Two corpora may hold the same lost session, one as a counted or estimated figure
+        # and one as the older sum per record, which counts an answer two or three times:
+        # the smaller figure is the better one.
+        was = c.execute("select coalesce(sum(case when total > 0 then total else fresh + cache_read + cache_write + output end), 0) as n "
+                        "from mem_use where session = %s and unit like 'corpus:%%'", (sid,)).fetchone()["n"]
+        if was and was <= theirs:
+            continue
+        c.execute("delete from mem_use where session = %s and unit like 'corpus:%%'", (sid,))
         by_model = d.get("usage_by_model") or {d.get("model_primary") or "<unknown>": usage}
         whole = [{"session": sid, "unit": f"corpus:{m}", "model": "" if m == "<unknown>" else m, "at": None,
                   "fresh": int(u.get("fresh_input_tokens") or 0), "cache_read": int(u.get("cache_read_tokens") or 0),

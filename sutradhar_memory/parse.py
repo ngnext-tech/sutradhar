@@ -270,6 +270,9 @@ def codex(lines, rel: str, origin: dict | None = None):
                     pass
             out = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
             m = calls.pop(p.get("call_id"), None)
+            if m and m.get("copy") and not copying:
+                yield m                                 # the parent's call; what the fork got back for it is the fork's own
+                m = None
             if m:
                 m["output"] = trim_output(out)
                 yield m
