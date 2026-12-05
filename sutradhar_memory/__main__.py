@@ -1,7 +1,7 @@
 # Copyright 2026 NG-NeXT Tech Private Limited
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Commands for the store that is searched. Run on workhorse, in the app folder.
+"""Commands for the store that is searched. Run on the server, in the app folder.
 
   python -m sutradhar_memory inventory [--out FILE]   count what every transcript holds; reads only, stores nothing
   python -m sutradhar_memory load [--workers N]       read everything new in the archive into the store

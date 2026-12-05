@@ -306,7 +306,7 @@ def install(session: str, src_dir, src_cwd: str, dst_root, side: str, fmap: Fold
     """Install one thread on this machine from the other machine's files.
 
     `src_dir` holds the other machine's copy: `<session>.jsonl` and, if any, `<session>/subagents/`.
-    `side` is this machine ("laptop" or "workhorse"). A thread that is new here goes under the
+    `side` is this machine ("laptop" or "server"). A thread that is new here goes under the
     folder name of the mapped working folder, and that folder is created if this machine lacks
     it. A thread that is already here stays where it is, with the working folder it has here,
     and is brought up to date only when the other copy continues it. `here` is this machine's

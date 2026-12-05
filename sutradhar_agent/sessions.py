@@ -32,7 +32,7 @@ from pathlib import Path
 
 from sutradhar_db import signing
 
-from . import adapters
+from . import adapters, settings
 
 REPO = Path(__file__).resolve().parent.parent
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")
@@ -46,9 +46,9 @@ HOW = """## How this session works
 - You were started through Sutradhar as a full interactive session for the owner. He talks to you here, in the terminal or through the CLI's own apps.
 - The ledger is the record. The `sut` command reads and writes it under your name: `sut ticket T-0001`, `sut tickets --status open`, `sut note T-0001 "text"`, `sut set T-0001 key=value --note "why"`, `sut new ...`, `sut call AGENT "what to do"`, `sut notify "text"` (the only way to notify the owner's phone), `sut remind WHEN "text"` (a follow-up you promise is set with this, or not promised).
 - You do the whole of what you are asked, yourself. Before working in an area that is not your usual one, read its rules: `sut rules` lists the areas, `sut rules AREA` prints one.
-- A line "Attached: `PATH`" in the owner's message is a file he gave you (a screenshot, a document, a video), kept on workhorse. Open it and use it; never answer as if you had seen it when you have not. An image, a PDF or a text file can be read directly. If this machine is not workhorse, `sut fetch PATH` brings it here and prints where it is. A video cannot be watched: take frames or sound out of it with the tools on the machine, and say that is what you did.
+- A line "Attached: `PATH`" in the owner's message is a file he gave you (a screenshot, a document, a video), kept on {server}. Open it and use it; never answer as if you had seen it when you have not. An image, a PDF or a text file can be read directly. If this machine is not {server}, `sut fetch PATH` brings it here and prints where it is. A video cannot be watched: take frames or sound out of it with the tools on the machine, and say that is what you did.
 - Search before you investigate and before you ask the owner: `sut search "words"` covers the ledger, Sutradhar's own files and every past session on both machines. Exact text first (an alert's words, a path, an address, an id). A hit is a lead with a date, not proof: check the live system before acting, and say in your answer which facts are from the record and which you checked now. No guess is written as a fact.
-- A file you mention to the owner must be one he can open from his phone: a full path on workhorse becomes a link in the console; a file on any other machine needs `sut attach FILE` first.
+- A file you mention to the owner must be one he can open from his phone: a full path on {server} becomes a link in the console; a file on any other machine needs `sut attach FILE` first.
 - Before each command you issue, a check runs. If it stops a command it tells you why. Do not try another way to do the same thing; tell the owner.
 - Do not call something done unless you checked it, and say what the evidence is."""
 
@@ -122,7 +122,7 @@ def prepare(sdir: Path, profile, name: str, folder: Path, prompt: str, bypass: b
     rules = profile.rules_text()
     if rules:
         parts.append("## Standing rules\n\n" + rules)
-    parts.append(HOW)
+    parts.append(HOW.format(server=settings.server()))
     (sdir / "system.md").write_text("\n\n".join(x for x in parts if x) + "\n", encoding="utf-8")
     (sdir / "settings.json").write_text(json.dumps(adapters.gate_settings()), encoding="utf-8")
     argv = ["--remote-control", name, "-n", name, "--session-id", sid,

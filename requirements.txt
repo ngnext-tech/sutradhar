@@ -1,4 +1,4 @@
-# Workhorse: database layer and console
+# The server: database layer and console
 psycopg[binary,pool]>=3.1
 cryptography>=41
 fastapi>=0.115

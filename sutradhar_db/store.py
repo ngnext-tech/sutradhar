@@ -92,7 +92,7 @@ def register_writer(db: str, name: str, key_id: str, pubkey: bytes, kind: str,
                     relay: bool = False) -> None:
     """Record a writer and one of its public keys in this database.
 
-    With a role and password the writer also gets its own database login (workhorse
+    With a role and password the writer also gets its own database login (the server's
     writers). Without them only the key is recorded: the writer signs on another machine
     and its writes arrive through the console.
     """

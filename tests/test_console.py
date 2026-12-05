@@ -604,7 +604,7 @@ def test_gate_hook_blocks_and_fails_closed(site, monkeypatch, capsys, tmp_path):
     assert hook("ls -la") == (0, "")
     code, err = hook("git push origin main")
     assert code == 2 and "BLOCKED by Sutradhar" in err and "post.code" in err
-    api.offline = True                                            # workhorse gone: high risk waits
+    api.offline = True                                            # the server is gone: high risk waits
     code, err = hook("rm -rf src/")
     assert code == 2 and "cannot be reached" in err
     (tmp_path / "gate-rules.json").write_text('{"delete.temp": "never ask", "delete": "ask twice"}')

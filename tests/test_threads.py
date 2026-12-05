@@ -11,8 +11,8 @@ import pytest
 from sutradhar_agent.threads import claude, plan as planner
 from sutradhar_agent.threads.pathmap import FolderMap, encode_claude
 
-MAP = {"laptop_home": "C:\\Users\\me", "workhorse_home": "/home/me", "holding": "/home/me/laptop-only",
-       "returning": "C:\\Users\\me\\workhorse-only",
+MAP = {"laptop_home": "C:\\Users\\me", "server_home": "/home/me", "holding": "/home/me/laptop-only",
+       "returning": "C:\\Users\\me\\server-only",
        "pairs": [["C:\\Users\\me", "/home/me"], ["D:\\work", "/home/me", "to_linux"], ["D:\\work\\routers", "/home/me/routers"],
                  ["D:\\routers", "/home/me/routers-D"], ["C:\\Users\\me\\AppData\\Local\\Temp", "/tmp"]],
        "out_of_scope": ["D:\\private"]}
@@ -35,12 +35,22 @@ def test_map_both_ways(fmap):
     assert fmap.to_windows("/tmp/x") == "C:\\Users\\me\\AppData\\Local\\Temp\\x"
 
 
+def test_a_map_file_and_a_side_named_the_older_way_still_work():
+    """A folder-map file written earlier names the second home under an older key, and an earlier
+    plan names that side with an older word. Both give the same mapping as the present names."""
+    old = "work" + "horse"
+    earlier = FolderMap({(old + "_home" if k == "server_home" else k): v for k, v in MAP.items()})
+    for m in (earlier, FolderMap(MAP)):
+        assert m.to("server", "D:\\work\\new") == m.to(old, "D:\\work\\new") == "/home/me/new"
+        assert m.to("laptop", "/home/me/routers-D") == "D:\\routers"
+
+
 def test_map_unpaired_paths_come_back(fmap):
     there = fmap.to_linux("E:\\odd\\place")
     assert there == "/home/me/laptop-only/E/odd/place"
     assert fmap.to_windows(there) == "E:\\odd\\place"
     here = fmap.to_windows("/data/thing")
-    assert here == "C:\\Users\\me\\workhorse-only\\data\\thing"
+    assert here == "C:\\Users\\me\\server-only\\data\\thing"
     assert fmap.to_linux(here) == "/data/thing"
     assert fmap.to_linux("/already/linux") == "/already/linux"
     assert fmap.to_windows("relative\\thing") == "relative\\thing"
@@ -120,7 +130,7 @@ def test_install_creates_then_appends_then_refuses(fmap, tmp_path):
     cwd = str(tmp_path / "made-folder")
     old = time.time() - 7200
     kw = dict(session=SID, src_dir=src / encode_claude("D:\\work\\routers"), src_cwd="D:\\work\\routers", dst_root=dst,
-              side="workhorse", fmap=fmap, backup=tmp_path / "before", dst_cwd=cwd)
+              side="server", fmap=fmap, backup=tmp_path / "before", dst_cwd=cwd)
     dry = claude.install(**kw)
     assert dry["action"] == "create" and not dst.exists() and not os.path.isdir(cwd)
     done = claude.install(**kw, apply=True)
@@ -156,8 +166,8 @@ def test_plan_statuses(fmap, tmp_path):
     write(lap / encode_claude("D:\\private") / f"{secret}.jsonl", [rec("D:\\private", "a")])
     made = planner.make(tmp_path / "laptop", tmp_path / "home", fmap)
     by = {t["session"]: t for t in made["threads"]}
-    assert by[SID]["status"] == "the laptop is ahead" and by[SID]["install_on"] == ["workhorse"]
-    assert by[other]["status"] == "only on the workhorse" and by[other]["install_on"] == ["laptop"]
+    assert by[SID]["status"] == "the laptop is ahead" and by[SID]["install_on"] == ["server"]
+    assert by[other]["status"] == "only on the server" and by[other]["install_on"] == ["laptop"]
     assert by[secret]["status"] == "out of scope" and by[secret]["install_on"] == []
 
 
@@ -187,12 +197,12 @@ def test_a_removed_thread_is_not_brought_back(fmap, tmp_path):
         return {t["session"]: (t["status"], t["install_on"]) for t in made["threads"]}
 
     everything = plan(None)
-    assert everything[SID] == ("only on the laptop", ["workhorse"])
-    assert everything[both] == ("the laptop is ahead", ["workhorse"])
-    now = plan({"laptop": {both}, "workhorse": {other, both}})           # SID was removed on the laptop
+    assert everything[SID] == ("only on the laptop", ["server"])
+    assert everything[both] == ("the laptop is ahead", ["server"])
+    now = plan({"laptop": {both}, "server": {other, both}})              # SID was removed on the laptop
     assert now[SID] == ("removed on the laptop", [])
-    assert now[other] == ("only on the workhorse", ["laptop"])
-    assert now[both] == ("the laptop is ahead", ["workhorse"])
-    gone = plan({"laptop": {SID, both}, "workhorse": {other}})           # `both` was removed on workhorse
-    assert gone[both] == ("removed on workhorse", [])
-    assert gone[SID] == ("only on the laptop", ["workhorse"])
+    assert now[other] == ("only on the server", ["laptop"])
+    assert now[both] == ("the laptop is ahead", ["server"])
+    gone = plan({"laptop": {SID, both}, "server": {other}})              # `both` was removed on the server
+    assert gone[both] == ("removed on the server", [])
+    assert gone[SID] == ("only on the laptop", ["server"])

@@ -5,19 +5,23 @@
 
 The map is data, kept outside the repository because folder names are private. Its shape:
 
-    {"laptop_home": "C:\\Users\\name", "workhorse_home": "/home/name",
-     "holding": "/home/name/laptop-only", "returning": "C:\\Users\\name\\workhorse-only",
+    {"laptop_home": "C:\\Users\\name", "server_home": "/home/name",
+     "holding": "/home/name/laptop-only", "returning": "C:\\Users\\name\\server-only",
      "pairs": [["C:\\Users\\name", "/home/name"], ["D:\\work", "/home/name", "to_linux"], ...],
      "out_of_scope": ["D:\\private"]}
 
-A pair says "this laptop folder is that workhorse folder". Everything below a paired folder maps
+A pair says "this laptop folder is that server folder". Everything below a paired folder maps
 the same way. The longest paired folder wins; where two pairs are equally long the first in the
 file wins. A third item limits a pair to one direction: "to_linux" or "to_windows". That is how
-two laptop folders can lead to one workhorse folder while the way back stays unambiguous.
+two laptop folders can lead to one server folder while the way back stays unambiguous.
 
 A laptop folder under no pair goes to the holding folder (`holding/<drive>/<path>`), and a
-workhorse folder under no pair goes to the returning folder (`returning\\<path>`), so that every
+server folder under no pair goes to the returning folder (`returning\\<path>`), so that every
 path has exactly one image and its image leads back to it.
+
+The two home keys are for the person who reads the file; the mapping itself uses only the pairs,
+`holding` and `returning`. A file written before the second home key had its present name is
+read as it is.
 """
 from __future__ import annotations
 
@@ -74,7 +78,7 @@ class FolderMap:
         return cls(json.loads(Path(path).read_text(encoding="utf-8")))
 
     def to_linux(self, p: str) -> str:
-        """The workhorse folder for a laptop folder. A path that is not a Windows path is returned as it is."""
+        """The server folder for a laptop folder. A path that is not a Windows path is returned as it is."""
         if not is_windows(p):
             return p
         p = norm_windows(p)
@@ -91,7 +95,7 @@ class FolderMap:
         return norm_linux(f"{self.holding}/{p[0]}" + ("/" + rest if rest else ""))
 
     def to_windows(self, p: str) -> str:
-        """The laptop folder for a workhorse folder. A path that is not a Linux path is returned as it is."""
+        """The laptop folder for a server folder. A path that is not a Linux path is returned as it is."""
         if not is_linux(p):
             return p
         p = norm_linux(p)
@@ -150,7 +154,8 @@ class FolderMap:
         return [w, l]
 
     def to(self, side: str, p: str) -> str:
-        """`side` is the machine the path is for: "laptop" or "workhorse"."""
+        """`side` is the machine the path is for: "laptop" or "server". Any name that is not
+        "laptop" is taken as the server, so a plan written with an older name for it still works."""
         return self.to_windows(p) if side == "laptop" else self.to_linux(p)
 
     def out_of_scope(self, p: str) -> bool:

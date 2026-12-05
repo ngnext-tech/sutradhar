@@ -205,15 +205,15 @@ def test_how_a_query_is_read():
 
 def test_secrets_are_masked_in_what_is_shown():
     shown = search.mask("export API_KEY=abcd1234efgh5678 then password: hunter2hunter2 and sk-abcdefghijklmnopqrstuv\n"
-                        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY----- the key is on workhorse")
+                        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY----- the key is on the server")
     for secret in ("abcd1234efgh5678", "hunter2hunter2", "sk-abcdefghijklmnopqrstuv", "AAAA"):
         assert secret not in shown
-    assert "the key is on workhorse" in shown and "password" in shown
+    assert "the key is on the server" in shown and "password" in shown
 
 
 def test_the_exact_things_in_a_message_are_found_without_a_model():
     got = intake.exact_things('look at T-0043 and `host_memory_watch.py` in /home/x/data/routines, also "started a session on" for sutra.example.tech from 192.0.2.31')
     assert got == ["T-0043", "host_memory_watch.py", "/home/x/data/routines", '"started a session on"', "sutra.example.tech", "192.0.2.31"]
     assert intake.exact_things("thanks, all good") == []
-    terms = intake.search_terms("why does the turnstile alert name my desk when workhorse logs in from 192.0.2.31")
-    assert terms[0] == "192.0.2.31" and "turnstile" in terms and "workhorse" in terms and "does" not in terms
+    terms = intake.search_terms("why does the turnstile alert name my desk when the gateway logs in from 192.0.2.31")
+    assert terms[0] == "192.0.2.31" and "turnstile" in terms and "gateway" in terms and "does" not in terms

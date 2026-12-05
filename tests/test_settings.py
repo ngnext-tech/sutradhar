@@ -38,6 +38,17 @@ def test_a_value_comes_from_the_environment_then_the_runner_then_the_file_then_t
     assert settings.get("per_agent") == 2
 
 
+def test_a_text_made_while_running_names_the_server_by_the_setting(tmp_path, monkeypatch):
+    from sutradhar_agent import cli, runner, sessions
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_SERVER_NAME", raising=False)
+    assert "the server is unreachable" in cli.queued()
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_SERVER_NAME", "basement")
+    assert "basement is unreachable" in cli.queued() and "the server" not in cli.queued()
+    for how in (runner.HOW, sessions.HOW):                      # what agents are told: the name is put in when it is used
+        assert "{server}" in how and "kept on basement." in how.format(server=settings.server())
+
+
 def test_every_setting_is_described():
     text = (REPO / "docs" / "SETTINGS.md").read_text(encoding="utf-8")
     missing = [k for k in settings.DEFAULTS if f"| `{k}` |" not in text]

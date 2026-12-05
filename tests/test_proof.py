@@ -31,7 +31,7 @@ def test_evidence_is_checked_by_rule_where_it_can_be(tmp_path):
 def test_a_commit_named_beside_its_repository_must_be_in_it(tmp_path, monkeypatch):
     import os, pytest
     if os.name == "nt":
-        pytest.skip("paths in evidence are those of workhorse")
+        pytest.skip("paths in evidence are those of the server")
     repo = tmp_path / "home" / "repo"
     (repo / ".git").mkdir(parents=True)
     monkeypatch.setattr(proof, "PATH", proof.re.compile(r"(/\S*repo)\b"))

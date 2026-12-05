@@ -4,11 +4,11 @@
 """Files the owner can open from the console.
 
 An agent's answer often names a file: a report, a draft, a table. The owner reads the
-answer on his phone or his PC, where a path on workhorse means nothing. So a path
+answer on his phone or his PC, where a path on the server means nothing. So a path
 in a message is shown as a link, and the link is served by the console, to the owner
 only, behind the same sign-in as everything else.
 
-What is served: a file inside the service user's home folder on workhorse, any
+What is served: a file inside the service user's home folder on the server, any
 size, streamed. Small text files are shown in the page; anything else is opened or
 downloaded by the browser.
 
@@ -18,7 +18,7 @@ link to such a file answers that it is not served and why.
 
 A file on another machine (the laptop) is not reachable from here. An agent there
 attaches it: the file is uploaded, signed by that agent, into the console's own files
-folder, and is then a file on workhorse like any other.
+folder, and is then a file on the server like any other.
 """
 from __future__ import annotations
 
@@ -26,6 +26,8 @@ import mimetypes
 import re
 import uuid
 from pathlib import Path
+
+from sutradhar_agent import settings
 
 SECRET = re.compile(r"secret|credential|passw|token|private|\.pem$|\.key$|\.p12$|\.pfx$|id_rsa|id_ed25519|^keys?\.md$"
                     r"|\.env($|\.)|mailbox_app\.json|\.kdbx$|wallet|\.ovpn$|wg\d*\.conf$|htpasswd|shadow$", re.I)
@@ -62,14 +64,14 @@ def allowed(raw: str) -> Path:
         p = p.resolve()
         rel = p.relative_to(home())
     except (OSError, ValueError):
-        raise ValueError("only files inside the home folder on workhorse are served")
+        raise ValueError(f"only files inside the home folder on {settings.server()} are served")
     for part in rel.parts:
         if part.startswith("."):
             raise ValueError("files in hidden folders (keys, logins, tool settings) are never served")
         if SECRET.search(part):
             raise ValueError("this file's name says it may hold a secret; such files are never served")
     if not p.is_file():
-        raise ValueError("there is no such file on workhorse. If it is on another machine, the agent must attach it")
+        raise ValueError(f"there is no such file on {settings.server()}. If it is on another machine, the agent must attach it")
     return p
 
 
@@ -84,7 +86,7 @@ def media_type(p: Path) -> str:
 def save(name: str, data: bytes) -> Path:
     """Keep an attached file. Returns where it is."""
     if len(data) > ATTACH_UP_TO:
-        raise ValueError(f"larger than {ATTACH_UP_TO // 1048576} MB; put it on workhorse and give its path instead")
+        raise ValueError(f"larger than {ATTACH_UP_TO // 1048576} MB; put it on {settings.server()} and give its path instead")
     if not data:
         raise ValueError("the file is empty")
     safe = NAME.sub("_", Path(name.replace("\\", "/")).name).strip(". ") or "file"
@@ -166,7 +168,7 @@ async def take_piece(upload: str, offset: int, chunks, free=None) -> int:
                 if have + got > GIVEN_UP_TO:
                     raise ValueError(f"larger than {human(GIVEN_UP_TO)}")
                 if got > room:
-                    raise ValueError("workhorse's disk is too full for this file")
+                    raise ValueError(f"{settings.server()}'s disk is too full for this file")
                 fh.write(chunk)
     except BaseException:
         with open(part, "ab") as fh:          # a broken piece is not kept: back to what was held

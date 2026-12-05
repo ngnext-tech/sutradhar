@@ -233,7 +233,7 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
     with S.pool.connection() as c:
         n = c.execute("select (select count(*) from tickets where status = 'waiting-owner') + "
                       "(select count(*) from approvals where state = 'pending') as n").fetchone()["n"]
-    return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, **ctx})
+    return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(), **ctx})
 
 
 def set_cookie(resp: Response, request: Request, token: str) -> None:
@@ -247,7 +247,7 @@ def setup_form(request: Request):
         return r
     if not S.auth.setup_pending():
         return RedirectResponse("/login", status_code=303)
-    return templates.TemplateResponse(request, "login.html", {"mode": "setup", "error": "", "version": VERSION})
+    return templates.TemplateResponse(request, "login.html", {"mode": "setup", "error": "", "version": VERSION, "server_name": settings.server()})
 
 
 @app.post("/setup")
@@ -257,7 +257,7 @@ def setup(request: Request, code: str = Form(...), password: str = Form(...)):
     err = S.auth.set_password(code, password)
     if err:
         return templates.TemplateResponse(request, "login.html",
-                                          {"mode": "setup", "error": err, "version": VERSION}, status_code=400)
+                                          {"mode": "setup", "error": err, "version": VERSION, "server_name": settings.server()}, status_code=400)
     resp = RedirectResponse("/", status_code=303)
     set_cookie(resp, request, S.auth.new_session())
     return resp
@@ -969,7 +969,7 @@ def api_file_get(path: str, offset: int = 0, ctx=Depends(signed)):
 
 @app.post("/api/files")
 async def api_file_attach(request: Request, name: str = ""):
-    """An agent attaches a file from its own machine. Signed; kept on workhorse."""
+    """An agent attaches a file from its own machine. Signed; kept on the server."""
     who, body = await signed_raw(request)
     try:
         f = files.save(name, body)
@@ -1289,7 +1289,7 @@ def backups_dir() -> Path:
 @app.get("/api/sync")
 def api_sync(since: str = "", ctx=Depends(signed)):
     """What a working copy needs: tickets changed since the cursor, as ledger-format files,
-    and the agent profiles and rules as they are on workhorse."""
+    and the agent profiles and rules as they are on the server."""
     runner_only(ctx[0])
     try:
         when = dt.datetime.fromisoformat(since) if since else None

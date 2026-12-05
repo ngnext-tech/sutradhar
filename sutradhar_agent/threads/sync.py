@@ -4,7 +4,7 @@
 """One pass of the two-way sync, driven from the laptop over ssh.
 
 The laptop is the machine that can reach the other, so it drives:
-  1. workhorse compares both machines' copies over the archive and installs what it lacks;
+  1. the server compares both machines' copies over the archive and installs what it lacks;
   2. the laptop fetches from the archive the threads it lacks and installs them;
   3. the outside tool's artifact files each machine lacks are copied from the other.
 
@@ -82,7 +82,7 @@ def sync_artifacts(remote: Remote, local: Path, remote_dir: str) -> dict:
                 for f in os.scandir(d.path):
                     if f.is_file():
                         here[f.name] = f.path
-    res = {"to_workhorse": 0, "to_laptop": 0, "bad": 0}
+    res = {"to_server": 0, "to_laptop": 0, "bad": 0}
     send = sorted(n for n in here if n not in there)
     good = []
     for n in send:
@@ -92,7 +92,7 @@ def sync_artifacts(remote: Remote, local: Path, remote_dir: str) -> dict:
             res["bad"] += 1
     for i in range(0, len(good), 2000):
         remote.tar_in(remote_dir, local, good[i:i + 2000])
-    res["to_workhorse"] = len(good)
+    res["to_server"] = len(good)
     want = sorted(f"sha256/{n[:2]}/{n}" for n in there if n not in here)
     for i in range(0, len(want), 2000):
         stage = local / ".incoming"
@@ -123,7 +123,7 @@ def one_pass(remote: Remote, state: Path, map_file: Path, backup: Path, root: Pa
         remote.ssh(f"mkdir -p {remote.work} && cat > {remote.work}/live-laptop.json",
                    stdin=json.dumps(sorted(claude.threads(root))).encode("utf-8"))
         live = f" --live-laptop {remote.work}/live-laptop.json --live-home ~/.claude/projects"
-    # the laptop's folder map is the one that is edited; workhorse gets a copy when it changed
+    # the laptop's folder map is the one that is edited; the server gets a copy when it changed
     local_map = map_file.read_bytes()
     if remote.ssh(f"cat {remote.fmap} 2>/dev/null || true") != local_map:
         remote.ssh(f"mkdir -p $(dirname {remote.fmap}) && cat > {remote.fmap}.tmp && mv {remote.fmap}.tmp {remote.fmap}", stdin=local_map)
@@ -132,18 +132,18 @@ def one_pass(remote: Remote, state: Path, map_file: Path, backup: Path, root: Pa
     summary = remote.threads(f"plan --laptop {remote.archive}/runner-laptop --home {remote.archive}/runner-home "
                              f"--map {remote.fmap} --out {plan_file} --cache {remote.work}/plan-cache.json" + live)
     out["plan"] = json.loads(summary)
-    there = remote.threads(f"install --plan {plan_file} --side workhorse --source {remote.archive}/runner-laptop "
-                           f"--backup {remote.backup}/claude --report {remote.work}/install-workhorse-latest.json --json"
+    there = remote.threads(f"install --plan {plan_file} --side server --source {remote.archive}/runner-laptop "
+                           f"--backup {remote.backup}/claude --report {remote.work}/install-server-latest.json --json"
                            + (" --apply" if apply else ""))
-    out["workhorse"] = json.loads(there)
+    out["server"] = json.loads(there)
     plan = json.loads(remote.ssh(f"cat {plan_file}"))
     (state / "plan-latest.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
-    todo = [t for t in plan["threads"] if "laptop" in t["install_on"] and "workhorse" in t]
+    todo = [t for t in plan["threads"] if "laptop" in t["install_on"] and "server" in t]
     names = []
     for t in todo:
-        d, name = t["workhorse"]["rel"].split("/", 1)
+        d, name = t["server"]["rel"].split("/", 1)
         names.append(f"{t['tool']}/{d}/{name}")
-        if t["workhorse"]["subs"]:
+        if t["server"]["subs"]:
             names.append(f"{t['tool']}/{d}/{t['session']}")
     stage = state / "incoming"
     shutil.rmtree(stage, ignore_errors=True)
@@ -152,9 +152,9 @@ def one_pass(remote: Remote, state: Path, map_file: Path, backup: Path, root: Pa
     held = claude.threads(root) if todo else {}
     results = []
     for t in todo:
-        src_dir = stage / t["tool"] / t["workhorse"]["dir"]
+        src_dir = stage / t["tool"] / t["server"]["dir"]
         try:
-            results.append(claude.install(t["session"], src_dir, t["workhorse"]["cwd"], root, "laptop", fmap, backup / "claude",
+            results.append(claude.install(t["session"], src_dir, t["server"]["cwd"], root, "laptop", fmap, backup / "claude",
                                           apply, here=held.get(t["session"], [])))
         except Exception as e:          # one bad thread must not stop the rest; it is reported
             results.append({"session": t["session"], "action": "error", "why": repr(e)})

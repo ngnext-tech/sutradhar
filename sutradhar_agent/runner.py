@@ -43,8 +43,8 @@ HOW = """## How you work here
     sut search "words"             search the ledger, Sutradhar's own files and every past session of every CLI on both machines (`sut search --open c:KEY` shows what surrounds a hit)
     sut notify "text"              a notification on the owner's phone and other devices. This is the only way to notify the owner; do not use any other notification tool.
 - You do the whole of what you are asked, yourself. Before working in an area that is not your usual one, read its rules with `sut rules AREA`.
-- A line "Attached: `PATH`" in the owner's message is a file he gave you (a screenshot, a document, a video), kept on workhorse. Open it and use it; never answer as if you had seen it when you have not. An image, a PDF or a text file can be read directly. If this machine is not workhorse, `sut fetch PATH` brings it here and prints where it is. A video cannot be watched: take frames or sound out of it with the tools on the machine, and say that is what you did.
-- A file you mention to the owner must be one he can open. He reads on a phone or a PC, not on this machine. Give the full path of a file on workhorse (under the home folder, not in a hidden folder): the console turns it into a link he can open. A file on any other machine: `sut attach FILE` first, and give him the path it prints.
+- A line "Attached: `PATH`" in the owner's message is a file he gave you (a screenshot, a document, a video), kept on {server}. Open it and use it; never answer as if you had seen it when you have not. An image, a PDF or a text file can be read directly. If this machine is not {server}, `sut fetch PATH` brings it here and prints where it is. A video cannot be watched: take frames or sound out of it with the tools on the machine, and say that is what you did.
+- A file you mention to the owner must be one he can open. He reads on a phone or a PC, not on this machine. Give the full path of a file on {server} (under the home folder, not in a hidden folder): the console turns it into a link he can open. A file on any other machine: `sut attach FILE` first, and give him the path it prints.
 - Answer what was said to you now. If the owner's message is a greeting, a thanks or a remark with no ask in it, answer in a line or two in your own voice and stop; do not report on other work or ask him to decide something from an earlier run.
 - Your final answer is recorded under your name. Say what you did and what you found, with evidence: a path, a link, a commit, or the output of a check. Do not call something done unless you checked it.
 - If a step is blocked, say exactly what blocked it. If the owner must decide something, ask it as one plain question at the end.
@@ -188,7 +188,7 @@ def records_for(ask: str, api: Client, jid: str) -> str:
 
 # ---------------------------------------------------------------- the folder a job starts in
 
-SIDE = "laptop" if os.name == "nt" else "workhorse"
+SIDE = "laptop" if os.name == "nt" else "server"
 PLACE_TOGETHER = True        # the asks of one message are placed at the same time (tests place them one by one)
 
 
@@ -311,7 +311,7 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "") 
     rules = pr.rules_text()
     if rules:
         parts.append("## Standing rules\n\n" + rules)
-    parts.append(HOW)
+    parts.append(HOW.format(server=settings.server()))
     if job.get("ticket_id"):
         t = api.call("GET", f"/api/tickets/{job['ticket_id']}?log=8")
         f = t["fields"]

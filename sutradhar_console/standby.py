@@ -1,7 +1,7 @@
 # Copyright 2026 NG-NeXT Tech Private Limited
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""The standby console: the owner's answer page on the laptop, for when workhorse
+"""The standby console: the owner's answer page on the laptop, for when the server
 cannot be reached.
 
 It listens on this machine only. The owner reaches it under its own public name, through
@@ -10,8 +10,8 @@ Access sign-in as the main console; every request is checked here against that s
 There is no password.
 
 It reads the working copy, and an answer given here is signed with the owner's key and
-put in the outbox; the laptop's runner sends it to workhorse when that is reachable
-again. While workhorse is reachable this console takes no work and points at the
+put in the outbox; the laptop's runner sends it to the server when that is reachable
+again. While the server is reachable this console takes no work and points at the
 main one.
 
 The owner's key on this machine is kept under Windows' own protection for the signed-in
@@ -38,7 +38,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from sutradhar_agent import local
+from sutradhar_agent import local, settings
 from sutradhar_agent.client import ApiError, Client, Offline, console_url
 from sutradhar_db import signing
 
@@ -90,7 +90,7 @@ async def signed_in_owner_only(request: Request, call_next):
     return await call_next(request)
 
 
-# ---------------------------------------------------------------- workhorse
+# ---------------------------------------------------------------- the server
 
 def home_reachable() -> bool:
     now = time.time()
@@ -120,7 +120,7 @@ def owner_key() -> signing.Writer:
 
 
 def key_registered() -> bool:
-    """True once workhorse has confirmed it knows this machine's owner key. Asked
+    """True once the server has confirmed it knows this machine's owner key. Asked
     with a request signed by that key; a yes is remembered."""
     w = owner_key()
     m = registered_marker()
@@ -255,7 +255,7 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
         "version": VERSION, "home_up": home_reachable(), "home_url": console_url(),
         "registered": registered, "public_key": pub.get("public_key", ""),
         "synced": synced(), "queued": len(local.Outbox().pending()), "refused": refused_events(),
-        "say": say, **ctx})
+        "say": say, "server_name": settings.server(), "server_name_cap": settings.Server(), **ctx})
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -288,9 +288,9 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
 def answer(request: Request, tid: str, action: str = Form(...), text: str = Form(""),
            _: str = Depends(owner)):
     if home_reachable():
-        raise HTTPException(409, "Workhorse is reachable again. Answer in the main console.")
+        raise HTTPException(409, f"{settings.Server()} is reachable again. Answer in the main console.")
     if not key_registered():
-        raise HTTPException(409, "This machine's owner key is not registered on workhorse yet, "
+        raise HTTPException(409, f"This machine's owner key is not registered on {settings.server()} yet, "
                                  "so an answer given here could not be stored.")
     t = tickets().get(tid)
     if not t:

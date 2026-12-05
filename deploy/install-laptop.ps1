@@ -9,7 +9,7 @@
 #
 # Before the first run: NG_NEXT_SUTRADHAR_DATA must be set for the user, and settings.json in that
 # folder must hold "console_url". The runner's public key (printed below) must be registered
-# on workhorse:  python -m sutradhar_db writer-add runner-laptop --kind script --pubkey HEX
+# on the server:  python -m sutradhar_db writer-add runner-laptop --kind script --pubkey HEX
 # To remove:  Unregister-ScheduledTask -TaskName "Sutradhar runner" -Confirm:$false
 param([Parameter(Mandatory)][string]$Snapshots, [string]$Name = "runner-laptop")
 $ErrorActionPreference = "Stop"

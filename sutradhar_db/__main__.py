@@ -5,7 +5,7 @@
 
   python -m sutradhar_db init                      create the database and apply migrations (admin)
   python -m sutradhar_db writer-add NAME --kind K  give a writer its own login and signing key (admin)
-  python -m sutradhar_db key-new NAME               make a signing key here; register it on workhorse
+  python -m sutradhar_db key-new NAME               make a signing key here; register it on the server
   python -m sutradhar_db import --as NAME          load the ticket files; safe to repeat
   python -m sutradhar_db compare-files --as NAME   check the database against the ticket files
   python -m sutradhar_db stats --as NAME           counts, same line as `sutradhar.py stats`
@@ -110,13 +110,14 @@ def cmd_writer_add(a):
 
 def cmd_key_new(a):
     """Make a signing key on this machine for a writer whose database is elsewhere."""
+    from sutradhar_agent import settings
     try:
         w, new = signing.load_writer(a.name), False
     except FileNotFoundError:
         w, new = signing.create_writer(a.name, with_login=False), True
     print(f"writer {w.name}: key {w.key_id} ({'new' if new else 'existing'})")
     print(f"public key: {w.public_bytes.hex()}")
-    print(f"on workhorse: python -m sutradhar_db writer-add {w.name} --kind KIND --pubkey {w.public_bytes.hex()}")
+    print(f"on {settings.server()}: python -m sutradhar_db writer-add {w.name} --kind KIND --pubkey {w.public_bytes.hex()}")
     return 0
 
 

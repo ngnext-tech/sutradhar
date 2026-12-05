@@ -7,17 +7,17 @@
 </header>
 <main>
 {% if not registered %}
-<div class="banner bad"><b>This machine's key is not registered on workhorse yet.</b> Answers cannot be taken here until it is. On workhorse, in the app folder, run:
+<div class="banner bad"><b>This machine's key is not registered on {{ server_name }} yet.</b> Answers cannot be taken here until it is. On {{ server_name }}, in the app folder, run:
 <pre class="oldlog">python -m sutradhar_db writer-add owner --kind owner --pubkey {{ public_key }}</pre>
-Then open this page once while workhorse is reachable; it checks by itself.</div>
+Then open this page once while {{ server_name }} is reachable; it checks by itself.</div>
 {% elif home_up %}
-<div class="banner"><b>Workhorse is reachable.</b> Answer in the <a href="{{ home_url }}">main console</a>. This standby copy takes answers only when workhorse cannot be reached.</div>
+<div class="banner"><b>{{ server_name_cap }} is reachable.</b> Answer in the <a href="{{ home_url }}">main console</a>. This standby copy takes answers only when {{ server_name }} cannot be reached.</div>
 {% else %}
-<div class="banner bad"><b>Workhorse cannot be reached.</b> You are reading the working copy{% if synced %}, last refreshed <time datetime="{{ synced }}">{{ synced }}</time>{% endif %}. Answers given here are signed and kept on this machine, and stored on workhorse when it is back.</div>
+<div class="banner bad"><b>{{ server_name_cap }} cannot be reached.</b> You are reading the working copy{% if synced %}, last refreshed <time datetime="{{ synced }}">{{ synced }}</time>{% endif %}. Answers given here are signed and kept on this machine, and stored on {{ server_name }} when it is back.</div>
 {% endif %}
-{% if queued %}<p class="hint">{{ queued }} write{{ "s" if queued != 1 }} waiting on this machine for workhorse.</p>{% endif %}
+{% if queued %}<p class="hint">{{ queued }} write{{ "s" if queued != 1 }} waiting on this machine for {{ server_name }}.</p>{% endif %}
 {% if refused %}
-<details class="banner bad"><summary><b>{{ refused|length }} write{{ "s" if refused|length != 1 }} refused by workhorse.</b> Nothing was lost; each is kept on this machine.</summary>
+<details class="banner bad"><summary><b>{{ refused|length }} write{{ "s" if refused|length != 1 }} refused by {{ server_name }}.</b> Nothing was lost; each is kept on this machine.</summary>
 <ol class="log">{% for e in refused %}<li><span class="tid">{{ e.ticket }}</span> <time datetime="{{ e.at }}">{{ e.at }}</time><p class="pre">{{ say(e) }}</p><p class="hint">Refused: {{ e.refused }}</p></li>{% endfor %}</ol>
 </details>
 {% endif %}

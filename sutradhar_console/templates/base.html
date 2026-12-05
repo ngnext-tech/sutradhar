@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="/static/icon-180.png?v={{ version }}">
 <link rel="stylesheet" href="/static/app.css?v={{ version }}">
 </head>
-<body class="{% block bodyclass %}{% endblock %}">
+<body class="{% block bodyclass %}{% endblock %}" data-server="{{ server_name }}">
 {% block shell %}
 <header class="top">
   <a class="brand" href="/waiting">Sutradhar</a>

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Tests for the database layer. They need a local PostgreSQL and admin rights
-(`sudo -u postgres psql`), so they run on workhorse, not on the laptop.
+(`sudo -u postgres psql`), so they run on the server, not on the laptop.
 
 Each run creates its own database and two throwaway writers, and removes them afterwards.
 """

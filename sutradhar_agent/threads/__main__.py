@@ -3,7 +3,7 @@
 
 """Command line for the thread sync.
 
-  plan     compare both machines' copies (run on workhorse, over the archive) and write a plan
+  plan     compare both machines' copies (run on the server, over the archive) and write a plan
   needs    list the files one machine must be given to carry out its part of a plan
   install  carry out one machine's part of a plan; a dry run unless --apply is given
   sync     one whole pass, driven from the laptop over ssh (see sync.py)
@@ -26,13 +26,13 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("plan")
     p.add_argument("--laptop", required=True, help="the archive's copy of the laptop's transcripts")
-    p.add_argument("--home", required=True, help="the archive's copy of workhorse's transcripts")
+    p.add_argument("--home", required=True, help="the archive's copy of the server's transcripts")
     p.add_argument("--map", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--tools", default="claude")
     p.add_argument("--cache", default="", help="remember comparisons of files that have not changed")
     p.add_argument("--live-laptop", default="", help="a JSON file: the ids of the Claude threads on the laptop now")
-    p.add_argument("--live-home", default="", help="workhorse's own Claude projects folder, to see what is there now")
+    p.add_argument("--live-home", default="", help="the server's own Claude projects folder, to see what is there now")
     p = sub.add_parser("needs")
     p.add_argument("--plan", required=True)
     p.add_argument("--side", required=True, choices=planner.SIDES)
@@ -48,11 +48,11 @@ def main(argv=None) -> int:
     p.add_argument("--report", default="")
     p.add_argument("--json", action="store_true", help="print the counts as one JSON object")
     p = sub.add_parser("sync")
-    p.add_argument("--host", required=True, help="the ssh name of workhorse")
+    p.add_argument("--host", required=True, help="the ssh name of the server")
     p.add_argument("--map", required=True, help="the folder map on this machine")
     p.add_argument("--backup", required=True, help="where before-copies go on this machine")
     p.add_argument("--state", default="", help="where this machine keeps the plan, reports and log")
-    p.add_argument("--remote-root", default="~/sutradhar", help="Sutradhar's folder on workhorse")
+    p.add_argument("--remote-root", default="~/sutradhar", help="Sutradhar's folder on the server")
     p.add_argument("--remote-map", default="~/sutradhar-data/reference/folder-map.json")
     p.add_argument("--artifacts", default="", help="this machine's corpus artifact folder")
     p.add_argument("--remote-artifacts", default="~/agents_artifacts")
@@ -87,7 +87,7 @@ def main(argv=None) -> int:
         if a.live_laptop:
             live["laptop"] = set(json.loads(Path(a.live_laptop).read_text(encoding="utf-8")))
         if a.live_home:
-            live["workhorse"] = set(claude.threads(a.live_home))
+            live["server"] = set(claude.threads(a.live_home))
         made = planner.make(a.laptop, a.home, fmap, tuple(a.tools.split(",")), log=lambda s: print(s, file=sys.stderr),
                             cache_file=a.cache or None, live={"claude": live} if live else None)
         Path(a.out).write_text(json.dumps(made, ensure_ascii=False, indent=0), encoding="utf-8")
@@ -95,7 +95,7 @@ def main(argv=None) -> int:
         return 0
 
     plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
-    other = "workhorse" if a.side == "laptop" else "laptop"
+    other = "server" if a.side == "laptop" else "laptop"
     only = {x for x in a.only.split(",") if x}
     todo = [t for t in plan["threads"] if a.side in t["install_on"] and other in t and (not only or t["session"] in only)]
 

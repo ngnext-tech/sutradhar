@@ -2,7 +2,7 @@
 # Copyright 2026 NG-NeXT Tech Private Limited
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-# Install or update the console service on workhorse. Run there, from the repo root,
+# Install or update the console service on the server. Run there, from the repo root,
 # as the user that owns the Sutradhar files. Needs sudo. Safe to repeat.
 set -e
 PY="$HOME/sutradhar/venv/bin/python"

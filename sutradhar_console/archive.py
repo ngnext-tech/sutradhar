@@ -1,7 +1,7 @@
 # Copyright 2026 NG-NeXT Tech Private Limited
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""The session archive: every transcript, raw, on workhorse's disk.
+"""The session archive: every transcript, raw, on the server's disk.
 
 A file in the archive is always a byte-for-byte prefix of the file the CLI wrote, and
 becomes the whole file once the session ends. Nothing here parses or rewrites a transcript.

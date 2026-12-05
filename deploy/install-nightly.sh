@@ -2,7 +2,7 @@
 # Copyright 2026 NG-NeXT Tech Private Limited
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-# Install the nightly dump and export on workhorse. Run there from the repo root. Safe to repeat.
+# Install the nightly dump and export on the server. Run there from the repo root. Safe to repeat.
 set -e
 PY="$HOME/sutradhar/venv/bin/python"
 $PY -m sutradhar_db writer-add export --kind script | sed "s/key [0-9a-f]*/key (hidden)/"

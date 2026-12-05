@@ -19,9 +19,9 @@
   sut usage [--days 7]                   what our own runs used: runs, model runs, turns, tokens
   sut approvals | sut approvals --withdraw ID --why "text"   what waits for the owner's word | take your own request back
   sut attach FILE [--ticket T-0001]      put a file from this machine where the owner can open it (up to 100 MB);
-                                         prints the path to give him. A file already on workhorse needs no attaching
-  sut fetch PATH [--to DIR]              bring a file the owner gave (a path under the console's files folder on the
-                                         workhorse) to this machine; prints where it is. Not needed on workhorse
+                                         prints the path to give him. A file already on the server needs no attaching
+  sut fetch PATH [--to DIR]              bring a file the owner gave (a path under the console's files folder on
+                                         the server) to this machine; prints where it is. Not needed on the server
   sut search "words" [--in ledger|files|chats] [--since 2026-11-01] [--until ..] [--tool claude|codex|grok]
              [--folder TEXT] [--by owner|agent|tool] [--limit N]
                                          search the ledger, Sutradhar's own files and all session history. An address,
@@ -43,7 +43,7 @@ import re
 import sys
 import urllib.parse
 
-from . import intake
+from . import intake, settings
 from .client import ApiError, Client, Offline
 
 
@@ -57,11 +57,12 @@ def parse_set(pairs: list[str]) -> dict:
     return out
 
 
-QUEUED = "queued in the outbox: workhorse is unreachable; it will be stored when it is back"
+def queued() -> str:
+    return f"queued in the outbox: {settings.server()} is unreachable; it will be stored when it is back"
 
 
 def offline(a, api) -> int:
-    """Workhorse cannot be reached. Read from the working copy; queue what can wait."""
+    """The server cannot be reached. Read from the working copy; queue what can wait."""
     import os
     from . import local
     wc = local.working_copy()
@@ -69,7 +70,7 @@ def offline(a, api) -> int:
         print("the console cannot be reached and this machine keeps no working copy", file=sys.stderr)
         return 2
     synced = (wc / "SYNCED").read_text(encoding="utf-8").strip() if (wc / "SYNCED").is_file() else "unknown"
-    note = f"(workhorse unreachable: this is the working copy, last synced {synced})"
+    note = f"({settings.server()} unreachable: this is the working copy, last synced {synced})"
     if a.cmd == "ticket":
         f = wc / "tickets" / f"{a.id}.md"
         if not f.is_file():
@@ -88,10 +89,10 @@ def offline(a, api) -> int:
     if a.cmd == "new":
         a.reserved_id = local.Sync(api).take_reserved_id()
         if not a.reserved_id:
-            print("no ticket number is reserved for offline use; try again when workhorse is reachable", file=sys.stderr)
+            print(f"no ticket number is reserved for offline use; try again when {settings.server()} is reachable", file=sys.stderr)
             return 2
         return None        # carry on: the write goes to the outbox
-    print("an agent cannot be called while workhorse is unreachable", file=sys.stderr)
+    print(f"an agent cannot be called while {settings.server()} is unreachable", file=sys.stderr)
     return 2
 
 
@@ -110,7 +111,7 @@ def show_lookup(d: dict, out=None) -> None:
 
 def rules_dir():
     """Where rule files are read on this machine: the working copy if it keeps one (it
-    mirrors workhorse), else the data folder."""
+    mirrors the server), else the data folder."""
     from . import profiles
     if os.environ.get("NG_NEXT_SUTRADHAR_PROFILE_DIR"):
         return profiles.base_dir() / "rules"
@@ -134,7 +135,7 @@ def rules(area: str) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(prog="sut", description=__doc__,
+    ap = argparse.ArgumentParser(prog="sut", description=__doc__.replace(settings.DEFAULTS["server_name"], settings.server()),
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("ticket"); p.add_argument("id"); p.add_argument("--log", type=int, default=8)
@@ -197,11 +198,11 @@ def main() -> int:
                 print(f"{t['id']}  {t['status']:<15} {t['lane']:<12} {t['title']}")
         elif a.cmd == "note":
             e = api.event(a.id, "ticket.note", {"text": a.text})
-            print(QUEUED if e.get("queued") else f"{e['ticket']} #{e['seq']} noted by {e['writer']}")
+            print(queued() if e.get("queued") else f"{e['ticket']} #{e['seq']} noted by {e['writer']}")
         elif a.cmd == "fetch":
             from pathlib import Path
             if Path(a.path).is_file():
-                print(a.path)                      # this is workhorse: the file is already here
+                print(a.path)                      # this is the server: the file is already here
                 return 0
             folder = Path(a.to).expanduser() if a.to else Path(os.environ.get("NG_NEXT_SUTRADHAR_DATA", ".")) / "given"
             folder.mkdir(parents=True, exist_ok=True)
@@ -222,7 +223,7 @@ def main() -> int:
                 print(f"there is no file {f}", file=sys.stderr)
                 return 1
             if f.stat().st_size > 100 * 1024 * 1024:
-                print("larger than 100 MB: put it on workhorse and give the owner its path there", file=sys.stderr)
+                print(f"larger than 100 MB: put it on {settings.server()} and give the owner its path there", file=sys.stderr)
                 return 1
             r = api.call_raw("POST", "/api/files?name=" + urllib.parse.quote(f.name), f.read_bytes(), timeout=900)
             if a.ticket:
@@ -265,7 +266,7 @@ def main() -> int:
             if a.note:
                 payload["note"] = a.note
             e = api.event(a.id, "ticket.changed", payload)
-            print(QUEUED if e.get("queued") else f"{e['ticket']} #{e['seq']} changed by {e['writer']}")
+            print(queued() if e.get("queued") else f"{e['ticket']} #{e['seq']} changed by {e['writer']}")
         elif a.cmd == "new":
             tid = getattr(a, "reserved_id", None) or api.call("GET", "/api/next-ticket-id")["id"]
             fields = {"id": tid, "title": a.title, "status": a.status, "lane": a.lane,
@@ -275,7 +276,7 @@ def main() -> int:
             if a.urgent:
                 fields["priority"] = "urgent"
             e = api.event(tid, "ticket.created", {"fields": fields})
-            print(f"{tid} " + (QUEUED if e.get("queued") else f"opened by {e['writer']}"))
+            print(f"{tid} " + (queued() if e.get("queued") else f"opened by {e['writer']}"))
         elif a.cmd == "notify":
             r = api.call("POST", "/api/notify", {"text": a.text, "url": a.url, "urgent": a.urgent})
             print(f"sent to {r['devices']} device(s)" if r["devices"] else

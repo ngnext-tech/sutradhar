@@ -3,7 +3,7 @@
 
 """Compares the two machines' copies of every thread and says what each machine lacks.
 
-Run where both copies are on disk: on workhorse, over the two halves of the archive. Nothing is
+Run where both copies are on disk: on the server, over the two halves of the archive. Nothing is
 written except the plan file and, if asked, a cache of earlier comparisons.
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 from . import claude
 from .pathmap import FolderMap, encode_claude, is_linux, is_windows
 
-SIDES = ("laptop", "workhorse")
+SIDES = ("laptop", "server")
 
 
 def _primary(copies: list) -> dict | None:
@@ -32,8 +32,9 @@ def _subs(copy: dict | None) -> dict:
 
 
 def _sig(cp: dict, subs: dict) -> list:
-    """What a comparison depends on: the size and time of every file of both copies."""
-    out = []
+    """What a comparison depends on: the size and time of every file of both copies. The names
+    of the two sides are part of it, so a comparison remembered under other names is made again."""
+    out = [list(SIDES)]
     for s in SIDES:
         out.append([cp[s]["size"], int(cp[s]["mtime"])])
         out.append(sorted([name, p.stat().st_size, int(p.stat().st_mtime)] for name, p in subs[s].items()))
@@ -43,29 +44,29 @@ def _sig(cp: dict, subs: dict) -> list:
 def _compare_both(cp: dict, subs: dict) -> tuple[str, list, list]:
     """(status, machines that need an install, notes) for a thread both machines hold."""
     notes = []
-    rel, _ = claude.relate(claude.keys(cp["laptop"]["file"]), claude.keys(cp["workhorse"]["file"]))
+    rel, _ = claude.relate(claude.keys(cp["laptop"]["file"]), claude.keys(cp["server"]["file"]))
     if rel == "differ":
         return "both copies changed", [], notes
     need = set()
     if rel == "ahead":
-        need.add("workhorse")
+        need.add("server")
     if rel == "behind":
         need.add("laptop")
-    ls, ws = subs["laptop"], subs["workhorse"]
+    ls, ws = subs["laptop"], subs["server"]
     for name in sorted(ls.keys() | ws.keys()):
         if name not in ws:
-            need.add("workhorse")
+            need.add("server")
         elif name not in ls:
             need.add("laptop")
         else:
             r, _ = claude.relate(claude.keys(ls[name]), claude.keys(ws[name]))
             if r == "ahead":
-                need.add("workhorse")
+                need.add("server")
             elif r == "behind":
                 need.add("laptop")
             elif r == "differ":
                 notes.append("a helper run changed on both machines: " + name)
-    status = {"same": "same", "ahead": "the laptop is ahead", "behind": "workhorse is ahead"}[rel]
+    status = {"same": "same", "ahead": "the laptop is ahead", "behind": "the server is ahead"}[rel]
     if need and status == "same":
         status = "same, helper runs differ"
     return status, sorted(need), notes
@@ -73,15 +74,15 @@ def _compare_both(cp: dict, subs: dict) -> tuple[str, list, list]:
 
 def plan_claude(laptop_root, home_root, fmap: FolderMap, log=lambda s: None, cache: dict | None = None,
                 live: dict | None = None) -> list[dict]:
-    """`live` says which threads each machine holds right now: {"laptop": set of ids, "workhorse": set}.
+    """`live` says which threads each machine holds right now: {"laptop": set of ids, "server": set}.
     The archive never forgets, so without it a thread someone removed on a machine would be
     brought back from the archive at the next pass. A thread that is in a machine's half of the
     archive but no longer on that machine was removed (or lost) there: a routine pass neither
     reinstalls it there nor spreads its archived copy. Leave `live` out to bring such threads back."""
     live = live or {}
-    held = {"laptop": claude.threads(laptop_root), "workhorse": claude.threads(home_root)}
+    held = {"laptop": claude.threads(laptop_root), "server": claude.threads(home_root)}
     out = []
-    ids = sorted(held["laptop"].keys() | held["workhorse"].keys())
+    ids = sorted(held["laptop"].keys() | held["server"].keys())
     compared = 0
     for sid in ids:
         cp = {s: _primary(held[s].get(sid, [])) for s in SIDES}
@@ -99,17 +100,17 @@ def plan_claude(laptop_root, home_root, fmap: FolderMap, log=lambda s: None, cac
         cwd = next((cp[s]["cwd"] for s in SIDES if cp[s] and cp[s]["cwd"]), "")
         if cwd and fmap.out_of_scope(cwd):
             e["status"] = "out of scope"
-        elif not cp["laptop"] or not cp["workhorse"]:
-            have = "laptop" if cp["laptop"] else "workhorse"
+        elif not cp["laptop"] or not cp["server"]:
+            have = "laptop" if cp["laptop"] else "server"
             added = fmap.learn(cwd) if cwd else None
             if added:
                 e["notes"].append("pair added to the folder map: " + " = ".join(added))
             e["status"] = "only on the " + have
-            e["install_on"] = ["workhorse" if have == "laptop" else "laptop"] if cwd else []
+            e["install_on"] = ["server" if have == "laptop" else "laptop"] if cwd else []
             if not cwd:
                 e["notes"].append("the thread records no working folder, so it cannot be placed on the other machine")
         else:
-            lc, wc = cp["laptop"]["cwd"], cp["workhorse"]["cwd"]
+            lc, wc = cp["laptop"]["cwd"], cp["server"]["cwd"]
             if is_windows(lc) and is_linux(wc) and fmap.to_linux(lc) != wc and fmap.to_windows(wc) != lc:
                 e["notes"].append("the two working folders are not a pair in the folder map")
             subs = {s: _subs(cp[s]) for s in SIDES}
@@ -129,7 +130,7 @@ def plan_claude(laptop_root, home_root, fmap: FolderMap, log=lambda s: None, cac
         removed = [s for s in SIDES if cp[s] and live.get(s) is not None and sid not in live[s]]
         if removed and e["status"] != "out of scope":
             e["status"] = "removed on both machines" if len(removed) == 2 else \
-                "removed on the laptop" if removed == ["laptop"] else "removed on workhorse"
+                "removed on the laptop" if removed == ["laptop"] else "removed on the server"
             e["install_on"] = []
         out.append(e)
     log(f"claude: {len(ids)} threads, {compared} compared line by line, the rest known from before or held by one machine")

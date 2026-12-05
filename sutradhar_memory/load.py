@@ -3,7 +3,7 @@
 
 """Loads transcripts and Sutradhar's own files into the tables that are searched.
 
-Sources are only read. A transcript is read from the archive on workhorse (a byte-for-byte
+Sources are only read. A transcript is read from the archive on the server (a byte-for-byte
 copy of what each CLI wrote), from where the last pass stopped. A message already stored
 is not stored again; the kinds of place it was found in are added to it.
 """
@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import parse
 
-PLACE_BIT = {"runner-laptop": 1, "runner-home": 2, "corpus-laptop": 4, "corpus-workhorse": 8, "prompts": 16}
+PLACE_BIT = {"runner-laptop": 1, "runner-home": 2, "corpus-laptop": 4, "corpus-server": 8, "prompts": 16}
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d")
 BATCH = 4000
 TEXT = {".md", ".txt", ".py", ".sh", ".ps1", ".yaml", ".yml", ".toml", ".csv", ".sql"}

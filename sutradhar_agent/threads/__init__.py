@@ -3,7 +3,7 @@
 
 """Session threads on both machines: what each holds, and installing on one what only the other has.
 
-The archive on workhorse holds an unchanged copy of every transcript file from both machines
+The archive on the server holds an unchanged copy of every transcript file from both machines
 (see `shipper.py`). This package is the return leg: it compares the two copies thread by thread
 and installs a thread where it is missing or behind, in the folder its own CLI expects.
 

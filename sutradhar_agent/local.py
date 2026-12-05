@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 """The laptop's side: a working copy of the ledger, an outbox for writes made while the
-workhorse is unreachable, and snapshots.
+server is unreachable, and snapshots.
 
 Nothing here listens for connections. Everything is a request this machine makes.
 """
@@ -16,7 +16,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-from . import profiles
+from . import profiles, settings
 from .shipper import state_dir
 
 KEEP_DUMPS = 14
@@ -41,7 +41,7 @@ def _write_if_changed(path: Path, text: str) -> bool:
 # ---------------------------------------------------------------- outbox
 
 class Outbox:
-    """Signed writes waiting for workhorse. Each already carries its own id and
+    """Signed writes waiting for the server. Each already carries its own id and
     signature, so sending one twice stores it once and nobody else can alter it here."""
 
     def __init__(self, folder: Path | None = None):
@@ -109,7 +109,7 @@ class Sync:
             if folder in mirrored and name and "/" not in name and not name.startswith("."):
                 mirrored[folder].add(name)
                 changed += _write_if_changed(self.dir / folder / name, f["text"])
-        for folder, names in mirrored.items():     # these two folders mirror workhorse exactly
+        for folder, names in mirrored.items():     # these two folders mirror the server exactly
             if (self.dir / folder).is_dir():
                 for old in (self.dir / folder).glob("*.md"):
                     if old.name not in names:
@@ -166,7 +166,7 @@ def fetch_dump(api, folder: Path) -> str:
 
 
 def mirror_archive(api, folder: Path) -> tuple[int, int]:
-    """Copy what is new in workhorse's session archive. Returns (files, bytes)."""
+    """Copy what is new in the server's session archive. Returns (files, bytes)."""
     root = folder / "archive"
     files = total = 0
     for t in api.call("GET", "/api/archive/list", timeout=120)["files"]:
@@ -192,14 +192,14 @@ def mirror_archive(api, folder: Path) -> tuple[int, int]:
 
 def run_forever(api, snapshots: Path | None, log=print, every: float = 180.0) -> None:
     """The laptop's background loop: replay the outbox, refresh the working copy, and
-    keep the snapshots current. Quiet while workhorse is unreachable."""
+    keep the snapshots current. Quiet while the server is unreachable."""
     from .client import ApiError, Offline
     sync, outbox, last_mirror = Sync(api), Outbox(), 0.0
     while True:
         try:
             sent, refused = outbox.flush(api)
             if sent or refused:
-                log(f"outbox: {sent} stored on workhorse, {refused} refused (kept in outbox/refused)")
+                log(f"outbox: {sent} stored on {settings.server()}, {refused} refused (kept in outbox/refused)")
             n = sync.pull()
             if n:
                 log(f"working copy: {n} file(s) updated")

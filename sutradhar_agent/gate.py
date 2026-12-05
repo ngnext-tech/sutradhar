@@ -330,16 +330,16 @@ def fingerprint(typ: str, detail: dict) -> str:
 
 
 def offline_verdict(typ: str) -> dict:
-    """Workhorse cannot be asked. A type the owner has set to never ask still runs;
+    """The server cannot be asked. A type the owner has set to never ask still runs;
     everything else waits."""
-    from . import local
+    from . import local, settings
     f = local.working_copy() / "gate-rules.json"
     rules = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
     treatment = rules.get(typ) or rules.get(typ.split(".")[0])
     if treatment == "never ask":
         return {"allow": True}
     return {"allow": False, "reason": (
-        f"BLOCKED by Sutradhar: this is a '{typ}' action and workhorse cannot be reached to check the "
+        f"BLOCKED by Sutradhar: this is a '{typ}' action and {settings.server()} cannot be reached to check the "
         "owner's rule. High-risk actions wait until it is back. Do not try another way to do the same thing.")}
 
 

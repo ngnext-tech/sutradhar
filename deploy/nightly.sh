@@ -2,7 +2,7 @@
 # Copyright 2026 NG-NeXT Tech Private Limited
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-# Nightly on workhorse: one full dump of the database (14 kept), and every ticket
+# Nightly on the server: one full dump of the database (14 kept), and every ticket
 # written as a file into a local git repository as the readable copy.
 set -e
 PY="$HOME/sutradhar/venv/bin/python"
