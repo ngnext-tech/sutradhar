@@ -102,7 +102,7 @@ def split_message(job: dict, api: Client, pr, me, thread: str, cwd: str) -> bool
     for n, (a, tid) in enumerate(zip(asks, ids)):
         others = ", ".join(t for t in ids if t != tid)
         api.call("POST", "/api/jobs", {"id": str(uuid.uuid5(uuid.UUID(jid), f"work-{n}")), "agent": pr.name, "kind": "call", "ticket": tid,
-                                       "payload": {"for_owner": True, "reply_thread": thread,
+                                       "payload": {"for_owner": True, "reply_thread": thread, "from_message": jid,
                                                    **({"cwd": a["folder"], "cwd_why": a["folder_why"]} if a["folder"] else {}),
                                                    "instruction": (
                                            f"This is ask {n + 1} of {len(asks)} from one message of the owner's. His words for it: "
@@ -339,6 +339,17 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "") 
         parts.append(found)
     if where:
         parts.append("## Where you were started\n\n" + where)
+    try:
+        others = api.call("GET", f"/api/jobs/alongside?job={job['id']}")["jobs"]
+    except (ApiError, Offline, KeyError):
+        others = []
+    if others:
+        what = {"talk": "a message of the owner's", "routine": "a scheduled run", "session": "opening a session"}
+        parts.append(
+            "## Your other work going on now\n\nYou are not doing these in this run; other runs of you are. Do not start "
+            "them again, and if the owner asks about one, say it is still running or waiting:\n\n" + "\n".join(
+                f"- {o['state']}: {o['ticket'] or what.get(o['kind'], 'a task')}" + (f" in `{o['folder']}`" if o["folder"] else "")
+                for o in others))
     parts.append(f"## The ask, from {job['created_by']}\n\n{ask}")
     return "\n\n".join(x for x in parts if x), ask
 
@@ -585,7 +596,8 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=1800, help="seconds a single job may run")
     ap.add_argument("--once", action="store_true", help="take at most one job, then exit")
     ap.add_argument("--parallel", type=int, default=int(os.environ.get("NG_NEXT_SUTRADHAR_PARALLEL", "2")),
-                    help="how many jobs this runner works on at once (never two for the same agent)")
+                    help="how many jobs this runner works on at once (the console hands out only jobs that are "
+                         "not connected to one already running)")
     ap.add_argument("--no-archive", action="store_true", help="do not ship transcripts from this machine")
     ap.add_argument("--working-copy", action="store_true",
                     help="laptop: keep a working copy and an outbox, and read profiles from the copy")
@@ -619,7 +631,7 @@ def main() -> int:
             time.sleep(1)
             continue
         try:
-            job = api.call("POST", "/api/jobs/claim", {"busy_agents": sorted({ag for _, ag in active.values() if ag})})["job"]
+            job = api.call("POST", "/api/jobs/claim")["job"]
             if offline:
                 log("console reachable again")
                 offline = False

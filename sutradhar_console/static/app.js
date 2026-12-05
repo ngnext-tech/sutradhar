@@ -216,7 +216,13 @@
       var who = document.createElement("span"); who.className = "who"; who.textContent = m.who || m.sender;
       var t = document.createElement("time"); t.setAttribute("datetime", m.at);
       var body = document.createElement("div"); body.className = "pre md"; body.textContent = m.body; formatted(body);
-      li.append(who, " ", t, body);
+      li.append(who, " ", t);
+      // Answers to separate tasks can arrive in any order now: each says which ticket it is about.
+      if (m.ticket && m.sender !== "owner") {
+        var about = document.createElement("a"); about.className = "about"; about.href = "/ticket/" + encodeURIComponent(m.ticket);
+        about.textContent = m.ticket; li.append(" ", about);
+      }
+      li.append(body);
       if (m.searched && m.searched.length) {
         var sp = document.createElement("p"); sp.className = "searched"; sp.textContent = "Searched before answering: " + m.searched.join(", ");
         li.append(sp);

@@ -487,7 +487,7 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
 
     # The agent is stopped inside a job started from the chat; another message waits behind that job.
     jid = say("Please clear out the old lab folder that the build left behind last week, all of it")
-    assert api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]["id"] == jid
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == jid
     api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": session, "cli": "claude"})
     later = say("And after that tell me how much room the disk has left, in gigabytes please")
     one = ask("rm -rf lab-in-the-chat/", jid)["approval"]
@@ -531,8 +531,7 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
     answer(two, "approve", "/talk/helper"); answer(two, "approve", "/talk/helper")
     (s,) = step(two)
     assert s["front"] and s["payload"]["resume_session"] == session and "beside" not in s["payload"] and s["runner"] == "runner-t"
-    assert api.call("POST", "/api/jobs/claim", {"busy_agents": ["helper"]})["job"] is None    # not beside anything: one at a time
-    job = api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]
+    job = api.call("POST", "/api/jobs/claim")["job"]
     assert job["id"] == str(s["id"])                                                    # before the older message
     seen = []
     monkeypatch.setattr(runner, "session_here", lambda cwd, sid: sid == session)
@@ -1115,7 +1114,7 @@ def test_work_starts_in_the_folder_of_its_subject(site, monkeypatch, tmp_path):
             jid = client.post("/talk/helper", data={"text": text}, headers={"X-Requested-With": "fetch"}).json()["id"]
         else:
             jid = helper.call("POST", "/api/jobs", {"agent": "helper", "kind": "call", **call})["id"]
-        job = api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]
+        job = api.call("POST", "/api/jobs/claim")["job"]
         assert job["id"] == jid
         runner.handle(job, api, "runner-t", 60)
         with console.S.pool.connection() as c:
@@ -1169,6 +1168,125 @@ def test_work_starts_in_the_folder_of_its_subject(site, monkeypatch, tmp_path):
     assert cwd == router
     (cwd, _), _ = run(payload={"instruction": "x", "cwd": str(tmp_path / "nowhere")})
     assert cwd == home
+
+
+def test_only_connected_jobs_wait_for_each_other(site, monkeypatch):
+    """Everything sent to one agent stood in one line: a second ask, the owner's next message and a
+    later task waited thirty minutes behind one long task they had nothing to do with."""
+    import dataclasses
+    from sutradhar_agent import adapters, runner
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+    pr = runner.profiles.all_profiles()["helper"]
+    monkeypatch.setattr(runner.profiles, "all_profiles", lambda: {"helper": dataclasses.replace(pr, cwd="/srv/home")})
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        A = store.next_ticket_id(c)
+    helper.event(A, "ticket.created", {"fields": {**FIELDS, "id": A, "title": "Thing A", "status": "open", "waiting_on": ""}})
+    with console.S.pool.connection() as c:
+        B = store.next_ticket_id(c)
+    helper.event(B, "ticket.created", {"fields": {**FIELDS, "id": B, "title": "Thing B", "status": "open", "waiting_on": ""}})
+
+    def call(ticket=None, **payload):
+        return helper.call("POST", "/api/jobs", {"agent": "helper", "kind": "call", **({"ticket": ticket} if ticket else {}),
+                                                 "payload": {"instruction": "x", **payload}})["id"]
+
+    def say(text):
+        return client.post("/talk/helper", data={"text": text}, headers={"X-Requested-With": "fetch"}).json()["id"]
+
+    def claim():
+        j = api.call("POST", "/api/jobs/claim")["job"]
+        return j and j["id"]
+
+    def done(*ids):
+        for j in ids:
+            assert api.call("POST", f"/api/jobs/{j}/finish", {"state": "done", "result": {}})["ok"]
+
+    def links(j):
+        with console.S.pool.connection() as c:
+            return c.execute("select links from jobs where id = %s", (j,)).fetchone()["links"]
+
+    # 1. One ticket: in order. Another ticket: at once.
+    a1, a2, b1 = call(A), call(A), call(B)
+    assert links(a1) == [f"ticket:{A}"]
+    assert claim() == a1 and claim() == b1 and claim() is None
+    done(b1)
+    assert claim() is None                         # the agent has room again, and the second job on A still waits for the first
+    done(a1)
+    assert claim() == a2
+    done(a2)
+
+    # 2. Messages of one chat thread: in order among themselves, and not behind a running task.
+    t1 = call(A)
+    assert claim() == t1
+    m1 = say("Tell me how much room the disk has left on that machine, in gigabytes please, nothing more")
+    m2 = say("Now tell me which folder on it is the largest one, with its size in gigabytes please")
+    assert links(m1) == ["thread:agent/helper"]
+    assert claim() == m1                           # the task on A does not hold a message back
+    done(t1)
+    assert claim() is None                         # room again, and the second message still waits for the first
+    done(m1)
+    assert claim() == m2
+    done(m2)
+
+    # 3. Asks split out of one message: in the order he wrote them; a later, separate task does not wait for them.
+    s1, s2, other = call(from_message="m-1"), call(from_message="m-1"), call()
+    assert links(s2) == ["message:m-1"] and links(other) == []
+    assert claim() == s1 and claim() == other
+    done(other)
+    assert claim() is None
+    done(s1)
+    assert claim() == s2
+    done(s2)
+
+    # 4. One project folder: one job at a time, however the folder is written. A folder a job turns out
+    #    to work in connects it as it starts; the agent's own folder connects nothing.
+    f1, f2 = call(cwd="/srv/Site/"), call(cwd="/srv/site")
+    assert links(f1) == ["folder:/srv/site"]
+    assert claim() == f1 and claim() is None
+    done(f1)
+    assert claim() == f2
+    done(f2)
+    g1, g2, g3 = call(), call(cwd="/srv/shop"), call()
+    assert claim() == g1
+    api.call("POST", f"/api/jobs/{g1}/heartbeat", {"cwd": "/srv/home/"})
+    assert links(g1) == []                         # his own folder: nothing follows from it
+    api.call("POST", f"/api/jobs/{g1}/heartbeat", {"cwd": "/srv/shop"})
+    api.call("POST", f"/api/jobs/{g1}/heartbeat", {"cwd": "/srv/shop"})
+    assert links(g1) == ["folder:/srv/shop"]
+    assert claim() == g3                           # the job for the shop folder waits; the unconnected one behind it does not
+    done(g3)
+    assert claim() is None
+    done(g1)
+    assert claim() == g2
+    done(g2)
+
+    # 5. An agent is told what else of its own is going on, and an answer says which ticket it is about.
+    x1, x2 = call(A), call(B, reply_thread="agent/helper")
+    assert claim() == x1 and api.call("POST", "/api/jobs/claim")["job"]["id"] == x2
+    api.call("POST", f"/api/jobs/{x1}/heartbeat", {"cwd": "/srv/shop"})
+    assert api.call("GET", f"/api/jobs/alongside?job={x2}")["jobs"] == [
+        {"state": "running", "kind": "call", "ticket": A, "folder": "/srv/shop"}]
+    seen = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
+        seen.append(prompt), adapters.Result(True, "B is done.", 0))[1])
+    monkeypatch.setattr(runner, "here_folder", lambda p, fmap=None: "")
+    monkeypatch.setattr(runner.Path, "is_dir", lambda self: True)
+    with console.S.pool.connection() as c:
+        job = jsonable_job(c, x2)
+    runner.handle(job, api, "runner-t", 60)
+    assert "## Your other work going on now" in seen[0] and f"- running: {A} in `/srv/shop`" in seen[0]
+    assert f'<a class="about" href="/ticket/{B}">{B}</a>' in client.get("/talk/helper").text
+    last = client.get("/talk/helper/messages").json()
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+def jsonable_job(c, jid):
+    """A job as a runner is handed it."""
+    from sutradhar_console.app import jsonable
+    return jsonable(c.execute("select * from jobs where id = %s", (jid,)).fetchone())
 
 
 def test_what_is_on_record_is_shown_before_the_owner_is_asked(site, capsys, monkeypatch):
@@ -1263,11 +1381,16 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
-    # 1. Two jobs for one agent are not worked on at once; a job for another agent is.
+    # 1. Jobs of one agent that are not connected are worked on at once, two at most; the third waits its turn.
     one = helper.call("POST", "/api/jobs", {"agent": "helper", "kind": "call", "payload": {"instruction": "first"}})["id"]
     two = helper.call("POST", "/api/jobs", {"agent": "helper", "kind": "call", "payload": {"instruction": "second"}})["id"]
-    job = api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]
-    assert job["id"] == one and api.call("POST", "/api/jobs/claim", {"busy_agents": ["helper"]})["job"] is None
+    three = helper.call("POST", "/api/jobs", {"agent": "helper", "kind": "call", "payload": {"instruction": "third"}})["id"]
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == one and api.call("POST", "/api/jobs/claim")["job"]["id"] == two
+    assert api.call("POST", "/api/jobs/claim")["job"] is None
+    with console.S.pool.connection() as c:              # the rest of this test follows one job, with a second behind it
+        c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null where id = %s", (two,))
+        c.execute("update jobs set state = 'cancelled' where id = %s", (three,))
 
     # 2. The session is recorded as the run starts; a job put back keeps it and is marked interrupted.
     assert api.call("POST", f"/api/jobs/{one}/heartbeat", {"session": "abc-123", "cli": "claude"}) == {"ok": True}
@@ -1276,7 +1399,7 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
         assert console.sweep(c, time.time())["requeued"] == 1
         back = c.execute("select state, result from jobs where id = %s", (one,)).fetchone()
     assert back["state"] == "queued" and back["result"]["session"] == "abc-123" and back["result"]["interrupted"] is True
-    again = api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]
+    again = api.call("POST", "/api/jobs/claim")["job"]
     assert again["id"] == one and again["result"]["interrupted"] is True
 
     # 3. The subscription's limit holds the job; it is not failed, and the owner is told once.
@@ -1289,7 +1412,7 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
         said = c.execute("select sender, body from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
     assert held["state"] == "queued" and held["later"] and "usage limit" in held["result"]["held"]
     assert said["sender"] == "console" and "on hold until about" in said["body"] and "start again by themselves" in said["body"]
-    assert api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]["id"] == two        # the held one is not handed out
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == two        # the held one is not handed out
 
     # 4. A runner that stops asking for work while work waits: the owner is told once, and told when it is back.
     with console.S.pool.connection() as c:
@@ -1298,7 +1421,7 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
         assert console.sweep(c, time.time())["down"] == ["runner-t"] and console.sweep(c, time.time())["down"] == []
         down = c.execute("select body from messages where thread = 'system' order by recorded_at desc limit 1").fetchone()["body"]
     assert "has not asked for work for 60 minutes" in down and "1 job(s) wait" in down
-    assert api.call("POST", "/api/jobs/claim", {"busy_agents": []})["job"]["id"] == two
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == two
     with console.S.pool.connection() as c:
         assert "is back and taking work again" in c.execute(
             "select body from messages where thread = 'system' order by recorded_at desc limit 1").fetchone()["body"]

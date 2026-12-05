@@ -24,7 +24,7 @@ New-Item -ItemType Directory -Force $Snapshots | Out-Null
 [Environment]::SetEnvironmentVariable("NG_NEXT_SUTRADHAR_OUTBOX", "1", "User")
 $log = Join-Path $env:LOCALAPPDATA "sutradhar\runner.log"
 $action = New-ScheduledTaskAction -Execute "$repo\.venv\Scripts\pythonw.exe" -WorkingDirectory $repo `
-  -Argument "-m sutradhar_agent.runner --name $Name --working-copy --snapshots `"$Snapshots`" --log `"$log`""
+  -Argument "-m sutradhar_agent.runner --name $Name --parallel 3 --working-copy --snapshots `"$Snapshots`" --log `"$log`""
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
   -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)

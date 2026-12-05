@@ -91,6 +91,7 @@ def keep_memory() -> None:
         n += 1
 
 
+PER_AGENT = max(1, int(os.environ.get("NG_NEXT_SUTRADHAR_PER_AGENT", "2")))   # jobs one agent may have running at once
 RUNNER_QUIET = 600            # seconds without a runner asking for work before the owner is told
 SEEN: dict = {}               # runner -> when it last asked for work
 TOLD_DOWN: set = set()        # runners the owner has been told about, until they are back
@@ -439,7 +440,7 @@ def waiting_line(jobs: list[dict], home: str = "") -> str:
 
 
 def thread_messages(c: psycopg.Connection, thread: str, after: str = "", limit: int = 60) -> list[dict]:
-    q = ("select id, sender, recipient, body, at, recorded_at from messages where thread = %s "
+    q = ("select id, sender, recipient, body, at, recorded_at, ticket_id from messages where thread = %s "
          + ("and recorded_at > %s " if after else "") + "order by recorded_at desc limit %s")
     rows = c.execute(q, (thread, after, limit) if after else (thread, limit)).fetchall()
     face = thread.partition("/")[2] if thread.startswith("agent/") else ""
@@ -545,7 +546,7 @@ def talk_poll(agent: str, after: str = "", _: str = Depends(owner)):
     pr = profiles.all_profiles().get(agent)
     return {"status": waiting_line(jobs, pr.cwd if pr else ""),
             "messages": [{"id": str(m["id"]), "sender": m["sender"], "who": m["who"], "body": m["body"], "searched": m["searched"],
-                          "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat()} for m in msgs],
+                          "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat(), "ticket": m["ticket_id"] or ""} for m in msgs],
             "pending": [{"state": j["state"], "runner": j["claimed_by"], "kind": j["kind"], "ticket": j["ticket_id"]} for j in jobs],
             # The cards of this agent's approval requests, as the page draws them: a card that
             # is new is added, one whose stamp has changed (answered here or elsewhere) is redrawn.
@@ -1114,15 +1115,29 @@ def api_usage(days: int = 7, ctx=Depends(signed)):
 
 @app.post("/api/jobs/claim")
 def api_claim(ctx=Depends(signed)):
+    """The next job for this runner. A job waits only for a running or older job it is connected
+    to (the same ticket, chat thread, message it was split from, routine, session or project
+    folder: `links`, set in the database). Anything else starts at once, up to PER_AGENT running
+    jobs for one agent. See migration 0011 and docs/SURVIVE.md."""
     who = runner_only(ctx[0])
-    busy = [str(a) for a in (ctx[1] or {}).get("busy_agents", [])][:50] if isinstance(ctx[1], dict) else []
     SEEN[who] = time.time()
     with S.pool.connection() as c:
         if who in TOLD_DOWN:
             TOLD_DOWN.discard(who)
             tell_owner(c, "", f"{who} is back and taking work again.")
-        j = c.execute("select * from claim_job(%s, %s)", (who, busy)).fetchone()
+        j = c.execute("select * from claim_next(%s, %s)", (who, PER_AGENT)).fetchone()
     return {"job": jsonable(j) if j else None}
+
+
+@app.get("/api/jobs/alongside")
+def api_alongside(job: uuid.UUID, ctx=Depends(signed)):
+    """The other unfinished jobs of the same agent: what an agent is told is going on beside it."""
+    with S.pool.connection() as c:
+        rows = c.execute("select o.state, o.kind, o.ticket_id, o.result->>'cwd' as folder from jobs j join jobs o "
+                         "on o.agent = j.agent and o.id <> j.id and o.state in ('queued', 'claimed') and o.kind <> 'remind' "
+                         "where j.id = %s order by (o.state = 'claimed') desc, o.created_at limit 12", (job,)).fetchall()
+    return {"jobs": [{"state": "running" if r["state"] == "claimed" else "waiting", "kind": r["kind"],
+                      "ticket": r["ticket_id"] or "", "folder": r["folder"] or ""} for r in rows]}
 
 
 @app.post("/api/jobs/{jid}/heartbeat")
@@ -1130,9 +1145,17 @@ def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
     who = runner_only(ctx[0])
     extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd")} if isinstance(ctx[1], dict) else {}
     with S.pool.connection() as c:
-        n = c.execute("update jobs set heartbeat_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
-                      "where id = %s and claimed_by = %s and state = 'claimed'", (Jsonb(extra), jid, who)).rowcount
-    return {"ok": n == 1}
+        j = c.execute("update jobs set heartbeat_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
+                      "where id = %s and claimed_by = %s and state = 'claimed' returning agent", (Jsonb(extra), jid, who)).fetchone()
+        # The project folder a job turned out to work in connects it to other work in that
+        # folder. The agent's own folder connects nothing: it is where unplaced work starts.
+        if j and extra.get("cwd"):
+            pr = profiles.all_profiles().get(j["agent"] or "")
+            same = lambda p: (p or "").replace("\\", "/").rstrip("/").lower()
+            if not pr or same(pr.cwd) != same(extra["cwd"]):
+                c.execute("update jobs set links = array_append(links, folder_link(%s)) "
+                          "where id = %s and not (folder_link(%s) = any(links))", (extra["cwd"], jid, extra["cwd"]))
+    return {"ok": bool(j)}
 
 
 @app.post("/api/jobs/{jid}/hold")

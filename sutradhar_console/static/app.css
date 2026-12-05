@@ -149,3 +149,4 @@ pre.file { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9em; }
 .thread li.ask .card { margin: 0; }
 .card.decided { border-left: 4px solid var(--line); }
 .card .outcome { margin-bottom: 0; }
+.thread .about { font-size: 0.8rem; margin-left: 0.3rem; }
