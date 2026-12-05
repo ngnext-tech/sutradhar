@@ -254,10 +254,18 @@ def load_file(c: psycopg.Connection, place: str, tool: str, rel: str, f: Path) -
     return read, new
 
 
-def sweep(connect, only=None, log=print, budget: float = 0) -> dict:
+def hold_file() -> Path:
+    return archive_root().parent / "memory-hold"
+
+
+def sweep(connect, only=None, log=print, budget: float = 0, keeper: bool = False) -> dict:
     """One pass over the archive. `connect` gives a connection; each file is its own
-    transaction, so a pass that is stopped loses nothing. `only(place, tool, rel)` picks files."""
+    transaction, so a pass that is stopped loses nothing. `only(place, tool, rel)` picks files.
+    `keeper` is the console's own pass every minute: it stands back while a file named
+    `memory-hold` lies beside the archive, which is how a reload by hand keeps it away."""
     done = {"files": 0, "read": 0, "new": 0, "failed": 0}
+    if keeper and hold_file().exists():
+        return done
     start = time.time()
     with connect() as c:
         have = {(r["place"], r["tool"], r["path"]): r["loaded"] for r in c.execute("select place, tool, path, loaded from mem_files")}

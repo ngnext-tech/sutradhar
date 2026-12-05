@@ -80,7 +80,7 @@ def keep_memory() -> None:
     while True:
         time.sleep(60)
         try:
-            memload.sweep(S.pool.connection, log=lambda s: None, budget=45)
+            memload.sweep(S.pool.connection, log=lambda s: None, budget=45, keeper=True)
             if n % 5 == 0:
                 memload.sweep_docs(S.pool.connection)
         except Exception:
