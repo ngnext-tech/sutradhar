@@ -69,15 +69,17 @@ answers as (                                   -- claude: an answer once, for th
     select (array_agg(u.session order by s.started nulls last, u.session))[1] as session,
            coalesce((array_agg(u.model order by s.started nulls last, u.session) filter (where u.model <> ''))[1], '') as model,
            max(u.fresh) as fresh, max(u.cache_read) as cache_read, max(u.cache_write) as cache_write, max(u.output) as output,
-           0::bigint as reasoning, 0::bigint as total
+           0::bigint as reasoning, max(u.fresh) + max(u.cache_read) + max(u.cache_write) + max(u.output) as total
     from mem_use u join mem_sessions s on s.id = u.session where u.unit like 'c:%%' group by u.unit
 ), steps as (                                  -- codex: a step once in a family of forks, for the earliest session
     select distinct on (f.top, u.unit) u.session, case when u.model <> '' then u.model else s.first_model end as model,
-           u.fresh, u.cache_read, u.cache_write, u.output, u.reasoning, u.total
+           u.fresh, u.cache_read, u.cache_write, u.output, u.reasoning,
+           case when u.total > 0 then u.total else u.fresh + u.cache_read + u.cache_write + u.output end as total
     from mem_use u join mem_sessions s on s.id = u.session join family f on f.id = u.session
     where u.unit like 'x:%%' order by f.top, u.unit, s.started nulls last, u.session
 ), whole as (                                  -- taken over from the corpus as one figure per model
-    select session, model, fresh, cache_read, cache_write, output, reasoning, total from mem_use where unit like 'corpus:%%'
+    select session, model, fresh, cache_read, cache_write, output, reasoning,
+           case when total > 0 then total else fresh + cache_read + cache_write + output end from mem_use where unit like 'corpus:%%'
 ), every as (select * from answers union all select * from steps union all select * from whole)
 select session, model, sum(fresh)::bigint as fresh, sum(cache_read)::bigint as cache_read, sum(cache_write)::bigint as cache_write,
        sum(output)::bigint as output, sum(reasoning)::bigint as reasoning, sum(total)::bigint as total
@@ -114,11 +116,10 @@ def by_session(c) -> dict[str, dict[str, dict]]:
     """session -> model -> the six figures the outside tool keeps per session."""
     out: dict = {}
     for r in c.execute(OWNED):
-        typed = r["fresh"] + r["cache_read"] + r["cache_write"] + r["output"]
         out.setdefault(r["session"], {})[r["model"] or "<unknown>"] = {
             "fresh_input_tokens": r["fresh"], "cache_read_tokens": r["cache_read"], "cache_write_tokens": r["cache_write"],
             "output_tokens": r["output"], "reasoning_tokens": r["reasoning"],
-            "total_tokens": r["total"] or typed}
+            "total_tokens": r["total"]}
     return out
 
 
