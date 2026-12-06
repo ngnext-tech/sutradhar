@@ -1,6 +1,15 @@
 # Installing and running Sutradhar
 
-This guide is for someone who has never seen a running installation. It covers one always-on Linux machine ("the server") and, optionally, one more machine ("the second machine"). Every command, path, service name, port and flag below comes from the files in this repository. Where a file is the better source, the text says "see" and names it. What could not be confirmed from the files is listed at the end.
+This guide is for someone who has never seen a running installation, and for the agent that installs it for them: `SETUP-PROMPT.md` at the top of the repository tells an agent the order, what to ask its owner and how to check each step. The guide covers one always-on Linux machine ("the server") and, optionally, one more machine ("the second machine"). Every command, path, service name and flag below comes from the files in this repository. Where a file is the better source, the text says "see" and names it.
+
+One command says whether an installation is in order, check by check, and what to do about a check that fails:
+
+```sh
+cd ~/sutradhar/app
+NG_NEXT_SUTRADHAR_DATA=~/sutradhar-data ~/sutradhar/venv/bin/python -m sutradhar_agent.doctor
+```
+
+It changes nothing. `--json` prints the same for a program to read; the exit code is 1 while a check fails. See the header of `sutradhar_agent/doctor.py`.
 
 Comments and some file names in `deploy/` still use the first installation's own names for the two machines. `deploy/install-laptop.ps1`, for example, is the script for the second machine.
 
@@ -9,7 +18,7 @@ Comments and some file names in `deploy/` still use the first installation's own
 | Part | Where it runs | What it is |
 |---|---|---|
 | PostgreSQL | the server | The ledger, the messages, the job queue, the search store |
-| Console | the server | A web app on port 8747. The owner's pages, and the API that runners and agents call |
+| Console | the server | A web app on an address and port you choose at install time (`127.0.0.1` and 8747 unless you say otherwise). The owner's pages, and the API that runners and agents call |
 | Runner | each machine | Takes jobs from the console and starts the official `claude` or `codex` CLI. It only dials out |
 | Session archive | the server | Raw transcript files, sent by each runner |
 | Working copy, outbox, snapshots | the second machine | A copy of the tickets, profiles and rules; writes made while the server is unreachable; nightly dumps |
@@ -20,10 +29,10 @@ See `docs/ARCHITECTURE.md` for the decisions behind this.
 
 | Need | Detail | Source |
 |---|---|---|
-| A Linux server with systemd and `sudo` | The scripts use `systemctl`, `sudo tee` and `sudo -n -u postgres` | `deploy/*.sh`, `sutradhar_db/store.py` |
+| A Linux server with systemd and `sudo` | The scripts use `systemctl`, `sudo tee` and `sudo -n -u postgres`. Installed and tested on Ubuntu 24.04 with Python 3.12 and PostgreSQL 16; nothing older has been tried | `deploy/*.sh`, `sutradhar_db/store.py` |
 | PostgreSQL with PL/Python | Used so far with PostgreSQL 16 and the Debian/Ubuntu packages `postgresql-16` and `postgresql-plpython3-16`. The first migration creates the extension `plpython3u` | `db/migrations/0001_core.sql` |
 | `python3-cryptography` for the system Python | The database's own signature check (`sutradhar.ed25519_verify`) imports it inside PostgreSQL | `db/migrations/0001_core.sql` |
-| Python and a virtual environment on the server | Packages: `requirements.txt` (`psycopg[binary,pool]>=3.1`, `cryptography>=41`, `fastapi>=0.115`, `uvicorn>=0.30`, `jinja2>=3.1`, `python-multipart>=0.0.9`). For tests also `requirements-dev.txt` (`pytest>=8`, `httpx>=0.27`) | `requirements.txt`, `requirements-dev.txt` |
+| Python and a virtual environment on the server | The system package for making one (Debian and Ubuntu: `python3-venv`). Packages: `requirements.txt` (`psycopg[binary,pool]>=3.1`, `cryptography>=41`, `fastapi>=0.115`, `uvicorn>=0.30`, `jinja2>=3.1`, `python-multipart>=0.0.9`). For tests also `requirements-dev.txt` (`pytest>=8`, `httpx>=0.27`) | `requirements.txt`, `requirements-dev.txt` |
 | Python on the second machine | Only `cryptography>=41` for a runner. The standby console adds `fastapi`, `uvicorn`, `jinja2`, `python-multipart` | `deploy/install-laptop.ps1`, `deploy/install-standby.ps1` |
 | The official CLIs | `claude` and/or `codex`, installed and signed in by you, as the user the runner runs as. Sutradhar never installs, updates or signs in a CLI, and never reads a login token | `README.md`, `docs/DESIGN.md` (terms guardrails) |
 | `git` | For the checkout, and for the nightly ticket export | `deploy/nightly.sh` |
@@ -47,7 +56,7 @@ The `deploy/` scripts and unit files hard-code these paths under the home folder
 | `~/sutradhar-data` | The private data folder (`NG_NEXT_SUTRADHAR_DATA`) |
 | `~/sutradhar/archive/<runner>/<cli>/...` | The session archive (override: `NG_NEXT_SUTRADHAR_ARCHIVE`) |
 | `~/sutradhar/backups/nightly` | Nightly dumps (override: `NG_NEXT_SUTRADHAR_BACKUPS`) |
-| `~/sutradhar/export/tickets` | Nightly export of every ticket as a file, in a local git repository |
+| `~/sutradhar/export` | A local git repository; the nightly export writes every ticket as a file into its folder `tickets/` |
 | `~/sutradhar/files/<id>/<name>` | Files given through the console or attached by agents |
 | `~/.config/sutradhar/writers/<name>.json` | One credential file per writer: signing key and database password, mode 600 (override: `NG_NEXT_SUTRADHAR_KEYS`) |
 | `~/.config/sutradhar/` | Also `console.json`, `console-setup-code`, `push-key.json`, `tunnel-token`, `sessions/<job id>/` (override for the console's files: `NG_NEXT_SUTRADHAR_CONF`) |
@@ -87,7 +96,7 @@ A minimal file for the second machine:
 
 ```json
 {
-  "console_url": "http://<server>:8747"
+  "console_url": "http://<server>:<port>"
 }
 ```
 
@@ -95,22 +104,51 @@ A minimal file for the second machine:
 
 Do this as the user that will own the files and run the services. That user needs `sudo`.
 
-1. Install PostgreSQL, PL/Python and `python3-cryptography` (section 2). Leave PostgreSQL's configuration as it is.
-2. Put the code and the Python environment in place. No script does this step:
+1. Install PostgreSQL, PL/Python, `python3-cryptography` and `python3-venv` (section 2). Leave PostgreSQL's configuration as it is. On Debian or Ubuntu:
 
    ```sh
-   git clone <repository-url> ~/sutradhar/app
+   sudo apt-get update
+   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql python3-cryptography python3-venv git
+   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "postgresql-plpython3-$(psql --version | sed -E 's/[^0-9]*([0-9]+).*/\1/')"
+   ```
+
+   The second command picks the PL/Python package of the PostgreSQL version that was just installed. On a server that runs other things, put `NEEDRESTART_SUSPEND=1` beside `DEBIAN_FRONTEND` as well (the note in section 2).
+2. Let the service user reach PostgreSQL's administrator without a password. The tool runs `sudo -n -u postgres psql` for administrative work (creating the database, applying migrations, registering a writer) and, for the nightly dump, `sudo -n -u postgres pg_dump`; `-n` means it never asks. A user who already has `sudo` without a password needs nothing more. Otherwise add one rule, with your user's name in place of `<user>`:
+
+   ```sh
+   echo '<user> ALL=(postgres) NOPASSWD: /usr/bin/psql, /usr/bin/pg_dump' | sudo tee /etc/sudoers.d/sutradhar >/dev/null
+   sudo chmod 440 /etc/sudoers.d/sutradhar
+   sudo visudo -cf /etc/sudoers.d/sutradhar          # must say "parsed OK"
+   sudo -n -u postgres psql -Atc "select 1"          # must print 1
+   ```
+3. Put the code and the Python environment in place. No script does this step:
+
+   ```sh
+   git clone https://github.com/ngnext-tech/sutradhar ~/sutradhar/app
    python3 -m venv ~/sutradhar/venv
    ~/sutradhar/venv/bin/pip install -r ~/sutradhar/app/requirements.txt
    ```
 
-3. Make the data folder: `mkdir -m 700 ~/sutradhar-data`. Add a `settings.json` if you want a `timezone` or other keys.
-4. Run the installer from the repository root:
+4. Make the data folder: `mkdir -m 700 ~/sutradhar-data`. Add a `settings.json` in it if you want a `timezone` or other keys; with none, every setting has its default. For example:
+
+   ```json
+   {
+     "timezone": "Europe/Paris"
+   }
+   ```
+5. Run the installer from the repository root:
 
    ```sh
    cd ~/sutradhar/app
-   sh deploy/install-console.sh
+   sh deploy/install-console.sh [--host ADDRESS] [--port NUMBER]
    ```
+
+   | Flag | First install | Meaning |
+   |---|---|---|
+   | `--host` | `127.0.0.1` | The address the console listens on. `127.0.0.1` is this machine only. Give the server's own address on your private network if a second machine, or a browser on another device, must reach the console directly; `0.0.0.0` is every interface |
+   | `--port` | `8747` | The port |
+
+   Run again without them, the installer keeps what the installed service listens on.
 
 What `deploy/install-console.sh` does, in order. It is safe to repeat.
 
@@ -120,22 +158,24 @@ What `deploy/install-console.sh` does, in order. It is safe to repeat.
 | 2 | `writer-add console --kind script --relay` | The console's own writer: a database login, a signing key, and the right to store writes signed by others |
 | 3 | `key-new owner`, then `writer-add owner --kind owner --pubkey ...` | The owner's signing key, held by the console. No database login |
 | 4 | `mkdir -p ~/sutradhar-data/agents` | |
-| 5 | Writes `/etc/systemd/system/sutradhar-console.service` from `deploy/sutradhar-console.service` | Fills in the user and home folder |
-| 6 | `systemctl daemon-reload`, `enable`, `restart`, `is-active` | The service `sutradhar-console` runs and starts at boot |
+| 5 | Writes `/etc/systemd/system/sutradhar-console.service` from `deploy/sutradhar-console.service` | Fills in the user, the home folder, the address and the port |
+| 6 | `systemctl daemon-reload`, `enable`, `restart`, then waits for `/api/health` and prints `is-active` | The service `sutradhar-console` runs and starts at boot |
 
-Administrative database work goes through `sudo -n -u postgres psql` (override: `NG_NEXT_SUTRADHAR_ADMIN_PSQL`). `-n` means it never asks for a password, so the service user must be allowed to run it without one.
+Administrative database work goes through `sudo -n -u postgres psql` (override: `NG_NEXT_SUTRADHAR_ADMIN_PSQL`).
 
-The console listens on **port 8747, all interfaces, plain HTTP** (`uvicorn sutradhar_console.app:app --host 0.0.0.0 --port 8747`). Allow that port only from the networks your own devices and runners are on. Check it:
+The console speaks **plain HTTP** on the address and port you chose. On `127.0.0.1` only this machine reaches it: a browser elsewhere needs an SSH tunnel to that port (`ssh -L 8747:127.0.0.1:8747 <server>`, then open `http://127.0.0.1:8747/`), or a public name with sign-in (section 9). If you chose a wider address, allow the port only from the networks your own devices and runners are on; no firewall rule is scripted. Check it:
 
 ```sh
+NG_NEXT_SUTRADHAR_DATA=~/sutradhar-data ~/sutradhar/venv/bin/python -m sutradhar_agent.doctor     # every check, with what to do on a failure
 systemctl is-active sutradhar-console
-curl http://127.0.0.1:8747/api/health      # {"ok": true, "version": "..."}
 journalctl -u sutradhar-console
 ```
 
+The console's own answer is at `/api/health` on its address: `{"ok": true, "version": "..."}`.
+
 ## 6. First sign-in to the console
 
-1. Open `http://<server>:8747/` in a browser on a network that can reach the port. With no password set you land on `/setup`.
+1. Open the console's address in a browser that can reach it (section 5): `http://127.0.0.1:<port>/` on the server itself or through an SSH tunnel, `http://<server>:<port>/` if you chose a wider address. With no password set you land on `/setup`.
 2. The page asks for a one-time code. It is in `~/.config/sutradhar/console-setup-code` on the server. Only someone who can read that file can claim the console.
 3. Choose a password of at least 12 characters. The code file is deleted. The password hash and the sessions are kept in `~/.config/sutradhar/console.json`, mode 600.
 
@@ -151,13 +191,15 @@ Every write is signed. A writer is a name (lower case letters, digits, hyphens),
 | A key for a writer on another machine | `python -m sutradhar_db key-new NAME` | That machine. Prints the public key and the command for the server |
 | Registering that key | `python -m sutradhar_db writer-add NAME --kind KIND --pubkey HEX` | The server. Records the key only; no login |
 
-Run these from `~/sutradhar/app` with the venv's Python. A writer may have several keys, one per machine. The console learns a new key on the first request signed with it; no restart is needed.
+Run these from `~/sutradhar/app` with the venv's Python: `python` in this guide's commands stands for `~/sutradhar/venv/bin/python`, since the system may have no command of that name. A writer may have several keys, one per machine. The console learns a new key on the first request signed with it; no restart is needed.
 
 To add a named agent:
 
-1. Write `~/sutradhar-data/agents/<name>.md` on the server. The fields are `name` (equal to the file name), `title`, `cli` (`claude` or `codex`), `model`, `mode`, `runner` (which runner takes its jobs), `cwd`, `rules`, `lanes`, then the brief. See the header of `sutradhar_agent/profiles.py`.
-2. Register a writer of the same name with `--kind agent`.
-3. Give it a key on every machine whose runner will run it (`key-new` there, `writer-add ... --pubkey` on the server). Without one the job fails with "agent NAME has no signing key on RUNNER".
+1. Write `~/sutradhar-data/agents/<name>.md` on the server. The fields are `name` (equal to the file name), `title`, `cli` (`claude` or `codex`), `model`, `mode`, `runner` (the name of the runner that takes its jobs, `runner-home` for the server's unless you named it otherwise), `cwd`, `rules`, `lanes`, then the brief: a few sentences on who the agent is and how it works, given to the model on every call. See the header of `sutradhar_agent/profiles.py`.
+2. Register a writer of the same name with `--kind agent`. On the server this also makes the agent's key there, so an agent whose runner is the server's needs nothing more.
+3. For an agent that a runner on another machine will run, give it a key on that machine as well (`key-new` there, `writer-add ... --pubkey` on the server). Without one the job fails with "agent NAME has no signing key on RUNNER".
+
+`model`, `mode`, `cwd`, `rules` and `lanes` may be left empty (`""`, `[]`); a lane is any word you sort tickets by. A profile is read when a job starts, so neither the console nor a runner needs a restart for a new or changed profile (the line "agents here" in a runner's log is written once, at its start). The check command lists the profiles that load and names a file that does not.
 
 `mode` is passed to the `claude` CLI as `--permission-mode`. For `codex` it is a sandbox mode; with none, codex is started without its own sandbox and approvals, with the check before commands in front of it. Read `docs/GATE.md` before you rely on that check.
 
@@ -171,12 +213,12 @@ Before a runner starts agent work it proves, with a real test call of each CLI, 
 
 ```sh
 cd ~/sutradhar/app
-sh deploy/install-runner.sh [NAME]        # default name: runner-home
+sh deploy/install-runner.sh [NAME] [--url CONSOLE_ADDRESS]        # default name: runner-home
 ```
 
 It makes the runner's key, registers it as a `script` writer, writes `/etc/systemd/system/sutradhar-runner.service` from `deploy/sutradhar-runner.service`, and enables and restarts the service `sutradhar-runner`. Safe to repeat.
 
-The unit sets `NG_NEXT_SUTRADHAR_URL=http://127.0.0.1:8747` and a fixed `PATH`: `~/.local/bin`, `~/.npm-global/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`. The CLIs must be found on it. If yours are installed elsewhere, edit the unit. Logs: `journalctl -u sutradhar-runner`.
+The unit sets `NG_NEXT_SUTRADHAR_URL` to where the console installed on this machine listens (`--url` says otherwise) and a fixed `PATH`: `~/.local/bin`, `~/.npm-global/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`. The CLIs must be found on it. If yours are installed elsewhere, edit the unit. Logs: `journalctl -u sutradhar-runner`.
 
 ### On a second machine, Windows
 
@@ -211,7 +253,13 @@ No script covers this. `deploy/install-runner.sh` registers the key in the local
 
 ### Using `sut` by hand
 
-`bin/sut` (or `bin\sut.cmd`) needs `NG_NEXT_SUTRADHAR_WRITER` (a writer with a key on this machine), a console address (`NG_NEXT_SUTRADHAR_URL`, or `console_url` in the data folder's `settings.json`), `PYTHONPATH` set to the repository, and a Python that has `cryptography` (`NG_NEXT_SUTRADHAR_PYTHON`). `sut -h` lists every command.
+`sut` is the file `bin/sut` in the repository (`bin\sut.cmd` on Windows); a runner puts that folder on the `PATH` of what it starts, a person's shell does not have it. It needs `NG_NEXT_SUTRADHAR_WRITER` (a writer with a key on this machine), `PYTHONPATH` set to the repository, a Python that has `cryptography` (`NG_NEXT_SUTRADHAR_PYTHON`), and a console address: `NG_NEXT_SUTRADHAR_URL`, or `console_url` in the data folder's `settings.json`; on the server itself it finds the address of the console installed there by itself. `sut -h` lists every command. On the server, as the console's own writer:
+
+```sh
+cd ~/sutradhar/app
+export NG_NEXT_SUTRADHAR_DATA=~/sutradhar-data PYTHONPATH=~/sutradhar/app NG_NEXT_SUTRADHAR_PYTHON=~/sutradhar/venv/bin/python NG_NEXT_SUTRADHAR_WRITER=console
+bin/sut tickets --status waiting-owner
+```
 
 ## 9. Optional parts
 
@@ -222,10 +270,10 @@ cd ~/sutradhar/app
 sh deploy/install-nightly.sh
 ```
 
-It registers the writer `export`, installs `sutradhar-nightly.service` and `sutradhar-nightly.timer`, enables the timer and runs the job once. Each night at 02:30 local time (caught up after downtime), `deploy/nightly.sh`:
+It registers the writer `export`, installs `sutradhar-nightly.service` and `sutradhar-nightly.timer`, enables the timer, runs the job once and prints `nightly done once:` with the name of the dump. Each night at 02:30 by the machine's own clock and time zone, not by the `timezone` setting (caught up after downtime), `deploy/nightly.sh`:
 
 - dumps the database to `~/sutradhar/backups/nightly/sutradhar-YYYY-MM-DD.dump`, checks the dump is readable, and keeps the newest 14;
-- writes every ticket as a file into `~/sutradhar/export/tickets/`, a local git repository with one commit per changed night.
+- writes every ticket as a file into `~/sutradhar/export/tickets/`; `~/sutradhar/export` is a local git repository with one commit per changed night.
 
 A second machine started with `--snapshots` fetches the newest dump and mirrors the session archive.
 
@@ -246,12 +294,12 @@ You need: a zone for `<your-domain>` on your Cloudflare account, Cloudflare Acce
    |---|---|
    | `--apply` | Make changes. Without it the script only reports |
    | `--dns` | Also create the proxied DNS record, last |
-   | `--origin` | Where the tunnel sends requests. Default `http://127.0.0.1:8747` |
+   | `--origin` | Where the tunnel sends requests: the console's address on the server. Default `http://127.0.0.1:8747`; give it if you chose another port |
    | `--idp-type` | Identity provider type to allow, as Cloudflare names it. See the script for the default |
    | `--out` | Where the two result files go. Give it; see the script for the default |
    | `--block` | `access` (main console, default) or `access_standby` |
 
-   It creates, only if missing: a tunnel, its route, an Access application with a 24 hour session, one rule that allows exactly the address you gave, and the DNS record. It writes `tunnel-token` and `access-settings.json` into `--out`.
+   It creates, only if missing: a tunnel, its route, an Access application with a 24 hour session, one rule that allows exactly the address you gave, and the DNS record. It writes `tunnel-token` and `access-settings.json` into `--out`. It takes its credential from the environment (`CLOUDFLARE_API_TOKEN`, or `CLOUDFLARE_EMAIL` and `CLOUDFLARE_API_KEY`); the second form is the one that has been run against a live account.
 2. Copy `tunnel-token` to `~/.config/sutradhar/tunnel-token` on the server. Copy the `access` block from `access-settings.json` into `~/sutradhar-data/settings.json`.
 3. On the server: `sh deploy/install-tunnel.sh`. It refuses to go on without the token or with an incomplete `access` block, installs and starts the service `sutradhar-tunnel`, and prints how many tunnel connections registered.
 
@@ -287,7 +335,7 @@ In the console, open Activity on each device, press "Turn on for this device", a
 
 ## 10. Day to day
 
-On the server, run commands from `~/sutradhar/app` with `NG_NEXT_SUTRADHAR_DATA` set and the venv's Python. `NAME` after `--as` is any writer with a database login on this machine; `console` exists after the install.
+On the server, run commands from `~/sutradhar/app` with `NG_NEXT_SUTRADHAR_DATA` set and the venv's Python (`python` below stands for `~/sutradhar/venv/bin/python`). `NAME` after `--as` is any writer with a database login on this machine; `console` exists after the install.
 
 | Task | Command |
 |---|---|
@@ -296,7 +344,7 @@ On the server, run commands from `~/sutradhar/app` with `NG_NEXT_SUTRADHAR_DATA`
 | One ticket with its events | `python -m sutradhar_db show T-0001 --as NAME [--fields]` |
 | Recompute every ticket from its events | `python -m sutradhar_db rebuild` |
 | Write every ticket as a file | `python -m sutradhar_db export DIR --as NAME` |
-| The ledger from a command line | `sut tickets --status waiting-owner`, `sut -h` |
+| The ledger from a command line | `bin/sut tickets --status waiting-owner`, `bin/sut -h`; what `sut` needs set is in section 8, "Using `sut` by hand" |
 | The search store | `python -m sutradhar_memory counts`, `verify`, `load`; see `python -m sutradhar_memory -h` |
 | Logs | `journalctl -u sutradhar-console`, `-u sutradhar-runner`, `-u sutradhar-tunnel`, `-u sutradhar-nightly` |
 
@@ -305,11 +353,12 @@ On the server, run commands from `~/sutradhar/app` with `NG_NEXT_SUTRADHAR_DATA`
 ### Tests
 
 ```sh
+cd ~/sutradhar/app
 ~/sutradhar/venv/bin/pip install -r requirements-dev.txt
-python -m pytest -q tests
+~/sutradhar/venv/bin/python -m pytest -q tests
 ```
 
-Most tests need a local PostgreSQL and the administrative `psql`, so they run on the server. They create and drop a throwaway database of their own and do not touch `sutradhar`. Run them as their own step and read the result before you commit or ship (`docs/ops/MISTAKES.md`).
+Most tests need a local PostgreSQL and the administrative `psql`, so they run on the server; `requirements-dev.txt` adds what they need. They create and drop a throwaway database of their own and do not touch `sutradhar`. Run them as their own step and read the result before you commit or ship (`docs/ops/MISTAKES.md`).
 
 ### Dump and restore
 
@@ -319,16 +368,16 @@ sudo -u postgres psql -c "create database SCRATCH encoding 'UTF8' template templ
 sudo -u postgres pg_restore --exit-on-error -d SCRATCH < ~/sutradhar/backups/NAME.dump
 ```
 
-The restore shown goes into a scratch database, which is how a dump is proven. The session archive and `~/sutradhar/files` are files on disk and are not in a dump.
+The restore shown goes into a scratch database, which is how a dump is proven. The session archive and `~/sutradhar/files` are files on disk and are not in a dump. Logins and group roles belong to the whole PostgreSQL cluster and are not in a dump of one database either: a restore into a new cluster needs the writers made again first (`install-console.sh`, `writer-add`), and that path has no script and no test.
 
 ### Updating and applying migrations
 
 1. Wait until no job is running (below).
 2. Take a dump.
 3. Bring `~/sutradhar/app` to the new commit. Install any new packages from `requirements.txt`.
-4. `sh deploy/install-console.sh`. It applies new migrations (`python -m sutradhar_db init`; each migration runs in one transaction and is recorded in `sutradhar.schema_migrations`) and restarts the console.
+4. `sh deploy/install-console.sh`. It applies new migrations (`python -m sutradhar_db init`; each migration runs in one transaction and is recorded in `sutradhar.schema_migrations`), keeps the address and port the console listens on, and restarts the console. (The header of the first migration file names a command `migrate`; there is none, `init` is the one.)
 5. `sudo systemctl restart sutradhar-runner`, and restart the runner on the second machine.
-6. Check `/api/health` shows the new version, and run `verify`.
+6. Run the check command (`python -m sutradhar_agent.doctor`): `console answers` shows the new version and `ledger` is `ok`.
 
 ### Restarting safely: only when no job is running
 
@@ -338,7 +387,7 @@ A job in progress has the state `claimed` in the table `sutradhar.jobs`:
 sudo -u postgres psql -d sutradhar -c "select count(*) from sutradhar.jobs where state = 'claimed'"
 ```
 
-Restart only when that is 0 and no routine is due in the next minute.
+Restart only when that is 0 and no routine is due in the next minute. The check command shows the same number as `jobs in hand`.
 
 | If you restart anyway | What happens | Source |
 |---|---|---|
@@ -348,7 +397,7 @@ Restart only when that is 0 and no routine is due in the next minute.
 | The console, in a minute a routine is due | That run is skipped, not caught up | `docs/ROUTINES.md` |
 | The runner, while a session opened with `sut open` is up on Linux | The session survives; it runs in a unit of its own | `docs/SESSIONS.md` |
 
-Commands: `sudo systemctl restart sutradhar-console`, `sudo systemctl restart sutradhar-runner`. Note that `install-console.sh` and `install-runner.sh` restart their service every time they run.
+Commands: `sudo systemctl restart sutradhar-console`, `sudo systemctl restart sutradhar-runner`. Note that `install-console.sh` and `install-runner.sh` restart their service every time they run. On a Windows second machine: `Stop-ScheduledTask -TaskName 'Sutradhar runner'`, then `Start-ScheduledTask -TaskName 'Sutradhar runner'`.
 
 ## 11. Environment variables
 
@@ -375,10 +424,29 @@ Every variable the tool reads or sets carries the prefix `NG_NEXT_`, so that non
 
 Server:
 
-1. `sudo systemctl disable --now sutradhar-runner sutradhar-console sutradhar-nightly.timer sutradhar-tunnel` (those you installed).
-2. Delete their unit files in `/etc/systemd/system/`: `sutradhar-console.service`, `sutradhar-runner.service`, `sutradhar-nightly.service`, `sutradhar-nightly.timer`, `sutradhar-tunnel.service`. Then `sudo systemctl daemon-reload`.
-3. Remove any firewall rule you added for port 8747.
-4. What is left is data: the PostgreSQL database `sutradhar`, the logins `sut_*` and the group roles `sutradhar_owner`, `sutradhar_writer` and `sutradhar_relay` (roles are cluster-wide), and the folders `~/sutradhar/`, `~/sutradhar-data/`, `~/.config/sutradhar/` and `~/.local/state/sutradhar/`. Keep a dump and a copy of the folders before deleting anything: the archive and the data folder cannot be made again from the repository.
+1. Stop and disable the services. Name only those you installed: the command does nothing at all if one of the names does not exist.
+
+   ```sh
+   sudo systemctl disable --now sutradhar-runner sutradhar-console
+   sudo systemctl disable --now sutradhar-nightly.timer        # if you installed the nightly job
+   sudo systemctl disable --now sutradhar-tunnel               # if you installed the tunnel
+   ```
+2. Delete their unit files and tell systemd:
+
+   ```sh
+   cd /etc/systemd/system && sudo rm -f sutradhar-console.service sutradhar-runner.service sutradhar-nightly.service sutradhar-nightly.timer sutradhar-tunnel.service
+   sudo rm -f /var/lib/systemd/timers/stamp-sutradhar-nightly.timer
+   sudo systemctl daemon-reload
+   ```
+3. Remove any firewall rule you added for the console's port, and `/etc/sudoers.d/sutradhar` if you added it.
+4. What is left is data: the PostgreSQL database `sutradhar`, the logins `sut_*` and the group roles `sutradhar_owner`, `sutradhar_writer` and `sutradhar_relay` (roles are cluster-wide), and the folders `~/sutradhar/`, `~/sutradhar-data/`, `~/.config/sutradhar/` and `~/.local/state/sutradhar/`. Keep a dump ("Dump and restore" in section 10) and a copy of the folders before deleting anything: the archive and the data folder cannot be made again from the repository. Also left, because other things on the machine may use them: PostgreSQL itself and the packages installed in section 5, and the removed services' lines in the system journal.
+5. To delete the data in PostgreSQL as well, after the dump:
+
+   ```sh
+   sudo -u postgres psql -c "drop database sutradhar"
+   for r in $(sudo -u postgres psql -Atc "select rolname from pg_roles where rolname ~ '^sut_'"); do sudo -u postgres psql -c "drop role \"$r\""; done
+   for r in sutradhar_relay sutradhar_writer sutradhar_owner; do sudo -u postgres psql -c "drop role $r"; done
+   ```
 
 Second machine (Windows):
 
@@ -391,23 +459,9 @@ Cloudflare, if used: delete the DNS record, the Access application and the tunne
 ## 13. Limits of an installation, stated plainly
 
 - Every writer's credential file on the server is readable by the one user that runs everything. The database refuses a writer that claims another's name, but a process running as that user could read another writer's file.
-- Port 8747 is plain HTTP. Runners sign each request and send no password, but a browser password sign-in on that port travels unencrypted on your network.
+- The console's port is plain HTTP. Runners sign each request and send no password, but a browser password sign-in on that port travels unencrypted if the console listens on more than `127.0.0.1`.
 - Through a public name, Cloudflare ends the encryption and can read what passes.
 - The owner's signing key is held by the console. It is as safe as the owner's sign-in and the service user's files.
 - The check before commands is a net, not a proof. Read "Limits, stated plainly" in `docs/GATE.md`.
 - Loss of both machines at once loses the data, unless you copy the dumps and the archive elsewhere yourself.
-
-## 14. Not confirmed from the code
-
-- **Creating the server's Python environment.** No script does it. The `venv` and `pip install -r requirements.txt` commands in section 5 are the plain way; the scripts only assume `~/sutradhar/venv` exists.
-- **Minimum versions.** No file states a minimum Python or PostgreSQL version. It has been used so far with Python 3.12 and PostgreSQL 16 on the server.
-- **The sudo rule.** The code needs `sudo -n -u postgres psql` and, for the nightly job, `sudo -n -u postgres pg_dump` to work without a password. How to grant that is not in the repository.
-- **Firewall.** The unit listens on all interfaces. Which rules to add is yours to decide; none are scripted.
-- **A Linux second machine.** Described from the runner's flags; no script and no test covers it.
-- **Stopping the Windows runner.** The scripts show how to start and unregister the task. Stopping it for a restart (`Stop-ScheduledTask`) is standard PowerShell, not taken from the files.
-- **Restoring a dump into a new cluster.** Only a restore into a scratch database on the same cluster is recorded. Logins and group roles are cluster-wide and are not in a `pg_dump` of one database, so a new cluster needs them made first.
-- **Dropping the database and roles on removal.** The commands are not in the repository.
-- **The "no job is running" query.** It is derived from the schema (`db/migrations/0001_core.sql`, `0002_relay_messages_jobs.sql`); the repository has no command for it.
-- **`cf_access_setup.py` against a live account.** The script takes its credential from the environment (`CLOUDFLARE_API_TOKEN`, or `CLOUDFLARE_EMAIL` and `CLOUDFLARE_API_KEY`). The token form was written from the provider's documentation and has not been run against a live account.
-- **The header of `db/migrations/0001_core.sql`** names `python -m sutradhar_db migrate`. There is no such command; `init` applies migrations.
-- **Version.** Written against 0.9.42. The key list in section 4 is a summary; `docs/SETTINGS.md` is the source.
+- A Linux second machine has no install script and no test (section 8). The token form of `cf_access_setup.py` has not been run against a live account (section 9).

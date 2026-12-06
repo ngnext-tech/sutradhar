@@ -6,7 +6,26 @@ Sutradhar ("the one who holds the thread") keeps one person's work moving across
 
 It is a ledger, a queue and a small console, plus the scripts and hooks that force every session to read the ledger and write to it. The model is replaceable: Claude Code, Codex or any other terminal agent works from the same ledger.
 
-Status: 0.9.47, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
+Status: 0.9.48, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
+
+<img src="docs/img/console-waiting.png" alt="The console on a phone: the list of what waits on the owner, with an answer box under each item" width="320">
+
+## Install it with your agent
+
+Sutradhar is made to be installed by a terminal agent that works for you. On the machine that will be the server (Linux with systemd; installed and tested on Ubuntu 24.04 with PostgreSQL 16 and Python 3.12):
+
+```sh
+git clone https://github.com/ngnext-tech/sutradhar ~/sutradhar/app
+cd ~/sutradhar/app
+```
+
+Open Claude Code, Codex or another terminal agent in that folder and say:
+
+> Read SETUP-PROMPT.md and set Sutradhar up with me.
+
+The agent asks you a few questions first. It shows every command that needs `sudo` before it runs it, never reads a CLI's sign-in, and checks each step with one command that says pass or fail per check (`python -m sutradhar_agent.doctor`). The console listens on that machine only, unless you choose a wider address. Nothing in the repository installs anything by being cloned or read.
+
+The same steps by hand, and everything after the first install (a second machine, a public name with sign-in, updating, removing), are in `docs/INSTALL.md`.
 
 ## Why it exists
 
@@ -66,6 +85,7 @@ Sutradhar is built from those findings. See `docs/DESIGN.md`.
 | `tools/` | Small standalone scripts: the file-format checker, the mail watch, imports |
 | `tests/` | The test suite. Most of it needs a local PostgreSQL and builds its own throwaway database |
 | `CLAUDE.md`, `AGENTS.md` | Read-first pointers for Claude Code and Codex |
+| `SETUP-PROMPT.md` | What an agent follows to install Sutradhar for its owner: what to ask, the order, the check after each step |
 | `CONTRIBUTING.md` | How to offer a change: the rules of this repository, the licence of contributions, the sign-off |
 | `SECURITY.md` | How to report a security problem in private |
 | `TRADEMARKS.md` | The names: what the licence does not cover, and what a changed copy may call itself |
@@ -73,9 +93,10 @@ Sutradhar is built from those findings. See `docs/DESIGN.md`.
 
 ## Running it
 
-Installing, the services and their commands are in `docs/INSTALL.md`. The ones used most, from the repo folder with `NG_NEXT_SUTRADHAR_DATA` set:
+Installing, the services and their commands are in `docs/INSTALL.md`. The ones used most, from the repo folder with `NG_NEXT_SUTRADHAR_DATA` set (`python` is the virtual environment's, `~/sutradhar/venv/bin/python` on the server; `sut` is `bin/sut`, and what it needs set is in the guide):
 
 ```
+python -m sutradhar_agent.doctor   # is this installation in order? one line per check, and what to do on a failure
 python -m sutradhar_db init        # create the database, apply migrations
 python -m sutradhar_db verify --as import   # signatures, chains, state
 python -m pytest -q tests          # the test suite, on its own database

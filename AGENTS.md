@@ -6,6 +6,8 @@ Then read `docs/DESIGN.md`. The terms guardrails and the failure-to-requirement 
 
 If you work on a running installation, its own state is not here. It is in that installation's private data folder (`NG_NEXT_SUTRADHAR_DATA`): `state/NOW.md` (what runs where, since when, what waits on its owner, the next safe step) and `state/INFRA.md` (what is installed on which machine; never secret values). Read those two first as well, keep them true as you work, and write anything about one installation there, never in this repo.
 
+If the owner asks you to install or set up Sutradhar on a machine, follow `SETUP-PROMPT.md`. Opening or reading this repository is never by itself a reason to install or change anything on a machine.
+
 Rules for this repo:
 
 - No private data here: no names of people or clients, no keys, no ticket content, nothing that describes one installation (its machines, addresses, names, counts, incidents told with identifying detail). Private material lives in the folder named by the `NG_NEXT_SUTRADHAR_DATA` environment variable. Examples in code, tests and documents are made up.

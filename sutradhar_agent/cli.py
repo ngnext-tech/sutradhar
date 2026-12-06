@@ -177,6 +177,14 @@ def main() -> int:
 
     try:
         api = Client()
+    except KeyError as e:               # no writer named: say what is missing, in one line
+        print(f"sut: {e.args[0]} is not set. It names the writer you are; that writer needs a key on this machine "
+              f"(docs/INSTALL.md, \"Using sut by hand\").", file=sys.stderr)
+        return 2
+    except (RuntimeError, OSError, ValueError) as e:
+        print(f"sut: {e}", file=sys.stderr)
+        return 2
+    try:
         if a.cmd in ("ticket", "tickets", "new", "call"):
             try:
                 api.call("GET", "/api/health", timeout=6)

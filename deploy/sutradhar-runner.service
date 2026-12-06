@@ -1,5 +1,5 @@
 # Sutradhar runner for this machine. Install as /etc/systemd/system/sutradhar-runner.service
-# SERVICE_USER, SERVICE_HOME and RUNNER_NAME are filled in by deploy/install-runner.sh.
+# SERVICE_USER, SERVICE_HOME, RUNNER_NAME and CONSOLE_URL are filled in by deploy/install-runner.sh.
 [Unit]
 Description=Sutradhar runner
 After=network-online.target sutradhar-console.service
@@ -9,7 +9,7 @@ Wants=network-online.target
 User=SERVICE_USER
 WorkingDirectory=SERVICE_HOME/sutradhar/app
 Environment=NG_NEXT_SUTRADHAR_DATA=SERVICE_HOME/sutradhar-data
-Environment=NG_NEXT_SUTRADHAR_URL=http://127.0.0.1:8747
+Environment=NG_NEXT_SUTRADHAR_URL=CONSOLE_URL
 Environment=NG_NEXT_SUTRADHAR_RUNNER=RUNNER_NAME
 Environment=PATH=SERVICE_HOME/.local/bin:SERVICE_HOME/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 Environment=PYTHONUNBUFFERED=1

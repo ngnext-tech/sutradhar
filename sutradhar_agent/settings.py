@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 DEFAULTS: dict = {
@@ -92,3 +93,33 @@ def Server() -> str:
     """The same, to start a sentence with."""
     s = server()
     return s[:1].upper() + s[1:]
+
+
+# ---------------------------------------------------------------- the console installed on this machine
+
+CONSOLE_UNIT = Path("/etc/systemd/system/sutradhar-console.service")
+
+
+def listens(unit_text: str) -> tuple[str, str]:
+    """(address, port) an installed console service listens on; empty strings when the text does not say."""
+    host = re.search(r"^ExecStart=.* --host (\S+)", unit_text, re.M)
+    port = re.search(r"^ExecStart=.* --port (\d+)", unit_text, re.M)
+    return (host.group(1) if host else "", port.group(1) if port else "")
+
+
+def local_url(unit_text: str) -> str:
+    """Where a console installed on this machine is reached from this machine."""
+    host, port = listens(unit_text)
+    if host in ("", "0.0.0.0"):
+        host = "127.0.0.1"
+    return f"http://{host}:{port or '8747'}"
+
+
+def installed_console_url() -> str:
+    """On the server itself: the address of the console service installed there, read from its unit
+    file, so that nobody has to be told a port a second time. Empty on a machine with no such service."""
+    try:
+        return local_url(CONSOLE_UNIT.read_text(encoding="utf-8"))
+    except OSError:
+        return ""
+

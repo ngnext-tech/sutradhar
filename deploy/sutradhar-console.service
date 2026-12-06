@@ -1,5 +1,7 @@
 # Sutradhar console. Install as /etc/systemd/system/sutradhar-console.service
-# Replace SERVICE_USER and its home before installing (deploy/install-console.sh does it).
+# SERVICE_USER, SERVICE_HOME, SERVICE_HOST and SERVICE_PORT are filled in by deploy/install-console.sh:
+# the user and its home folder, and the address and port the console listens on (this machine only
+# and the default port, unless you choose otherwise).
 [Unit]
 Description=Sutradhar console
 After=network-online.target postgresql.service
@@ -11,7 +13,7 @@ WorkingDirectory=SERVICE_HOME/sutradhar/app
 Environment=NG_NEXT_SUTRADHAR_DATA=SERVICE_HOME/sutradhar-data
 Environment=PYTHONUNBUFFERED=1
 # No model runs here and no API key belongs in this environment.
-ExecStart=SERVICE_HOME/sutradhar/venv/bin/uvicorn sutradhar_console.app:app --host 0.0.0.0 --port 8747 --no-access-log
+ExecStart=SERVICE_HOME/sutradhar/venv/bin/uvicorn sutradhar_console.app:app --host SERVICE_HOST --port SERVICE_PORT --no-access-log
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true

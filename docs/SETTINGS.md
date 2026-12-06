@@ -49,7 +49,7 @@ Order in the queue is first in, first out among connected jobs. There is no sett
 
 ```json
 {
-  "console_url": "http://<server>:8747",
+  "console_url": "http://<server>:<port>",
   "server_name": "the server",
   "per_agent": 2,
   "runners": {

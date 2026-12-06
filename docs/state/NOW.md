@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.47 (`VERSION`).
+0.9.48 (`VERSION`).
 
 ## What is built
 
@@ -14,6 +14,7 @@ The state of a particular installation (what runs where, since when, what waits 
 |---|---|---|
 | Ledger | Every change to a ticket is a signed, chained event in PostgreSQL; tickets are what the events add up to | `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md` |
 | Console | "Waiting on me", a chat with each named agent, search, activity; installable on a phone | `docs/ARCHITECTURE.md` |
+| Installing | By the owner's own agent, from `SETUP-PROMPT.md`: it asks, runs the steps of the guide and checks each one. One command says pass or fail per check (`python -m sutradhar_agent.doctor`). The console listens on its own machine only unless the owner chooses a wider address | `SETUP-PROMPT.md`, `docs/INSTALL.md` |
 | Sign-in | A password set with a one-time code, or Cloudflare Access verified by the console itself | `docs/INSTALL.md`, `sutradhar_console/access.py` |
 | Runners | One per machine; they take jobs and start the official `claude` or `codex` CLI | `docs/SURVIVE.md` |
 | Queue | A job waits only for a job it is connected to; a cut-off run carries on; a plan's limit is a wait | `docs/SURVIVE.md` |
@@ -32,7 +33,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## In flight
 
-- **Making the repository fit for strangers.** Done: one documented settings file (`docs/SETTINGS.md`), with the name of the server as a setting. In hand: an install guide (`docs/INSTALL.md`); installation state moved out of the repository. Code comments, some identifiers and several documents still carry the first installation's own names for its two machines.
+- **Making the repository fit for strangers.** Done: one documented settings file (`docs/SETTINGS.md`), with the name of the server as a setting. Done as well: an install guide (`docs/INSTALL.md`) and a set-up prompt for the owner's own agent (`SETUP-PROMPT.md`), followed from nothing on a clean Ubuntu 24.04 machine by an agent that knew only the repository; installation state moved out of the repository. Not yet rehearsed from nothing: a Windows second machine, and agent work on a machine whose CLI was signed in for the rehearsal. Code comments, some identifiers and several documents still carry the first installation's own names for its two machines.
 - **Not built yet, next in the planned order:** outbound routes (mail, posts), each send carrying a key so a retry cannot act twice; a container or operating-system sandbox around unattended runs.
 - **Thread sync** covers `claude` threads only. Nothing in this repository syncs `codex` or other CLIs' threads.
 
@@ -51,7 +52,7 @@ Each part's document has its own "Limits" section. The ones a contributor should
 | Search | Words and phrases only, no search by meaning. A reader change that changes keys needs a reload and `verify` | `docs/SEARCH.md` |
 | Sessions | Cannot be listed or closed from the console. None on a machine without a runner | `docs/SESSIONS.md` |
 | Standby console | Answers on tickets only. The owner's key is protected by the operating system on Windows only | `sutradhar_console/standby.py`, `sutradhar_db/signing.py` |
-| Security | All writer credential files on the server are readable by one user. Port 8747 is plain HTTP. Through a public name Cloudflare can read what passes | `docs/INSTALL.md` |
+| Security | All writer credential files on the server are readable by one user. The console's port is plain HTTP, on an address chosen at install time. Through a public name Cloudflare can read what passes | `docs/INSTALL.md` |
 | Two machines | The code assumes one Linux server and one Windows second machine. Search tells them apart by the runner's name. No script installs a Linux second machine | `sutradhar_memory/load.py`, `deploy/` |
 | Install scripts | A fixed layout under the service user's home. `deploy/cf_access_setup.py` takes its credential from the environment; its token form has not been run against a live account | `docs/INSTALL.md` |
 | Legacy tools | The `corpus*`, `prompts` and `usage-corpus` commands of `sutradhar_memory` and `tools/import_personas.py` served one earlier private store. A fresh installation does not need them | `docs/SEARCH.md` |

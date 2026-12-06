@@ -36,6 +36,9 @@ def console_url() -> str:
         if f.is_file():
             url = json.loads(f.read_text(encoding="utf-8")).get("console_url", "")
     if not url:
+        from . import settings
+        url = settings.installed_console_url()         # on the server itself: where its own console listens
+    if not url:
         raise RuntimeError("no console address: set NG_NEXT_SUTRADHAR_URL, or console_url in settings.json")
     return url.rstrip("/")
 

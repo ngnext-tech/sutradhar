@@ -71,10 +71,16 @@ class Profile:
 
 
 def _value(raw: str):
-    raw = raw.split(" #")[0].strip() if raw.strip()[:1] not in '"[' else raw.strip()
+    """One value of the header. A text in quotes or a list is JSON, and may be followed by a comment
+    (` # ...`), as a bare word may."""
+    raw = raw.strip()
     if raw[:1] in ('"', "["):
-        return json.loads(raw)
-    return raw
+        value, end = json.JSONDecoder().raw_decode(raw)
+        rest = raw[end:].strip()
+        if rest and not rest.startswith("#"):
+            raise ValueError(f"unexpected text after the value: {rest[:40]}")
+        return value
+    return raw.split(" #")[0].strip()
 
 
 def load(path: Path) -> Profile:
@@ -105,4 +111,18 @@ def all_profiles() -> dict[str, Profile]:
                 out[pr.name] = pr
             except Exception:
                 continue
+    return out
+
+
+def unreadable() -> dict[str, str]:
+    """Profile files that do not load, each with the reason. `all_profiles` leaves them out without a
+    word, so that one bad file does not stop the rest; the check command shows them."""
+    out = {}
+    d = base_dir() / "agents"
+    if d.is_dir():
+        for p in sorted(d.glob("*.md")):
+            try:
+                load(p)
+            except Exception as e:
+                out[p.name] = f"{type(e).__name__}: {e}"[:160]
     return out
