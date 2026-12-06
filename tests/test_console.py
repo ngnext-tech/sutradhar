@@ -270,7 +270,7 @@ def test_claude_output_is_read_in_both_shapes():
     assert parse_claude_json("not json") is None and parse_claude_json("[]") is None
 
 
-def test_transcripts_are_archived_byte_for_byte_as_they_grow(site, tmp_path, monkeypatch):
+def test_transcripts_are_archived_byte_for_byte_as_they_grow_once_the_owner_said_so(site, tmp_path, monkeypatch, request):
     client, console, remote, root = site
     from sutradhar_agent.shipper import Shipper
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_ARCHIVE", str(root / "archive"))
@@ -280,8 +280,30 @@ def test_transcripts_are_archived_byte_for_byte_as_they_grow(site, tmp_path, mon
     f.write_bytes(b'{"n":1}\n{"n":2}\n')
     (src / "-home-x" / "settings.json").write_text("{}")            # not a transcript: never sent
     ship = Shipper(Via(client, remote["runner-t"]), {"claude": src}, tmp_path / "state.json")
-    assert ship.sweep() == (1, 16)
     kept = root / "archive" / "runner-t" / "claude" / "-home-x" / "0a1b.jsonl"
+
+    # Nothing is copied until the owner of the machine has said so. Not asked yet, an answer of
+    # "none", and a word the code does not know all send nothing.
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_COPY_TRANSCRIPTS", raising=False)
+    answers, written = root / "data" / "settings.json", [0]
+
+    def say(held):
+        answers.write_text(json.dumps(held), encoding="utf-8")
+        written[0] += 1                                             # the file is read again when its time changes
+        os.utime(answers, (time.time() + 60 * written[0],) * 2)
+
+    request.addfinalizer(lambda: answers.unlink(missing_ok=True))  # the other tests of this file run with no settings file
+    assert ship.answer() == "ask" and ship.sweep() == (0, 0)        # no file: the owner has not been asked
+    for held, means in (({"copy_transcripts": "none"}, "none"),
+                        ({"copy_transcripts": "yes please"}, "ask"),
+                        ({"copy_transcripts": "all", "runners": {"runner-t": {"copy_transcripts": "none"}}}, "none")):
+        say(held)
+        assert ship.answer() == means and ship.sweep() == (0, 0), held
+    assert not kept.exists() and not (root / "archive" / "runner-t").exists()
+    # The owner says "all" for this machine: the next pass sends, with no restart.
+    say({"copy_transcripts": "none", "runners": {"runner-t": {"copy_transcripts": "all"}}})
+    assert ship.answer() == "all"
+    assert ship.sweep() == (1, 16)
     assert kept.read_bytes() == f.read_bytes()
     assert not (kept.parent / "settings.json").exists()
     assert ship.sweep() == (0, 0)                                     # nothing new, nothing sent

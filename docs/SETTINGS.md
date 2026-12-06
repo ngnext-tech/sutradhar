@@ -1,6 +1,6 @@
 # Settings
 
-Status: built 2026-12-05 (0.9.42). Code: `sutradhar_agent/settings.py`. Tests: `tests/test_settings.py`.
+Status: built 2026-12-05 (0.9.42); `copy_transcripts` since 0.9.49. Code: `sutradhar_agent/settings.py`. Tests: `tests/test_settings.py`.
 
 How an installation behaves is set in one file its owner can read and change: `settings.json` in the private data folder (`NG_NEXT_SUTRADHAR_DATA`). Nothing about a particular installation is in this repository. Each machine has its own data folder and so its own file.
 
@@ -30,8 +30,27 @@ The file is read again when it changes. The keys in the first table need no rest
 | `reviewer_agent` | `reviewer` | The named agent that reads what is about to go out to other people before the owner is asked (`docs/PROOF.md`). If no agent has that name, nothing is reviewed | console |
 | `source_url` | `https://github.com/ngnext-tech/sutradhar` | Where the "Source" link at the foot of every console page leads. Whoever runs a changed copy for other people sets it to where the source of that copy is; the licence asks for it | console |
 | `runner_quiet_seconds` | `600` | The owner is told when a runner has not asked for work for this long while work waits for it | console |
+| `copy_transcripts` | `ask` | Whether the runner on this machine copies session transcripts to the server: `all`, `none`, or `ask`, which means the owner has not answered yet and nothing is copied. See "Copying session transcripts" below. Per runner under `runners` | runner |
 
 Order in the queue is first in, first out among connected jobs. There is no setting that lets a later job pass an earlier one it is connected to.
+
+## Copying session transcripts
+
+A runner can copy the session transcripts of the model CLIs on its machine to the server. It does so only when the owner of that machine has said so in that machine's own `settings.json`. Until the key is set, nothing is copied.
+
+| `copy_transcripts` | What the runner on this machine does |
+|---|---|
+| `ask` (the default: not answered yet) | Copies nothing. The runner's log and the check command (`python -m sutradhar_agent.doctor`, the line `transcripts`) say that the owner has not been asked. A value that is neither of the two words below counts as this |
+| `none` | Copies nothing |
+| `all` | Copies every session transcript of Claude Code, Codex and Grok that is in this user's home folder, about every 20 seconds as the files grow. That includes sessions started by hand that have nothing to do with Sutradhar, and sessions written before the answer was given |
+
+What is read with `all`: `*.jsonl` under `~/.claude/projects`, `*.jsonl` and `*.jsonl.zst` under `~/.codex/sessions`, and the `chat_history.jsonl` of each session under `~/.grok/sessions`. Nothing else in a CLI's folder is opened, so no sign-in file is read. The files are only read.
+
+Where the copies are kept: on the server in the session archive (`~/sutradhar/archive/<runner>/<cli>/`, unchanged files) and in the search store in PostgreSQL (the words of each message, the commands run and a trimmed copy of what came back; `docs/SEARCH.md`). A second machine started with `--snapshots` mirrors the archive. Nothing is sent to anyone else.
+
+What the copies are for, and so what is missing without them: search over session history (`sut search` and the console's Search page still search the ledger and Sutradhar's own files), the figures of what each session used, and carrying a session thread from one machine to the other.
+
+Changing the answer needs no restart; the runner reads it again on every pass. Changing `all` to `none` stops further copies and removes nothing: what was copied stays in the archive and in the search store until the owner deletes it, and no command does that yet (`docs/INSTALL.md`, section 13). The runner flag `--no-archive` copies nothing whatever the setting says.
 
 ## Keys read at start
 
@@ -52,6 +71,7 @@ Order in the queue is first in, first out among connected jobs. There is no sett
   "console_url": "http://<server>:<port>",
   "server_name": "the server",
   "per_agent": 2,
+  "copy_transcripts": "none",
   "runners": {
     "runner-second": {"parallel": 3, "job_timeout_seconds": 3600}
   }

@@ -598,7 +598,9 @@ def main() -> int:
     ap.add_argument("--parallel", type=int, default=None,
                     help="how many jobs this runner works on at once (the console hands out only jobs that are "
                          "not connected to one already running; setting parallel)")
-    ap.add_argument("--no-archive", action="store_true", help="do not ship transcripts from this machine")
+    ap.add_argument("--no-archive", action="store_true",
+                    help="never copy session transcripts from this machine, whatever the setting copy_transcripts says "
+                         "(without this flag the setting decides, and nothing is copied until the owner has set it)")
     ap.add_argument("--working-copy", action="store_true",
                     help="laptop: keep a working copy and an outbox, and read profiles from the copy")
     ap.add_argument("--snapshots", default="", help="laptop: folder for nightly dumps and the archive mirror")
@@ -625,7 +627,9 @@ def main() -> int:
         threading.Thread(target=local.run_forever, daemon=True,
                          args=(Client(a.name), Path(a.snapshots) if a.snapshots else None, log)).start()
     log(f"{a.name} started; console {api.url}; agents here: {', '.join(profiles.all_profiles()) or 'none'}")
-    if not a.no_archive and not a.once:
+    if a.no_archive:
+        log("archive: no session transcript is copied from this machine (--no-archive)")
+    elif not a.once:                     # what is copied, if anything, is the owner's answer: see shipper.py
         threading.Thread(target=shipper.Shipper(Client(a.name)).run_forever,
                          kwargs={"log": log}, daemon=True).start()
     offline = False

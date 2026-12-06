@@ -12,7 +12,7 @@ One search over three things, from an agent, from the console and from the comma
 
 - **the ledger:** tickets, notes, messages in Talk;
 - **Sutradhar's own files:** routines, scripts, rules, agent profiles, work folders;
-- **all session history:** every session of every model CLI on both machines, merged without loss and without duplicates.
+- **all session history:** every session of every model CLI on both machines, merged without loss and without duplicates. A machine's sessions are there only if its owner set `copy_transcripts` to `all` on it; until then its runner copies nothing (`docs/SETTINGS.md`, "Copying session transcripts").
 
 Every hit shows where it came from, its date, the matching line, and a way to open what surrounds it.
 
@@ -94,7 +94,7 @@ How the rules are set, so that they do not rest on good behaviour alone:
 
 Stages 0 to 7 are done (2026-12-05): the store, the loading of the archive, the index of the ledger and of Sutradhar's own files, `sut search`, the console's Search page, the search before every job from the owner, the tightened guard, the search record and the rules for agents.
 
-Stage 8 was carried out once, on an installation that had a corpus on each machine. A fresh installation has no corpus and skips stages 1, 6 and 8. The `corpus*`, `prompts` and `usage-corpus` commands exist for an installation that has one.
+Stage 8 was carried out once, on an installation that had a corpus on each machine. A fresh installation has no corpus and skips stages 1, 6 and 8. It needs no other tool to fill the store: the runners copy the transcripts and the console loads them, from the day the owner says `all`, including what was on disk before that day. The `corpus*`, `prompts` and `usage-corpus` commands exist for an installation that has one.
 
 ### The account of a corpus (stage 8, step 1)
 

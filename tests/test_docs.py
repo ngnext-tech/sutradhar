@@ -112,3 +112,23 @@ def test_the_makers_name_is_written_one_way():
         if any(m.group(0) != name for m in other.finditer(data.decode("utf-8", "replace"))):
             found.append(path)
     assert not found, f"the maker's name is written another way in: {', '.join(found)}"
+
+
+def test_the_owner_is_asked_before_any_transcript_is_copied():
+    """The set-up prompt asks, the guides say what is copied and that the default copies nothing,
+    and no install script or service file switches the copying on by itself."""
+    from sutradhar_agent import settings
+    assert settings.DEFAULTS["copy_transcripts"] == "ask"
+    prompt = (REPO / "SETUP-PROMPT.md").read_text(encoding="utf-8")
+    asked = [line for line in prompt.splitlines() if line.startswith("| If there is a runner: may it copy session transcripts")]
+    assert len(asked) == 1 and "started by hand" in asked[0] and asked[0].rstrip().endswith("no restart |")
+    assert "| No (`none`)" in asked[0], "the default offered to the owner is not to copy"
+    assert "No transcript is copied without the owner's answer" in prompt
+    for doc, words in (("docs/INSTALL.md", ("### What a runner copies to the server, and only if you say so", "Coming from a version before 0.9.49")),
+                       ("docs/SETTINGS.md", ("## Copying session transcripts", "sessions started by hand")),
+                       ("README.md", ("Until they have answered, nothing is copied",))):
+        text = (REPO / doc).read_text(encoding="utf-8")
+        assert all(w in text for w in words), f"{doc} does not say it"
+    for f in sorted((REPO / "deploy").iterdir()):
+        if f.is_file():
+            assert "copy_transcripts" not in f.read_text(encoding="utf-8", errors="replace").lower(), f"{f.name} answers for the owner"

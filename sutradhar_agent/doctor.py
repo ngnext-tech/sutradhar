@@ -243,6 +243,23 @@ def run(role: str = "", url: str = "") -> list[dict]:
         runners = []
     add("runner key", "ok" if runners else "skip", ", ".join(runners) if runners else "no runner has a key on this machine yet")
 
+    # What a runner here copies to the server is its owner's answer, and no answer copies nothing.
+    if not runners:
+        add("transcripts", "skip", "no runner on this machine, so nothing here is copied to the server")
+    else:
+        from . import settings, shipper
+        unasked = []
+        for name in runners:
+            written = str(settings.get("copy_transcripts", name)).strip()
+            said = settings.copy_transcripts(name)
+            if said == "ask":
+                unasked.append(name + ("" if written.lower() == "ask" else f" (copy_transcripts is {written!r}, which is neither \"all\" nor \"none\")"))
+        if unasked:
+            add("transcripts", "warn", f"{', '.join(unasked)}: {shipper.SAYS['ask'].split(' (')[0]}; search over session history has nothing from this machine",
+                'ask the owner, then put "copy_transcripts": "all" or "none" in settings.json in the data folder (docs/SETTINGS.md says what each means)')
+        else:
+            add("transcripts", "ok", "; ".join(f"{name}: {shipper.SAYS[settings.copy_transcripts(name)]}" for name in runners))
+
     # A runner installed as a service looks on the PATH its unit file gives it, not on this shell's.
     where = os.environ.get("PATH", "")
     try:

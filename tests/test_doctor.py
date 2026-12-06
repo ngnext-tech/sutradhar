@@ -121,3 +121,42 @@ def test_a_time_zone_nobody_has_is_a_failure(tmp_path, monkeypatch):
         assert by["settings file"]["state"] == "ok" and "not checked" in by["settings file"]["detail"]
     else:
         assert by["settings file"]["state"] == "FAIL"
+
+
+def test_the_check_says_whether_transcripts_are_copied_and_that_an_unasked_owner_copies_nothing(tmp_path, monkeypatch):
+    """A runner copies session transcripts to the server only on its owner's answer; the check shows the answer."""
+    import os
+    import time
+    from sutradhar_agent import settings, shipper
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_KEYS", str(tmp_path / "keys"))
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_COPY_TRANSCRIPTS", raising=False)
+    (tmp_path / "keys").mkdir()
+    check = lambda: {r["check"]: r for r in doctor.run("second", "http://127.0.0.1:9")}["transcripts"]
+    assert check()["state"] == "skip"                                   # no runner here: nothing to copy
+    (tmp_path / "keys" / "runner-x.json").write_text("{}", encoding="utf-8")
+
+    assert settings.DEFAULTS["copy_transcripts"] == "ask" and settings.copy_transcripts("runner-x") == "ask"
+    r = check()
+    assert r["state"] == "warn" and "runner-x" in r["detail"] and "has not been asked" in r["detail"]
+    assert '"all" or "none"' in r["fix"]
+
+    f, n = tmp_path / "settings.json", [0]
+
+    def say(text):
+        f.write_text(text, encoding="utf-8")
+        n[0] += 1
+        os.utime(f, (time.time() + 60 * n[0],) * 2)
+
+    say('{"copy_transcripts": "none"}')
+    r = check()
+    assert r["state"] == "ok" and shipper.SAYS["none"] in r["detail"]
+    say('{"copy_transcripts": "ALL"}')
+    r = check()
+    assert r["state"] == "ok" and shipper.SAYS["all"] in r["detail"]
+    say('{"copy_transcripts": true}')                                   # not one of the two words: nothing is copied, and the check says why
+    r = check()
+    assert settings.copy_transcripts("runner-x") == "ask"
+    assert r["state"] == "warn" and "'True'" in r["detail"] and "neither" in r["detail"]
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_COPY_TRANSCRIPTS", "none")    # a service file may say it too
+    assert check()["state"] == "ok"

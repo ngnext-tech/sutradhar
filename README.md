@@ -6,7 +6,7 @@ Sutradhar ("the one who holds the thread") keeps one person's work moving across
 
 It is a ledger, a queue and a small console, plus the scripts and hooks that force every session to read the ledger and write to it. The model is replaceable: Claude Code, Codex or any other terminal agent works from the same ledger.
 
-Status: 0.9.48, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
+Status: 0.9.49, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
 
 <img src="docs/img/console-waiting.png" alt="The console on a phone: the list of what waits on the owner, with an answer box under each item" width="320">
 
@@ -23,7 +23,7 @@ Open Claude Code, Codex or another terminal agent in that folder and say:
 
 > Read SETUP-PROMPT.md and set Sutradhar up with me.
 
-The agent asks you a few questions first. It shows every command that needs `sudo` before it runs it, never reads a CLI's sign-in, and checks each step with one command that says pass or fail per check (`python -m sutradhar_agent.doctor`). The console listens on that machine only, unless you choose a wider address. Nothing in the repository installs anything by being cloned or read.
+The agent asks you a few questions first. It shows every command that needs `sudo` before it runs it, never reads a CLI's sign-in, asks before any session transcript is copied into the archive, and checks each step with one command that says pass or fail per check (`python -m sutradhar_agent.doctor`). The console listens on that machine only, unless you choose a wider address. Nothing in the repository installs anything by being cloned or read.
 
 The same steps by hand, and everything after the first install (a second machine, a public name with sign-in, updating, removing), are in `docs/INSTALL.md`.
 
@@ -59,7 +59,7 @@ Sutradhar is built from those findings. See `docs/DESIGN.md`.
 | What stands behind "done" | A ticket is not closed on a sentence; what goes out to other people is read by a second agent first | `docs/PROOF.md` |
 | Routines | Work on a schedule, with a script in front that decides whether a model is needed at all; reminders with no model | `docs/ROUTINES.md` |
 | Sessions | A full interactive session opened as a named agent on the machine the owner names | `docs/SESSIONS.md` |
-| Archive and search | Every session transcript of every CLI on both machines is kept unchanged and can be searched together with the ledger | `docs/SEARCH.md` |
+| Archive and search | If the owner of a machine says so, every session transcript of every CLI on it is kept unchanged on the server and can be searched together with the ledger. Until they have answered, nothing is copied | `docs/SEARCH.md`, `docs/SETTINGS.md` |
 | Settings | How an installation behaves is set in one file in its private data folder, not in code | `docs/SETTINGS.md` |
 | Thread sync | A session run on one machine can be opened in its own CLI on the other, in the matching folder | `sutradhar_agent/threads/__init__.py` |
 

@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.48 (`VERSION`).
+0.9.49 (`VERSION`).
 
 ## What is built
 
@@ -23,7 +23,7 @@ The state of a particular installation (what runs where, since when, what waits 
 | Proof behind "done" | A closing is checked by rule; outbound work is read by a second agent | `docs/PROOF.md` |
 | Routines and reminders | Scheduled work with a script in front that decides whether a model is needed | `docs/ROUTINES.md` |
 | Sessions | A full interactive `claude` session opened as a named agent on a named machine | `docs/SESSIONS.md` |
-| Archive and search | Every transcript kept unchanged; one search over ledger, files and session history | `docs/SEARCH.md` |
+| Archive and search | Every transcript kept unchanged, from each machine whose owner said so (`copy_transcripts`; unanswered, nothing is copied); one search over ledger, files and session history | `docs/SEARCH.md`, `docs/SETTINGS.md` |
 | Second machine | Working copy, outbox for offline writes, nightly snapshots, a standby console | `sutradhar_agent/local.py`, `sutradhar_console/standby.py` |
 | Notifications | Web push to the owner's own devices | `sutradhar_console/push.py` |
 | Files | A file named in an answer opens in the console; the owner can give a file | `sutradhar_console/files.py` |
@@ -34,6 +34,7 @@ The state of a particular installation (what runs where, since when, what waits 
 ## In flight
 
 - **Making the repository fit for strangers.** Done: one documented settings file (`docs/SETTINGS.md`), with the name of the server as a setting. Done as well: an install guide (`docs/INSTALL.md`) and a set-up prompt for the owner's own agent (`SETUP-PROMPT.md`), followed from nothing on a clean Ubuntu 24.04 machine by an agent that knew only the repository; installation state moved out of the repository. Not yet rehearsed from nothing: a Windows second machine, and agent work on a machine whose CLI was signed in for the rehearsal. Code comments, some identifiers and several documents still carry the first installation's own names for its two machines.
+- **The owner is asked before any transcript is copied (0.9.49).** A runner copies session transcripts to the server only when its machine's `settings.json` says `copy_transcripts`: `all`; unanswered, it copies nothing, and the check command says so. The set-up prompt asks the question. An installation updated from an earlier version stops copying until the key is set (`docs/INSTALL.md`, section 10). Not built: a choice between all and none, and a command that removes what was copied.
 - **Not built yet, next in the planned order:** outbound routes (mail, posts), each send carrying a key so a retry cannot act twice; a container or operating-system sandbox around unattended runs.
 - **Thread sync** covers `claude` threads only. Nothing in this repository syncs `codex` or other CLIs' threads.
 
@@ -49,6 +50,7 @@ Each part's document has its own "Limits" section. The ones a contributor should
 | Intake | The split uses a model and can miss a boundary. Lookup matches words, not meaning. Splitting runs for `claude` agents only. The folder choice is a judgement | `docs/INTAKE.md` |
 | Proof | "Answers" is not "is right". A file's existence is checked, not its content | `docs/PROOF.md` |
 | Routines | A minute that passes while the console is down is skipped. No console page lists routines | `docs/ROUTINES.md` |
+| Copying transcripts | All sessions of the supported CLIs for a user, or none; nothing in between. No command removes what was copied | `docs/SETTINGS.md`, `docs/INSTALL.md` |
 | Search | Words and phrases only, no search by meaning. A reader change that changes keys needs a reload and `verify` | `docs/SEARCH.md` |
 | Sessions | Cannot be listed or closed from the console. None on a machine without a runner | `docs/SESSIONS.md` |
 | Standby console | Answers on tickets only. The owner's key is protected by the operating system on Windows only | `sutradhar_console/standby.py`, `sutradhar_db/signing.py` |

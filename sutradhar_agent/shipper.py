@@ -1,13 +1,19 @@
 # Copyright 2026 NG-NeXT Tech Private Limited
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Ships session transcripts from this machine to the archive on the server.
+"""Ships session transcripts from this machine to the archive on the server, if its owner said so.
 
-Every transcript the model CLIs write here is sent, as it grows, whether the session was
-started by the runner or by hand. Files are only read: never changed, moved or deleted.
-Only transcript files are touched: `*.jsonl` under the Claude and Codex folders, the
-sessions Codex has compressed (`*.jsonl.zst`), and the `chat_history.jsonl` of each Grok
-session. Nothing else in a CLI's folder is opened, so no login or credential file is ever read.
+Nothing is sent until the owner of the machine has answered: the setting `copy_transcripts`
+in this machine's `settings.json` is "all" or "none", and until it is set it counts as "ask",
+which sends nothing (`docs/SETTINGS.md`). The setting is read again on every pass, so a
+changed answer holds within one pass and needs no restart.
+
+With "all", every transcript the model CLIs write here is sent, as it grows, whether the
+session was started by the runner or by hand, and whether it was written before or after
+the answer. Files are only read: never changed, moved or deleted. Only transcript files are
+touched: `*.jsonl` under the Claude and Codex folders, the sessions Codex has compressed
+(`*.jsonl.zst`), and the `chat_history.jsonl` of each Grok session. Nothing else in a CLI's
+folder is opened, so no login or credential file is ever read.
 """
 from __future__ import annotations
 
@@ -17,6 +23,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
+from . import settings
 from .client import ApiError, Client, Offline
 
 CHUNK = 4 * 1024 * 1024
@@ -29,6 +36,14 @@ def default_roots() -> dict[str, Path]:
 
 
 PATTERNS = {"claude": ("*.jsonl",), "codex": ("*.jsonl", "*.jsonl.zst"), "grok": ("chat_history.jsonl",)}
+
+# What a runner's log and the check command say for each answer.
+SAYS = {
+    "all": 'session transcripts on this machine are copied to the server (copy_transcripts is "all")',
+    "none": 'no session transcript is copied from this machine (copy_transcripts is "none")',
+    "ask": 'no session transcript is copied from this machine: its owner has not been asked yet '
+           '(set copy_transcripts to "all" or "none" in settings.json)',
+}
 
 
 def transcripts(tool: str, root: Path):
@@ -97,9 +112,16 @@ class Shipper:
                 self.sent[key] = done
         return total
 
+    def answer(self) -> str:
+        """What the owner of this machine said about copying: "all", "none" or "ask"."""
+        return settings.copy_transcripts(self.api.w.name)
+
     def sweep(self) -> tuple[int, int]:
-        """One pass over every transcript folder. Returns (files sent, bytes sent)."""
+        """One pass over every transcript folder. Returns (files sent, bytes sent).
+        Without the owner's "all" no folder is looked at and nothing is sent."""
         files = total = 0
+        if self.answer() != "all":
+            return files, total
         for tool, root in self.roots.items():
             if not root.is_dir():
                 continue
@@ -123,7 +145,12 @@ class Shipper:
         return files, total
 
     def run_forever(self, interval: float = 20.0, log=print) -> None:
+        told = None
         while True:
+            said = self.answer()
+            if said != told:                # at start, and whenever the owner changes the answer
+                log("archive: " + SAYS[said])
+                told = said
             try:
                 files, total = self.sweep()
                 if files:

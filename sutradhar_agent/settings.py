@@ -40,7 +40,13 @@ DEFAULTS: dict = {
     # Where a user of the console gets the source of the copy that is running: the "Source" link at the
     # foot of every page. Whoever runs a changed copy for other people sets it to where that source is.
     "source_url": "https://github.com/ngnext-tech/sutradhar",
+    # Whether a runner copies the session transcripts of the model CLIs on its machine to the server:
+    # "all", "none", or "ask", which means the owner has not answered yet and nothing is copied.
+    # Each machine has its own file, so each machine has its own answer.
+    "copy_transcripts": "ask",
 }
+
+COPY_ANSWERS = ("all", "none")
 
 _cache: dict = {"file": None, "mtime": None, "data": {}}
 
@@ -93,6 +99,14 @@ def Server() -> str:
     """The same, to start a sentence with."""
     s = server()
     return s[:1].upper() + s[1:]
+
+
+def copy_transcripts(runner: str = "") -> str:
+    """What the owner of this machine said about copying its session transcripts to the server:
+    "all" or "none". Anything else, a word this code does not know included, is "ask": the owner
+    has not answered, and nothing is copied until they do."""
+    said = str(get("copy_transcripts", runner)).strip().lower()
+    return said if said in COPY_ANSWERS else "ask"
 
 
 # ---------------------------------------------------------------- the console installed on this machine

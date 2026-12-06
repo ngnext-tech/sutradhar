@@ -20,7 +20,7 @@ Comments and some file names in `deploy/` still use the first installation's own
 | PostgreSQL | the server | The ledger, the messages, the job queue, the search store |
 | Console | the server | A web app on an address and port you choose at install time (`127.0.0.1` and 8747 unless you say otherwise). The owner's pages, and the API that runners and agents call |
 | Runner | each machine | Takes jobs from the console and starts the official `claude` or `codex` CLI. It only dials out |
-| Session archive | the server | Raw transcript files, sent by each runner |
+| Session archive | the server | Raw transcript files, sent by each runner whose machine's owner said so (`copy_transcripts`, section 8). Nothing is sent until then |
 | Working copy, outbox, snapshots | the second machine | A copy of the tickets, profiles and rules; writes made while the server is unreachable; nightly dumps |
 
 See `docs/ARCHITECTURE.md` for the decisions behind this.
@@ -54,7 +54,7 @@ The `deploy/` scripts and unit files hard-code these paths under the home folder
 | `~/sutradhar/app` | The checkout of this repository. Scripts are run from here |
 | `~/sutradhar/venv` | The Python virtual environment |
 | `~/sutradhar-data` | The private data folder (`NG_NEXT_SUTRADHAR_DATA`) |
-| `~/sutradhar/archive/<runner>/<cli>/...` | The session archive (override: `NG_NEXT_SUTRADHAR_ARCHIVE`) |
+| `~/sutradhar/archive/<runner>/<cli>/...` | The session archive (override: `NG_NEXT_SUTRADHAR_ARCHIVE`). Empty unless a runner copies transcripts (section 8) |
 | `~/sutradhar/backups/nightly` | Nightly dumps (override: `NG_NEXT_SUTRADHAR_BACKUPS`) |
 | `~/sutradhar/export` | A local git repository; the nightly export writes every ticket as a file into its folder `tickets/` |
 | `~/sutradhar/files/<id>/<name>` | Files given through the console or attached by agents |
@@ -86,17 +86,19 @@ Keys in `settings.json` that code reads:
 |---|---|
 | `console_url` | The console's address for runners, agents and `sut`. `NG_NEXT_SUTRADHAR_URL` comes first |
 | `timezone` | Zone for routine schedules and reminders. UTC if not set |
+| `copy_transcripts` | Whether the runner on this machine copies session transcripts to the server: `all` or `none`. Not set, nothing is copied (section 8) |
 | `machines` | Your names for your machines, each mapped to a runner name. Used by `sut open --on NAME` |
 | `access`, `access_standby` | Sign-in through Cloudflare Access: `hostname`, `team`, `aud`, `email`, optional `password_login` |
 | `writer_required_from` | Only for the file checker `tools/sutradhar.py`; see `docs/LEDGER-FORMAT.md` |
 | `mail_app_config` | Only for `tools/mail_watch.py`; see its header |
 | `server_name`, `per_agent`, `parallel`, `job_timeout_seconds`, `poll_seconds`, `stale_job_minutes`, `runner_quiet_seconds`, `reviewer_agent`, `runners` | See `docs/SETTINGS.md` for each, its default and the order in which values are taken |
 
-A minimal file for the second machine:
+A minimal file for the second machine, with its owner's answer about transcripts:
 
 ```json
 {
-  "console_url": "http://<server>:<port>"
+  "console_url": "http://<server>:<port>",
+  "copy_transcripts": "none"
 }
 ```
 
@@ -129,11 +131,12 @@ Do this as the user that will own the files and run the services. That user need
    ~/sutradhar/venv/bin/pip install -r ~/sutradhar/app/requirements.txt
    ```
 
-4. Make the data folder: `mkdir -m 700 ~/sutradhar-data`. Add a `settings.json` in it if you want a `timezone` or other keys; with none, every setting has its default. For example:
+4. Make the data folder: `mkdir -m 700 ~/sutradhar-data`. Add a `settings.json` in it if you want a `timezone` or other keys; with none, every setting has its default. Decide here whether this machine's session transcripts are to be copied into the archive and the search store (`copy_transcripts`: `all` or `none`; section 8 says what that covers). Left out, nothing is copied. For example:
 
    ```json
    {
-     "timezone": "Europe/Paris"
+     "timezone": "Europe/Paris",
+     "copy_transcripts": "none"
    }
    ```
 5. Run the installer from the repository root:
@@ -207,6 +210,20 @@ To add a named agent:
 
 A runner's name must start with `runner-`. The search store tells machines apart by that name: a runner whose name contains `laptop` is counted as the second machine, any other as the first (`sutradhar_memory/load.py`).
 
+### What a runner copies to the server, and only if you say so
+
+A runner can copy the session transcripts of the model CLIs on its machine to the server, where they are kept unchanged in the archive and loaded into the search store. That is every session of Claude Code, Codex and Grok in the home folder of the user the runner runs as: the ones Sutradhar started, the ones you started by hand for other work, and the ones written before Sutradhar was installed. It reads only transcript files, never a sign-in file, and sends them only to your own server.
+
+It copies nothing until you have answered, per machine, in that machine's `settings.json`:
+
+```json
+{
+  "copy_transcripts": "all"
+}
+```
+
+`all` copies, `none` does not, and a file without the key copies nothing and makes the check command say that the owner has not been asked (the line `transcripts`). Without the copies, search still covers the ledger and Sutradhar's own files, but not session history, and there are no usage figures and no thread sync. The answer can be changed at any time and needs no restart. `docs/SETTINGS.md`, "Copying session transcripts", has the whole of it, including what stays on the server when you change your mind.
+
 Before a runner starts agent work it proves, with a real test call of each CLI, that the check before commands is called. This happens once per CLI version and once a day, and uses a small amount of your plan. If the proof fails, no agent work starts on that machine and the reason is reported (`docs/GATE.md`).
 
 ### On the server
@@ -218,11 +235,11 @@ sh deploy/install-runner.sh [NAME] [--url CONSOLE_ADDRESS]        # default name
 
 It makes the runner's key, registers it as a `script` writer, writes `/etc/systemd/system/sutradhar-runner.service` from `deploy/sutradhar-runner.service`, and enables and restarts the service `sutradhar-runner`. Safe to repeat.
 
-The unit sets `NG_NEXT_SUTRADHAR_URL` to where the console installed on this machine listens (`--url` says otherwise) and a fixed `PATH`: `~/.local/bin`, `~/.npm-global/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`. The CLIs must be found on it. If yours are installed elsewhere, edit the unit. Logs: `journalctl -u sutradhar-runner`.
+The unit sets `NG_NEXT_SUTRADHAR_URL` to where the console installed on this machine listens (`--url` says otherwise) and a fixed `PATH`: `~/.local/bin`, `~/.npm-global/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`. The CLIs must be found on it. If yours are installed elsewhere, edit the unit. Logs: `journalctl -u sutradhar-runner` (with `sudo` if your user may not read the system journal). Privileged commands the script runs: `sudo tee` to write the unit file, `sudo systemctl daemon-reload`, `enable` and `restart` for `sutradhar-runner`, and the administrative `psql` to register the runner's key.
 
 ### On a second machine, Windows
 
-1. Check out the repository. Set `NG_NEXT_SUTRADHAR_DATA` for your user to a folder of your choice, and put a `settings.json` with `console_url` in it.
+1. Check out the repository. Set `NG_NEXT_SUTRADHAR_DATA` for your user to a folder of your choice, and put a `settings.json` with `console_url` in it, and with `copy_transcripts` if this machine's transcripts are to be copied to the server (above).
 2. From the repository root in PowerShell, with no administrator rights:
 
    ```powershell
@@ -330,7 +347,7 @@ In the console, open Activity on each device, press "Turn on for this device", a
 |---|---|
 | Scheduled routines and reminders | `docs/ROUTINES.md` |
 | Full interactive sessions (`sut open`) | `docs/SESSIONS.md`. The runner records the folder as trusted in the CLI's own file first, keeping a copy |
-| Search over the ledger, files and session history | `docs/SEARCH.md`. The console keeps the store current. `NG_NEXT_SUTRADHAR_MEMORY=0` turns that off |
+| Search over the ledger, files and session history | `docs/SEARCH.md`. The console keeps the store current. `NG_NEXT_SUTRADHAR_MEMORY=0` turns that off. Session history is there only from machines whose owner set `copy_transcripts` to `all` (section 8) |
 | Carrying session threads between two machines | `python -m sutradhar_agent.threads -h`, `sutradhar_agent/threads/sync.py` |
 
 ## 10. Day to day
@@ -374,10 +391,12 @@ The restore shown goes into a scratch database, which is how a dump is proven. T
 
 1. Wait until no job is running (below).
 2. Take a dump.
-3. Bring `~/sutradhar/app` to the new commit. Install any new packages from `requirements.txt`.
+3. Bring `~/sutradhar/app` to the new commit (`git pull`; if it was cloned from another folder on the machine, bring that folder up to date first). Install any new packages from `requirements.txt`.
 4. `sh deploy/install-console.sh`. It applies new migrations (`python -m sutradhar_db init`; each migration runs in one transaction and is recorded in `sutradhar.schema_migrations`), keeps the address and port the console listens on, and restarts the console. (The header of the first migration file names a command `migrate`; there is none, `init` is the one.)
 5. `sudo systemctl restart sutradhar-runner`, and restart the runner on the second machine.
 6. Run the check command (`python -m sutradhar_agent.doctor`): `console answers` shows the new version and `ledger` is `ok`.
+
+Coming from a version before 0.9.49: runners copied session transcripts to the server without asking. From 0.9.49 a runner copies nothing until `copy_transcripts` is set in its machine's `settings.json` (section 8). To keep the copies going without a gap, put `"copy_transcripts": "all"` into the file on each machine before step 5; to stop them, put `"none"`. What was copied before stays where it is.
 
 ### Restarting safely: only when no job is running
 
@@ -464,4 +483,6 @@ Cloudflare, if used: delete the DNS record, the Access application and the tunne
 - The owner's signing key is held by the console. It is as safe as the owner's sign-in and the service user's files.
 - The check before commands is a net, not a proof. Read "Limits, stated plainly" in `docs/GATE.md`.
 - Loss of both machines at once loses the data, unless you copy the dumps and the archive elsewhere yourself.
+- Saying `none` to copying transcripts after `all` stops further copies only. No command removes what was copied: the files under `~/sutradhar/archive/<runner>/` can be deleted by hand, and so can the copy a second machine keeps under its snapshots folder, but the messages already loaded into the search store stay in the database until the tables whose names begin with `mem_` are emptied, which also removes the search store's copy of every other machine's history.
+- With `all`, the copy covers every session of the supported CLIs for that user, not only Sutradhar's own. There is no choice in between yet.
 - A Linux second machine has no install script and no test (section 8). The token form of `cf_access_setup.py` has not been run against a live account (section 9).
