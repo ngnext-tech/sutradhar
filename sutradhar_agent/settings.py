@@ -36,6 +36,9 @@ DEFAULTS: dict = {
     # The named agent that reads what is about to go out to other people before the owner is asked.
     # No agent of that name: nothing is reviewed.
     "reviewer_agent": "reviewer",
+    # Where a user of the console gets the source of the copy that is running: the "Source" link at the
+    # foot of every page. Whoever runs a changed copy for other people sets it to where that source is.
+    "source_url": "https://github.com/ngnext-tech/sutradhar",
 }
 
 _cache: dict = {"file": None, "mtime": None, "data": {}}

@@ -28,6 +28,7 @@ The file is read again when it changes. The keys in the first table need no rest
 | `poll_seconds` | `3.0` | How often an idle runner asks for work. `--poll` comes first | runner |
 | `stale_job_minutes` | `3` | A running job whose runner has not been heard from for this long is put back in the queue | console |
 | `reviewer_agent` | `reviewer` | The named agent that reads what is about to go out to other people before the owner is asked (`docs/PROOF.md`). If no agent has that name, nothing is reviewed | console |
+| `source_url` | `https://github.com/ngnext-tech/sutradhar` | Where the "Source" link at the foot of every console page leads. Whoever runs a changed copy for other people sets it to where the source of that copy is; the licence asks for it | console |
 | `runner_quiet_seconds` | `600` | The owner is told when a runner has not asked for work for this long while work waits for it | console |
 
 Order in the queue is first in, first out among connected jobs. There is no setting that lets a later job pass an earlier one it is connected to.

@@ -33,7 +33,7 @@ from psycopg_pool import ConnectionPool
 from sutradhar_agent import profiles
 from sutradhar_db import export, signing, store
 
-from sutradhar_agent import intake, settings
+from sutradhar_agent import about, intake, settings
 from sutradhar_memory import load as memload, search as memsearch
 from . import access, archive, auth, decisions, files, proof, push, routines
 
@@ -42,6 +42,7 @@ VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
 COOKIE = "sutradhar_session"
 
 templates = Jinja2Templates(directory=HERE / "templates")
+templates.env.globals["made"] = about.foot      # the foot of every page: what this is, who makes it, where its source is
 
 
 class State:
@@ -136,6 +137,7 @@ def push_contact() -> str:
 
 
 def startup() -> None:
+    print(f"{about.line()}: console", flush=True)
     S.console = signing.load_writer("console")
     S.owner = signing.load_writer("owner")
     S.fetch = proof.url_answers            # how a web address in evidence is checked; tests replace it

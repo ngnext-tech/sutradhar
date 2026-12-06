@@ -65,8 +65,12 @@ By making a contribution to this project, I certify that:
 
 ## Security
 
-Do not open a public issue for something that lets one person read or change another's ledger, or that gets past the check before commands. Write to the contact address in `README.md` instead, and say how to reproduce it.
+Do not open a public issue for something that lets one person read or change another's ledger, or that gets past the check before commands. Report it in private, as `SECURITY.md` says.
 
 ## Contact
 
 The address is in `README.md`, under "Contact".
+
+## A new source file
+
+A new source file starts with two lines, as every file here does: `Copyright 2026 NG-NeXT Tech Private Limited` and `SPDX-License-Identifier: AGPL-3.0-or-later`, in the comment form of its language. A test fails when one is missing. The company's name is written NG-NeXT, exactly so.

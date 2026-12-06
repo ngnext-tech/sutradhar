@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you refer to this software, please cite it as below."
+type: software
+title: "Sutradhar"
+abstract: "Keeps one person's work moving across many AI coding sessions without losing tasks: a ledger, a queue and a small console."
+authors:
+  - name: "NG-NeXT Tech Private Limited"
+    website: "https://ngnext.tech"
+license: AGPL-3.0-or-later
+repository-code: "https://github.com/ngnext-tech/sutradhar"
+url: "https://ngnext.tech"

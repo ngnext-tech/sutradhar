@@ -150,3 +150,9 @@ pre.file { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9em; }
 .card.decided { border-left: 4px solid var(--line); }
 .card .outcome { margin-bottom: 0; }
 .thread .about { font-size: 0.8rem; margin-left: 0.3rem; }
+
+/* The foot of a page: what this is, who makes it, where its source is. Not on a chat page,
+   where the message box holds the foot of the screen. */
+.made { margin: 2.5rem 0 0; text-align: center; font-size: 0.78rem; color: var(--soft); }
+.made a { color: inherit; }
+body.chat .made { display: none; }

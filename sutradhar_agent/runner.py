@@ -23,7 +23,7 @@ from pathlib import Path
 
 from sutradhar_db import signing
 
-from . import adapters, intake, local, profiles, sessions, settings, shipper
+from . import about, adapters, intake, local, profiles, sessions, settings, shipper
 from .client import ApiError, Client, Offline
 
 REPO = Path(__file__).resolve().parent.parent
@@ -620,6 +620,7 @@ def main() -> int:
         os.environ["NG_NEXT_SUTRADHAR_WORKING_COPY"] = str(local.working_copy())
         os.environ["NG_NEXT_SUTRADHAR_PROFILE_DIR"] = str(local.working_copy())
     api = Client(a.name)
+    log(f"{about.line()}: {a.name}")
     if a.working_copy and not a.once:
         threading.Thread(target=local.run_forever, daemon=True,
                          args=(Client(a.name), Path(a.snapshots) if a.snapshots else None, log)).start()

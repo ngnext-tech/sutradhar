@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.45 (`VERSION`).
+0.9.47 (`VERSION`).
 
 ## What is built
 
@@ -56,7 +56,7 @@ Each part's document has its own "Limits" section. The ones a contributor should
 | Install scripts | A fixed layout under the service user's home. `deploy/cf_access_setup.py` takes its credential from the environment; its token form has not been run against a live account | `docs/INSTALL.md` |
 | Legacy tools | The `corpus*`, `prompts` and `usage-corpus` commands of `sutradhar_memory` and `tools/import_personas.py` served one earlier private store. A fresh installation does not need them | `docs/SEARCH.md` |
 | Documents | The header of `db/migrations/0001_core.sql` names a `migrate` command; it is `init` | |
-| Licence | AGPL-3.0-or-later (`LICENSE`); contributions come in under it with a sign-off (`CONTRIBUTING.md`). The console has no page that offers its users the source, which the licence asks of anyone who runs a changed copy as a service for others | `README.md` |
+| Licence | AGPL-3.0-or-later (`LICENSE`); contributions come in under it with a sign-off (`CONTRIBUTING.md`). The console names its maker and links to its source at the foot of every page except a chat page (the setting `source_url`), which the licence asks of anyone who runs a changed copy as a service for others. Every source file carries the copyright line and the licence tag, and a test fails when one does not. The names are not covered by the licence (`TRADEMARKS.md`) | `README.md` |
 
 ## Open design questions
 

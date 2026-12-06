@@ -1630,3 +1630,16 @@ def test_what_only_a_corpus_holds_is_added_and_marked(site, tmp_path):
         assert mem.counts(c)["by_origin"] == {"file": 3, "corpus": 3, "prompt": 1}
     lost = helper.call("GET", "/api/search?q=quokka&where=chats")["chats"][0]
     assert lost["note"] == "the prompt only; the thread itself is lost" and lost["session"] == "gone-thread-9"
+
+
+def test_a_page_says_whose_the_tool_is_and_where_its_source_is(site, monkeypatch):
+    client, console, *_ = site
+    client.cookies.clear()
+    page = client.get("/login")
+    assert page.status_code == 200
+    assert f'Sutradhar {console.VERSION} by <a href="https://ngnext.tech" rel="noreferrer">NG-NeXT</a>' in page.text
+    assert '<a href="https://github.com/ngnext-tech/sutradhar" rel="noreferrer">Source</a> · AGPL-3.0-or-later' in page.text
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_SOURCE_URL", "https://example.org/my-copy")
+    assert '<a href="https://example.org/my-copy" rel="noreferrer">Source</a>' in client.get("/login").text
+    assert client.post("/login", data={"password": "a long password"}).status_code == 303
+    assert '<footer class="made">' in client.get("/waiting").text

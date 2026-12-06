@@ -38,7 +38,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from sutradhar_agent import local, settings
+from sutradhar_agent import about, local, settings
 from sutradhar_agent.client import ApiError, Client, Offline, console_url
 from sutradhar_db import signing
 
@@ -54,6 +54,7 @@ LOOPBACK = ("127.0.0.1", "::1")
 SERVER = dict(host="127.0.0.1", log_config=None, access_log=False, proxy_headers=False)
 
 templates = Jinja2Templates(directory=HERE / "templates")
+templates.env.globals["made"] = about.foot
 
 
 class State:
@@ -339,7 +340,7 @@ def main() -> int:
     if a.log:
         Path(a.log).parent.mkdir(parents=True, exist_ok=True)
         sys.stdout = sys.stderr = open(a.log, "a", buffering=1, encoding="utf-8")
-    print(f"{dt.datetime.now().isoformat(timespec='seconds')} standby console {VERSION} on 127.0.0.1:{a.port}", flush=True)
+    print(f"{dt.datetime.now().isoformat(timespec='seconds')} {about.line()}: standby console on 127.0.0.1:{a.port}", flush=True)
     from sutradhar_agent.shipper import state_dir
     exe = a.cloudflared or shutil.which("cloudflared") or str(state_dir() / "bin" / "cloudflared.exe")
     if Path(a.tunnel_token).is_file() and Path(exe).is_file():

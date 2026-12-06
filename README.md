@@ -1,10 +1,12 @@
 # Sutradhar
 
+A project of [NG-NeXT](https://ngnext.tech).
+
 Sutradhar ("the one who holds the thread") keeps one person's work moving across many AI coding sessions without losing tasks.
 
 It is a ledger, a queue and a small console, plus the scripts and hooks that force every session to read the ledger and write to it. The model is replaceable: Claude Code, Codex or any other terminal agent works from the same ledger.
 
-Status: 0.9.45, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
+Status: 0.9.47, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
 
 ## Why it exists
 
@@ -65,6 +67,9 @@ Sutradhar is built from those findings. See `docs/DESIGN.md`.
 | `tests/` | The test suite. Most of it needs a local PostgreSQL and builds its own throwaway database |
 | `CLAUDE.md`, `AGENTS.md` | Read-first pointers for Claude Code and Codex |
 | `CONTRIBUTING.md` | How to offer a change: the rules of this repository, the licence of contributions, the sign-off |
+| `SECURITY.md` | How to report a security problem in private |
+| `TRADEMARKS.md` | The names: what the licence does not cover, and what a changed copy may call itself |
+| `CITATION.cff` | How to refer to the project, in the form code hosts read |
 
 ## Running it
 
@@ -91,7 +96,7 @@ Changes are welcome. `CONTRIBUTING.md` says how: what to read first, the rules o
 
 ## Contact
 
-Questions about the project, a security problem you would rather not post in public, or a question about the licence: `sales@ngnext.tech`, the company's public contact address. Put "Sutradhar" in the subject. Bugs and proposals belong in the issue tracker.
+Questions about the project or about the licence: `sales@ngnext.tech`, the company's public contact address. Put "Sutradhar" in the subject. Bugs and proposals belong in the issue tracker. A security problem is reported in private: `SECURITY.md`.
 
 ## Licence
 
@@ -99,6 +104,8 @@ Copyright 2026 NG-NeXT Tech Private Limited.
 
 Sutradhar is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. The full text is in `LICENSE`.
 
-In short: you may use, change and share it. If you run a changed copy as a service for other people, you must offer them the source of your changed copy.
+In short: you may use, change and share it. If you run a changed copy as a service for other people, you must offer them the source of your changed copy. The console does that at the foot of every page: the "Source" link leads to the address in the setting `source_url` (`docs/SETTINGS.md`), so point it at your copy's source.
+
+The licence covers the code, not the names. NG-NeXT is a registered trademark of NG-NeXT Tech Private Limited, and "Sutradhar" as the name of this software is the company's as well: `TRADEMARKS.md`.
 
 SPDX-License-Identifier: AGPL-3.0-or-later

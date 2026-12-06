@@ -31,6 +31,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from sutradhar_agent import about
+
 URL = re.compile(r"https?://[^\s\"'<>)\]]+")
 SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
 PATH = re.compile(r"(?<![\w:/.-])(~?/(?:home|srv|var|etc|opt|tmp|usr)/[^\s\"'`,;:)\]]+|~/[^\s\"'`,;:)\]]+)")
@@ -54,7 +56,7 @@ def _ipv4_first() -> None:
 
 def url_answers(url: str, timeout: float = 8.0) -> tuple[bool, str]:
     _ipv4_first()
-    req = urllib.request.Request(url.rstrip(".,"), headers={"User-Agent": "sutradhar-evidence-check"})
+    req = urllib.request.Request(url.rstrip(".,"), headers={"User-Agent": about.user_agent()})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return True, f"answered {r.status}"

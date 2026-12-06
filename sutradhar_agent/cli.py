@@ -43,7 +43,7 @@ import re
 import sys
 import urllib.parse
 
-from . import intake, settings
+from . import about, intake, settings
 from .client import ApiError, Client, Offline
 
 
@@ -137,6 +137,7 @@ def rules(area: str) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(prog="sut", description=__doc__.replace(settings.DEFAULTS["server_name"], settings.server()),
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=about.line())
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("ticket"); p.add_argument("id"); p.add_argument("--log", type=int, default=8)
     p = sub.add_parser("tickets"); p.add_argument("--status", default=""); p.add_argument("--lane", default="")

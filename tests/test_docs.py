@@ -24,7 +24,7 @@ def test_the_readme_names_every_document_and_every_package():
     missing = [f"docs/{f.name}" for f in sorted((REPO / "docs").glob("*.md")) if f"docs/{f.name}" not in README]
     missing += [f"{d.name}/" for d in sorted(REPO.iterdir())
                 if d.is_dir() and (d / "__init__.py").is_file() and f"`{d.name}/`" not in README]
-    missing += [p for p in ("docs/state/NOW.md", "docs/INSTALL.md", "docs/ops/MISTAKES.md", "db/migrations/", "`LICENSE`", "`CONTRIBUTING.md`") if p not in README]
+    missing += [p for p in ("docs/state/NOW.md", "docs/INSTALL.md", "docs/ops/MISTAKES.md", "db/migrations/", "`LICENSE`", "`CONTRIBUTING.md`", "`SECURITY.md`", "`TRADEMARKS.md`") if p not in README]
     assert not missing, f"the README does not mention: {', '.join(missing)}"
 
 
@@ -75,3 +75,40 @@ def test_every_environment_variable_carries_the_prefix():
         if bare.search(data.decode("utf-8", "replace")):
             found.append(name)
     assert not found, f"an environment variable without the NG_NEXT_ prefix is named in: {', '.join(found)}"
+
+
+def _tracked():
+    try:
+        out = subprocess.run(["git", "ls-files", "-z"], cwd=REPO, capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("this copy is not a git checkout")
+    return [n for n in filter(None, out.decode("utf-8").split("\0")) if (REPO / n).is_file()]
+
+
+def test_every_source_file_says_whose_it_is_and_under_which_licence():
+    """Two lines at the top of every source file: the copyright line and the licence tag. Not read:
+    `db/migrations/` (a migration that was applied is not rewritten), documents, data and images."""
+    kinds = (".py", ".sh", ".ps1", ".cmd", ".js", ".css", ".html")
+    missing = []
+    for name in _tracked():
+        if name.startswith("db/migrations/") or not (name.endswith(kinds) or name == "bin/sut"):
+            continue
+        top = (REPO / name).read_text(encoding="utf-8", errors="replace")[:400]
+        if "Copyright 2026 NG-NeXT Tech Private Limited" not in top or "SPDX-License-Identifier: AGPL-3.0-or-later" not in top:
+            missing.append(name)
+    assert not missing, f"no copyright line and licence tag at the top of: {', '.join(missing)}"
+
+
+def test_the_makers_name_is_written_one_way():
+    """NG-NeXT, exactly so. A name of a variable (capitals and underscores), a web address and an
+    account name are other things and are not read as the name."""
+    name = "NG-" + "NeXT"
+    other = re.compile("ng-" + "next", re.I)
+    found = []
+    for path in _tracked():
+        data = (REPO / path).read_bytes()
+        if b"\0" in data:
+            continue
+        if any(m.group(0) != name for m in other.finditer(data.decode("utf-8", "replace"))):
+            found.append(path)
+    assert not found, f"the maker's name is written another way in: {', '.join(found)}"
