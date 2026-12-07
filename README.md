@@ -6,7 +6,7 @@ Sutradhar ("the one who holds the thread") keeps one person's work moving across
 
 It is a ledger, a queue and a small console, plus the scripts and hooks that force every session to read the ledger and write to it. The model is replaceable: Claude Code, Codex or any other terminal agent works from the same ledger.
 
-Status: 0.9.49, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
+Status: 0.9.50, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
 
 <img src="docs/img/console-waiting.png" alt="The console on a phone: the list of what waits on the owner, with an answer box under each item" width="320">
 
@@ -127,6 +127,6 @@ Sutradhar is free software: you can redistribute it and/or modify it under the t
 
 In short: you may use, change and share it. If you run a changed copy as a service for other people, you must offer them the source of your changed copy. The console does that at the foot of every page: the "Source" link leads to the address in the setting `source_url` (`docs/SETTINGS.md`), so point it at your copy's source.
 
-The licence covers the code, not the names. NG-NeXT is a registered trademark of NG-NeXT Tech Private Limited, and "Sutradhar" as the name of this software is the company's as well: `TRADEMARKS.md`.
+The licence covers the code, not the names. NG-NeXT is a registered trademark of NG-NeXT Tech Private Limited, and this software is published as "Sutradhar by NG-NeXT", a name that is the company's. "Sutradhar" alone is a Sanskrit word that other projects also use, and nothing is claimed over their use of it: `TRADEMARKS.md`.
 
 SPDX-License-Identifier: AGPL-3.0-or-later

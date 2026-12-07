@@ -132,3 +132,14 @@ def test_the_owner_is_asked_before_any_transcript_is_copied():
     for f in sorted((REPO / "deploy").iterdir()):
         if f.is_file():
             assert "copy_transcripts" not in f.read_text(encoding="utf-8", errors="replace").lower(), f"{f.name} answers for the owner"
+
+
+def test_the_names_file_claims_the_project_name_and_not_the_bare_word():
+    names = (REPO / "TRADEMARKS.md").read_text(encoding="utf-8")
+    for text in (names, README):
+        assert '"Sutradhar by NG-NeXT"' in text
+        assert "other projects also use" in text
+        assert '"Sutradhar" as the name of this software' not in text
+    assert "we claim nothing over their use of it" in names
+    assert 'the name "Sutradhar by NG-NeXT" or NG-NeXT' in names
+
