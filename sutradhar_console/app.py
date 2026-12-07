@@ -483,7 +483,11 @@ def talk_index(request: Request, _: str = Depends(owner)):
         last = {r["thread"]: r for r in c.execute(
             "select distinct on (thread) thread, sender, body, recorded_at from messages "
             "where thread like 'agent/%%' order by thread, recorded_at desc")}
-    return page(request, "talk.html", agents=agents.values(), last=last, thread_of=thread_of)
+    # Whoever was last spoken with comes first; an agent with no message yet comes after, by name.
+    never = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+    when = lambda a: last[thread_of(a.name)]["recorded_at"] if thread_of(a.name) in last else never
+    ordered = sorted(sorted(agents.values(), key=lambda a: a.name), key=when, reverse=True)
+    return page(request, "talk.html", agents=ordered, last=last, thread_of=thread_of)
 
 
 @app.get("/talk/{agent}", response_class=HTMLResponse)

@@ -3,7 +3,7 @@
 {% set tab = "talk" %}
 {% block title %}Talk · Sutradhar{% endblock %}
 {% block main %}
-<div class="head"><h1>Talk</h1><p class="count">Call an agent by name. Each call starts fresh from its profile.</p></div>
+<div class="head"><h1>Talk</h1><p class="count">Call an agent by name. Each call starts fresh from its profile. Whoever you last spoke with is first.</p></div>
 {% for a in agents %}
 {% set l = last.get(thread_of(a.name)) %}
 <a class="agent" href="/talk/{{ a.name }}">

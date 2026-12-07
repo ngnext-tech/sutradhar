@@ -1665,3 +1665,24 @@ def test_a_page_says_whose_the_tool_is_and_where_its_source_is(site, monkeypatch
     assert '<a href="https://example.org/my-copy" rel="noreferrer">Source</a>' in client.get("/login").text
     assert client.post("/login", data={"password": "a long password"}).status_code == 303
     assert '<footer class="made">' in client.get("/waiting").text
+
+
+def test_the_agent_last_spoken_with_is_listed_first(site, request):
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    from pathlib import Path
+    folder = Path(os.environ["NG_NEXT_SUTRADHAR_DATA"]) / "agents"
+    made = []
+    for name in ("aaron", "zed"):                                          # two more agents; neither has a message yet
+        f = folder / f"{name}.md"
+        f.write_text(f'---\nname: {name}\ntitle: "A test agent"\ncli: claude\nrunner: runner-t\n---\nYou help.\n', encoding="utf-8")
+        made.append(f)
+    request.addfinalizer(lambda: [f.unlink() for f in made])
+    order = lambda: [n for _, n in sorted((client.get("/talk").text.find(f'href="/talk/{n}"'), n) for n in ("aaron", "helper", "zed"))]
+    client.post("/talk/helper", data={"text": "First to helper."}, headers={"X-Requested-With": "fetch"})
+    assert order() == ["helper", "aaron", "zed"]                          # spoken with first; the silent ones after it, by name
+    client.post("/talk/zed", data={"text": "Then to zed."}, headers={"X-Requested-With": "fetch"})
+    assert order() == ["zed", "helper", "aaron"]
+    with console.S.pool.connection() as c:                                 # leave the shared site as it was found
+        c.execute("update jobs set state = 'cancelled' where state = 'queued' and agent in ('zed', 'helper')")
+
