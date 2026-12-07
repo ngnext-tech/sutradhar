@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 from . import profiles, settings
-from .shipper import state_dir
+from .shipper import WHOLE, state_dir
 
 KEEP_DUMPS = 14
 
@@ -174,10 +174,20 @@ def mirror_archive(api, folder: Path) -> tuple[int, int]:
             continue                               # this machine's own sessions: the originals are here
         dest = root / t["runner"] / t["tool"] / Path(*t["path"].split("/"))
         have = dest.stat().st_size if dest.is_file() else 0
+        q = urllib.parse.urlencode({"runner": t["runner"], "tool": t["tool"], "path": t["path"]})
+        if dest.name in WHOLE.get(t["tool"], ()):    # rewritten in place by its CLI: fetched whole when its size changed
+            if have == t["bytes"]:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            data = api.call_bytes("GET", f"/api/archive/file?{q}&offset=0")
+            tmp = dest.with_name(dest.name + ".incoming")
+            tmp.write_bytes(data)
+            os.replace(tmp, dest)
+            files, total = files + 1, total + len(data)
+            continue
         if have >= t["bytes"]:
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
-        q = urllib.parse.urlencode({"runner": t["runner"], "tool": t["tool"], "path": t["path"]})
         with open(dest, "ab") as out:
             while have < t["bytes"]:
                 data = api.call_bytes("GET", f"/api/archive/file?{q}&offset={have}")

@@ -13,7 +13,7 @@ import json
 import time
 from pathlib import Path
 
-from . import claude
+from . import claude, grok
 from .pathmap import FolderMap, encode_claude, is_linux, is_windows
 
 SIDES = ("laptop", "server")
@@ -137,6 +137,110 @@ def plan_claude(laptop_root, home_root, fmap: FolderMap, log=lambda s: None, cac
     return out
 
 
+def _grok_sig(cp: dict) -> list:
+    out = [list(SIDES)]
+    for s in SIDES:
+        d = Path(cp[s]["session_dir"])
+        out.append([[n, (d / n).stat().st_size, int((d / n).stat().st_mtime)] for n in (grok.CHAT, grok.RESUME) if (d / n).is_file()])
+    return out
+
+
+def _grok_compare(cp: dict) -> tuple[str, list]:
+    """(status, machines that need an install) for a Grok session both machines hold. The chat
+    and the update log are each compared line by line; a line both sides changed stops the thread."""
+    need, rels = set(), []
+    for name in (grok.CHAT, grok.RESUME):
+        lf, sf = (Path(cp[s]["session_dir"]) / name for s in SIDES)
+        if not lf.is_file() and not sf.is_file():
+            continue
+        if not sf.is_file():
+            need.add("server")
+        elif not lf.is_file():
+            need.add("laptop")
+        else:
+            rel, _ = grok.relate(grok.keys(lf), grok.keys(sf))
+            if rel == "differ":
+                return "both copies changed", []
+            rels.append(rel)
+            if rel == "ahead":
+                need.add("server")
+            elif rel == "behind":
+                need.add("laptop")
+    if len(need) == 2:
+        return "both copies changed", []
+    status = "the laptop is ahead" if "ahead" in rels else "the server is ahead" if "behind" in rels else "same"
+    if need and status == "same":
+        status = "same, one machine lacks the update log"
+    return status, sorted(need)
+
+
+def plan_grok(laptop_root, home_root, fmap: FolderMap, log=lambda s: None, cache: dict | None = None,
+              live: dict | None = None, routine: bool = False) -> list[dict]:
+    """The same comparison for Grok sessions, over the three files of each that the archive holds.
+
+    A run under a machine's temp folder is a one-shot run: its folder is gone when it ends, so it
+    could be listed on the other machine and never carried on there. Such runs stay on the machine
+    that ran them unless `routine` is given; the archive and the search hold them either way.
+    A session whose summary has not reached the archive yet is counted and not installed."""
+    live = live or {}
+    held = {"laptop": grok.threads(laptop_root, fingerprint_on=False), "server": grok.threads(home_root, fingerprint_on=False)}
+    out = []
+    ids = sorted(held["laptop"].keys() | held["server"].keys())
+    compared = 0
+    for sid in ids:
+        cp = {s: _primary(held[s].get(sid, [])) for s in SIDES}
+        e = {"tool": "grok", "session": sid, "install_on": [], "notes": []}
+        for s in SIDES:
+            c = cp[s]
+            if c:
+                e[s] = {"dir": c["dir"], "cwd": c["cwd"], "size": c["size"], "subs": len(c["subs"]), "rel": c["dir"] + "/" + sid,
+                        "kind": c["kind"], "resumable": c["resumable"]}
+        cwd = next((cp[s]["cwd"] for s in SIDES if cp[s] and cp[s]["cwd"]), "")
+        listed = {s: bool(cp[s]) and grok.LISTING in cp[s]["files"] for s in SIDES}
+        if cwd and fmap.out_of_scope(cwd):
+            e["status"] = "out of scope"
+        elif cwd and grok.is_routine_temp(cwd) and not routine:
+            e["status"] = "a one-shot run, kept on the machine that ran it"
+        elif not cp["laptop"] or not cp["server"]:
+            have = "laptop" if cp["laptop"] else "server"
+            e["status"] = "only on the " + have
+            if not listed[have]:
+                e["notes"].append("its summary is not in the archive yet, so it cannot be installed")
+            elif not cwd:
+                e["notes"].append("the session records no working folder, so it cannot be placed on the other machine")
+            else:
+                added = fmap.learn(cwd)
+                if added:
+                    e["notes"].append("pair added to the folder map: " + " = ".join(added))
+                e["install_on"] = ["server" if have == "laptop" else "laptop"]
+                if not cp[have]["resumable"]:
+                    e["notes"].append("it has no update log, so it will be listed and cannot be resumed")
+        elif not (listed["laptop"] and listed["server"]):
+            e["status"] = "on both, not compared yet"
+            e["notes"].append("a summary is not in the archive yet")
+        else:
+            sig = _grok_sig(cp)
+            hit = cache.get(sid) if cache is not None else None
+            if hit and hit["sig"] == sig:
+                status, need = hit["status"], hit["install_on"]
+            else:
+                status, need = _grok_compare(cp)
+                compared += 1
+                if compared % 500 == 0:
+                    log(f"grok: {compared} sessions compared line by line")
+                if cache is not None:
+                    cache[sid] = {"sig": sig, "status": status, "install_on": need}
+            e["status"], e["install_on"] = status, list(need)
+        removed = [s for s in SIDES if cp[s] and live.get(s) is not None and sid not in live[s]]
+        if removed and e["install_on"]:
+            e["status"] = "removed on both machines" if len(removed) == 2 else \
+                "removed on the laptop" if removed == ["laptop"] else "removed on the server"
+            e["install_on"] = []
+        out.append(e)
+    log(f"grok: {len(ids)} sessions, {compared} compared line by line, the rest known from before, held by one machine or left where they ran")
+    return out
+
+
 def summary(threads: list[dict]) -> dict:
     c = collections.Counter((t["tool"], t["status"]) for t in threads)
     need = collections.Counter((t["tool"], s) for t in threads for s in t["install_on"])
@@ -146,7 +250,7 @@ def summary(threads: list[dict]) -> dict:
 
 
 def make(laptop_root, home_root, fmap: FolderMap, tools=("claude",), log=lambda s: None, cache_file=None,
-         live: dict | None = None) -> dict:
+         live: dict | None = None, grok_routine: bool = False) -> dict:
     cache = None
     if cache_file:
         p = Path(cache_file)
@@ -155,6 +259,9 @@ def make(laptop_root, home_root, fmap: FolderMap, tools=("claude",), log=lambda 
     if "claude" in tools:
         threads += plan_claude(Path(laptop_root) / "claude", Path(home_root) / "claude", fmap, log,
                                None if cache is None else cache.setdefault("claude", {}), (live or {}).get("claude"))
+    if "grok" in tools:
+        threads += plan_grok(Path(laptop_root) / "grok", Path(home_root) / "grok", fmap, log,
+                             None if cache is None else cache.setdefault("grok", {}), (live or {}).get("grok"), grok_routine)
     if cache_file:
         tmp = Path(str(cache_file) + ".tmp")
         tmp.write_text(json.dumps(cache), encoding="utf-8")

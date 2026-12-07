@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import claude, plan as planner
+from . import claude, grok, plan as planner
 from .pathmap import FolderMap
 
 
@@ -29,10 +29,14 @@ def main(argv=None) -> int:
     p.add_argument("--home", required=True, help="the archive's copy of the server's transcripts")
     p.add_argument("--map", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--tools", default="claude")
+    p.add_argument("--tools", default="claude", help="claude, grok or both with a comma")
     p.add_argument("--cache", default="", help="remember comparisons of files that have not changed")
-    p.add_argument("--live-laptop", default="", help="a JSON file: the ids of the Claude threads on the laptop now")
+    p.add_argument("--live-laptop", default="", help="a JSON file: the ids of the threads on the laptop now "
+                                                     "(a list of Claude ids, or one list for each tool)")
     p.add_argument("--live-home", default="", help="the server's own Claude projects folder, to see what is there now")
+    p.add_argument("--live-home-grok", default="", help="the server's own Grok folder, to see what is there now")
+    p.add_argument("--grok-routine", action="store_true",
+                   help="also install Grok's one-shot runs from a machine's temp folder on the other machine")
     p = sub.add_parser("needs")
     p.add_argument("--plan", required=True)
     p.add_argument("--side", required=True, choices=planner.SIDES)
@@ -42,7 +46,8 @@ def main(argv=None) -> int:
     p.add_argument("--side", required=True, choices=planner.SIDES)
     p.add_argument("--source", required=True, help="the other machine's transcripts (the archive, or files fetched from it)")
     p.add_argument("--root", default="", help="this machine's Claude projects folder")
-    p.add_argument("--backup", required=True, help="where before-copies go")
+    p.add_argument("--grok-root", default="", help="this machine's Grok folder")
+    p.add_argument("--backup", required=True, help="where before-copies go; one folder below it for each tool but Claude")
     p.add_argument("--only", default="", help="session ids, comma separated")
     p.add_argument("--apply", action="store_true")
     p.add_argument("--report", default="")
@@ -59,6 +64,9 @@ def main(argv=None) -> int:
     p.add_argument("--dry", action="store_true")
     p.add_argument("--bring-back", action="store_true",
                    help="also reinstall threads a machine once held and no longer does (after a reset or a loss)")
+    p.add_argument("--tools", default="claude", help="claude, grok or both with a comma")
+    p.add_argument("--grok-routine", action="store_true",
+                   help="also install Grok's one-shot runs from a machine's temp folder on the other machine")
     a = ap.parse_args(argv)
 
     if a.cmd == "sync":
@@ -71,7 +79,8 @@ def main(argv=None) -> int:
         try:
             out = sync.one_pass(remote, state, Path(a.map), Path(a.backup),
                                 artifacts=(Path(a.artifacts), a.remote_artifacts) if a.artifacts and a.remote_artifacts else None, apply=not a.dry,
-                                bring_back=a.bring_back)
+                                bring_back=a.bring_back, tools=tuple(x for x in a.tools.split(",") if x),
+                                grok_routine=a.grok_routine)
         except Exception as e:      # a scheduled run has no screen: the log is where a failure is seen
             state.mkdir(parents=True, exist_ok=True)
             with open(state / "sync.log", "a", encoding="utf-8") as f:
@@ -83,13 +92,18 @@ def main(argv=None) -> int:
 
     if a.cmd == "plan":
         fmap = FolderMap.load(a.map)
-        live = {}
+        live = {"claude": {}, "grok": {}}
         if a.live_laptop:
-            live["laptop"] = set(json.loads(Path(a.live_laptop).read_text(encoding="utf-8")))
+            there = json.loads(Path(a.live_laptop).read_text(encoding="utf-8"))
+            for tool, ids in (there if isinstance(there, dict) else {"claude": there}).items():
+                live.setdefault(tool, {})["laptop"] = set(ids)
         if a.live_home:
-            live["server"] = set(claude.threads(a.live_home))
+            live["claude"]["server"] = set(claude.threads(a.live_home))
+        if a.live_home_grok:
+            live["grok"]["server"] = set(grok.threads(Path(a.live_home_grok).expanduser(), fingerprint_on=False))
         made = planner.make(a.laptop, a.home, fmap, tuple(a.tools.split(",")), log=lambda s: print(s, file=sys.stderr),
-                            cache_file=a.cache or None, live={"claude": live} if live else None)
+                            cache_file=a.cache or None, live={k: v for k, v in live.items() if v} or None,
+                            grok_routine=a.grok_routine)
         Path(a.out).write_text(json.dumps(made, ensure_ascii=False, indent=0), encoding="utf-8")
         print(json.dumps(made["summary"], indent=1))
         return 0
@@ -102,8 +116,8 @@ def main(argv=None) -> int:
     if a.cmd == "needs":
         for t in todo:
             d, name = t[other]["rel"].split("/", 1)
-            print(f"{t['tool']}/{d}/{name}")
-            if t[other]["subs"]:
+            print(f"{t['tool']}/{d}/{name}")            # a Claude transcript; for Grok, the session's folder
+            if t["tool"] == "claude" and t[other]["subs"]:
                 print(f"{t['tool']}/{d}/{t['session']}")
         return 0
 
@@ -111,8 +125,18 @@ def main(argv=None) -> int:
     root = Path(a.root) if a.root else Path.home() / ".claude" / "projects"
     results = []
     held = claude.threads(root)
+    grok_root = Path(a.grok_root) if a.grok_root else Path.home() / ".grok"
+    grok_held = grok.threads(grok_root, fingerprint_on=False) if any(t["tool"] == "grok" for t in todo) else {}
     for t in todo:
         src_dir = Path(a.source) / t["tool"] / t[other]["dir"]
+        if t["tool"] == "grok":
+            try:
+                results.append(grok.install(t["session"], src_dir / t["session"], t[other]["cwd"], grok_root, a.side, fmap,
+                                            Path(a.backup) / "grok", a.apply, here=grok_held.get(t["session"], []),
+                                            include_temp=True, create_workdir=a.apply))     # the plan already left one-shot runs out
+            except Exception as e:
+                results.append({"session": t["session"], "tool": "grok", "action": "error", "why": repr(e)})
+            continue
         if not (src_dir / f"{t['session']}.jsonl").is_file():
             results.append({"session": t["session"], "action": "skip", "why": "the other machine's file is not in --source"})
             continue

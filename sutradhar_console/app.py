@@ -585,7 +585,8 @@ def activity(request: Request, _: str = Depends(owner)):
         devices = c.execute("select label, created_at, last_ok_at, failures from push_subscriptions "
                             "order by created_at").fetchall()
         shipped = c.execute(
-            "select runner, count(*) as files, sum(bytes) as bytes, max(last_at) as last_at "
+            "select runner, count(*) filter (where tool <> 'grok' or right(path, 18) = 'chat_history.jsonl') as files, "
+            "sum(bytes) as bytes, max(last_at) as last_at "       # a Grok session is one transcript, though three files
             "from transcripts group by runner order by runner").fetchall()
     for e in events:
         e["what"] = describe(e)
@@ -1274,7 +1275,7 @@ def api_transcript_append(tool: str, path: str, offset: int, restart: int = 0, c
     archive is somewhere else, so the runner can pick up from there."""
     who, data = runner_only(ctx[0]), ctx[1]
     try:
-        ok, size = archive.append(who, tool, path, offset, data, bool(restart))
+        ok, size = archive.append(who, tool, path, offset, data, restart == 1, whole=restart == 2)
     except ValueError as e:
         raise HTTPException(400, str(e))
     if not ok:

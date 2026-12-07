@@ -293,3 +293,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Wrong mental model:** "we named it, so the word is ours". A claim over a word is a statement about everyone else's use of it, and it was made without looking at who else uses it.
 - **Rule:** before a document claims a name, search for who already uses it; claim the narrowest name that identifies the project (here "Sutradhar by NG-NeXT") and say plainly what is not claimed.
 
+
+## 2026-12-08: the archive held a Grok session's words and not what its CLI opens it by
+
+- **Expected:** a copy kept "for carrying a session thread from one machine to the other" holds what the CLI on the other machine needs to list and resume that session.
+- **What happened:** for Grok the runner copied only the chat file. Grok lists a session from its summary file and resumes it from its update log; a session rebuilt from the chat file alone is not listed at all. The search was served, the carrying was not, and the documents promised both. It was found when Grok's own agent was asked to write the install for its threads and looked at what the archive had.
+- **Wrong mental model:** "the transcript is the session". That is true of a CLI that keeps one file per session, and the copy was designed on such a CLI. What a CLI lists and resumes from is a fact about that CLI, and nobody had asked it.
+- **Rule:** for each CLI, what is copied for a purpose is decided by a test with that CLI: rebuild a session from the copy alone, in an empty folder, and ask the CLI to list and open it. Run that test before a document says the copy serves the purpose.

@@ -212,7 +212,7 @@ A runner's name must start with `runner-`. The search store tells machines apart
 
 ### What a runner copies to the server, and only if you say so
 
-A runner can copy the session transcripts of the model CLIs on its machine to the server, where they are kept unchanged in the archive and loaded into the search store. That is every session of Claude Code, Codex and Grok in the home folder of the user the runner runs as: the ones Sutradhar started, the ones you started by hand for other work, and the ones written before Sutradhar was installed. It reads only transcript files, never a sign-in file, and sends them only to your own server.
+A runner can copy the session transcripts of the model CLIs on its machine to the server, where they are kept unchanged in the archive and loaded into the search store. That is every session of Claude Code, Codex and Grok in the home folder of the user the runner runs as: the ones Sutradhar started, the ones you started by hand for other work, and the ones written before Sutradhar was installed. It reads only transcript files (for Grok also each session's summary and update log, which its CLI needs to list and resume the session on another machine), never a sign-in file, and sends them only to your own server.
 
 It copies nothing until you have answered, per machine, in that machine's `settings.json`:
 
@@ -397,6 +397,8 @@ The restore shown goes into a scratch database, which is how a dump is proven. T
 6. Run the check command (`python -m sutradhar_agent.doctor`): `console answers` shows the new version and `ledger` is `ok`.
 
 Coming from a version before 0.9.49: runners copied session transcripts to the server without asking. From 0.9.49 a runner copies nothing until `copy_transcripts` is set in its machine's `settings.json` (section 8). To keep the copies going without a gap, put `"copy_transcripts": "all"` into the file on each machine before step 5; to stop them, put `"none"`. What was copied before stays where it is.
+
+Coming from a version before 0.9.52: a runner also copies, for each Grok session, its summary and its update log (section 8). The console must be updated before or together with the runners. A runner that meets an older console is refused those two files, leaves them unsent, and offers them again after it is restarted. The first pass after the update sends them for every Grok session on the machine.
 
 ### Restarting safely: only when no job is running
 

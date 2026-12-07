@@ -12,11 +12,19 @@ With "all", every transcript the model CLIs write here is sent, as it grows, whe
 session was started by the runner or by hand, and whether it was written before or after
 the answer. Files are only read: never changed, moved or deleted. Only transcript files are
 touched: `*.jsonl` under the Claude and Codex folders, the sessions Codex has compressed
-(`*.jsonl.zst`), and the `chat_history.jsonl` of each Grok session. Nothing else in a CLI's
-folder is opened, so no login or credential file is ever read.
+(`*.jsonl.zst`), and three files of each Grok session: `chat_history.jsonl` (what was said),
+`summary.json` (its title and working folder, by which Grok lists it) and `updates.jsonl` (the
+log Grok resumes it from). Nothing else in a CLI's folder is opened, so no login or credential
+file is ever read.
+
+A transcript only grows, so only what is new is sent. Grok rewrites a session's `summary.json`
+in place, so that file is sent whole each time it changes and the archive keeps the newest. For
+Grok's two logs the last bytes already sent are checked before more are added: if Grok rewrote
+the log, a new copy starts and the archive keeps the old one under a dated name.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -35,7 +43,12 @@ def default_roots() -> dict[str, Path]:
             "grok": home / ".grok" / "sessions"}
 
 
-PATTERNS = {"claude": ("*.jsonl",), "codex": ("*.jsonl", "*.jsonl.zst"), "grok": ("chat_history.jsonl",)}
+PATTERNS = {"claude": ("*.jsonl",), "codex": ("*.jsonl", "*.jsonl.zst"),
+            "grok": ("chat_history.jsonl", "summary.json", "updates.jsonl")}
+WHOLE = {"grok": ("summary.json",)}     # rewritten in place by the CLI: sent whole, the archive keeps the newest
+BESIDE = {"grok": ("summary.json", "updates.jsonl")}     # not transcripts: a console older than 0.9.52 refuses them
+CHECKED = ("grok",)                     # logs the CLI may rewrite: the last bytes sent are checked before more are added
+GUARD = 4096
 
 # What a runner's log and the check command say for each answer.
 SAYS = {
@@ -47,8 +60,22 @@ SAYS = {
 
 
 def transcripts(tool: str, root: Path):
-    for pattern in PATTERNS.get(tool, ("*.jsonl",)):
+    patterns = PATTERNS.get(tool, ("*.jsonl",))
+    if all("*" not in p for p in patterns):     # whole names: one walk of the folder finds them all
+        for folder, _, names in os.walk(root):
+            for name in names:
+                if name in patterns:
+                    yield Path(folder) / name
+        return
+    for pattern in patterns:
         yield from root.rglob(pattern)
+
+
+def _mark(fh, upto: int) -> int:
+    """A number that stands for the bytes just before `upto` in an open file."""
+    start = max(0, upto - GUARD)
+    fh.seek(start)
+    return int.from_bytes(hashlib.sha1(fh.read(upto - start)).digest()[:7], "big")
 
 
 def state_dir() -> Path:
@@ -66,6 +93,7 @@ class Shipper:
         self.roots = roots or default_roots()
         self.state_path = state or (state_dir() / f"shipped-{api.w.name}.json")
         self.sent: dict[str, int] = {}
+        self.refused: set = set()       # (tool, name) the console would not take; asked again after this runner restarts
         if self.state_path.is_file():
             self.sent = json.loads(self.state_path.read_text(encoding="utf-8"))
 
@@ -84,8 +112,30 @@ class Shipper:
                 return False, int(e.body.get("size", 0))
             raise
 
+    def unchanged(self, tool: str, root: Path, f: Path) -> bool:
+        key = f"{tool}/{f.relative_to(root).as_posix()}"
+        st = f.stat()
+        if f.name in WHOLE.get(tool, ()):
+            return self.sent.get(key) == st.st_size and self.sent.get("#" + key) == st.st_mtime_ns
+        return self.sent.get(key) == st.st_size
+
+    def ship_whole(self, tool: str, root: Path, f: Path) -> int:
+        """Send a small file the CLI rewrites in place; the archive's copy becomes this one."""
+        rel = f.relative_to(root).as_posix()
+        key = f"{tool}/{rel}"
+        st = f.stat()
+        if st.st_size > CHUNK:
+            raise ApiError(400, "too large to be a session summary")
+        data = f.read_bytes()
+        q = urllib.parse.urlencode({"tool": tool, "path": rel, "offset": 0, "restart": 2})
+        self.api.call_raw("POST", f"/api/transcripts/append?{q}", data)
+        self.sent[key], self.sent["#" + key] = len(data), st.st_mtime_ns
+        return len(data)
+
     def ship_file(self, tool: str, root: Path, f: Path) -> int:
         """Send what is new in one file. Returns the number of bytes sent."""
+        if f.name in WHOLE.get(tool, ()):
+            return self.ship_whole(tool, root, f)
         rel = f.relative_to(root).as_posix()
         key = f"{tool}/{rel}"
         size = f.stat().st_size
@@ -93,6 +143,10 @@ class Shipper:
         if size == done:
             return 0
         restart = size < done           # the file shrank or was replaced: start a new copy
+        checked = tool in CHECKED
+        if checked and not restart and done and "#" + key in self.sent:
+            with open(f, "rb") as fh:   # the CLI rewrote the log and it grew: what was sent is no longer its start
+                restart = _mark(fh, done) != self.sent["#" + key]
         if restart:
             done = 0
         total = 0
@@ -110,6 +164,8 @@ class Shipper:
                 if done > size:         # archive is ahead of a file that was replaced
                     restart, done = True, 0
                 self.sent[key] = done
+            if checked and 0 < done <= size:
+                self.sent["#" + key] = _mark(fh, done)
         return total
 
     def answer(self) -> str:
@@ -127,12 +183,16 @@ class Shipper:
                 continue
             for f in transcripts(tool, root):
                 try:
-                    if not f.is_file() or self.sent.get(f"{tool}/{f.relative_to(root).as_posix()}") == f.stat().st_size:
+                    if (tool, f.name) in self.refused or not f.is_file() or self.unchanged(tool, root, f):
                         continue
                     n = self.ship_file(tool, root, f)
                 except ApiError as e:
+                    if e.status == 400 and f.name in BESIDE.get(tool, ()):
+                        self.refused.add((tool, f.name))    # an older console: nothing is marked as sent, so a newer one gets it
+                        continue
                     if e.status == 400:     # a name the archive will not take; skip it for good
-                        self.sent[f"{tool}/{f.relative_to(root).as_posix()}"] = f.stat().st_size
+                        key = f"{tool}/{f.relative_to(root).as_posix()}"
+                        self.sent[key], self.sent["#" + key] = f.stat().st_size, f.stat().st_mtime_ns
                         continue
                     raise
                 except OSError:

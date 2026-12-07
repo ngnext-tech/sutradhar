@@ -330,6 +330,88 @@ def test_transcripts_are_archived_byte_for_byte_as_they_grow_once_the_owner_said
     assert "1 transcripts" in client.get("/activity").text
 
 
+def test_a_grok_session_is_archived_as_the_three_files_its_cli_lists_and_resumes_from(site, tmp_path, monkeypatch, request):
+    """Beside the chat, the summary (by which Grok lists a session) and the update log (from which
+    it resumes one) are copied, so the session can be installed on the owner's other machine.
+    Nothing else in the session's folder is. The summary is rewritten in place by the CLI: the
+    archive holds the newest. A log the CLI rewrote starts a new copy and the old one is kept."""
+    import urllib.parse
+    client, console, remote, root = site
+    from sutradhar_agent.shipper import Shipper
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_ARCHIVE", str(root / "archive"))
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_COPY_TRANSCRIPTS", "all")
+    src = tmp_path / "grok" / "sessions"
+    d = src / "%2Fhome%2Fx" / "01a16b9f-2820-78b3-bfa6-eb9a9e0be13e"
+    d.mkdir(parents=True)
+    (d / "chat_history.jsonl").write_bytes(b'{"type":"user","content":"hi"}\n')
+    (d / "summary.json").write_bytes(b'{"info":{"cwd":"/home/x"},"title":"first"}')
+    (d / "updates.jsonl").write_bytes(b'{"method":"a"}\n' * 400)
+    (d / "system_prompt.txt").write_text("not copied")
+    (d / "auth.json").write_text("{}")
+    (d / "terminal").mkdir()
+    (d / "terminal" / "call-1.log").write_text("not copied")
+    ship = Shipper(Via(client, remote["runner-t"]), {"grok": src}, tmp_path / "state.json")
+    kept = root / "archive" / "runner-t" / "grok" / "%2Fhome%2Fx" / d.name
+    files, sent = ship.sweep()
+    assert files == 3 and sorted(p.name for p in kept.iterdir()) == ["chat_history.jsonl", "summary.json", "updates.jsonl"]
+    for name in ("chat_history.jsonl", "summary.json", "updates.jsonl"):
+        assert (kept / name).read_bytes() == (d / name).read_bytes()
+    assert ship.sweep() == (0, 0)
+
+    # the CLI rewrites the summary in place, longer and then shorter: the archive holds the newest, and no older copies pile up
+    for text in (b'{"info":{"cwd":"/home/x"},"title":"a much longer title than the first"}', b'{"info":{"cwd":"/home/x"}}'):
+        (d / "summary.json").write_bytes(text)
+        assert ship.sweep()[0] == 1 and (kept / "summary.json").read_bytes() == text
+    same_size = b'{"info":{"cwd":"/home/y"}}'
+    (d / "summary.json").write_bytes(same_size)
+    os.utime(d / "summary.json", (time.time() + 5, time.time() + 5))
+    assert ship.sweep()[0] == 1 and (kept / "summary.json").read_bytes() == same_size
+    assert sorted(p.name for p in kept.iterdir()) == ["chat_history.jsonl", "summary.json", "updates.jsonl"]
+
+    # the update log grows: only what is new is sent
+    with open(d / "updates.jsonl", "ab") as fh:
+        fh.write(b'{"method":"b"}\n')
+    assert ship.sweep() == (1, 15) and (kept / "updates.jsonl").read_bytes() == (d / "updates.jsonl").read_bytes()
+    # the CLI rewrites the log and it is longer than before: a new copy starts, the old one is kept
+    (d / "updates.jsonl").write_bytes(b'{"method":"c"}\n' * 500)
+    assert ship.sweep()[0] == 1 and (kept / "updates.jsonl").read_bytes() == (d / "updates.jsonl").read_bytes()
+    old = [p for p in kept.iterdir() if ".replaced-" in p.name]
+    assert len(old) == 1 and old[0].name.startswith("updates.jsonl.replaced-") and old[0].read_bytes().count(b'"a"') == 400
+
+    # a console from before these files were taken refuses them: nothing is marked as sent, and a restarted runner offers them again
+    newer = d.parent / "01a16b9f-2820-78b3-bfa6-eb9a9e0be13f"
+    newer.mkdir()
+    (newer / "chat_history.jsonl").write_bytes(b'{"type":"user","content":"again"}\n')
+    (newer / "summary.json").write_bytes(b'{"info":{"cwd":"/home/x"}}')
+    (newer / "updates.jsonl").write_bytes(b'{"method":"a"}\n')
+    from sutradhar_console import archive as arch
+    monkeypatch.setattr(arch, "WHOLE", {})
+    monkeypatch.setattr(arch, "BESIDE", {})
+    assert ship.sweep()[0] == 1 and sorted(p.name for p in (kept.parent / newer.name).iterdir()) == ["chat_history.jsonl"]
+    assert ship.sweep() == (0, 0)
+    monkeypatch.undo()
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_ARCHIVE", str(root / "archive"))
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_COPY_TRANSCRIPTS", "all")
+    ship = Shipper(Via(client, remote["runner-t"]), {"grok": src}, tmp_path / "state.json")
+    assert ship.sweep()[0] == 2 and len(list((kept.parent / newer.name).iterdir())) == 3
+
+    # a transcript can never be replaced whole, and no other file of the folder is taken
+    api = Via(client, remote["runner-t"])
+    for path, restart in ((f"%2Fhome%2Fx/{d.name}/chat_history.jsonl", 2), (f"%2Fhome%2Fx/{d.name}/system_prompt.txt", 0),
+                          (f"%2Fhome%2Fx/{d.name}/auth.json", 2)):
+        q = "/api/transcripts/append?" + urllib.parse.urlencode({"tool": "grok", "path": path, "offset": 0, "restart": restart})
+        r = client.request("POST", q, content=b"x", headers=signing.sign_request(api.w, "POST", q, b"x"))
+        assert r.status_code == 400, path
+    assert (kept / "chat_history.jsonl").read_bytes() == (d / "chat_history.jsonl").read_bytes()
+    with console.S.pool.connection() as c:                                # one session, though three files
+        rows = c.execute("select path from transcripts where runner = 'runner-t'").fetchall()
+    sessions = [r for r in rows if not r["path"].endswith(("summary.json", "updates.jsonl"))]
+    assert len(rows) == len(sessions) + 4                                 # two Grok sessions here
+    page = client.get("/activity")
+    if page.status_code == 200:                                           # the owner is signed in when the whole file runs
+        assert f"{len(sessions)} transcripts" in page.text
+
+
 def test_archive_refuses_paths_that_leave_its_folder(site, monkeypatch):
     client, _, remote, root = site
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_ARCHIVE", str(root / "archive"))
@@ -422,8 +504,18 @@ def test_snapshots_keep_fourteen_dumps_and_mirror_the_archive(site, tmp_path, mo
 
     files, total = local.mirror_archive(api, snap)
     src = root / "archive" / "runner-t" / "claude" / "-home-x" / "0a1b.jsonl"
-    assert files == 1 and (snap / "archive" / "runner-t" / "claude" / "-home-x" / "0a1b.jsonl").read_bytes() == src.read_bytes()
+    assert (snap / "archive" / "runner-t" / "claude" / "-home-x" / "0a1b.jsonl").read_bytes() == src.read_bytes()
+    grok = [p for p in (root / "archive" / "runner-t" / "grok").rglob("*") if p.is_file() and ".replaced-" not in p.name]
+    assert files == 1 + len(grok) == 7                                 # a Grok session is three files, mirrored as they are
+    for p in grok:
+        assert (snap / "archive" / p.relative_to(root / "archive")).read_bytes() == p.read_bytes()
     assert local.mirror_archive(api, snap) == (0, 0)
+    summary = sorted(p for p in grok if p.name == "summary.json")[0]   # its CLI rewrote it, and it is shorter now
+    summary.write_bytes(b'{"info":{}}')
+    with console.S.pool.connection() as c:
+        c.execute("update transcripts set bytes = 11 where path like %s", ("%" + summary.parent.name + "/summary.json",))
+    assert local.mirror_archive(api, snap) == (1, 11)
+    assert (snap / "archive" / summary.relative_to(root / "archive")).read_bytes() == b'{"info":{}}'
     assert local.mirror_archive(Via(client, remote["runner-t"]), tmp_path / "own") == (0, 0)   # own sessions are not mirrored back
 
 

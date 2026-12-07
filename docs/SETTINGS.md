@@ -44,7 +44,7 @@ A runner can copy the session transcripts of the model CLIs on its machine to th
 | `none` | Copies nothing |
 | `all` | Copies every session transcript of Claude Code, Codex and Grok that is in this user's home folder, about every 20 seconds as the files grow. That includes sessions started by hand that have nothing to do with Sutradhar, and sessions written before the answer was given |
 
-What is read with `all`: `*.jsonl` under `~/.claude/projects`, `*.jsonl` and `*.jsonl.zst` under `~/.codex/sessions`, and the `chat_history.jsonl` of each session under `~/.grok/sessions`. Nothing else in a CLI's folder is opened, so no sign-in file is read. The files are only read.
+What is read with `all`: `*.jsonl` under `~/.claude/projects`, `*.jsonl` and `*.jsonl.zst` under `~/.codex/sessions`, and three files of each session under `~/.grok/sessions`: `chat_history.jsonl` (what was said), `summary.json` (the session's title and working folder, by which Grok lists it) and `updates.jsonl` (the log Grok resumes it from). The last two are what lets a Grok session be installed on your other machine; they are kept in the archive and are not loaded into the search store. Nothing else in a CLI's folder is opened, so no sign-in file is read. The files are only read.
 
 Where the copies are kept: on the server in the session archive (`~/sutradhar/archive/<runner>/<cli>/`, unchanged files) and in the search store in PostgreSQL (the words of each message, the commands run and a trimmed copy of what came back; `docs/SEARCH.md`). A second machine started with `--snapshots` mirrors the archive. Nothing is sent to anyone else.
 

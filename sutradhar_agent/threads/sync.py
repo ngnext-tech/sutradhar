@@ -25,7 +25,7 @@ import tarfile
 import time
 from pathlib import Path, PurePosixPath
 
-from . import claude
+from . import claude, grok
 from .pathmap import FolderMap
 
 
@@ -55,7 +55,10 @@ class Remote:
             for m in tar:
                 if not (m.isfile() or m.isdir()) or m.name.startswith(("/", "..")) or "/../" in m.name:
                     continue
-                tar.extract(m, dest, filter="data")
+                try:
+                    tar.extract(m, dest, filter="data")
+                except OSError:             # a name this machine cannot hold; that one thread is then skipped at install
+                    continue
                 n += m.isfile()
         return n
 
@@ -114,16 +117,28 @@ def sync_artifacts(remote: Remote, local: Path, remote_dir: str) -> dict:
 
 
 def one_pass(remote: Remote, state: Path, map_file: Path, backup: Path, root: Path | None = None,
-             artifacts: tuple[Path, str] | None = None, apply: bool = True, log=print, bring_back: bool = False) -> dict:
+             artifacts: tuple[Path, str] | None = None, apply: bool = True, log=print, bring_back: bool = False,
+             tools: tuple = ("claude",), grok_root: Path | None = None, remote_grok: str = "~/.grok",
+             grok_routine: bool = False) -> dict:
+    """`tools` names the CLIs whose threads this pass carries. Grok is carried only when it is
+    named: its sessions are installed into the Grok folder of each machine (`grok_root` here,
+    `remote_grok` there)."""
     state.mkdir(parents=True, exist_ok=True)
     out = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "applied": apply}
     root = root or Path.home() / ".claude" / "projects"
+    grok_root = grok_root or Path.home() / ".grok"
+    with_grok = "grok" in tools
     live = ""
     if not bring_back:
         # what each machine holds now, so that a thread removed on a machine is not brought back from the archive
+        here_now = {"claude": sorted(claude.threads(root))}
+        if with_grok:
+            here_now["grok"] = sorted(grok.threads(grok_root, fingerprint_on=False))
         remote.ssh(f"mkdir -p {remote.work} && cat > {remote.work}/live-laptop.json",
-                   stdin=json.dumps(sorted(claude.threads(root))).encode("utf-8"))
+                   stdin=json.dumps(here_now).encode("utf-8"))
         live = f" --live-laptop {remote.work}/live-laptop.json --live-home ~/.claude/projects"
+        if with_grok:
+            live += f" --live-home-grok {remote_grok}"
     # the laptop's folder map is the one that is edited; the server gets a copy when it changed
     local_map = map_file.read_bytes()
     if remote.ssh(f"cat {remote.fmap} 2>/dev/null || true") != local_map:
@@ -131,10 +146,12 @@ def one_pass(remote: Remote, state: Path, map_file: Path, backup: Path, root: Pa
         out["map_sent"] = True
     plan_file = f"{remote.work}/plan-latest.json"
     summary = remote.threads(f"plan --laptop {remote.archive}/runner-laptop --home {remote.archive}/runner-home "
-                             f"--map {remote.fmap} --out {plan_file} --cache {remote.work}/plan-cache.json" + live)
+                             f"--map {remote.fmap} --out {plan_file} --cache {remote.work}/plan-cache.json"
+                             f" --tools {','.join(tools)}" + (" --grok-routine" if grok_routine else "") + live)
     out["plan"] = json.loads(summary)
     there = remote.threads(f"install --plan {plan_file} --side server --source {remote.archive}/runner-laptop "
-                           f"--backup {remote.backup}/claude --report {remote.work}/install-server-latest.json --json"
+                           f"--backup {remote.backup}/claude --grok-root {remote_grok} "
+                           f"--report {remote.work}/install-server-latest.json --json"
                            + (" --apply" if apply else ""))
     out["server"] = json.loads(there)
     plan = json.loads(remote.ssh(f"cat {plan_file}"))
@@ -143,17 +160,26 @@ def one_pass(remote: Remote, state: Path, map_file: Path, backup: Path, root: Pa
     names = []
     for t in todo:
         d, name = t["server"]["rel"].split("/", 1)
-        names.append(f"{t['tool']}/{d}/{name}")
-        if t["server"]["subs"]:
+        names.append(f"{t['tool']}/{d}/{name}")            # a Claude transcript; for Grok, the session's folder
+        if t["tool"] == "claude" and t["server"]["subs"]:
             names.append(f"{t['tool']}/{d}/{t['session']}")
     stage = state / "incoming"
     shutil.rmtree(stage, ignore_errors=True)
     remote.tar_out(f"{remote.archive}/runner-home", names, stage)
     fmap = FolderMap(plan["map"])
     held = claude.threads(root) if todo else {}
+    grok_held = grok.threads(grok_root, fingerprint_on=False) if any(t["tool"] == "grok" for t in todo) else {}
     results = []
     for t in todo:
         src_dir = stage / t["tool"] / t["server"]["dir"]
+        if t["tool"] == "grok":
+            try:
+                results.append(grok.install(t["session"], src_dir / t["session"], t["server"]["cwd"], grok_root, "laptop", fmap,
+                                            backup / "grok", apply, here=grok_held.get(t["session"], []),
+                                            include_temp=True, create_workdir=apply))       # the plan already left one-shot runs out
+            except Exception as e:
+                results.append({"session": t["session"], "tool": "grok", "action": "error", "why": repr(e)})
+            continue
         try:
             results.append(claude.install(t["session"], src_dir, t["server"]["cwd"], root, "laptop", fmap, backup / "claude",
                                           apply, here=held.get(t["session"], [])))

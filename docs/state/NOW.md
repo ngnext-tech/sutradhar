@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.51 (`VERSION`).
+0.9.52 (`VERSION`).
 
 ## What is built
 
@@ -27,7 +27,7 @@ The state of a particular installation (what runs where, since when, what waits 
 | Second machine | Working copy, outbox for offline writes, nightly snapshots, a standby console | `sutradhar_agent/local.py`, `sutradhar_console/standby.py` |
 | Notifications | Web push to the owner's own devices | `sutradhar_console/push.py` |
 | Files | A file named in an answer opens in the console; the owner can give a file | `sutradhar_console/files.py` |
-| Thread sync | A `claude` session run on one machine can be opened on the other, in the matching folder | `sutradhar_agent/threads/` |
+| Thread sync | A `claude` session run on one machine can be opened on the other, in the matching folder. The same for `grok` sessions when a pass names them (`--tools claude,grok`) | `sutradhar_agent/threads/` |
 | Nightly dump and export | A checked dump, 14 kept; every ticket as a file in a local git repository | `deploy/nightly.sh` |
 | Settings | One file in the data folder; every key has a default | `docs/SETTINGS.md` |
 
@@ -36,7 +36,7 @@ The state of a particular installation (what runs where, since when, what waits 
 - **Making the repository fit for strangers.** Done: one documented settings file (`docs/SETTINGS.md`), with the name of the server as a setting. Done as well: an install guide (`docs/INSTALL.md`) and a set-up prompt for the owner's own agent (`SETUP-PROMPT.md`), followed from nothing on a clean Ubuntu 24.04 machine by an agent that knew only the repository; installation state moved out of the repository. Not yet rehearsed from nothing: a Windows second machine, and agent work on a machine whose CLI was signed in for the rehearsal. Code comments, some identifiers and several documents still carry the first installation's own names for its two machines.
 - **The owner is asked before any transcript is copied (0.9.49).** A runner copies session transcripts to the server only when its machine's `settings.json` says `copy_transcripts`: `all`; unanswered, it copies nothing, and the check command says so. The set-up prompt asks the question. An installation updated from an earlier version stops copying until the key is set (`docs/INSTALL.md`, section 10). Not built: a choice between all and none, and a command that removes what was copied.
 - **Not built yet, next in the planned order:** outbound routes (mail, posts), each send carrying a key so a retry cannot act twice; a container or operating-system sandbox around unattended runs.
-- **Thread sync** covers `claude` threads only. Nothing in this repository syncs `codex` or other CLIs' threads.
+- **Thread sync** covers `claude` threads, and since 0.9.52 `grok` sessions when a pass names them (written by Grok's own agent against version 1.0.104; its CLI listed and exported a session installed from the three archived files; a resume inside its own screen is not shown, and no pass against a real machine's Grok folder has run). Nothing in this repository syncs `codex` threads.
 
 ## Known limits
 
