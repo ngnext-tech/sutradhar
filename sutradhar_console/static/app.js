@@ -265,7 +265,8 @@
       if (given.busy()) { pending.hidden = false; pending.textContent = "A file is still being sent. Wait for it, then send."; return; }
       if (!whole) { return; }
       var b = say.querySelector("button[type=submit]"); b.disabled = true;
-      post(say.getAttribute("action"), { text: whole }).then(function () { text.value = ""; given.clear(); poll(); })
+      post(say.getAttribute("action"), { text: whole, tool: say.elements.tool ? say.elements.tool.value : "" })
+        .then(function () { text.value = ""; given.clear(); poll(); })
         .catch(function (e) { pending.hidden = false; pending.textContent = e.message; })
         .finally(function () { b.disabled = false; });
     });

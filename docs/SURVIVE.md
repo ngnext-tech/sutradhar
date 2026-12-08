@@ -12,6 +12,12 @@ This holds for the claude CLI. A codex job that is cut off starts again from the
 
 If a run ends because the CLI says the plan's limit was reached, the job is not failed. It goes back in the queue until the limit resets: the time the CLI names if it names one, otherwise 30 minutes, never more than six hours. The owner is told once per hold, not once per job, and the jobs start again by themselves. Being told means three things since 0.9.56: a message in the thread of the face concerned and a notification on the owner's devices, both naming the tool, the runner and the time; a line across the top of every page of the console for as long as work waits for that tool (it is read from the held jobs, so it is there after a restart of the console too), with the number of jobs that wait; and the Talk page's own line for an agent whose work is held. When the tool has finished a run again and nothing waits for it, the owner is told that it is over. A held job records the tool and the runner (`held_cli`, `held_by` in its result).
 
+## Another tool for one piece of work
+
+Since 0.9.58 the owner can have one message, or one call, done with another model CLI than the agent's own: the "with" choice beside the Send button of an agent's thread, or `sut call AGENT "..." --tool codex`. The agent stays the same: its name, its rules, and what it is told of the thread so far. Only the CLI that does that piece of work changes, with that CLI's own default model, and only if the runner has an adapter for it and the check before commands is proven for it on that machine; otherwise the job fails and says why. Nothing is switched by itself: a tool that has reached its limit is waited for unless the owner picks another for a message. A session of one CLI is not carried on by another; the other tool starts from the thread's last messages.
+
+Sutradhar's own small jobs (splitting a long message into asks, choosing the folder work starts in) are done with the CLI the owner named in `helper_tool` (`docs/SETTINGS.md`). Until one is named they are not done and a message goes to the agent whole.
+
 ## A runner that has gone quiet
 
 The console notes each time a runner asks for work. If a runner has not asked for ten minutes while jobs wait for it, the owner is told once, with how many jobs wait; the laptop being asleep is the usual cause. He is told again when it is back. Nothing is lost: the jobs stay queued.

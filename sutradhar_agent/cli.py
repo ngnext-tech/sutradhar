@@ -8,7 +8,7 @@
   sut note T-0001 "text"                 add a log line under your name
   sut set T-0001 key=value ... [--note "why"]
   sut new --title .. --ask .. --done-means .. --next-step .. --lane .. [--status S] [--waiting-on W]
-  sut call AGENT "what to do" [--ticket T-0001]
+  sut call AGENT "what to do" [--ticket T-0001] [--tool codex]   --tool: do it once with another model CLI than the agent's own
   sut open --on MACHINE --folder PATH ["first message"] [--as AGENT] [--name NAME] [--ask-each-time]
                                                            a full interactive session on that machine
   sut routines | sut routine NAME                          the scheduled routines | run one now
@@ -158,6 +158,7 @@ def main() -> int:
     p.add_argument("--status", default="open"); p.add_argument("--waiting-on", default="")
     p.add_argument("--source", default=""); p.add_argument("--due", default=""); p.add_argument("--urgent", action="store_true")
     p = sub.add_parser("call"); p.add_argument("agent"); p.add_argument("instruction"); p.add_argument("--ticket", default="")
+    p.add_argument("--tool", default="", help="the model CLI to do this once, if not the agent's own (claude, codex)")
     p = sub.add_parser("open"); p.add_argument("prompt", nargs="?", default=""); p.add_argument("--on", required=True)
     p.add_argument("--folder", required=True); p.add_argument("--as", dest="agent", default="")
     p.add_argument("--name", default=""); p.add_argument("--ask-each-time", action="store_true",
@@ -348,9 +349,9 @@ def main() -> int:
                 print(f"{r['what'][:30]:<30} {r['agent']:<12} {r['runs']:>4} {r['model_runs']:>4} {r['silent']:>4} "
                       f"{r['failed']:>3} {r['turns']:>5} {r['tokens']:>10,} {r['cost_usd']:>7.2f}")
         elif a.cmd == "call":
-            payload = {"instruction": a.instruction, "reply_thread": f"agent/{a.agent}"}
+            payload = {"instruction": a.instruction, "reply_thread": f"agent/{a.agent}", **({"cli": a.tool.lower()} if a.tool else {})}
             j = api.call("POST", "/api/jobs", {"agent": a.agent, "kind": "call", "ticket": a.ticket, "payload": payload})
-            print(f"queued for {a.agent}: job {j['id']}")
+            print(f"queued for {a.agent}{' with ' + a.tool.lower() if a.tool else ''}: job {j['id']}")
         sys.stdout.flush()              # so a closed pipe shows here, not at exit
     except ApiError as e:
         print(f"refused: {e.detail}", file=sys.stderr)

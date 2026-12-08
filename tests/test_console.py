@@ -1872,3 +1872,45 @@ def test_the_agent_last_spoken_with_is_listed_first(site, request):
     with console.S.pool.connection() as c:                                 # leave the shared site as it was found
         c.execute("update jobs set state = 'cancelled' where state = 'queued' and agent in ('zed', 'helper')")
 
+
+
+def test_the_owner_picks_the_tool_for_one_message(site, monkeypatch):
+    """The agent stays the same: its name, its rules, what it is told of the thread. The model CLI
+    that does one message's work is the owner's choice beside the Send button, for that message."""
+    client, console, remote, _ = site
+    from sutradhar_agent import adapters, runner
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:                                # nothing else is in the way of this test's job
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    page = client.get("/talk/helper")
+    assert page.status_code == 200 and '<select name="tool"' in page.text and "claude (its own)" in page.text and ">codex<" in page.text
+    assert client.post("/talk/helper", data={"text": "x", "tool": "abacus"}, headers={"X-Requested-With": "fetch"}).status_code == 400
+    mid = client.post("/talk/helper", data={"text": "Count the files here.", "tool": "codex"}, headers={"X-Requested-With": "fetch"}).json()["id"]
+    with console.S.pool.connection() as c:
+        assert c.execute("select payload from jobs where id = %s", (mid,)).fetchone()["payload"]["cli"] == "codex"
+        assert "your message “Count the files here.”, with codex" not in console.waiting_line(console.waiting_jobs(c, "helper"))  # queued, not running
+    profile = console.profiles.all_profiles()["helper"]
+    assert console.tool_for(profile, "claude") == "" and console.tool_for(profile, "") == "" and console.tool_for(profile, "Codex") == "codex"
+    seen = []
+    monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda pr, prompt, cwd, env, t: (
+        seen.append((pr.name, pr.cli, pr.model, "Count the files here." in prompt)), adapters.Result(True, "Seven files.", 0))[1])
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: adapters.Result(False, "", 1, error="claude was started"))
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == mid
+    with console.S.pool.connection() as c:
+        assert "runner-t is working on your message “Count the files here.”, with codex" in console.waiting_line(console.waiting_jobs(c, "helper"))
+    runner.handle(job, api, "runner-t", 60)
+    assert seen == [("helper", "codex", "", True)]                        # the same agent, the other tool, the tool's own model
+    with console.S.pool.connection() as c:
+        done = c.execute("select state from jobs where id = %s", (mid,)).fetchone()["state"]
+        said = c.execute("select sender, body from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
+        ran = c.execute("select cli from runs where job_id = %s", (mid,)).fetchone()["cli"]
+    assert done == "done" and (said["sender"], said["body"]) == ("helper", "Seven files.") and ran == "codex"
+    # a tool this runner has no adapter for is said, not guessed at
+    with console.S.pool.connection() as c:
+        c.execute("insert into jobs (id, kind, agent, runner, payload, created_by) values (%s, 'call', 'helper', 'runner-t', %s, 'owner')",
+                  (uuid.uuid4(), console.Jsonb({"instruction": "x", "cli": "abacus", "reply_thread": "agent/helper"})))
+    odd = api.call("POST", "/api/jobs/claim")["job"]
+    runner.handle(odd, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        assert "no adapter of that name" in c.execute("select result->>'error' as e from jobs where id = %s", (odd["id"],)).fetchone()["e"]

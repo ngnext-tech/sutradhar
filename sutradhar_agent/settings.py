@@ -51,9 +51,14 @@ DEFAULTS: dict = {
     # Whether a fetch that gives a browser's name as its own (a user-agent of Firefox, Chrome and
     # the like on a command-line fetch) is refused. An agent's fetch says what it is.
     "refuse_browser_name": "yes",       # "yes" or "no"
+    # Which model CLI does Sutradhar's own small jobs (splitting a long message into asks, choosing a
+    # folder): "claude", "codex", or "ask", which means the owner has not chosen yet and those jobs are not
+    # done: a message is handed to the agent whole. The tool that ran the installation is never assumed.
+    "helper_tool": "ask",
 }
 
 COPY_ANSWERS = ("all", "none")
+HELPER_TOOLS = ("claude", "codex")
 
 _cache: dict = {"file": None, "mtime": None, "data": {}}
 
@@ -117,6 +122,12 @@ def Server() -> str:
     """The same, to start a sentence with."""
     s = server()
     return s[:1].upper() + s[1:]
+
+
+def helper_tool(runner: str = "") -> str:
+    """The CLI the owner chose for Sutradhar's own small jobs, or "" while there is no answer."""
+    said = str(get("helper_tool", runner) or "").strip().lower()
+    return said if said in HELPER_TOOLS else ""
 
 
 def copy_transcripts(runner: str = "") -> str:

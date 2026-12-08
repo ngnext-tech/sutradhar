@@ -419,7 +419,7 @@ def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
     """Every job of this agent that has not ended, of every kind: the running ones first."""
     return c.execute("select id, state, claimed_by, kind, ticket_id, not_before > now() as held, result->>'cwd' as folder, "
                      "claimed_at, heartbeat_at, not_before, result->>'held_cli' as held_cli, result->>'held_by' as held_by, "
-                     "payload->>'routine' as routine, payload ? 'approval' as approved, "
+                     "payload->>'routine' as routine, payload ? 'approval' as approved, payload->>'cli' as with_tool, "
                      "payload ? 'review' as review, left(payload->>'instruction', 200) as instruction, "
                      "left(payload->>'text', 200) as reminder, "
                      "(select left(m.body, 200) from messages m where m.id::text = jobs.payload->>'message') as said "
@@ -469,7 +469,7 @@ def job_name(j: dict) -> tuple[str, str]:
     if kind == "routine":
         return ("the routine " + get("routine")) if get("routine") else WORKING_ON["routine"], href
     if kind == "talk":
-        return "your message" + (f" “{_short(get('said'))}”" if get("said") else ""), href
+        return "your message" + (f" “{_short(get('said'))}”" if get("said") else "") + (f", with {get('with_tool')}" if get("with_tool") else ""), href
     if kind == "remind":
         return "a reminder" + (f" “{_short(get('reminder'))}”" if get("reminder") else ""), href
     if kind in WORKING_ON:
@@ -612,22 +612,36 @@ def talk(request: Request, agent: str, _: str = Depends(owner)):
     items = sorted([(m["recorded_at"], 0, "said", m) for m in msgs]
                    + [(foot if a["state"] == "pending" else a["requested_at"], 1, "asks", a) for a in cards],
                    key=lambda x: (x[0], x[1], x[3].get("requested_at") or x[0]))
-    return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending, back=f"/talk/{agent}",
+    return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending, back=f"/talk/{agent}", tools=TOOLS_OFFERED,
                 items=[(kind, x) for _, _, kind, x in items])
 
 
+TOOLS_OFFERED = ("claude", "codex")      # the model CLIs a runner has an adapter for (`sutradhar_agent/adapters.py`)
+
+
+def tool_for(pr, asked: str) -> str:
+    """The tool one piece of work is to be done with, if the owner picked another than the agent's own: "" otherwise."""
+    asked = (asked or "").strip().lower()
+    if not asked or asked == (pr.cli or "claude"):
+        return ""
+    if asked not in TOOLS_OFFERED:
+        raise HTTPException(400, f"no such tool: {asked[:30]}")
+    return asked
+
+
 @app.post("/talk/{agent}")
-def talk_send(request: Request, agent: str, text: str = Form(...), _: str = Depends(owner)):
+def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = Form(""), _: str = Depends(owner)):
     pr = profiles.all_profiles().get(agent)
     if not pr:
         raise HTTPException(404, "no such agent")
     text = text.strip()
     if not text:
         raise HTTPException(400, "empty message")
+    with_tool = tool_for(pr, tool)
     mid = uuid.uuid4()
     with S.pool.connection() as c:
         store.say(c, S.owner, agent, thread_of(agent), text, message_id=mid)
-        payload = {"thread": thread_of(agent), "message": str(mid)}
+        payload = {"thread": thread_of(agent), "message": str(mid), **({"cli": with_tool} if with_tool else {})}
         # A short reply is bound to what is pending by rule, before any agent reads it.
         # ("T-0042 in D:\x" names a folder for a ticket: that is for the agent, not an answer to bind.)
         pending = pending_for(c, agent) if intake.is_short_reply(text) and not intake.named_folders(text) else []
@@ -1359,7 +1373,8 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
             TOLD_LIMIT[(who, cli)] = time.time() + minutes * 60
             until = j["not_before"].astimezone(routines.zone()).strftime("%H:%M")
             tell_owner(c, j["agent"] or "", f"{cli or 'A model CLI'} has reached its usage limit on {who}: work for it is on hold until about "
-                       f"{until} ({reason[:120]}). Held jobs start again by themselves. Messages you send meanwhile are kept and answered then. "
+                       f"{until} ({reason[:120]}). Held jobs start again by themselves. Messages you send meanwhile are kept and answered then, "
+                       "unless you pick another tool for a message beside its Send button. "
                        "Every page of the console shows this until it is over.", j["ticket_id"] or "",
                        title=f"{cli or 'Model'} limit reached on {who}", tag=f"limit-{who}-{cli}", urgent=True)
     return {"ok": True, "minutes": minutes}

@@ -12,6 +12,7 @@ should make and starts a model only when a job says so.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import sys
@@ -70,12 +71,7 @@ def split_message(job: dict, api: Client, pr, me, thread: str, cwd: str) -> bool
     text = msgs[-1]["text"] if msgs and msgs[-1]["sender"] == "owner" else ""
     if not intake.needs_split(text):
         return False
-    argv = [adapters.find("claude"), "-p", "--output-format", "json", "--model", "haiku", "--max-turns", "2",
-            "--settings", json.dumps(adapters.gate_settings())]
-    code, out, err = adapters.run_process(argv, intake.split_prompt(text), cwd,
-                                          adapters.child_env({"PYTHONPATH": str(REPO)}), 120)
-    d = adapters.parse_claude_json(out) or {}
-    asks, leftover = intake.read_split(str(d.get("result") or ""), text)
+    asks, leftover = intake.read_split(helper(intake.split_prompt(text), cwd, 120), text)
     if len(asks) < 2:
         return False
     jid, ids = job["id"], []
@@ -152,6 +148,30 @@ def gate_unproven(cli: str = "claude") -> str:
         return str(e)
 
 
+HELPER_SAID: dict = {"why": None}
+
+
+def helper(prompt: str, cwd: str, timeout: int) -> str:
+    """Sutradhar's own small model call, made with the CLI the owner chose (the setting
+    `helper_tool`). "" when there is no answer to be had: no tool chosen, the tool not installed
+    here, or its check before commands not proven. The caller then does without, and the log
+    says why once."""
+    tool = settings.helper_tool(HELPER_SAID.get("runner", ""))
+    why = "" if tool else 'no helper tool is chosen (the setting helper_tool); a long message is not split into asks'
+    if tool:
+        try:
+            adapters.find(tool)
+            why = gate_unproven(tool)
+        except FileNotFoundError as e:
+            why = str(e)
+    if why != HELPER_SAID["why"]:
+        HELPER_SAID["why"] = why
+        log("helper:", why or f"Sutradhar's own small jobs are done with {tool}")
+    if why:
+        return ""
+    return adapters.helper_text(tool, prompt, cwd, adapters.child_env({"PYTHONPATH": str(REPO)}), timeout)
+
+
 def log(*a) -> None:
     line = " ".join(str(x) for x in (time.strftime("%Y-%m-%d %H:%M:%S"), *a))
     if LOG_FILE:
@@ -224,17 +244,7 @@ def here_folder(p: str, fmap=None) -> str:
 
 def pick_folder(text: str, cands: list[dict], cwd: str) -> tuple[str, str]:
     """One small model call that may choose one of the folders search found, or none."""
-    try:
-        exe = adapters.find("claude")
-    except FileNotFoundError:
-        return "", ""
-    if gate_unproven("claude"):
-        return "", ""
-    argv = [exe, "-p", "--output-format", "json", "--model", "haiku", "--max-turns", "2",
-            "--settings", json.dumps(adapters.gate_settings())]
-    code, out, err = adapters.run_process(argv, intake.folder_prompt(text, cands), cwd,
-                                          adapters.child_env({"PYTHONPATH": str(REPO)}), 90)
-    return intake.read_folder_choice(str((adapters.parse_claude_json(out) or {}).get("result") or ""), cands)
+    return intake.read_folder_choice(helper(intake.folder_prompt(text, cands), cwd, 90), cands)
 
 
 def choose_folder(text: str, api: Client, jid: str, home: str, ticket_folder: str = "") -> tuple[str, str]:
@@ -392,6 +402,7 @@ def handle_session(job: dict, api: Client, name: str, pr: profiles.Profile, me, 
 
 
 def handle(job: dict, api: Client, name: str, timeout: int) -> None:
+    HELPER_SAID["runner"] = name
     jid, agent = job["id"], job.get("agent") or ""
     p = job.get("payload") or {}
     thread = p.get("thread") or p.get("reply_thread") or ""
@@ -457,6 +468,15 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         me = signing.load_writer(agent)
     except FileNotFoundError:
         return fail(f"agent {agent} has no signing key on {name}")
+    # The owner may pick another tool for one piece of work: the agent, its rules and what it is told
+    # stay the same; the CLI that does the work changes. The profile's model belongs to its own tool.
+    asked = str(p.get("cli") or "").strip().lower()
+    if asked and asked != pr.cli:
+        if asked not in adapters.ADAPTERS:
+            return fail(f"this work was asked for with the tool {asked!r}, and this runner has no adapter of that name")
+        pr = dataclasses.replace(pr, cli=asked, model="", mode="")
+        run = adapters.ADAPTERS[asked]
+        log(f"job {jid[:8]} is done with {asked} for this once, by the owner's choice")
     unproven = gate_unproven(pr.cli)   # no agent work unless the check is shown to be called by this CLI
     if unproven:
         return fail(unproven)

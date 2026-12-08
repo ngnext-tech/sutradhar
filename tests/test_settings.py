@@ -55,3 +55,44 @@ def test_every_setting_is_described():
     assert not missing, f"docs/SETTINGS.md does not describe: {', '.join(missing)}"
     for k, v in settings.DEFAULTS.items():                      # and with the default the code has
         assert f"| `{k}` | `{v}` |" in text, f"docs/SETTINGS.md gives another default for {k} than the code ({v})"
+
+
+def test_sutradhars_own_small_jobs_use_the_tool_the_owner_chose_and_none_is_assumed(monkeypatch, tmp_path):
+    import json as _json
+    from sutradhar_agent import adapters, runner
+    said = []
+    monkeypatch.setattr(runner, "log", lambda *a: said.append(" ".join(str(x) for x in a)))
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    calls = []
+
+    def ran(argv, prompt, cwd, env, timeout):
+        calls.append(argv)
+        if argv[0] == "codex":                                             # codex writes its last message to the file named after -o
+            Path(argv[argv.index("-o") + 1]).write_text("from codex", encoding="utf-8")
+            return 0, "", ""
+        return 0, _json.dumps({"result": "from claude"}), ""
+    monkeypatch.setattr(adapters, "run_process", ran)
+
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_HELPER_TOOL")                    # no answer: nothing is started
+    assert settings.DEFAULTS["helper_tool"] == "ask" and settings.helper_tool() == ""
+    assert runner.helper("split this", str(tmp_path), 30) == "" and calls == []
+    assert "no helper tool is chosen" in said[-1]
+    runner.helper("again", str(tmp_path), 30)
+    assert len(said) == 1                                                  # said once, not on every message
+
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_HELPER_TOOL", "something-else")  # a word the code does not know is no answer either
+    assert settings.helper_tool() == "" and runner.helper("x", str(tmp_path), 30) == "" and calls == []
+
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_HELPER_TOOL", "codex")
+    assert runner.helper("split this", str(tmp_path), 30) == "from codex"
+    assert calls[-1][0] == "codex" and "hooks.PreToolUse=" in " ".join(calls[-1])   # the check is attached
+    assert "done with codex" in said[-1]
+
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_HELPER_TOOL", "Claude")
+    assert runner.helper("split this", str(tmp_path), 30) == "from claude"
+    assert calls[-1][0] == "claude" and "--settings" in calls[-1]
+
+    monkeypatch.setattr(runner, "gate_unproven", lambda cli="claude": "the check is not proven")   # not proven: not used
+    before = len(calls)
+    assert runner.helper("split this", str(tmp_path), 30) == "" and len(calls) == before
+
