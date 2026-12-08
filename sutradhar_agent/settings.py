@@ -58,7 +58,7 @@ DEFAULTS: dict = {
 }
 
 COPY_ANSWERS = ("all", "none")
-HELPER_TOOLS = ("claude", "codex")
+HELPER_TOOLS = ("claude", "codex", "grok")
 
 _cache: dict = {"file": None, "mtime": None, "data": {}}
 
@@ -124,10 +124,19 @@ def Server() -> str:
     return s[:1].upper() + s[1:]
 
 
+def helper_tools(runner: str = "") -> list[str]:
+    """The CLIs the owner chose for Sutradhar's own small jobs, in the order they are tried: the
+    next is used only while the one before cannot answer (not installed, not proven, at its limit).
+    Empty while there is no answer. Written as one name or several with commas: "codex, grok"."""
+    said = get("helper_tool", runner)
+    names = said if isinstance(said, (list, tuple)) else str(said or "").replace(";", ",").split(",")
+    return list(dict.fromkeys(n.strip().lower() for n in names if n.strip().lower() in HELPER_TOOLS))
+
+
 def helper_tool(runner: str = "") -> str:
-    """The CLI the owner chose for Sutradhar's own small jobs, or "" while there is no answer."""
-    said = str(get("helper_tool", runner) or "").strip().lower()
-    return said if said in HELPER_TOOLS else ""
+    """The first CLI the owner chose for Sutradhar's own small jobs, or "" while there is no answer."""
+    tools = helper_tools(runner)
+    return tools[0] if tools else ""
 
 
 def copy_transcripts(runner: str = "") -> str:

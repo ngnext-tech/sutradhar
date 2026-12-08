@@ -1978,3 +1978,40 @@ def test_a_window_nearly_full_is_said_before_it_runs_out_and_a_repeated_unknown_
         api.call("POST", "/api/runs", {"id": rid, "job_id": str(jid), "agent": "helper", "cli": "claude"})
         api.call("POST", f"/api/jobs/{jid}/finish", {"state": "failed", "result": {"error": f"Service unavailable, request {1000 + n}"}})
     assert len(told) == 1 and told[0][0] == "claude keeps failing on runner-t" and "2 times in 30 minutes" in told[0][1]
+
+
+def test_one_tap_carries_the_work_of_a_tool_at_its_limit_on_with_another(site, monkeypatch, tmp_path):
+    client, console, remote, root = site
+    api = Via(client, remote["runner-t"])
+    monkeypatch.setattr(console, "carry_file", lambda: tmp_path / "carry-on.json")
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: None)
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    jid = uuid.uuid4()
+    with console.S.pool.connection() as c:
+        c.execute("insert into jobs (id, kind, agent, runner, payload, created_by) values (%s, 'call', 'helper', 'runner-t', %s, 'owner')",
+                  (jid, console.Jsonb({"instruction": "x", "model": "fable"})))
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+    assert api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": 600, "cli": "claude", "model": "Fable", "window": "weekly"})["minutes"] == 600
+    page = client.get("/activity")
+    signed_in = page.status_code == 200
+    if signed_in:
+        assert 'formaction="/limits/carry" name="tool" value="codex"' in page.text and ">Carry on with grok</button>" in page.text
+    # the tap: the held job goes to codex now, and the choice stands until the reset
+    r = client.post("/limits/carry", data={"cli": "claude", "model": "Fable", "tool": "codex"}, headers={"X-Requested-With": "fetch"})
+    if not signed_in:
+        return
+    assert r.json() == {"moved": 1, "carrying": True}
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == str(jid) and job["payload"]["cli"] == "codex" and "model" not in job["payload"]
+    assert console.carry_for("claude", "Fable") == "codex"
+    assert "is carried on with codex until about" in client.get("/activity").text
+    # new work that meets the limit while the choice stands is carried on, not held
+    assert api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": 600, "cli": "claude", "model": "Fable"}) == {"ok": True, "minutes": 0, "carried": "codex"}
+    with console.S.pool.connection() as c:
+        row = c.execute("select state, payload, not_before <= now() as due from jobs where id = %s", (jid,)).fetchone()
+    assert row["state"] == "queued" and row["due"] and row["payload"]["cli"] == "codex"
+    # Stop ends it
+    client.post("/limits/carry", data={"cli": "claude", "model": "Fable", "tool": ""}, headers={"X-Requested-With": "fetch"})
+    assert console.carry_for("claude", "Fable") == ""
+    assert client.post("/limits/carry", data={"cli": "claude", "model": "", "tool": "abacus"}, headers={"X-Requested-With": "fetch"}).status_code == 400

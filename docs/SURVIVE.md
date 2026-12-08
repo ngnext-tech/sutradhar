@@ -18,6 +18,16 @@ Since 0.9.58 the owner can have one message, or one call, done with another mode
 
 Sutradhar's own small jobs (splitting a long message into asks, choosing the folder work starts in) are done with the CLI the owner named in `helper_tool` (`docs/SETTINGS.md`). Until one is named they are not done and a message goes to the agent whole.
 
+## Carrying on with another tool in one tap
+
+Since 0.9.61 the line at the top of the page for a tool at its limit has a button for each other tool ("Carry on with codex", "Carry on with grok"). One tap moves the held jobs of that tool and model to the other tool at once, and new work for it is done with the other tool as it comes, until the limit's reset; the agents stay the same. A line says that it is so, with a "Stop" button. Nothing is carried on without that tap. The choice is kept in the data folder (`state/carry-on.json`).
+
+Sutradhar's own small jobs use the tools in `helper_tool` in the order given ("codex, grok"); the next is used only while the one before cannot answer.
+
+## Grok as a runner tool
+
+Since 0.9.61 a runner can start the grok CLI. Grok takes hooks from a trusted working folder; it did not load them from its own hooks folder nor from one run's settings overlay (both tried on 8 Dec 2026). So for each run Sutradhar writes the check before commands as a hook file in the run's working folder (`.grok/hooks/sutradhar-gate-<id>.json`), starts grok with `--trust` for that folder, and takes the file away when the run ends. Grok runs its tools in a long-lived leader process that does not see a run's environment, so the hook carries what the check needs in its own `env`. A check that cannot run stops the call (`failClosed`), and the check refuses an agent's edit of that file. While a run is going, the file is in that folder: a session the owner has open there is checked by it too, and in a git checkout it shows as an untracked file until the run ends. The check is proven on each machine before any work, as for the other CLIs. Grok reports no usage windows; its limits are read from its words by the general rule. A session of grok is not carried on after an interruption.
+
 ## A runner that has gone quiet
 
 The console notes each time a runner asks for work. If a runner has not asked for ten minutes while jobs wait for it, the owner is told once, with how many jobs wait; the laptop being asleep is the usual cause. He is told again when it is back. Nothing is lost: the jobs stay queued.

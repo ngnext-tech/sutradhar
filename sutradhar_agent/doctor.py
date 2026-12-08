@@ -266,9 +266,9 @@ def run(role: str = "", url: str = "") -> list[dict]:
         unset = [name for name in runners if not settings.helper_tool(name)]
         if unset:
             add("helper tool", "warn", f"{', '.join(unset)}: no tool is chosen for Sutradhar's own small jobs, so a long message is not split into asks and no folder is chosen for it",
-                'ask the owner which of their tools does this work, then put "helper_tool": "claude" or "codex" in settings.json in the data folder')
+                'ask the owner which of their tools does this work, then put "helper_tool": "claude", "codex" or "grok" (or several in order, "codex, grok") in settings.json in the data folder')
         else:
-            add("helper tool", "ok", "; ".join(f"{name}: {settings.helper_tool(name)}" for name in runners))
+            add("helper tool", "ok", "; ".join(f"{name}: {', then '.join(settings.helper_tools(name))}" for name in runners))
 
     # A runner installed as a service looks on the PATH its unit file gives it, not on this shell's.
     where = os.environ.get("PATH", "")

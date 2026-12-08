@@ -96,3 +96,17 @@ def test_sutradhars_own_small_jobs_use_the_tool_the_owner_chose_and_none_is_assu
     before = len(calls)
     assert runner.helper("split this", str(tmp_path), 30) == "" and len(calls) == before
 
+
+
+def test_helper_tools_are_tried_in_the_order_the_owner_gave(tmp_path, monkeypatch):
+    from sutradhar_agent import adapters, runner
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_HELPER_TOOL", "codex, grok ,abacus, codex")
+    assert settings.helper_tools() == ["codex", "grok"] and settings.helper_tool() == "codex"
+    tried = []
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(runner, "gate_unproven", lambda cli="claude": "")
+    monkeypatch.setattr(adapters, "helper_text", lambda tool, *a: (tried.append(tool), "" if tool == "codex" else "split")[1])
+    runner.HELPER_SAID["why"] = None
+    assert runner.helper("x", str(tmp_path), 10) == "split" and tried == ["codex", "grok"]    # codex gave nothing: grok answered
+    monkeypatch.setattr(adapters, "helper_text", lambda tool, *a: "")
+    assert runner.helper("x", str(tmp_path), 10) == "" and "no helper tool could answer" in runner.HELPER_SAID["why"]

@@ -95,3 +95,31 @@ def test_a_schedule_is_said_in_words():
     assert schedule_words("15 * * * *") == "every hour at :15, from 00:15 to 23:15, every day"
     assert schedule_words("0 9-21 * * *") == "every hour at :00, from 09:00 to 21:00, every day"
     assert schedule_words("0 6 1 * *") == "at 06:00, on day 1 of the month"
+
+
+def test_grok_runs_behind_a_hook_written_for_the_run_and_taken_away_after(tmp_path, monkeypatch):
+    from sutradhar_agent import adapters
+    seen = {}
+
+    def fake(argv, prompt, cwd, env, timeout):
+        hooks = list((tmp_path / ".grok" / "hooks").glob("sutradhar-gate-*.json"))
+        seen["hook"] = json.loads(hooks[0].read_text(encoding="utf-8")) if hooks else None
+        seen["argv"] = argv
+        return 0, json.dumps({"text": "ready", "stopReason": "end_turn", "sessionId": "s1", "modelUsage": {"grok-4.7": {}}}), ""
+
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "run_process", fake)
+    from sutradhar_agent import profiles
+    res = adapters.run_grok(profiles.Profile(name="helper", cli="grok"), "hi", str(tmp_path),
+                            {"NG_NEXT_SUTRADHAR_JOB": "j1", "PYTHONPATH": "/repo", "HOME": "/home/x", "SECRET_TOKEN": "no"}, 30)
+    assert res.ok and res.text == "ready" and res.model == "grok-4.7"
+    h = seen["hook"]["hooks"]["PreToolUse"][0]["hooks"][0]
+    assert h["args"] == ["-m", "sutradhar_agent.gate"] and h["failClosed"] is True
+    assert h["env"] == {"NG_NEXT_SUTRADHAR_JOB": "j1", "PYTHONPATH": "/repo"}          # only what the check needs
+    assert "--trust" in seen["argv"] and "--always-approve" in seen["argv"]
+    assert not (tmp_path / ".grok").exists()                                             # taken away after the run
+    # grok's own tool names are checked as the others are
+    assert gate.classify("run_terminal_command", {"command": "rm -rf /srv/data"})[0] == "delete.files"
+    assert gate.classify("search_replace", {"path": "/home/x/sutradhar-data/settings.json", "old_string": "a", "new_string": "b"})[0] == "protect.rules"
+    assert gate.classify("write", {"path": "/w/.grok/hooks/sutradhar-gate-ab12.json", "content": "{}"})[0] == "protect.rules"   # the run's own check
+    assert gate.classify("run_terminal_command", {"command": "rm .grok/hooks/sutradhar-gate-ab12.json"})[0] in ("protect.rules", "delete.files")

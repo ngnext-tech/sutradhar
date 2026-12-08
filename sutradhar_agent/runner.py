@@ -156,20 +156,31 @@ def helper(prompt: str, cwd: str, timeout: int) -> str:
     `helper_tool`). "" when there is no answer to be had: no tool chosen, the tool not installed
     here, or its check before commands not proven. The caller then does without, and the log
     says why once."""
-    tool = settings.helper_tool(HELPER_SAID.get("runner", ""))
-    why = "" if tool else 'no helper tool is chosen (the setting helper_tool); a long message is not split into asks'
-    if tool:
+    tools = settings.helper_tools(HELPER_SAID.get("runner", ""))
+    passed = []
+    for tool in tools:
         try:
             adapters.find(tool)
             why = gate_unproven(tool)
         except FileNotFoundError as e:
             why = str(e)
+        if why:
+            passed.append(f"{tool}: {why[:120]}")
+            continue
+        said = f"Sutradhar's own small jobs are done with {tool}" + (f" (not {'; '.join(passed)})" if passed else "")
+        if said != HELPER_SAID["why"]:
+            HELPER_SAID["why"] = said
+            log("helper:", said)
+        text = adapters.helper_text(tool, prompt, cwd, adapters.child_env({"PYTHONPATH": str(REPO)}), timeout)
+        if text:
+            return text
+        passed.append(f"{tool}: gave no answer (at its limit, or failed)")
+    why = ("no helper tool is chosen (the setting helper_tool); a long message is not split into asks" if not tools
+           else "no helper tool could answer: " + "; ".join(passed))
     if why != HELPER_SAID["why"]:
         HELPER_SAID["why"] = why
-        log("helper:", why or f"Sutradhar's own small jobs are done with {tool}")
-    if why:
-        return ""
-    return adapters.helper_text(tool, prompt, cwd, adapters.child_env({"PYTHONPATH": str(REPO)}), timeout)
+        log("helper:", why)
+    return ""
 
 
 def log(*a) -> None:
@@ -582,7 +593,9 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                 "minutes": wait, "cli": pr.cli, "model": lim.get("model") or res.model, "window": lim.get("window", ""),
                 "how": lim.get("how", ""), "reason": (lim.get("said") or res.error or res.text).strip()[-200:]})
             if held.get("ok"):
-                log(f"job {jid[:8]} held for {held['minutes']} minutes: the {pr.cli} limit was reached ({lim.get('how')})")
+                log(f"job {jid[:8]} " + (f"carried on with {held['carried']} by the owner's choice: the {pr.cli} limit was reached"
+                                         if held.get("carried") else
+                                         f"held for {held['minutes']} minutes: the {pr.cli} limit was reached ({lim.get('how')})"))
                 return
         return fail(res.error or res.text or f"{pr.cli} exited with {res.exit_code} and said nothing")
     # The agent that did the work reports it, under its own name.

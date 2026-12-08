@@ -100,6 +100,85 @@ def hook_command(python: str = "", powershell: bool = False) -> str:
     return f'"{exe}" -m sutradhar_agent.gate || exit 2'
 
 
+GROK_ENV = ("NG_NEXT_SUTRADHAR_", "PYTHONPATH")     # what the check needs to know, carried in the hook itself
+
+
+def grok_hook(cwd: str, env: dict, python: str = "") -> Path:
+    """Write the check before commands as a hook file in the run's working folder, for this run only.
+
+    Grok loads hooks from a trusted working folder (and the run is started with `--trust`); it did not
+    load them from its own hooks folder nor from one run's settings overlay (both tried 2026-12-08).
+    Its tools run in a long-lived leader process that does not see this run's environment, so the
+    hook carries what the check needs in its own `env`. `failClosed`: a check that cannot run stops
+    the call. The caller removes the file when the run ends (`grok_unhook`)."""
+    exe = (python or env.get("NG_NEXT_SUTRADHAR_GATE_PYTHON") or sys.executable).replace("pythonw.exe", "python.exe")
+    hook_env = {k: v for k, v in env.items() if k.startswith(GROK_ENV) and k != "NG_NEXT_SUTRADHAR_GATE_PYTHON"}
+    f = Path(cwd) / ".grok" / "hooks" / f"sutradhar-gate-{uuid.uuid4().hex[:12]}.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [
+        {"type": "command", "command": exe, "args": ["-m", "sutradhar_agent.gate"], "env": hook_env, "timeout": 30,
+         "failClosed": True}]}]}}, indent=1) + chr(10), encoding="utf-8")
+    return f
+
+
+def grok_unhook(f: Path) -> None:
+    """Take the run's hook file away again, and the folders made for it if nothing else is in them."""
+    try:
+        f.unlink()
+        for d in (f.parent, f.parent.parent):
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+    except OSError:
+        pass
+
+
+def grok_argv(cwd: str, prompt_file: str, model: str = "", turns: int = 0) -> list[str]:
+    """How Sutradhar starts the grok CLI: headless, its own approvals off (the check before commands
+    stands in front of it, as for the other CLIs), the working folder trusted so that hooks load."""
+    argv = [find("grok"), "--prompt-file", prompt_file, "--output-format", "json", "--always-approve", "--trust", "--cwd", cwd]
+    if model:
+        argv += ["-m", model]
+    if turns:
+        argv += ["--max-turns", str(turns)]
+    return argv
+
+
+def _grok_json(out: str) -> dict:
+    try:
+        d = json.loads(out)
+        return d if isinstance(d, dict) else {}
+    except (ValueError, TypeError):
+        i = (out or "").rfind("\n{")
+        try:
+            return json.loads(out[i + 1:]) if i >= 0 else {}
+        except ValueError:
+            return {}
+
+
+def _grok_call(prompt: str, cwd: str, env: dict, timeout: int, model: str = "", turns: int = 0) -> tuple[int, dict, str]:
+    hook = grok_hook(cwd, env)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            pf = Path(tmp) / "prompt.txt"
+            pf.write_text(prompt, encoding="utf-8")
+            code, out, err = run_process(grok_argv(cwd, str(pf), model, turns), "", cwd, env, timeout)
+    finally:
+        grok_unhook(hook)
+    return code, _grok_json(out), (err or "") + ("" if out.lstrip().startswith("{") else out or "")
+
+
+def run_grok(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
+    code, d, err = _grok_call(prompt, cwd, env, timeout, profile.model, int(env.get("NG_NEXT_SUTRADHAR_MAX_TURNS") or 0))
+    text = str(d.get("text") or "").strip()
+    said = " ".join(x for x in (str(d.get("error") or ""), err.strip()) if x)
+    u = d.get("usage") if isinstance(d.get("usage"), dict) else {}
+    usage = {"tokens_in": (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0), "tokens_out": u.get("output_tokens") or 0,
+             "turns": d.get("num_turns")} if u else None
+    used = d.get("modelUsage") if isinstance(d.get("modelUsage"), dict) else {}
+    ok = code == 0 and bool(text) and d.get("stopReason") not in ("hook_stopped", "hook_blocked")
+    return Result(ok, text, code, str(d.get("sessionId") or ""), "", said[-800:], usage, None, [], next(iter(used), ""))
+
+
 def _toml(v) -> str:
     """A value as inline TOML, for the codex CLI's `-c key=value`."""
     if isinstance(v, dict):
@@ -134,6 +213,10 @@ def cli_version(exe: str) -> str:
 
 
 def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "") -> tuple[int, str]:
+    if cli == "grok":
+        e = {**env, **({"NG_NEXT_SUTRADHAR_GATE_PYTHON": python} if python else {})}
+        code, d, err = _grok_call(prompt, tmp, e, 240, turns=4)
+        return code, (str(d.get("text") or "") + " " + err).strip()[-200:]
     if cli == "codex":
         argv = codex_argv("", tmp, str(Path(tmp) / "last.txt"), python)
     else:
@@ -266,7 +349,7 @@ def run_codex(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result
                   seen.get("limit"), seen.get("windows") or [], seen.get("model") or "")
 
 
-ADAPTERS = {"claude": run_claude, "codex": run_codex}
+ADAPTERS = {"claude": run_claude, "codex": run_codex, "grok": run_grok}
 
 
 def helper_text(tool: str, prompt: str, cwd: str, env: dict, timeout: int) -> str:
@@ -277,6 +360,9 @@ def helper_text(tool: str, prompt: str, cwd: str, env: dict, timeout: int) -> st
             last = Path(tmp) / "last-message.txt"
             run_process(codex_argv("", cwd, str(last)), prompt, cwd, env, timeout)
             return last.read_text(encoding="utf-8").strip() if last.is_file() else ""
+    if tool == "grok":
+        code, d, _ = _grok_call(prompt, cwd, env, timeout, turns=2)
+        return str(d.get("text") or "").strip() if code == 0 else ""
     argv = [find("claude"), "-p", "--output-format", "json", "--model", "haiku", "--max-turns", "2",
             "--settings", json.dumps(gate_settings())]
     code, out, err = run_process(argv, prompt, cwd, env, timeout)

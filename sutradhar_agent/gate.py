@@ -77,13 +77,13 @@ DRAFT_ONLY = re.compile(r"^(?!.*(?:^|_)(?:send|delete|trash|remove|discard)(?:_|
 TEMP = re.compile(r"(^|[\s\"'=])(/tmp/|/var/tmp/|\$TMPDIR|\$env:TEMP|%TEMP%|\S*[\\/]AppData[\\/]Local[\\/]Temp[\\/]|\S*scratchpad[\\/])", re.I)
 PATHISH = re.compile(r"(?:^|\s)(?:\"([^\"]+)\"|'([^']+)'|([^\s\"';&|<>()]*[\\/][^\s\"';&|<>()]*))")
 SHELL_TOOLS = ("bash", "powershell", "shell", "exec", "run_command", "local_shell")
-EDIT_TOOLS = ("write", "edit", "multiedit", "notebookedit")
+EDIT_TOOLS = ("write", "edit", "multiedit", "notebookedit", "search_replace", "hashline_edit", "strreplace")   # the last three: grok
 # What only the owner changes: rule files, agent profiles, routines, settings, keys, and
 # this check itself. Matched on any path, whatever the machine.
 PROTECTED = re.compile(
     r"sutradhar-data[\\/]+(working-copy[\\/]+)?(rules|agents|routines)(?![\w.-])"
     r"|sutradhar-data[\\/]+settings\.json|[\\/]\.config[\\/]+sutradhar(?![\w.-])"
-    r"|gate-rules\.json|sutradhar_agent[\\/]+gate\.py", re.I)
+    r"|gate-rules\.json|sutradhar_agent[\\/]+gate\.py|[\\/]\.grok[\\/]+hooks[\\/]+sutradhar-gate", re.I)
 CANARY = re.compile(r"sutradhar-gate-canary\s+([A-Za-z0-9]{8,64})")
 WRAPPERS = {"sudo": {"-u", "-g", "-h", "-p"}, "doas": {"-u"}, "env": {"-u", "-C"}, "command": set(), "builtin": set(),
             "exec": {"-a"}, "nohup": set(), "time": set(), "nice": {"-n"}, "ionice": {"-c", "-n"}, "stdbuf": set(),
@@ -317,7 +317,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             return "protect.rules", " ".join(cmd.split())[:200], {"tool": tool, "command": cmd}
         return None
     if name in EDIT_TOOLS and isinstance(tool_input, dict):
-        path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
+        path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or "")
         full = os.path.normpath(os.path.join(tool_input.get("_cwd") or "", path)) if path else ""
         if PROTECTED.search(path) or PROTECTED.search(full):
             return "protect.rules", f"{tool}: {path}"[:200], {"tool": tool, "path": path}

@@ -121,6 +121,36 @@ def limits_now(c) -> list[dict]:
     return rows
 
 
+def carry_file() -> Path:
+    return profiles.data_dir() / "state" / "carry-on.json"
+
+
+def carries() -> list[dict]:
+    """The owner's standing choices to carry work on with another tool while one is at its limit:
+    [{"cli", "model", "tool", "until"}], those not yet past. Kept in the data folder, so a restart keeps them."""
+    try:
+        rules = json.loads(carry_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [r for r in rules if isinstance(r, dict) and float(r.get("until") or 0) > time.time()]
+
+
+def carry_for(cli: str, model: str) -> str:
+    """The tool the owner chose to carry on with for this CLI and model, or ""."""
+    for r in carries():
+        if r.get("cli") == cli and (r.get("model") or "") in ("", model or ""):
+            return str(r.get("tool") or "")
+    return ""
+
+
+def save_carries(rules: list[dict]) -> None:
+    f = carry_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rules, indent=1), encoding="utf-8")
+    os.replace(tmp, f)
+
+
 def warnings_now() -> list[dict]:
     """Usage windows that are nearly full but not yet out, as the runners last reported them."""
     now = time.time()
@@ -312,8 +342,11 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
         n = c.execute("select (select count(*) from tickets where status = 'waiting-owner') + "
                       "(select count(*) from approvals where state = 'pending') as n").fetchone()["n"]
         held = limits_now(c)
+    carrying = [{**r, "text": f"Work for {tool_words(r['cli'], r.get('model', ''))} is carried on with {r['tool']} until about "
+                             f"{when_words(dt.datetime.fromtimestamp(r['until'], dt.timezone.utc))}, by your choice."} for r in carries()]
     return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(),
-                                                      "limits": held, "warnings": warnings_now(), **ctx})
+                                                      "limits": held, "warnings": warnings_now(), "carrying": carrying,
+                                                      "tools_offered": TOOLS_OFFERED, **ctx})
 
 
 def set_cookie(resp: Response, request: Request, token: str) -> None:
@@ -673,7 +706,7 @@ def talk(request: Request, agent: str, _: str = Depends(owner)):
                 items=[(kind, x) for _, _, kind, x in items])
 
 
-TOOLS_OFFERED = ("claude", "codex")      # the model CLIs a runner has an adapter for (`sutradhar_agent/adapters.py`)
+TOOLS_OFFERED = ("claude", "codex", "grok")      # the model CLIs a runner has an adapter for (`sutradhar_agent/adapters.py`)
 # Other models of one CLI that can be picked for a message: when one model has reached its own limit, another of the
 # same CLI often has not. Names the CLI itself takes for --model.
 MODELS_OFFERED = {"claude": ("opus", "sonnet", "fable")}
@@ -1438,6 +1471,14 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
     minutes = max(5, min(int(d.get("minutes") or 30), 8 * 1440))
     reason, cli = " ".join(str(d.get("reason", "")).split())[:300], str(d.get("cli", ""))[:20]
     model, window = str(d.get("model") or "")[:40], str(d.get("window") or "")[:20]
+    other = carry_for(cli, model)
+    if other and other != cli:
+        with S.pool.connection() as c:
+            j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
+                          "not_before = now(), payload = (payload - 'model') || jsonb_build_object('cli', %s::text), "
+                          "result = coalesce(result, '{}'::jsonb) || %s where id = %s and claimed_by = %s and state = 'claimed' returning id",
+                          (other, Jsonb({"carried_from": f"{cli} {model}".strip(), "carried_reason": reason[:200]}), jid, who)).fetchone()
+        return {"ok": bool(j), "minutes": 0, "carried": other} if j else {"ok": False}
     with S.pool.connection() as c:
         j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
                       "not_before = now() + make_interval(mins => %s), "
@@ -1480,6 +1521,31 @@ def api_limit_windows(ctx=Depends(signed)):
                            f"It resets at about {at}. When it runs out, work for it waits; another model or tool can be picked for a message.",
                            title=f"{tool_words(cli, model)} at {round(seen['used'] * 100)}% of its {key[3]} limit", tag=f"warn-{'-'.join(key)}")
     return {"ok": True}
+
+
+@app.post("/limits/carry")
+def limits_carry(request: Request, cli: str = Form(...), model: str = Form(""), tool: str = Form(""), runner: str = Form(""),
+                 _: str = Depends(owner)):
+    """The owner's one tap: while this CLI (and model) is at its limit, its work is done with another
+    tool, the held jobs at once and new work as it comes, until the limit's reset. An empty tool ends it."""
+    if tool and (tool not in TOOLS_OFFERED or tool == cli):
+        raise HTTPException(400, "no such tool")
+    rules = [r for r in carries() if not (r.get("cli") == cli and (r.get("model") or "") == model)]
+    moved = 0
+    if tool:
+        with S.pool.connection() as c:
+            until = c.execute("select max(not_before) as u from jobs where state = 'queued' and not_before > now() "
+                              "and result->>'held_cli' = %s and coalesce(result->>'held_model', '') = %s", (cli, model)).fetchone()["u"]
+            moved = c.execute("update jobs set not_before = now(), payload = (payload - 'model') || jsonb_build_object('cli', %s::text), "
+                              "result = result || jsonb_build_object('carried_from', %s::text) where state = 'queued' and not_before > now() "
+                              "and result->>'held_cli' = %s and coalesce(result->>'held_model', '') = %s",
+                              (tool, f"{cli} {model}".strip(), cli, model)).rowcount
+        until_ts = until.timestamp() if until else time.time() + 7 * 86400
+        rules.append({"cli": cli, "model": model, "tool": tool, "until": until_ts, "set_at": time.time()})
+    save_carries(rules)
+    if request.headers.get("x-requested-with") == "fetch":
+        return JSONResponse({"moved": moved, "carrying": bool(tool)})
+    return RedirectResponse(request.headers.get("referer") or "/activity", status_code=303)
 
 
 @app.post("/limits/release")
