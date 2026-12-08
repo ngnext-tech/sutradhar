@@ -1884,13 +1884,16 @@ def test_the_owner_picks_the_tool_for_one_message(site, monkeypatch):
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     page = client.get("/talk/helper")
     assert page.status_code == 200 and '<select name="tool"' in page.text and "claude (its own)" in page.text and ">codex<" in page.text
+    assert '<option value="claude:opus">claude · opus</option>' in page.text   # another model of its own tool, for when one is at its limit
     assert client.post("/talk/helper", data={"text": "x", "tool": "abacus"}, headers={"X-Requested-With": "fetch"}).status_code == 400
     mid = client.post("/talk/helper", data={"text": "Count the files here.", "tool": "codex"}, headers={"X-Requested-With": "fetch"}).json()["id"]
     with console.S.pool.connection() as c:
         assert c.execute("select payload from jobs where id = %s", (mid,)).fetchone()["payload"]["cli"] == "codex"
         assert "your message “Count the files here.”, with codex" not in console.waiting_line(console.waiting_jobs(c, "helper"))  # queued, not running
     profile = console.profiles.all_profiles()["helper"]
-    assert console.tool_for(profile, "claude") == "" and console.tool_for(profile, "") == "" and console.tool_for(profile, "Codex") == "codex"
+    assert console.tool_for(profile, "claude") == {} and console.tool_for(profile, "") == {} and console.tool_for(profile, "Codex") == {"cli": "codex"}
+    assert console.tool_for(profile, "claude:opus") == {"model": "opus"}
+    assert client.post("/talk/helper", data={"text": "x", "tool": "claude:abacus"}, headers={"X-Requested-With": "fetch"}).status_code == 400
     seen = []
     monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda pr, prompt, cwd, env, t: (
         seen.append((pr.name, pr.cli, pr.model, "Count the files here." in prompt)), adapters.Result(True, "Seven files.", 0))[1])
@@ -1914,3 +1917,25 @@ def test_the_owner_picks_the_tool_for_one_message(site, monkeypatch):
     runner.handle(odd, api, "runner-t", 60)
     with console.S.pool.connection() as c:
         assert "no adapter of that name" in c.execute("select result->>'error' as e from jobs where id = %s", (odd["id"],)).fetchone()["e"]
+
+
+def test_one_message_on_another_model_and_a_device_that_stops_taking_notifications(site, monkeypatch):
+    client, console, remote, _ = site
+    from sutradhar_agent import adapters, runner
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    mid = client.post("/talk/helper", data={"text": "Sum it up.", "tool": "claude:opus"}, headers={"X-Requested-With": "fetch"}).json()["id"]
+    seen = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (seen.append((pr.cli, pr.model)), adapters.Result(True, "Done.", 0))[1])
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == mid and job["payload"]["model"] == "opus" and "cli" not in job["payload"]
+    with console.S.pool.connection() as c:
+        assert "your message “Sum it up.”, with opus" in console.waiting_line(console.waiting_jobs(c, "helper"))
+    runner.handle(job, api, "runner-t", 60)
+    assert seen == [("claude", "opus")]
+    # a device whose browser no longer takes notifications: taken off, and the owner is told
+    told = []
+    monkeypatch.setattr(console, "tell_owner", lambda c, agent, text, ticket="", **kw: told.append((text, kw.get("title"))))
+    console.device_gone("Mozilla/5.0 (Linux; Android 10; K)")
+    assert told and told[0][1] == "A device stopped taking notifications" and "Android" in told[0][0]

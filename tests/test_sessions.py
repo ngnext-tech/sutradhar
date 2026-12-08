@@ -256,7 +256,16 @@ def test_a_limit_is_told_from_a_failure_and_an_interrupted_run_carries_on(monkey
     assert adapters.limit_minutes("You've hit your limit - resets 1:30 pm", now) == 32
     assert adapters.limit_minutes(f"Claude AI usage limit reached|{int(now) + 3600}", now) == 62
     assert adapters.limit_minutes("rate limit, try again later", now) == 30
-    assert adapters.limit_minutes("resets at 2am: usage limit", now) == 360                 # never held longer than six hours
+    assert adapters.limit_minutes("resets at 2am: usage limit", now) == 782                 # the next 2am, not a cap of six hours
+    # the words of a CLI whose one model has reached its weekly limit (seen on 8 Dec 2026): held until the day it names
+    said = ("You've hit your Fable limit · resets Dec 12, 10:30pm (Asia/Kolkata). Switch to another model, or manage usage "
+            "credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.")
+    import datetime as _dt
+    from zoneinfo import ZoneInfo
+    kolkata = _dt.datetime(2026, 12, 8, 16, 50, tzinfo=ZoneInfo("Asia/Kolkata")).timestamp()
+    assert adapters.limit_minutes(said, kolkata) == (4 * 1440 + 5 * 60 + 40) + 2
+    assert adapters.limit_minutes("You've hit your Opus limit · resets Jan 2, 9am", kolkata) is not None
+    assert adapters.limit_minutes("limit resets Mar 30, 1am (Asia/Kolkata)", kolkata) == adapters.MOST_HELD_MINUTES  # never longer than 8 days
     for not_a_limit in ("the file was not found", "", "permission denied"):
         assert adapters.limit_minutes(not_a_limit, now) is None
     seen = {}

@@ -117,8 +117,14 @@ def limits_now(c) -> list[dict]:
     return rows
 
 
+def when_words(at: dt.datetime) -> str:
+    """A time the owner reads: the clock today, the day and the clock if not today."""
+    local, today = at.astimezone(routines.zone()), dt.datetime.now(routines.zone()).date()
+    return local.strftime("%H:%M") if local.date() == today else local.strftime("%a %d %b, %H:%M")
+
+
 def limit_text(cli: str, runner: str, jobs: int, until: dt.datetime) -> str:
-    at = until.astimezone(routines.zone()).strftime("%H:%M")
+    at = when_words(until)
     return (f"{cli or 'A model CLI'} has reached its usage limit on {runner or 'a runner'}. "
             f"{jobs} job{'' if jobs == 1 else 's'} wait{'s' if jobs == 1 else ''} for it and start{'s' if jobs == 1 else ''} again "
             f"by {'itself' if jobs == 1 else 'themselves'} at about {at}.")
@@ -150,6 +156,15 @@ def sweep(c, now: float) -> dict:
     return did
 
 
+def device_gone(label: str) -> None:
+    """A device's browser no longer takes notifications (it was unsubscribed, reset or uninstalled): it is
+    taken off the list, and the owner is told, on the devices left and on the Activity page."""
+    with S.pool.connection() as c:
+        tell_owner(c, "", f"A device stopped taking Sutradhar's notifications and was taken off the list: {label[:90] or 'a browser'}. "
+                   "Nothing more will reach it until notifications are turned on again from that device (Activity page).",
+                   title="A device stopped taking notifications", tag="device-gone", urgent=True)
+
+
 def push_contact() -> str:
     """How a push service can reach whoever runs this console: the console's public address."""
     conf = access.settings()
@@ -169,7 +184,7 @@ def startup() -> None:
                     row_factory=dict_row, options="-c search_path=sutradhar"),
         min_size=1, max_size=6, open=True)
     load_keys()
-    S.push = push.Sender(S.pool, push_contact)
+    S.push = push.Sender(S.pool, push_contact, on_gone=device_gone)
     S.routines = routines.Scheduler(queue_routine)
     threading.Thread(target=housekeeping, daemon=True).start()
     if os.environ.get("NG_NEXT_SUTRADHAR_MEMORY", "1") != "0":
@@ -419,7 +434,8 @@ def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
     """Every job of this agent that has not ended, of every kind: the running ones first."""
     return c.execute("select id, state, claimed_by, kind, ticket_id, not_before > now() as held, result->>'cwd' as folder, "
                      "claimed_at, heartbeat_at, not_before, result->>'held_cli' as held_cli, result->>'held_by' as held_by, "
-                     "payload->>'routine' as routine, payload ? 'approval' as approved, payload->>'cli' as with_tool, "
+                     "payload->>'routine' as routine, payload ? 'approval' as approved, "
+                     "nullif(concat_ws(' · ', payload->>'cli', payload->>'model'), '') as with_tool, "
                      "payload ? 'review' as review, left(payload->>'instruction', 200) as instruction, "
                      "left(payload->>'text', 200) as reminder, "
                      "(select left(m.body, 200) from messages m where m.id::text = jobs.payload->>'message') as said "
@@ -528,7 +544,7 @@ def waiting_parts(jobs: list[dict], home: str = "", now: dt.datetime | None = No
     if all(j["held"] for j in queued):
         limited = next((j for j in queued if j.get("held_cli") and j.get("not_before")), None)
         if limited:
-            at = min(j["not_before"] for j in queued if j.get("not_before")).astimezone(routines.zone()).strftime("%H:%M")
+            at = when_words(min(j["not_before"] for j in queued if j.get("not_before")))
             return [(f"On hold: {limited['held_cli']} has reached its usage limit on {limited.get('held_by') or 'its runner'}. "
                      f"It starts again by itself at about {at}…", "")]
         return [("On hold. It starts again by itself…", "")]
@@ -612,21 +628,40 @@ def talk(request: Request, agent: str, _: str = Depends(owner)):
     items = sorted([(m["recorded_at"], 0, "said", m) for m in msgs]
                    + [(foot if a["state"] == "pending" else a["requested_at"], 1, "asks", a) for a in cards],
                    key=lambda x: (x[0], x[1], x[3].get("requested_at") or x[0]))
-    return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending, back=f"/talk/{agent}", tools=TOOLS_OFFERED,
+    return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending, back=f"/talk/{agent}", tools=choices_for(pr),
                 items=[(kind, x) for _, _, kind, x in items])
 
 
 TOOLS_OFFERED = ("claude", "codex")      # the model CLIs a runner has an adapter for (`sutradhar_agent/adapters.py`)
+# Other models of one CLI that can be picked for a message: when one model has reached its own limit, another of the
+# same CLI often has not. Names the CLI itself takes for --model.
+MODELS_OFFERED = {"claude": ("opus", "sonnet", "fable")}
 
 
-def tool_for(pr, asked: str) -> str:
-    """The tool one piece of work is to be done with, if the owner picked another than the agent's own: "" otherwise."""
+def choices_for(pr) -> list[tuple[str, str]]:
+    """(value, label) of what the owner can pick for one message: the agent's own first."""
+    own = pr.cli or "claude"
+    out = [("", f"{own}{' · ' + pr.model if pr.model else ''} (its own)")]
+    out += [(f"{own}:{m}", f"{own} · {m}") for m in MODELS_OFFERED.get(own, ()) if m != (pr.model or "")]
+    out += [(t, t) for t in TOOLS_OFFERED if t != own]
+    return out
+
+
+def tool_for(pr, asked: str) -> dict:
+    """What one piece of work is to be done with, if the owner picked something other than the agent's own:
+    {"cli": ...} and/or {"model": ...}; {} for the agent's own."""
     asked = (asked or "").strip().lower()
-    if not asked or asked == (pr.cli or "claude"):
-        return ""
-    if asked not in TOOLS_OFFERED:
-        raise HTTPException(400, f"no such tool: {asked[:30]}")
-    return asked
+    cli, _, model = asked.partition(":")
+    if not cli:
+        return {}
+    if cli not in TOOLS_OFFERED or (model and model not in MODELS_OFFERED.get(cli, ())):
+        raise HTTPException(400, f"no such tool or model: {asked[:30]}")
+    out = {}
+    if cli != (pr.cli or "claude"):
+        out["cli"] = cli
+    if model and model != (pr.model or ""):
+        out["model"] = model
+    return out
 
 
 @app.post("/talk/{agent}")
@@ -641,7 +676,7 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
     mid = uuid.uuid4()
     with S.pool.connection() as c:
         store.say(c, S.owner, agent, thread_of(agent), text, message_id=mid)
-        payload = {"thread": thread_of(agent), "message": str(mid), **({"cli": with_tool} if with_tool else {})}
+        payload = {"thread": thread_of(agent), "message": str(mid), **with_tool}
         # A short reply is bound to what is pending by rule, before any agent reads it.
         # ("T-0042 in D:\x" names a folder for a ticket: that is for the agent, not an answer to bind.)
         pending = pending_for(c, agent) if intake.is_short_reply(text) and not intake.named_folders(text) else []
@@ -1359,7 +1394,7 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
     """The runner could not do this job now for a reason that passes by itself (the
     subscription's limit was reached). The job goes back in the queue until then."""
     who, d = runner_only(ctx[0]), ctx[1]
-    minutes = max(5, min(int(d.get("minutes") or 30), 360))
+    minutes = max(5, min(int(d.get("minutes") or 30), 8 * 1440))
     reason, cli = " ".join(str(d.get("reason", "")).split())[:300], str(d.get("cli", ""))[:20]
     with S.pool.connection() as c:
         j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
@@ -1371,10 +1406,10 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
             return {"ok": False}
         if TOLD_LIMIT.get((who, cli), 0) < time.time():       # said once per hold, not once per job
             TOLD_LIMIT[(who, cli)] = time.time() + minutes * 60
-            until = j["not_before"].astimezone(routines.zone()).strftime("%H:%M")
+            until = when_words(j["not_before"])
             tell_owner(c, j["agent"] or "", f"{cli or 'A model CLI'} has reached its usage limit on {who}: work for it is on hold until about "
-                       f"{until} ({reason[:120]}). Held jobs start again by themselves. Messages you send meanwhile are kept and answered then, "
-                       "unless you pick another tool for a message beside its Send button. "
+                       f"{until} ({reason[:160]}). Held jobs start again by themselves. Messages you send meanwhile are kept and answered then, "
+                       "unless you pick another model or tool for a message beside its Send button. "
                        "Every page of the console shows this until it is over.", j["ticket_id"] or "",
                        title=f"{cli or 'Model'} limit reached on {who}", tag=f"limit-{who}-{cli}", urgent=True)
     return {"ok": True, "minutes": minutes}

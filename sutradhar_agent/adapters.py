@@ -194,8 +194,10 @@ def parse_claude_json(out: str) -> dict | None:
     return d if isinstance(d, dict) else None
 
 
-LIMIT = re.compile(r"usage limit|rate limit|limit reached|hit your (usage )?limit|out of (extra )?usage|quota exceeded|"
-                   r"too many requests|overloaded", re.I)
+LIMIT = re.compile(r"usage limit|rate limit|limit reached|hit your [\w .-]{0,40}?limit|out of (extra )?usage|quota exceeded|"
+                   r"too many requests|overloaded|\blimit\b[^\n]{0,20}\bresets?\b", re.I)
+MOST_HELD_MINUTES = 8 * 1440        # a weekly limit can be days away; a job is never held longer than this
+MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
 CARRY_ON = ("You were interrupted in the middle of this job: the program running you was restarted. Carry on from where you "
             "stopped. First look at what is already done (the ticket's log, the files) and do not do it twice. Then finish, "
             "and give your final answer as you would have.")
@@ -207,15 +209,36 @@ def limit_minutes(text: str, now: float | None = None) -> int | None:
     if not text or not LIMIT.search(text):
         return None
     now = time.time() if now is None else now
+    held = lambda mins: max(5, min(int(mins), MOST_HELD_MINUTES))
     m = re.search(r"\|(\d{10})\b", text)                           # a reset time given as a clock value
     if m:
-        return max(5, min(int((int(m.group(1)) - now) // 60) + 2, 360))
+        return held((int(m.group(1)) - now) // 60 + 2)
+    # "resets Dec 12, 10:30pm (Asia/Kolkata)": a day and a time, in the zone named if one is
+    m = re.search(r"resets?\s*(?:on\s*)?(?:\w{3,9},?\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s*"
+                  r"(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)(?:\s*\(([\w/+-]+)\))?", text, re.I)
+    if m:
+        import datetime as dt
+        try:
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(m.group(6)) if m.group(6) else None
+        except Exception:
+            zone = None
+        local = dt.datetime.fromtimestamp(now, zone) if zone else dt.datetime.fromtimestamp(now).astimezone()
+        hour = int(m.group(3)) % 12 + (12 if m.group(5).lower() == "pm" else 0)
+        try:
+            at = local.replace(month=MONTHS[m.group(1).lower()[:3]], day=int(m.group(2)), hour=hour, minute=int(m.group(4) or 0),
+                               second=0, microsecond=0)
+        except ValueError:
+            return 30
+        if at < local - dt.timedelta(days=1):                         # a date early next year
+            at = at.replace(year=at.year + 1)
+        return held((at - local).total_seconds() // 60 + 2)
     m = re.search(r"resets?\s*(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)", text, re.I)
     if m:
         hour = int(m.group(1)) % 12 + (12 if m.group(3).lower() == "pm" else 0)
         t = time.localtime(now)
         mins = (hour * 60 + int(m.group(2) or 0)) - (t.tm_hour * 60 + t.tm_min)
-        return max(5, min(mins + (1440 if mins <= 0 else 0) + 2, 360))
+        return held(mins + (1440 if mins <= 0 else 0) + 2)
     return 30
 
 

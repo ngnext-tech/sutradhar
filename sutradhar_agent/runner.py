@@ -471,10 +471,13 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     # The owner may pick another tool for one piece of work: the agent, its rules and what it is told
     # stay the same; the CLI that does the work changes. The profile's model belongs to its own tool.
     asked = str(p.get("cli") or "").strip().lower()
+    if p.get("model") and (not asked or asked == pr.cli):
+        pr = dataclasses.replace(pr, model=str(p["model"]))
+        log(f"job {jid[:8]} is done with {pr.cli} on the model {pr.model} for this once, by the owner's choice")
     if asked and asked != pr.cli:
         if asked not in adapters.ADAPTERS:
             return fail(f"this work was asked for with the tool {asked!r}, and this runner has no adapter of that name")
-        pr = dataclasses.replace(pr, cli=asked, model="", mode="")
+        pr = dataclasses.replace(pr, cli=asked, model=str(p.get("model") or ""), mode="")
         run = adapters.ADAPTERS[asked]
         log(f"job {jid[:8]} is done with {asked} for this once, by the owner's choice")
     unproven = gate_unproven(pr.cli)   # no agent work unless the check is shown to be called by this CLI

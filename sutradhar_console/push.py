@@ -171,8 +171,8 @@ def post(sub: dict, payload: dict, contact: str, urgent: bool = False) -> int:
 class Sender:
     """Takes notifications from the console and delivers them in the background."""
 
-    def __init__(self, pool, contact, log=print):
-        self.pool, self.contact, self.log = pool, contact, log
+    def __init__(self, pool, contact, log=print, on_gone=None):
+        self.pool, self.contact, self.log, self.on_gone = pool, contact, log, on_gone
         self.q: queue.Queue = queue.Queue(maxsize=200)
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -186,7 +186,7 @@ class Sender:
         """Send to every device now. Returns {endpoint host: status}."""
         out = {}
         with self.pool.connection() as c:
-            subs = c.execute("select endpoint, p256dh, auth from push_subscriptions").fetchall()
+            subs = c.execute("select endpoint, p256dh, auth, label from push_subscriptions").fetchall()
         for s in subs:
             status = post(s, payload, self.contact(), urgent)
             host = urllib.parse.urlsplit(s["endpoint"]).netloc
@@ -194,6 +194,9 @@ class Sender:
             with self.pool.connection() as c:
                 if status in (404, 410):                  # the browser unsubscribed or is gone
                     c.execute("delete from push_subscriptions where endpoint = %s", (s["endpoint"],))
+                    if self.on_gone:
+                        gone = s.get("label") or host
+                        threading.Thread(target=lambda: self.on_gone(gone), daemon=True).start()
                 elif 200 <= status < 300:
                     c.execute("update push_subscriptions set last_ok_at = now(), failures = 0 where endpoint = %s", (s["endpoint"],))
                 else:

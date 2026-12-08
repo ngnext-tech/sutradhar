@@ -20,7 +20,7 @@
   <label class="give" title="Attach a photo, a video or any file"><input type="file" multiple hidden>Attach</label>
   <textarea name="text" rows="2" placeholder="Message {{ agent.name }}" aria-label="Message"></textarea>
   <label class="with" title="The tool that does this message's work. The agent, its rules and its memory of this thread stay the same.">with
-    <select name="tool" aria-label="Tool for this message">{% for t in tools %}<option value="{{ t }}"{{ " selected" if t == (agent.cli or "claude") }}>{{ t }}{{ " (its own)" if t == (agent.cli or "claude") }}</option>{% endfor %}</select></label>
+    <select name="tool" aria-label="Model or tool for this message">{% for value, label in tools %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></label>
   <button type="submit">Send</button>
 </form>
 {% endblock %}
