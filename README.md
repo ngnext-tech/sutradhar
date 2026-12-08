@@ -1,10 +1,10 @@
-# Sutradhar
+# Sutradhar by NG-NeXT
 
 A project of [NG-NeXT](https://ngnext.tech).
 
-Sutradhar ("the one who holds the thread") keeps one person's work moving across many AI coding sessions without losing tasks.
+Sutradhar ("the one who holds the thread") keeps one person's work moving across many AI coding sessions. The work lives outside the session: every ask is stored, signed, in a ledger and queued as a job, so nothing is lost when a session ends, crashes or reaches its plan's limit.
 
-It is a ledger, a queue and a small console, plus the scripts and hooks that force every session to read the ledger and write to it. The model is replaceable: Claude Code, Codex or any other terminal agent works from the same ledger.
+It runs only the official command-line tools (Claude Code, Codex and Grok Build), each signed in with your own subscription. A run that reaches a usage limit is held and tried again after the limit resets. Sutradhar does not pool accounts, rotate between accounts or get around any plan's limits, and it never reads a tool's sign-in.
 
 Status: 0.9.63, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
 
