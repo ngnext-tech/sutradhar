@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import datetime as dt
+import html
 import json
 import os
 import re
@@ -395,7 +396,12 @@ WORKING_ON = {"talk": "your message", "routine": "a scheduled run", "session": "
 
 def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
     """Every job of this agent that has not ended, of every kind: the running ones first."""
-    return c.execute("select state, claimed_by, kind, ticket_id, not_before > now() as held, result->>'cwd' as folder from jobs where agent = %s "
+    return c.execute("select id, state, claimed_by, kind, ticket_id, not_before > now() as held, result->>'cwd' as folder, "
+                     "claimed_at, heartbeat_at, payload->>'routine' as routine, payload ? 'approval' as approved, "
+                     "payload ? 'review' as review, left(payload->>'instruction', 200) as instruction, "
+                     "left(payload->>'text', 200) as reminder, "
+                     "(select left(m.body, 200) from messages m where m.id::text = jobs.payload->>'message') as said "
+                     "from jobs where agent = %s "
                      "and state in ('queued', 'claimed') order by (state = 'claimed') desc, created_at", (agent,)).fetchall()
 
 
@@ -416,26 +422,100 @@ def approvals_of(c: psycopg.Connection, agent: str, since: dt.datetime | None = 
         "order by a.requested_at desc limit 30", (agent, since)).fetchall()[::-1]
 
 
-def waiting_line(jobs: list[dict], home: str = "") -> str:
-    """The one line the Talk page shows about this agent's work. A message that waits behind a
-    running task is not "waiting for a runner": the line names what is running and counts the rest.
-    Work that was started outside the agent's own folder (`home`) says where."""
+SILENT_AFTER = 180          # seconds without a sign of life from a running job before the line says so
+
+
+def _short(text: str, n: int = 48) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[:n].rstrip() + "…"
+
+
+def _for(seconds: float) -> str:
+    m = int(seconds // 60)
+    return "just started" if m < 1 else f"{m} min" if m < 90 else f"{m // 60} h {m % 60} min"
+
+
+def job_name(j: dict) -> tuple[str, str]:
+    """(what a job is, in words its owner knows; the page that shows it). A ticket is named by
+    its id and leads to the ticket; anything else leads to its line on the Activity page."""
+    get = j.get
+    href = f"/activity#job-{get('id')}" if get("id") else ""
+    if j["ticket_id"]:
+        return ("a review of " if get("review") else "the step you approved on " if get("approved") else "") + j["ticket_id"], \
+            f"/ticket/{j['ticket_id']}"
+    kind = j["kind"]
+    if kind == "routine":
+        return ("the routine " + get("routine")) if get("routine") else WORKING_ON["routine"], href
+    if kind == "talk":
+        return "your message" + (f" “{_short(get('said'))}”" if get("said") else ""), href
+    if kind == "remind":
+        return "a reminder" + (f" “{_short(get('reminder'))}”" if get("reminder") else ""), href
+    if kind in WORKING_ON:
+        return WORKING_ON[kind], href
+    if get("approved"):
+        return "the step you approved", href
+    return "a task" + (f": “{_short(get('instruction'))}”" if get("instruction") else ""), href
+
+
+def waiting_parts(jobs: list[dict], home: str = "", now: dt.datetime | None = None) -> list[tuple[str, str]]:
+    """The line the Talk page shows about this agent's work, as pieces of (text, link or "").
+
+    It names each thing that is running, on which runner and for how long, and then what waits
+    behind it, so that a message that waits is never shown as "waiting for a runner" while the
+    runner is at work, and the owner can see what it waits for. A running job that has given no
+    sign of life for some minutes says so. Work started outside the agent's own folder (`home`)
+    says where."""
     same = lambda p: (p or "").replace("/", "\\").rstrip("\\").lower()
+    now = now or dt.datetime.now(dt.timezone.utc)
     running = [j for j in jobs if j["state"] == "claimed"]
     queued = [j for j in jobs if j["state"] == "queued"]
+    out: list[tuple[str, str]] = []
+
+    def listed(items: list[list[tuple[str, str]]]) -> None:
+        for i, item in enumerate(items):
+            if i:
+                out.append((" and " if i == len(items) - 1 else ", ", ""))
+            out.extend(item)
+
     if running:
-        what = " and ".join((j["ticket_id"] or WORKING_ON.get(j["kind"], "a task"))
-                            + (f" in {j['folder']}" if j.get("folder") and same(j["folder"]) != same(home) else "")
-                            for j in running)
-        line = f"{running[0]['claimed_by']} is working on {what}…"
+        runners = list(dict.fromkeys(j["claimed_by"] for j in running))
+        for n, runner in enumerate(runners):
+            out.append((("" if not n else " ") + f"{runner} is working on ", ""))
+            items = []
+            for j in (j for j in running if j["claimed_by"] == runner):
+                item = [job_name(j)]
+                if j.get("folder") and same(j["folder"]) != same(home):
+                    item.append((f" in {j['folder']}", ""))
+                if j.get("claimed_at"):
+                    note = _for((now - j["claimed_at"]).total_seconds())
+                    seen = j.get("heartbeat_at") or j["claimed_at"]
+                    if (now - seen).total_seconds() > SILENT_AFTER:
+                        note += f", no sign of life for {_for((now - seen).total_seconds())}"
+                    item.append((f" ({note})", ""))
+                items.append(item)
+            listed(items)
+            out.append((".", ""))
         if queued:
-            line += f" {len(queued)} more {'is' if len(queued) == 1 else 'are'} waiting behind it."
-        return line
+            out.append((" Waiting behind it: ", ""))
+            listed([[job_name(j)] for j in queued[:3]]
+                   + ([[(f"{len(queued) - 3} more", "")]] if len(queued) > 3 else []))
+            out.append((".", ""))
+        return out
     if not queued:
-        return ""
+        return out
     if all(j["held"] for j in queued):
-        return "On hold. It starts again by itself…"
-    return "Queued. Waiting for a runner to pick it up…"
+        return [("On hold. It starts again by itself…", "")]
+    return [("Queued. Waiting for a runner to pick it up…", "")]
+
+
+def waiting_line(jobs: list[dict], home: str = "", now: dt.datetime | None = None) -> str:
+    return "".join(text for text, _ in waiting_parts(jobs, home, now))
+
+
+def waiting_html(jobs: list[dict], home: str = "", now: dt.datetime | None = None) -> str:
+    """The same line for a page: every named thing is a link to where it can be seen."""
+    return "".join(f'<a href="{html.escape(href)}">{html.escape(text)}</a>' if href else html.escape(text)
+                   for text, href in waiting_parts(jobs, home, now))
 
 
 def thread_messages(c: psycopg.Connection, thread: str, after: str = "", limit: int = 60) -> list[dict]:
@@ -497,7 +577,7 @@ def talk(request: Request, agent: str, _: str = Depends(owner)):
         raise HTTPException(404, "no such agent")
     with S.pool.connection() as c:
         msgs = thread_messages(c, thread_of(agent))
-        pending = waiting_line(waiting_jobs(c, agent), pr.cwd)
+        pending = waiting_html(waiting_jobs(c, agent), pr.cwd)
         cards = approvals_of(c, agent, msgs[0]["recorded_at"] if msgs else None)
     # A request that still waits for him stands at the foot of the thread, where he reads and
     # types, however long ago it was made. Once answered it stands at the time it was made.
@@ -550,7 +630,7 @@ def talk_poll(agent: str, after: str = "", _: str = Depends(owner)):
         cards = approvals_of(c, agent, dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1))
     card = templates.get_template("_approval.html")
     pr = profiles.all_profiles().get(agent)
-    return {"status": waiting_line(jobs, pr.cwd if pr else ""),
+    return {"status": waiting_line(jobs, pr.cwd if pr else ""), "status_html": waiting_html(jobs, pr.cwd if pr else ""),
             # A page left open (an installed app is resumed, not reloaded) learns here that the
             # console has changed under it, and loads itself again.
             "version": VERSION,
@@ -575,7 +655,7 @@ def activity(request: Request, _: str = Depends(owner)):
             "order by e.recorded_at desc limit 60").fetchall()
         jobs = c.execute(
             "select j.id, j.kind, j.agent, j.ticket_id, j.runner, j.state, j.created_at, j.claimed_by, "
-            "j.finished_at, j.attempts, j.result->>'error' as error, "
+            "j.finished_at, j.attempts, j.result->>'error' as error, j.payload->>'routine' as routine, "
             "(select r.summary from runs r where r.job_id = j.id order by r.started_at desc limit 1) as summary "
             "from jobs j order by j.created_at desc limit 40").fetchall()
         counts = c.execute("select status, count(*) as n from tickets group by status").fetchall()

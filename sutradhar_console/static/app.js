@@ -248,7 +248,7 @@
           }
           j.messages.forEach(function (m) { add(m); thread.dataset.cursor = m.cursor; });
           pending.hidden = !j.status;
-          if (j.status) { pending.textContent = j.status; }
+          if (j.status) { if (j.status_html) { pending.innerHTML = j.status_html; } else { pending.textContent = j.status; } }
           // Approval cards: a new request is added, one answered here or elsewhere is redrawn.
           (j.approvals || []).forEach(function (a) {
             var have = document.getElementById("approval-" + a.id);

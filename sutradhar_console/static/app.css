@@ -91,6 +91,8 @@ time { color: var(--mute); font-size: 0.82rem; margin-left: 0.3rem; }
 .thread li.me { margin-left: auto; border-color: var(--accent); }
 .thread .who { font-size: 0.8rem; }
 .pending { color: var(--warn); font-weight: 600; }
+.pending a { color: inherit; text-decoration: underline; }
+.log li:target { outline: 2px solid var(--warn); outline-offset: 4px; border-radius: 4px; }
 .say { position: sticky; bottom: calc(4.2rem + env(safe-area-inset-bottom)); display: flex; gap: 0.5rem; align-items: flex-end;
        background: var(--paper); padding: 0.6rem 0; z-index: 4;
        /* nothing of the thread may show between the message box and the tabs */

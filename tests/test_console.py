@@ -119,8 +119,9 @@ def test_talk_queues_a_job_and_a_runner_answers(site):
     job = signed(client, runner, "POST", "/api/jobs/claim").json()["job"]
     assert job["id"] == mid and job["agent"] == "helper" and job["state"] == "claimed"
     assert signed(client, runner, "POST", "/api/jobs/claim").json()["job"] is None
-    assert client.get("/talk/helper/messages").json()["status"] == "runner-t is working on your message…"
-    assert "runner-t is working on your message…" in client.get("/talk/helper").text
+    assert client.get("/talk/helper/messages").json()["status"] == "runner-t is working on your message “What is next?” (just started)."
+    page = client.get("/talk/helper").text
+    assert "runner-t is working on <a href=\"/activity#job-" in page and "your message “What is next?”</a> (just started)." in page
 
     seen = signed(client, runner, "GET", "/api/threads?thread=agent/helper").json()["messages"]
     assert [m["text"] for m in seen] == ["What is next?"]
@@ -144,12 +145,49 @@ def test_the_talk_page_names_the_running_task_a_message_waits_behind():
     task = {"state": "claimed", "claimed_by": "runner-t", "kind": "call", "ticket_id": "T-0007", "held": False}
     ask = {"state": "queued", "claimed_by": None, "kind": "call", "ticket_id": "T-0008", "held": False}
     said = {"state": "queued", "claimed_by": None, "kind": "talk", "ticket_id": None, "held": False}
-    assert waiting_line([task, ask, said]) == "runner-t is working on T-0007… 2 more are waiting behind it."
-    assert waiting_line([task, said]) == "runner-t is working on T-0007… 1 more is waiting behind it."
-    assert waiting_line([dict(task, ticket_id=None)]) == "runner-t is working on a task…"
+    assert waiting_line([task, ask, said]) == "runner-t is working on T-0007. Waiting behind it: T-0008 and your message."
+    assert waiting_line([task, said]) == "runner-t is working on T-0007. Waiting behind it: your message."
+    assert waiting_line([dict(task, ticket_id=None)]) == "runner-t is working on a task."
     assert waiting_line([said]) == "Queued. Waiting for a runner to pick it up…"
     assert waiting_line([dict(said, held=True)]) == "On hold. It starts again by itself…"
     assert waiting_line([]) == ""
+
+
+def test_the_talk_page_says_what_is_running_since_when_and_what_waits_with_links():
+    """The line said "a scheduled run and a task… 1 more is waiting behind it": not which routine,
+    not for how long, not what waits, and nothing to click. It names each, and each is a link."""
+    import datetime as dt
+    from sutradhar_console.app import waiting_html, waiting_line
+    now = dt.datetime(2026, 12, 8, 7, 30, tzinfo=dt.timezone.utc)
+    ago = lambda m: now - dt.timedelta(minutes=m)
+    base = {"state": "claimed", "claimed_by": "runner-t", "ticket_id": None, "held": False}
+    routine = dict(base, id="j1", kind="routine", routine="morning-scan", claimed_at=ago(12), heartbeat_at=ago(0.5))
+    step = dict(base, id="j2", kind="call", approved=True, claimed_at=ago(0.2), heartbeat_at=ago(0.1))
+    said = dict(base, id="j3", kind="talk", state="queued", claimed_by=None,
+                said="Please   check the <b>router</b> logs from last night and tell me what you find in them")
+    assert waiting_line([routine, step, said], now=now) == (
+        "runner-t is working on the routine morning-scan (12 min) and the step you approved (just started). "
+        "Waiting behind it: your message “Please check the <b>router</b> logs from last ni…”.")
+    page = waiting_html([routine, step, said], now=now)
+    assert '<a href="/activity#job-j1">the routine morning-scan</a> (12 min)' in page
+    assert '<a href="/activity#job-j2">the step you approved</a>' in page and '<a href="/activity#job-j3">your message' in page
+    assert "&lt;b&gt;router&lt;/b&gt;" in page and "<b>" not in page         # what he typed is shown, never run as a page
+    # a ticket is named by its id and leads to the ticket; a review and an approved step say so
+    review = dict(base, id="j4", kind="call", ticket_id="T-0007", review=True, claimed_at=ago(100), heartbeat_at=ago(1))
+    assert waiting_line([review], now=now) == "runner-t is working on a review of T-0007 (1 h 40 min)."
+    assert '<a href="/ticket/T-0007">a review of T-0007</a>' in waiting_html([review], now=now)
+    # a task with no ticket shows how it begins; a reminder shows its text
+    task = dict(base, id="j5", kind="call", instruction="Compare the two price lists", claimed_at=ago(3), heartbeat_at=ago(0))
+    assert waiting_line([task], now=now) == "runner-t is working on a task: “Compare the two price lists” (3 min)."
+    # a running job that has given no sign of life for some minutes says so
+    quiet = dict(routine, heartbeat_at=ago(9))
+    assert waiting_line([quiet], now=now) == "runner-t is working on the routine morning-scan (12 min, no sign of life for 9 min)."
+    # two runners at work for one agent are each named; more than three waiting are counted
+    other = dict(task, id="j6", claimed_by="runner-u")
+    waiting = [dict(said, id=f"q{i}", said=f"note {i}") for i in range(5)]
+    assert waiting_line([routine, other] + waiting, now=now) == (
+        "runner-t is working on the routine morning-scan (12 min). runner-u is working on a task: “Compare the two price lists” (3 min). "
+        "Waiting behind it: your message “note 0”, your message “note 1”, your message “note 2” and 2 more.")
 
 
 def test_an_agent_writes_to_a_ticket_through_the_api(site):
@@ -1249,9 +1287,9 @@ def test_work_starts_in_the_folder_of_its_subject(site, monkeypatch, tmp_path):
     assert "## Where you were started" in prompt and "named in the owner's message" in prompt and f"`{home}`" in prompt
     line = console.waiting_line([{"state": "claimed", "claimed_by": "runner-t", "kind": "talk", "ticket_id": None, "held": False,
                                   "folder": site_dir}], home)
-    assert line == f"runner-t is working on your message in {site_dir}…"
+    assert line == f"runner-t is working on your message in {site_dir}."
     assert console.waiting_line([{"state": "claimed", "claimed_by": "runner-t", "kind": "talk", "ticket_id": None, "held": False,
-                                  "folder": home + "/"}], home) == "runner-t is working on your message…"
+                                  "folder": home + "/"}], home) == "runner-t is working on your message."
 
     # 2. A ticket and a folder in one short message: the folder is recorded on the ticket, and
     #    later work on that ticket starts there without being told again.

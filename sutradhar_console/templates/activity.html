@@ -25,7 +25,7 @@
 {% else %}<p class="empty">No transcript has arrived yet.</p>{% endif %}
 <h2>Jobs</h2>
 {% if jobs %}<ol class="log">{% for j in jobs %}
-  <li><span class="st st-{{ j.state }}">{{ j.state }}</span> <b>{{ j.agent or j.kind }}</b>{% if j.ticket_id %} · <a href="/ticket/{{ j.ticket_id }}">{{ j.ticket_id }}</a>{% endif %} · {{ j.kind }}{% if j.claimed_by %} · {{ j.claimed_by }}{% endif %}
+  <li id="job-{{ j.id }}"><span class="st st-{{ j.state }}">{{ j.state }}</span> <b>{{ j.agent or j.kind }}</b>{% if j.routine %} · {{ j.routine }}{% endif %}{% if j.ticket_id %} · <a href="/ticket/{{ j.ticket_id }}">{{ j.ticket_id }}</a>{% endif %} · {{ j.kind }}{% if j.claimed_by %} · {{ j.claimed_by }}{% endif %}
   <time datetime="{{ j.created_at.isoformat() }}">{{ j.created_at.strftime("%Y-%m-%d %H:%M") }}</time>
   {% if j.error %}<p class="pre error">{{ j.error }}</p>{% elif j.summary %}<p class="pre">{{ j.summary[:300] }}</p>{% endif %}</li>
 {% endfor %}</ol>{% else %}<p class="empty">No jobs yet.</p>{% endif %}
