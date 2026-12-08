@@ -7,6 +7,7 @@ import base64
 import json
 import time
 import os
+import uuid
 import secrets
 
 import pytest
@@ -1586,7 +1587,53 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
         said = c.execute("select sender, body from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
     assert held["state"] == "queued" and held["later"] and "usage limit" in held["result"]["held"]
     assert said["sender"] == "console" and "on hold until about" in said["body"] and "start again by themselves" in said["body"]
+    assert api.call("POST", f"/api/jobs/{two}/finish", {"state": "done"})["ok"] is False   # (two is not claimed yet)
     assert api.call("POST", "/api/jobs/claim")["job"]["id"] == two        # the held one is not handed out
+
+    # 3b. The limit is said plainly: the tool and the runner by name, once, on the owner's devices, across the top of
+    #     every page while work waits, in the agent's own line; and when it is over, that is said too.
+    assert (held["result"]["held_cli"], held["result"]["held_by"]) == ("claude", "runner-t")
+    assert said["body"].startswith("claude has reached its usage limit on runner-t") and "kept and answered then" in said["body"]
+    pushed = []
+    monkeypatch.setattr(console.S.push, "notify", lambda title, body, url="/waiting", tag="", urgent=False: pushed.append((title, tag, urgent)))
+    with console.S.pool.connection() as c:
+        now = console.limits_now(c)
+        line = console.waiting_line(console.waiting_jobs(c, "helper"))
+    assert [(l["runner"], l["cli"], l["jobs"]) for l in now] == [("runner-t", "claude", 1)]
+    assert now[0]["text"].startswith("claude has reached its usage limit on runner-t. 1 job waits for it and starts again by itself at about ")
+    assert "On hold: claude has reached its usage limit on runner-t" not in line           # another job of this agent is running
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = %s", (two,))
+        assert console.waiting_line(console.waiting_jobs(c, "helper")).startswith(
+            "On hold: claude has reached its usage limit on runner-t. It starts again by itself at about ")
+        c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t' where id = %s", (two,))
+    page = client.get("/activity")
+    if page.status_code == 200:                                           # the owner is signed in when the whole file runs
+        assert '<p class="limit" role="status">claude has reached its usage limit on runner-t.' in page.text
+    # a second job held for the same tool on the same runner is not a second alert
+    with console.S.pool.connection() as c:
+        n = c.execute("select count(*) as n from messages where thread = 'agent/helper' and body like '%%usage limit on runner-t%%'").fetchone()["n"]
+    assert api.call("POST", f"/api/jobs/{two}/hold", {"minutes": 40, "cli": "claude", "reason": "Claude usage limit reached"})["ok"]
+    with console.S.pool.connection() as c:
+        assert c.execute("select count(*) as n from messages where thread = 'agent/helper' and body like '%%usage limit on runner-t%%'").fetchone()["n"] == n
+        assert console.limits_now(c)[0]["jobs"] == 2 and "2 jobs wait for it and start again by themselves" in console.limits_now(c)[0]["text"]
+    assert pushed == []
+    # the limit passes: the held jobs are due again, one runs and ends well, and the owner is told it is over, once
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set not_before = now() - interval '1 minute' where id in (%s, %s)", (one, two))
+        assert console.limits_now(c) == []
+    for _ in range(2):
+        rid = str(uuid.uuid4())
+        api.call("POST", "/api/runs", {"id": rid, "job_id": one, "agent": "helper", "cli": "claude"})
+        api.call("POST", f"/api/runs/{rid}/end", {"exit_code": 0, "summary": "ok"})
+    assert pushed == [("claude is back on runner-t", "limit-runner-t-claude", False)]
+    with console.S.pool.connection() as c:
+        over = c.execute("select body from messages where thread = 'system' order by recorded_at desc limit 1").fetchone()["body"]
+    assert over == "claude is working again on runner-t: the usage limit is over and the held jobs have started."
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] in (one, two)
+    with console.S.pool.connection() as c:                                 # as it was before 3b, for what follows
+        c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, not_before = now() + interval '30 minutes' where id = %s", (one,))
+        c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (two,))
 
     # 4. A runner that stops asking for work while work waits: the owner is told once, and told when it is back.
     with console.S.pool.connection() as c:

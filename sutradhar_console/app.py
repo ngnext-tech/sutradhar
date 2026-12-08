@@ -98,11 +98,30 @@ TOLD_LIMIT: dict = {}         # (runner, cli) -> until when the owner need not b
 STARTED = time.time()
 
 
-def tell_owner(c, agent: str, text: str, ticket: str = "") -> None:
+def tell_owner(c, agent: str, text: str, ticket: str = "", title: str = "Sutradhar", tag: str = "", urgent: bool = False) -> None:
     """Something the system itself must say to the owner: in the thread of the face it concerns."""
     thread = f"agent/{agent}" if agent else "system"
     store.say(c, S.console, "owner", thread, text, ticket or "")
-    S.push.notify("Sutradhar", " ".join(text.split()), f"/talk/{agent}" if agent else "/activity", tag=thread)
+    S.push.notify(title, " ".join(text.split()), f"/talk/{agent}" if agent else "/activity", tag=tag or thread, urgent=urgent)
+
+
+def limits_now(c) -> list[dict]:
+    """The tools that have reached their subscription's limit and still have work waiting for it:
+    one entry for each tool on each runner, with how many jobs wait and when the first starts again.
+    Read from the held jobs themselves, so it is true after a restart of the console too."""
+    rows = c.execute("select result->>'held_by' as runner, result->>'held_cli' as cli, count(*) as jobs, min(not_before) as until "
+                     "from jobs where state = 'queued' and not_before > now() and result ? 'held_cli' "
+                     "group by 1, 2 order by 1, 2").fetchall()
+    for r in rows:
+        r["text"] = limit_text(r["cli"], r["runner"], r["jobs"], r["until"])
+    return rows
+
+
+def limit_text(cli: str, runner: str, jobs: int, until: dt.datetime) -> str:
+    at = until.astimezone(routines.zone()).strftime("%H:%M")
+    return (f"{cli or 'A model CLI'} has reached its usage limit on {runner or 'a runner'}. "
+            f"{jobs} job{'' if jobs == 1 else 's'} wait{'s' if jobs == 1 else ''} for it and start{'s' if jobs == 1 else ''} again "
+            f"by {'itself' if jobs == 1 else 'themselves'} at about {at}.")
 
 
 def sweep(c, now: float) -> dict:
@@ -236,7 +255,9 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
     with S.pool.connection() as c:
         n = c.execute("select (select count(*) from tickets where status = 'waiting-owner') + "
                       "(select count(*) from approvals where state = 'pending') as n").fetchone()["n"]
-    return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(), **ctx})
+        limits = limits_now(c)
+    return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(),
+                                                      "limits": limits, **ctx})
 
 
 def set_cookie(resp: Response, request: Request, token: str) -> None:
@@ -397,7 +418,8 @@ WORKING_ON = {"talk": "your message", "routine": "a scheduled run", "session": "
 def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
     """Every job of this agent that has not ended, of every kind: the running ones first."""
     return c.execute("select id, state, claimed_by, kind, ticket_id, not_before > now() as held, result->>'cwd' as folder, "
-                     "claimed_at, heartbeat_at, payload->>'routine' as routine, payload ? 'approval' as approved, "
+                     "claimed_at, heartbeat_at, not_before, result->>'held_cli' as held_cli, result->>'held_by' as held_by, "
+                     "payload->>'routine' as routine, payload ? 'approval' as approved, "
                      "payload ? 'review' as review, left(payload->>'instruction', 200) as instruction, "
                      "left(payload->>'text', 200) as reminder, "
                      "(select left(m.body, 200) from messages m where m.id::text = jobs.payload->>'message') as said "
@@ -504,6 +526,11 @@ def waiting_parts(jobs: list[dict], home: str = "", now: dt.datetime | None = No
     if not queued:
         return out
     if all(j["held"] for j in queued):
+        limited = next((j for j in queued if j.get("held_cli") and j.get("not_before")), None)
+        if limited:
+            at = min(j["not_before"] for j in queued if j.get("not_before")).astimezone(routines.zone()).strftime("%H:%M")
+            return [(f"On hold: {limited['held_cli']} has reached its usage limit on {limited.get('held_by') or 'its runner'}. "
+                     f"It starts again by itself at about {at}…", "")]
         return [("On hold. It starts again by itself…", "")]
     return [("Queued. Waiting for a runner to pick it up…", "")]
 
@@ -1260,14 +1287,17 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
         j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
                       "not_before = now() + make_interval(mins => %s), "
                       "result = coalesce(result, '{}'::jsonb) || %s where id = %s and claimed_by = %s and state = 'claimed' "
-                      "returning agent, ticket_id, not_before", (minutes, Jsonb({"held": reason}), jid, who)).fetchone()
+                      "returning agent, ticket_id, not_before",
+                      (minutes, Jsonb({"held": reason, "held_cli": cli, "held_by": who}), jid, who)).fetchone()
         if not j:
             return {"ok": False}
         if TOLD_LIMIT.get((who, cli), 0) < time.time():       # said once per hold, not once per job
             TOLD_LIMIT[(who, cli)] = time.time() + minutes * 60
             until = j["not_before"].astimezone(routines.zone()).strftime("%H:%M")
-            tell_owner(c, j["agent"] or "", f"Work for the {cli or 'model'} CLI on {who} is on hold until about {until}: its "
-                       f"subscription limit was reached ({reason[:120]}). Held jobs start again by themselves.", j["ticket_id"] or "")
+            tell_owner(c, j["agent"] or "", f"{cli or 'A model CLI'} has reached its usage limit on {who}: work for it is on hold until about "
+                       f"{until} ({reason[:120]}). Held jobs start again by themselves. Messages you send meanwhile are kept and answered then. "
+                       "Every page of the console shows this until it is over.", j["ticket_id"] or "",
+                       title=f"{cli or 'Model'} limit reached on {who}", tag=f"limit-{who}-{cli}", urgent=True)
     return {"ok": True, "minutes": minutes}
 
 
@@ -1332,9 +1362,16 @@ def api_run_start(ctx=Depends(signed)):
 def api_run_end(rid: uuid.UUID, ctx=Depends(signed)):
     who, d = runner_only(ctx[0]), ctx[1]
     with S.pool.connection() as c:
-        c.execute("update runs set ended_at = now(), exit_code = %s, summary = %s, transcript_path = %s "
-                  "where id = %s and runner = %s",
-                  (d.get("exit_code"), (d.get("summary") or "")[:2000], d.get("transcript_path"), rid, who))
+        run = c.execute("update runs set ended_at = now(), exit_code = %s, summary = %s, transcript_path = %s "
+                        "where id = %s and runner = %s returning cli",
+                        (d.get("exit_code"), (d.get("summary") or "")[:2000], d.get("transcript_path"), rid, who)).fetchone()
+        # A tool the owner was told had reached its limit has just finished a run, and nothing
+        # waits for it any more: say that it is over, once.
+        key = (who, run["cli"]) if run else None
+        if key in TOLD_LIMIT and d.get("exit_code") == 0 and not any((l["runner"], l["cli"]) == key for l in limits_now(c)):
+            TOLD_LIMIT.pop(key, None)
+            tell_owner(c, "", f"{key[1]} is working again on {who}: the usage limit is over and the held jobs have started.",
+                       title=f"{key[1]} is back on {who}", tag=f"limit-{who}-{key[1]}")
     return {"ok": True}
 
 

@@ -18,6 +18,7 @@
   <a class="brand" href="/waiting">Sutradhar</a>
   <form method="post" action="/logout"><button class="quiet" type="submit">Sign out</button></form>
 </header>
+{% for l in limits %}<p class="limit" role="status">{{ l.text }}</p>{% endfor %}
 <main>{% block main %}{% endblock %}{% include "_made.html" %}</main>
 <nav class="tabs" aria-label="Sections">
   <a href="/waiting" class="{{ 'on' if tab == 'waiting' }}"><span>Waiting</span>{% if waiting_count %}<b>{{ waiting_count }}</b>{% endif %}</a>

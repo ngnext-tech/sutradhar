@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.54 (`VERSION`).
+0.9.56 (`VERSION`).
 
 ## What is built
 
