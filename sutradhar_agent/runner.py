@@ -24,7 +24,7 @@ from pathlib import Path
 
 from sutradhar_db import signing
 
-from . import about, adapters, intake, local, profiles, sessions, settings, shipper
+from . import about, adapters, intake, limits, local, profiles, sessions, settings, shipper
 from .client import ApiError, Client, Offline
 
 REPO = Path(__file__).resolve().parent.parent
@@ -568,13 +568,21 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     api.call("POST", f"/api/runs/{rid}/end", {"exit_code": res.exit_code, "transcript_path": res.transcript,
                                               "summary": f"Asked: {ask[:300]}\nAnswered: {res.text[:1500]}",
                                               **({"model": res.usage["model"]} if (res.usage or {}).get("model") else {})})
+    if res.windows:                     # how full each usage window is: the console warns before one runs out
+        try:
+            api.call("POST", "/api/limits/windows", {"cli": pr.cli, "model": res.model, "windows": res.windows})
+        except (ApiError, Offline):
+            pass
     if not res.ok:
-        wait = adapters.limit_minutes(f"{res.error} {res.text}")
-        if wait:                        # the subscription's limit: not a failure of the job, it waits
-            held = api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": wait, "cli": pr.cli,
-                                                             "reason": (res.error or res.text).strip()[-200:]})
+        # A usage limit, as the CLI reported it; else as its words say it. Either way not a failure: it waits.
+        lim = res.limit or ({"how": "said"} if adapters.limit_minutes(f"{res.error} {res.text}") else None)
+        if lim:
+            wait = limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(f"{res.error} {res.text}")
+            held = api.call("POST", f"/api/jobs/{jid}/hold", {
+                "minutes": wait, "cli": pr.cli, "model": lim.get("model") or res.model, "window": lim.get("window", ""),
+                "how": lim.get("how", ""), "reason": (lim.get("said") or res.error or res.text).strip()[-200:]})
             if held.get("ok"):
-                log(f"job {jid[:8]} held for {held['minutes']} minutes: the {pr.cli} limit was reached")
+                log(f"job {jid[:8]} held for {held['minutes']} minutes: the {pr.cli} limit was reached ({lim.get('how')})")
                 return
         return fail(res.error or res.text or f"{pr.cli} exited with {res.exit_code} and said nothing")
     # The agent that did the work reports it, under its own name.

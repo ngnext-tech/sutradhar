@@ -92,6 +92,8 @@ time { color: var(--mute); font-size: 0.82rem; margin-left: 0.3rem; }
 .thread .who { font-size: 0.8rem; }
 .say .with { font-size: .8rem; color: var(--muted, #6b6259); white-space: nowrap; align-self: center; }
 .say .with select { font: inherit; margin-left: .25rem; }
+.limit button { margin-left: .75rem; padding: .1rem .6rem; color: inherit; border-color: currentColor; background: transparent; }
+.limit.warn { background: #b8860b; }
 .limit { margin: 0; padding: .6rem 1rem; background: var(--warn); color: #fff; font-weight: 600; text-align: center; }
 .pending { color: var(--warn); font-weight: 600; }
 .pending a { color: inherit; text-decoration: underline; }

@@ -321,3 +321,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **What happened:** the CLI said "You've hit your Fable limit · resets Dec 12, 10:30pm". The pattern knew "hit your limit" and "hit your usage limit", not a model's name between the words, so both test jobs were marked failed and no alert was made. The reset was four days away and the code would have held a job at most six hours. And the owner's phone had stopped taking notifications that afternoon; the console had dropped it from the list without a word, so even a correct alert would not have reached it.
 - **Wrong mental model:** "the limit is one wording, a few hours away, and a device that once took notifications still does". Limits are per model and per week as well as per few hours, their wording changes with the CLI, and a phone's subscription can end on the phone's side at any time.
 - **Rule:** a recogniser of a CLI's words is tested against the words the CLI really printed, kept in the test the day they are seen; a hold honours the time the CLI names, however far; and a device dropped from notifications is itself a notification.
+
+## 2026-12-08: limits were recognised by their sentences
+
+- **Expected:** a usage limit is recognised however the CLI words it.
+- **What happened:** the recogniser was a list of sentences, and each new wording (a model's name in it, another CLI's phrase) was a failure until someone added it. Meanwhile the claude CLI reported the same limit as data on every run (HTTP 429, `usage_limit_reached`, the window, the reset as a clock value), and codex wrote its windows to its session file. The data had been there all along.
+- **Wrong mental model:** "the message is what the CLI says". The message is for a person; the record beside it is for a program.
+- **Rule:** before reading a tool's words, look at what it reports as data in the output a program is meant to read, and key on that; keep the words only as a general fallback, and make an unrecognised repeated failure loud instead of silent.

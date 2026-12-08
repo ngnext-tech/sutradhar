@@ -34,7 +34,7 @@ from psycopg_pool import ConnectionPool
 from sutradhar_agent import profiles
 from sutradhar_db import export, signing, store
 
-from sutradhar_agent import about, intake, settings
+from sutradhar_agent import about, intake, limits, settings
 from sutradhar_memory import load as memload, search as memsearch
 from . import access, archive, auth, decisions, files, proof, push, routines
 
@@ -94,7 +94,10 @@ def keep_memory() -> None:
 
 SEEN: dict = {}               # runner -> when it last asked for work
 TOLD_DOWN: set = set()        # runners the owner has been told about, until they are back
-TOLD_LIMIT: dict = {}         # (runner, cli) -> until when the owner need not be told again
+TOLD_LIMIT: dict = {}         # (runner, cli, model) -> until when the owner need not be told again
+WINDOWS: dict = {}            # (runner, cli, model, window) -> how full, as the runner last reported it
+TOLD_WARN: dict = {}          # (runner, cli, model, window) -> the reset the owner was warned about
+TOLD_REPEAT: dict = {}        # (runner, cli, error) -> until when a repeated failure need not be told again
 STARTED = time.time()
 
 
@@ -109,12 +112,30 @@ def limits_now(c) -> list[dict]:
     """The tools that have reached their subscription's limit and still have work waiting for it:
     one entry for each tool on each runner, with how many jobs wait and when the first starts again.
     Read from the held jobs themselves, so it is true after a restart of the console too."""
-    rows = c.execute("select result->>'held_by' as runner, result->>'held_cli' as cli, count(*) as jobs, min(not_before) as until "
+    rows = c.execute("select result->>'held_by' as runner, result->>'held_cli' as cli, coalesce(result->>'held_model', '') as model, "
+                     "coalesce(max(result->>'held_window'), '') as window, count(*) as jobs, min(not_before) as until "
                      "from jobs where state = 'queued' and not_before > now() and result ? 'held_cli' "
-                     "group by 1, 2 order by 1, 2").fetchall()
+                     "group by 1, 2, 3 order by 1, 2, 3").fetchall()
     for r in rows:
-        r["text"] = limit_text(r["cli"], r["runner"], r["jobs"], r["until"])
+        r["text"] = limit_text(r["cli"], r["runner"], r["jobs"], r["until"], r["model"], r["window"])
     return rows
+
+
+def warnings_now() -> list[dict]:
+    """Usage windows that are nearly full but not yet out, as the runners last reported them."""
+    now = time.time()
+    out = []
+    for (runner, cli, model, window), w in sorted(WINDOWS.items()):
+        if w["used"] >= limits.WARN_AT and not w["stopped"] and w["resets_at"] > now:
+            at = when_words(dt.datetime.fromtimestamp(w["resets_at"], dt.timezone.utc))
+            out.append({"text": f"{tool_words(cli, model)} is at {round(w['used'] * 100)}% of its {window} limit on {runner}. "
+                                f"It resets at about {at}."})
+    return out
+
+
+def tool_words(cli: str, model: str = "") -> str:
+    """"claude", "Fable" -> "claude Fable"; the model is left out when there is none or it is the CLI itself."""
+    return f"{cli or 'A model CLI'}{' ' + model if model and model.lower() != (cli or '').lower() else ''}"
 
 
 def when_words(at: dt.datetime) -> str:
@@ -123,9 +144,9 @@ def when_words(at: dt.datetime) -> str:
     return local.strftime("%H:%M") if local.date() == today else local.strftime("%a %d %b, %H:%M")
 
 
-def limit_text(cli: str, runner: str, jobs: int, until: dt.datetime) -> str:
+def limit_text(cli: str, runner: str, jobs: int, until: dt.datetime, model: str = "", window: str = "") -> str:
     at = when_words(until)
-    return (f"{cli or 'A model CLI'} has reached its usage limit on {runner or 'a runner'}. "
+    return (f"{tool_words(cli, model)} has reached its {window + ' ' if window else ''}usage limit on {runner or 'a runner'}. "
             f"{jobs} job{'' if jobs == 1 else 's'} wait{'s' if jobs == 1 else ''} for it and start{'s' if jobs == 1 else ''} again "
             f"by {'itself' if jobs == 1 else 'themselves'} at about {at}.")
 
@@ -154,6 +175,26 @@ def sweep(c, now: float) -> dict:
                        "The machine may be off, asleep or without network. The jobs stay queued and start by themselves when it is back.")
             did["down"].append(w["runner"])
     return did
+
+
+def said_repeat(c, who: str, jid, error: str) -> None:
+    """Never silent: a tool that keeps failing on one runner with the same message, which is not a
+    usage limit Sutradhar knows, is told to the owner once, so that it is not found days later."""
+    key_text = re.sub(r"\d+", "#", " ".join(error.split()))[:80]
+    if not key_text:
+        return
+    run = c.execute("select cli from runs where job_id = %s order by started_at desc limit 1", (jid,)).fetchone()
+    cli = run["cli"] if run else ""
+    same = [r for r in c.execute(
+        "select result->>'error' as e from jobs where state = 'failed' and claimed_by = %s and finished_at > now() - interval '30 minutes'",
+        (who,)).fetchall() if re.sub(r"\d+", "#", " ".join(str(r["e"] or "").split()))[:80] == key_text]
+    key = (who, cli, key_text)
+    if len(same) >= 2 and TOLD_REPEAT.get(key, 0) < time.time():
+        TOLD_REPEAT[key] = time.time() + 6 * 3600
+        tell_owner(c, "", f"{cli or 'A model CLI'} on {who} has failed {len(same)} times in 30 minutes with the same message, which is not "
+                   f"a usage limit Sutradhar knows: {error[:200]} . The jobs are marked failed and are not tried again. If this is a limit, "
+                   "say so and its words are added; meanwhile another model or tool can be picked for a message.",
+                   title=f"{cli or 'A model CLI'} keeps failing on {who}", tag=f"repeat-{who}-{cli}", urgent=True)
 
 
 def device_gone(label: str) -> None:
@@ -270,9 +311,9 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
     with S.pool.connection() as c:
         n = c.execute("select (select count(*) from tickets where status = 'waiting-owner') + "
                       "(select count(*) from approvals where state = 'pending') as n").fetchone()["n"]
-        limits = limits_now(c)
+        held = limits_now(c)
     return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(),
-                                                      "limits": limits, **ctx})
+                                                      "limits": held, "warnings": warnings_now(), **ctx})
 
 
 def set_cookie(resp: Response, request: Request, token: str) -> None:
@@ -1396,23 +1437,61 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
     who, d = runner_only(ctx[0]), ctx[1]
     minutes = max(5, min(int(d.get("minutes") or 30), 8 * 1440))
     reason, cli = " ".join(str(d.get("reason", "")).split())[:300], str(d.get("cli", ""))[:20]
+    model, window = str(d.get("model") or "")[:40], str(d.get("window") or "")[:20]
     with S.pool.connection() as c:
         j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
                       "not_before = now() + make_interval(mins => %s), "
                       "result = coalesce(result, '{}'::jsonb) || %s where id = %s and claimed_by = %s and state = 'claimed' "
                       "returning agent, ticket_id, not_before",
-                      (minutes, Jsonb({"held": reason, "held_cli": cli, "held_by": who}), jid, who)).fetchone()
+                      (minutes, Jsonb({"held": reason, "held_cli": cli, "held_by": who, "held_model": model, "held_window": window,
+                                       "held_how": str(d.get("how") or "")[:10]}), jid, who)).fetchone()
         if not j:
             return {"ok": False}
-        if TOLD_LIMIT.get((who, cli), 0) < time.time():       # said once per hold, not once per job
-            TOLD_LIMIT[(who, cli)] = time.time() + minutes * 60
+        if TOLD_LIMIT.get((who, cli, model), 0) < time.time():       # said once per hold, not once per job
+            TOLD_LIMIT[(who, cli, model)] = time.time() + minutes * 60
             until = when_words(j["not_before"])
-            tell_owner(c, j["agent"] or "", f"{cli or 'A model CLI'} has reached its usage limit on {who}: work for it is on hold until about "
-                       f"{until} ({reason[:160]}). Held jobs start again by themselves. Messages you send meanwhile are kept and answered then, "
-                       "unless you pick another model or tool for a message beside its Send button. "
-                       "Every page of the console shows this until it is over.", j["ticket_id"] or "",
-                       title=f"{cli or 'Model'} limit reached on {who}", tag=f"limit-{who}-{cli}", urgent=True)
+            name = tool_words(cli, model)
+            tell_owner(c, j["agent"] or "", f"{name} has reached its {window + ' ' if window else ''}usage limit on {who}: work for it is on hold "
+                       f"until about {until}. Held jobs start again by themselves; if you lift the limit sooner, press \"Try now\" on the line "
+                       "at the top of any console page. Meanwhile another model or tool can be picked for a message beside its Send button."
+                       + (f" The CLI said: {reason[:160]}" if reason else ""), j["ticket_id"] or "",
+                       title=f"{name} limit reached on {who}", tag=f"limit-{who}-{cli}-{model}", urgent=True)
     return {"ok": True, "minutes": minutes}
+
+
+@app.post("/api/limits/windows")
+def api_limit_windows(ctx=Depends(signed)):
+    """How full each usage window of a CLI is, as a run reported it. A window that passes the
+    warning mark is told to the owner once before it runs out."""
+    who, d = runner_only(ctx[0]), ctx[1] or {}
+    cli, model = str(d.get("cli") or "")[:20], str(d.get("model") or "")[:40]
+    for w in (d.get("windows") or [])[:6]:
+        try:
+            key = (who, cli, model, str(w.get("window") or "")[:20])
+            seen = {"used": float(w.get("used") or 0), "resets_at": int(w.get("resets_at") or 0), "stopped": bool(w.get("stopped"))}
+        except (TypeError, ValueError, AttributeError):
+            continue
+        WINDOWS[key] = seen
+        if seen["used"] >= limits.WARN_AT and not seen["stopped"] and TOLD_WARN.get(key) != seen["resets_at"]:
+            TOLD_WARN[key] = seen["resets_at"]
+            at = when_words(dt.datetime.fromtimestamp(seen["resets_at"], dt.timezone.utc)) if seen["resets_at"] else "its reset"
+            with S.pool.connection() as c:
+                tell_owner(c, "", f"{tool_words(cli, model)} is at {round(seen['used'] * 100)}% of its {key[3]} usage limit on {who}. "
+                           f"It resets at about {at}. When it runs out, work for it waits; another model or tool can be picked for a message.",
+                           title=f"{tool_words(cli, model)} at {round(seen['used'] * 100)}% of its {key[3]} limit", tag=f"warn-{'-'.join(key)}")
+    return {"ok": True}
+
+
+@app.post("/limits/release")
+def limits_release(request: Request, runner: str = Form(...), cli: str = Form(...), model: str = Form(""), _: str = Depends(owner)):
+    """The owner says a limit is over sooner (he bought credits, or reset it): the held jobs of that
+    tool on that runner may start now. If it is not over, the first of them is held again."""
+    with S.pool.connection() as c:
+        n = c.execute("update jobs set not_before = now() where state = 'queued' and not_before > now() and result->>'held_by' = %s "
+                      "and result->>'held_cli' = %s and coalesce(result->>'held_model', '') = %s", (runner, cli, model)).rowcount
+    if request.headers.get("x-requested-with") == "fetch":
+        return JSONResponse({"released": n})
+    return RedirectResponse(request.headers.get("referer") or "/activity", status_code=303)
 
 
 @app.post("/api/jobs/{jid}/finish")
@@ -1427,6 +1506,8 @@ def api_finish(jid: uuid.UUID, ctx=Depends(signed)):
         n = c.execute("update jobs set state = %s, finished_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
                       "where id = %s and claimed_by = %s and state = 'claimed'",
                       (state, Jsonb(d.get("result") or {}), jid, who)).rowcount
+        if n == 1 and state == "failed":
+            said_repeat(c, who, jid, str((d.get("result") or {}).get("error") or ""))
         # A scheduled run that has ended cannot use an approval that comes later, and the
         # follow-up would run out of its context. Its open requests leave the waiting list.
         gone = c.execute("update approvals set state = 'withdrawn', decided_at = now(), "
@@ -1483,11 +1564,14 @@ def api_run_end(rid: uuid.UUID, ctx=Depends(signed)):
                          str(d.get("model") or "")[:80] or None, rid, who)).fetchone()
         # A tool the owner was told had reached its limit has just finished a run, and nothing
         # waits for it any more: say that it is over, once.
-        key = (who, run["cli"]) if run else None
-        if key in TOLD_LIMIT and d.get("exit_code") == 0 and not any((l["runner"], l["cli"]) == key for l in limits_now(c)):
+        held_now = {(l["runner"], l["cli"], l["model"]) for l in limits_now(c)} if run and d.get("exit_code") == 0 else set()
+        for key in [k for k in TOLD_LIMIT if run and d.get("exit_code") == 0 and k[:2] == (who, run["cli"])]:
+            if key in held_now:
+                continue
             TOLD_LIMIT.pop(key, None)
-            tell_owner(c, "", f"{key[1]} is working again on {who}: the usage limit is over and the held jobs have started.",
-                       title=f"{key[1]} is back on {who}", tag=f"limit-{who}-{key[1]}")
+            name = tool_words(key[1], key[2])
+            tell_owner(c, "", f"{name} is working again on {who}: the usage limit is over and the held jobs have started.",
+                       title=f"{name} is back on {who}", tag=f"limit-{who}-{key[1]}-{key[2]}")
     return {"ok": True}
 
 

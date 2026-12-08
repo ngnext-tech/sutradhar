@@ -18,7 +18,10 @@
   <a class="brand" href="/waiting">Sutradhar</a>
   <form method="post" action="/logout"><button class="quiet" type="submit">Sign out</button></form>
 </header>
-{% for l in limits %}<p class="limit" role="status">{{ l.text }}</p>{% endfor %}
+{% for l in limits %}<form class="limit" role="status" method="post" action="/limits/release">{{ l.text }}
+  <input type="hidden" name="runner" value="{{ l.runner }}"><input type="hidden" name="cli" value="{{ l.cli }}"><input type="hidden" name="model" value="{{ l.model }}">
+  <button type="submit" class="quiet" title="If the limit is already over (credits bought, or reset), the held jobs start now. If it is not, they are held again.">Try now</button></form>{% endfor %}
+{% for w in warnings %}<p class="limit warn" role="status">{{ w.text }}</p>{% endfor %}
 <main>{% block main %}{% endblock %}{% include "_made.html" %}</main>
 <nav class="tabs" aria-label="Sections">
   <a href="/waiting" class="{{ 'on' if tab == 'waiting' }}"><span>Waiting</span>{% if waiting_count %}<b>{{ waiting_count }}</b>{% endif %}</a>

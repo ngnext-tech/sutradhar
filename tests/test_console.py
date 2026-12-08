@@ -1593,7 +1593,7 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
     # 3b. The limit is said plainly: the tool and the runner by name, once, on the owner's devices, across the top of
     #     every page while work waits, in the agent's own line; and when it is over, that is said too.
     assert (held["result"]["held_cli"], held["result"]["held_by"]) == ("claude", "runner-t")
-    assert said["body"].startswith("claude has reached its usage limit on runner-t") and "kept and answered then" in said["body"]
+    assert said["body"].startswith("claude has reached its usage limit on runner-t") and "Try now" in said["body"] and "another model or tool" in said["body"]
     pushed = []
     monkeypatch.setattr(console.S.push, "notify", lambda title, body, url="/waiting", tag="", urgent=False: pushed.append((title, tag, urgent)))
     with console.S.pool.connection() as c:
@@ -1609,7 +1609,8 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
         c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t' where id = %s", (two,))
     page = client.get("/activity")
     if page.status_code == 200:                                           # the owner is signed in when the whole file runs
-        assert '<p class="limit" role="status">claude has reached its usage limit on runner-t.' in page.text
+        assert '<form class="limit" role="status" method="post" action="/limits/release">claude has reached its usage limit on runner-t.' in page.text
+        assert '>Try now</button>' in page.text
     # a second job held for the same tool on the same runner is not a second alert
     with console.S.pool.connection() as c:
         n = c.execute("select count(*) as n from messages where thread = 'agent/helper' and body like '%%usage limit on runner-t%%'").fetchone()["n"]
@@ -1618,7 +1619,12 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
         assert c.execute("select count(*) as n from messages where thread = 'agent/helper' and body like '%%usage limit on runner-t%%'").fetchone()["n"] == n
         assert console.limits_now(c)[0]["jobs"] == 2 and "2 jobs wait for it and start again by themselves" in console.limits_now(c)[0]["text"]
     assert pushed == []
-    # the limit passes: the held jobs are due again, one runs and ends well, and the owner is told it is over, once
+    # the limit passes (the owner lifted it and pressed "Try now"): the held jobs are due again, one runs and ends well,
+    # and the owner is told it is over, once
+    released = client.post("/limits/release", data={"runner": "runner-t", "cli": "claude", "model": ""},
+                           headers={"X-Requested-With": "fetch"})
+    if released.status_code == 200:                                       # the owner is signed in when the whole file runs
+        assert released.json() == {"released": 2}
     with console.S.pool.connection() as c:
         c.execute("update jobs set not_before = now() - interval '1 minute' where id in (%s, %s)", (one, two))
         assert console.limits_now(c) == []
@@ -1626,7 +1632,7 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
         rid = str(uuid.uuid4())
         api.call("POST", "/api/runs", {"id": rid, "job_id": one, "agent": "helper", "cli": "claude"})
         api.call("POST", f"/api/runs/{rid}/end", {"exit_code": 0, "summary": "ok"})
-    assert pushed == [("claude is back on runner-t", "limit-runner-t-claude", False)]
+    assert pushed == [("claude is back on runner-t", "limit-runner-t-claude-", False)]
     with console.S.pool.connection() as c:
         over = c.execute("select body from messages where thread = 'system' order by recorded_at desc limit 1").fetchone()["body"]
     assert over == "claude is working again on runner-t: the usage limit is over and the held jobs have started."
@@ -1939,3 +1945,36 @@ def test_one_message_on_another_model_and_a_device_that_stops_taking_notificatio
     monkeypatch.setattr(console, "tell_owner", lambda c, agent, text, ticket="", **kw: told.append((text, kw.get("title"))))
     console.device_gone("Mozilla/5.0 (Linux; Android 10; K)")
     assert told and told[0][1] == "A device stopped taking notifications" and "Android" in told[0][0]
+
+
+def test_a_window_nearly_full_is_said_before_it_runs_out_and_a_repeated_unknown_failure_is_said(site, monkeypatch):
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    told = []
+    monkeypatch.setattr(console, "tell_owner", lambda c, agent, text, ticket="", **kw: told.append((kw.get("title"), text)))
+    resets = int(time.time()) + 3 * 86400
+    report = lambda used: api.call("POST", "/api/limits/windows", {"cli": "claude", "model": "Fable", "windows": [
+        {"window": "weekly", "used": used, "resets_at": resets, "stopped": False}]})
+    report(0.64)
+    assert told == [] and console.warnings_now() == []
+    report(0.93)
+    report(0.95)                                                          # said once for this reset, not at every run
+    assert len(told) == 1 and told[0][0] == "claude Fable at 93% of its weekly limit"
+    assert [w["text"][:44] for w in console.warnings_now()] == ["claude Fable is at 95% of its weekly limit o"]
+    page = client.get("/activity")
+    if page.status_code == 200:
+        assert '<p class="limit warn" role="status">claude Fable is at 95% of its weekly limit on runner-t.' in page.text
+    console.WINDOWS.clear()
+    # a failure that comes back with the same message and is no known limit: said once
+    told.clear()
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    for n in range(3):
+        jid = uuid.uuid4()
+        with console.S.pool.connection() as c:
+            c.execute("insert into jobs (id, kind, agent, runner, payload, created_by) values (%s, 'call', 'helper', 'runner-t', '{}', 'owner')", (jid,))
+        assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+        rid = str(uuid.uuid4())
+        api.call("POST", "/api/runs", {"id": rid, "job_id": str(jid), "agent": "helper", "cli": "claude"})
+        api.call("POST", f"/api/jobs/{jid}/finish", {"state": "failed", "result": {"error": f"Service unavailable, request {1000 + n}"}})
+    assert len(told) == 1 and told[0][0] == "claude keeps failing on runner-t" and "2 times in 30 minutes" in told[0][1]

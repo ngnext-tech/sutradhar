@@ -1,0 +1,47 @@
+[
+ {
+  "type": "system",
+  "subtype": "init",
+  "session_id": "00000000-0000-0000-0000-000000000000",
+  "model": "claude-fable-5-2"
+ },
+ {
+  "type": "rate_limit_event",
+  "rate_limit_info": {
+   "status": "rejected",
+   "resetsAt": 1797094800,
+   "rateLimitType": "seven_day_overage_included",
+   "overageStatus": "rejected",
+   "overageDisabledReason": "out_of_credits",
+   "isUsingOverage": false,
+   "unifiedWindows": {
+    "seven_day": {
+     "utilization": 0.64,
+     "resetsAt": 1797094800,
+     "status": "allowed"
+    },
+    "seven_day_overage_included": {
+     "utilization": 1,
+     "resetsAt": 1797094800,
+     "status": "rejected",
+     "surpassedThreshold": 1
+    }
+   }
+  },
+  "session_id": "00000000-0000-0000-0000-000000000000"
+ },
+ {
+  "session_id": "00000000-0000-0000-0000-000000000000",
+  "modelUsage": {},
+  "terminal_reason": "api_error",
+  "is_error": true,
+  "num_turns": 1,
+  "subtype": "success",
+  "api_error_status": 429,
+  "api_error_type": "rate_limit_error",
+  "api_error_origin": "first_party",
+  "api_error": "usage_limit_reached",
+  "result": "You've hit your Fable limit · resets Dec 12, 10:30pm (Asia/Kolkata). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.",
+  "type": "result"
+ }
+]
