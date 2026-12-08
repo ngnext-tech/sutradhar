@@ -44,6 +44,13 @@ DEFAULTS: dict = {
     # "all", "none", or "ask", which means the owner has not answered yet and nothing is copied.
     # Each machine has its own file, so each machine has its own answer.
     "copy_transcripts": "ask",
+    # Sites that nothing a runner starts may open from this machine, whatever the task: host names
+    # with commas between them ("example.org, other.example"); a name covers its subdomains. "none"
+    # means no site is named. Each machine has its own file, so each machine has its own list.
+    "blocked_sites": "none",
+    # Whether a fetch that gives a browser's name as its own (a user-agent of Firefox, Chrome and
+    # the like on a command-line fetch) is refused. An agent's fetch says what it is.
+    "refuse_browser_name": "yes",       # "yes" or "no"
 }
 
 COPY_ANSWERS = ("all", "none")
@@ -88,6 +95,17 @@ def get(key: str, runner: str = ""):
         except (TypeError, ValueError):
             continue
     return default
+
+
+def blocked_sites(runner: str = "") -> list[str]:
+    """The host names nothing started by a runner may open from this machine. Lower case, no dots at the ends."""
+    said = get("blocked_sites", runner)
+    text = " ".join(said) if isinstance(said, (list, tuple)) else str(said)
+    return sorted({h.strip(".").lower() for h in re.findall(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", text)})
+
+
+def refuse_browser_name(runner: str = "") -> bool:
+    return str(get("refuse_browser_name", runner)).strip().lower() not in ("no", "false", "0", "off")
 
 
 def server() -> str:

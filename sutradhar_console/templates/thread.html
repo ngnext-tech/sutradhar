@@ -6,7 +6,7 @@
 {% block main %}
 <p class="crumb"><a href="/talk">Talk</a></p>
 <h1 class="tt">{{ agent.name }}</h1>
-<p class="meta">{{ agent.title }} · {{ agent.cli }}{% if agent.runner %} · runs on {{ agent.runner }}{% endif %}</p>
+<p class="meta">{{ agent.title }} · {{ agent.cli }}{% if agent.runner %} · runs on {{ agent.runner }}{% endif %} · <a href="/routines?agent={{ agent.name }}">its routines</a></p>
 <ol id="thread" class="thread" data-agent="{{ agent.name }}" data-cursor="{{ msgs[-1].recorded_at.isoformat() if msgs else '' }}">
 {% for kind, m in items %}{% if kind == "asks" %}{% set a = m %}
   <li class="them ask">{% include "_approval.html" %}</li>

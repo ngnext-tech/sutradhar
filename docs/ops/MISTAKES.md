@@ -307,3 +307,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **What happened:** an agent that prepared reply drafts through a mail connector raised one approval request for each draft, each to be approved twice. The tool is named for what it makes, a reply draft, and the pattern for "send, reply or forward" matched the word "reply" in its name. The owner was asked to approve again and again something that sends nothing.
 - **Wrong mental model:** "a word in a tool's name says what the tool does". A name is built from several words, and the one that decides is the thing made (a draft), not every verb that appears on the way.
 - **Rule:** when a pattern classes a tool by its name, test it against the names real connectors use, including the harmless ones that share a word with a risky one, and write the harmless ones into the test as cases that must pass without asking.
+
+## 2026-12-08: a scheduled scan read the web as if it were a person at a browser
+
+- **Expected:** a routine that looks for topics reads public pages in the open, as an automated reader, and stays away from the sites its owner has said not to open.
+- **What happened:** the instruction said which sites not to open and said nothing about how to fetch. Refused by some sites as a plain script, the model gave its fetches a browser's name by itself, on most of them, and it read pages of a site where the owner has a personal account from the address that account uses. Nothing in the tool knew what a routine reached; it was found by reading transcripts after the owner asked.
+- **Wrong mental model:** "the instruction says what not to do, so the routine does not do it", and "a fetch is a fetch". An instruction is advice to a model; how a fetch presents itself and which address it leaves from are facts about the machine, and the owner is the one identified by them.
+- **Rule:** what must never be reached from a machine is a setting enforced by the check before commands, not a sentence in an instruction; a fetch never presents itself as a browser; and what each routine is and reaches is shown on a page, so that it does not take an audit to know.

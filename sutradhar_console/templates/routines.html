@@ -1,0 +1,24 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "activity" %}
+{% block title %}Routines · Sutradhar{% endblock %}
+{% block main %}
+<p class="crumb"><a href="/activity">Activity</a>{% if only %} · <a href="/routines">All routines</a>{% endif %}</p>
+<div class="head"><h1>Routines{% if only %} of {{ only }}{% endif %}</h1></div>
+<p class="hint">What runs by itself, for which agent, how often, and how: a script with no model, a script that starts a model only when it finds something, or a model every time. Times are in {{ timezone }}. This page only shows; a routine is changed in its file in the data folder, under <code>routines/</code>.</p>
+{% if problems %}<h2>Files that cannot be read</h2>
+<ul class="plain">{% for name, why in problems.items() %}<li><b>{{ name }}</b>: {{ why }}</li>{% endfor %}</ul>{% endif %}
+{% if not rows %}<p class="empty">No routines{% if only %} for this agent{% endif %}.</p>{% endif %}
+{% for agent, items in rows|groupby("agent") %}
+<h2><a href="/talk/{{ agent }}">{{ agent }}</a></h2>
+<ol class="log">{% for r in items %}
+  <li id="routine-{{ r.name }}"><span class="st st-{{ 'done' if r.enabled else 'cancelled' }}">{{ "on" if r.enabled else "off" }}</span> <b>{{ r.name }}</b>
+  <p class="pre"><b>When:</b> {{ r.when }} <span class="hint">(<code>{{ r.schedule }}</code>, at most {{ r.most }} a day)</span>
+<b>How:</b> {{ r.how }}
+<b>Model:</b> {{ r.model }}
+<b>Last run:</b> {% if r.last_at %}{{ r.last_state }}, <time datetime="{{ r.last_at.isoformat() }}">{{ r.last_at.strftime("%Y-%m-%d %H:%M") }}</time>{% if r.last_error %} ({{ r.last_error[:160] }}){% endif %}{% else %}never{% endif %}
+<b>Today:</b> came due {{ r.today }} time{{ "" if r.today == 1 else "s" }}, started a model {{ r.model_today }} time{{ "" if r.model_today == 1 else "s" }}{% if r.cap %} (its limit is {{ r.cap }} a day){% endif %}{% if r.script %}
+<b>Script:</b> <code>{{ r.script[:200] }}</code>{% endif %}</p></li>
+{% endfor %}</ol>
+{% endfor %}
+{% endblock %}

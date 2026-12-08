@@ -244,6 +244,12 @@ def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Resul
                  "tokens_in": (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0)
                               + (u.get("cache_creation_input_tokens") or 0),
                  "tokens_out": u.get("output_tokens") or 0, "cost_usd": d.get("total_cost_usd")}
+        used = d.get("modelUsage") if isinstance(d.get("modelUsage"), dict) else {}
+        if used:                    # the model that wrote the most is the run's own; helpers it started are the rest
+            words = lambda m: (used[m] or {}).get("outputTokens") or 0 if isinstance(used[m], dict) else 0
+            usage["model"] = max(used, key=words)
+            if len(used) > 1:
+                usage["models"] = sorted(used)
         if d.get("subtype") == "error_max_turns" and not text:
             text = ""
             err = (err or "") + f"\nstopped at the limit of {env.get('NG_NEXT_SUTRADHAR_MAX_TURNS')} turns before it finished"

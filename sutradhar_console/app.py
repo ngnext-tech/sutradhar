@@ -1108,6 +1108,70 @@ def queue_routine(pr, jid: uuid.UUID, payload: dict) -> bool:
     return n == 1
 
 
+def schedule_words(schedule: str) -> str:
+    """A five-field schedule said the way a person would: the times of day, and the days if not all."""
+    mi, ho, dom, mon, dow = routines.parse_schedule(schedule)
+    times = sorted((h, m) for h in ho for m in mi)
+    if len(times) <= 6:
+        when = "at " + ", ".join(f"{h:02d}:{m:02d}" for h, m in times)
+    elif len(mi) == 1:
+        when = f"every hour at :{min(mi):02d}, from {min(ho):02d}:{min(mi):02d} to {max(ho):02d}:{min(mi):02d}"
+    else:
+        when = f"{len(times)} times a day, from {times[0][0]:02d}:{times[0][1]:02d} to {times[-1][0]:02d}:{times[-1][1]:02d}"
+    names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    days = "every day" if len(dow) >= 7 else "on " + ", ".join(names[d % 7] for d in sorted(dow))
+    if len(dom) < 31:
+        days = "on day " + ", ".join(str(d) for d in sorted(dom)) + " of the month" + ("" if len(dow) >= 7 else " and " + days)
+    if len(mon) < 12:
+        days += ", in month " + ", ".join(str(m) for m in sorted(mon))
+    return f"{when}, {days}"
+
+
+def routine_rows(c, only: str = "") -> tuple[list[dict], dict]:
+    """Every routine that can be read, as the Routines page shows it: what it is, how it runs
+    (script, script then model, model every time), on which tool and model, and what it last did."""
+    good, bad = routines.all_routines()
+    faces = profiles.all_profiles()
+    start = dt.datetime.now(routines.zone()).replace(hour=0, minute=0, second=0, microsecond=0)
+    last = {r["name"]: r for r in c.execute(
+        "select distinct on (payload->>'routine') payload->>'routine' as name, state, created_at, result->>'error' as error "
+        "from jobs where kind = 'routine' order by payload->>'routine', created_at desc")}
+    today = {r["name"]: r for r in c.execute(
+        "select j.payload->>'routine' as name, count(distinct j.id) as jobs, count(r.id) as runs from jobs j "
+        "left join runs r on r.job_id = j.id where j.kind = 'routine' and j.created_at >= %s group by 1", (start,))}
+    ran = {r["name"]: r for r in c.execute(
+        "select distinct on (j.payload->>'routine') j.payload->>'routine' as name, r.cli, r.model from runs r "
+        "join jobs j on j.id = r.job_id where j.kind = 'routine' order by j.payload->>'routine', (r.model is null), r.started_at desc")}
+    rows = []
+    for r in good.values():
+        if only and r.agent != only:
+            continue
+        pr = faces.get(r.agent)
+        cli = (pr.cli if pr else "") or "claude"
+        if r.script and not r.instruction:
+            how, model = "a script only; no model is started", "none"
+        else:
+            seen = (ran.get(r.name) or {}).get("model") or ""
+            said = (pr.model if pr else "") or ""
+            model = (f"{cli}, {seen} in its last run" if seen else f"{cli}, {said} by the agent's profile (no run has recorded one yet)" if said
+                     else f"{cli}, its own default (no run has recorded which yet)")
+            how = ("a script first; a model is started only when the script finds something" if r.script
+                   else "a model every time it comes due")
+        rows.append({"name": r.name, "agent": r.agent, "enabled": r.enabled, "schedule": r.schedule, "when": schedule_words(r.schedule),
+                     "most": routines.runs_a_day(r.schedule), "how": how, "model": model, "script": r.script, "cap": r.max_model_runs_a_day,
+                     "last_state": (last.get(r.name) or {}).get("state", ""), "last_at": (last.get(r.name) or {}).get("created_at"),
+                     "last_error": (last.get(r.name) or {}).get("error") or "",
+                     "today": (today.get(r.name) or {}).get("jobs", 0), "model_today": (today.get(r.name) or {}).get("runs", 0)})
+    return sorted(rows, key=lambda x: (x["agent"], x["name"])), bad
+
+
+@app.get("/routines", response_class=HTMLResponse)
+def routines_page(request: Request, agent: str = "", _: str = Depends(owner)):
+    with S.pool.connection() as c:
+        rows, bad = routine_rows(c, agent)
+    return page(request, "routines.html", rows=rows, problems={} if agent else bad, only=agent, timezone=str(routines.zone()))
+
+
 @app.get("/api/routines")
 def api_routines(ctx=Depends(signed)):
     good, bad = routines.all_routines()
@@ -1362,9 +1426,11 @@ def api_run_start(ctx=Depends(signed)):
 def api_run_end(rid: uuid.UUID, ctx=Depends(signed)):
     who, d = runner_only(ctx[0]), ctx[1]
     with S.pool.connection() as c:
-        run = c.execute("update runs set ended_at = now(), exit_code = %s, summary = %s, transcript_path = %s "
+        run = c.execute("update runs set ended_at = now(), exit_code = %s, summary = %s, transcript_path = %s, "
+                        "model = coalesce(%s, model) "         # the model the CLI says it used, where it says
                         "where id = %s and runner = %s returning cli",
-                        (d.get("exit_code"), (d.get("summary") or "")[:2000], d.get("transcript_path"), rid, who)).fetchone()
+                        (d.get("exit_code"), (d.get("summary") or "")[:2000], d.get("transcript_path"),
+                         str(d.get("model") or "")[:80] or None, rid, who)).fetchone()
         # A tool the owner was told had reached its limit has just finished a run, and nothing
         # waits for it any more: say that it is over, once.
         key = (who, run["cli"]) if run else None

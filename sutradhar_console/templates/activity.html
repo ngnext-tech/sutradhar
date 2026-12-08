@@ -23,6 +23,8 @@
 <h2>Session archive</h2>
 {% if shipped %}<ul class="plain">{% for a in shipped %}<li><b>{{ a.runner }}</b> {{ a.files }} transcripts, {{ "%.1f"|format(a.bytes / 1048576) }} MB, last arrival <time datetime="{{ a.last_at.isoformat() }}">{{ a.last_at.strftime("%Y-%m-%d %H:%M") }}</time></li>{% endfor %}</ul>
 {% else %}<p class="empty">No transcript has arrived yet.</p>{% endif %}
+<h2>Routines</h2>
+<p><a href="/routines">What runs by itself, for which agent, how often and how</a></p>
 <h2>Jobs</h2>
 {% if jobs %}<ol class="log">{% for j in jobs %}
   <li id="job-{{ j.id }}"><span class="st st-{{ j.state }}">{{ j.state }}</span> <b>{{ j.agent or j.kind }}</b>{% if j.routine %} · {{ j.routine }}{% endif %}{% if j.ticket_id %} · <a href="/ticket/{{ j.ticket_id }}">{{ j.ticket_id }}</a>{% endif %} · {{ j.kind }}{% if j.claimed_by %} · {{ j.claimed_by }}{% endif %}

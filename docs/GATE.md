@@ -89,3 +89,12 @@ From a case on 5 Dec (`docs/ops/MISTAKES.md`): the owner was in an agent's chat,
 - The `codex` CLI is under the check since 0.9.18 (see above), with the limits listed there. Without its sandbox the check is the only thing in front of it.
 - If the server cannot be reached, a high-risk action waits, except for types the owner has set to "never ask" (the laptop keeps a copy of the rules).
 - "The model judges whether a new kind of action is high risk" is not mechanised: only the listed types are caught automatically.
+
+## What is refused without asking
+
+Two things are stopped by the same check before any rule about asking is looked at, because no approval makes them right:
+
+- **A site the owner has named as never to be opened from this machine** (`blocked_sites` in that machine's `settings.json`; `docs/SETTINGS.md`). A fetch tool given its address, or a command that fetches (`curl`, `wget`, a script that opens a page, a browser driven by a program) and names it, is refused. A name covers its subdomains. Writing the name into a note or a file is not a fetch and runs.
+- **A fetch under a browser's name**: a command-line fetch whose user-agent option or header says Firefox, Chrome or the like (`refuse_browser_name`, `yes` unless the owner sets `no`). A model that is refused by a site tends to try this by itself; a site that refuses automated reading is then simply not read.
+
+The model is told why and told not to look for another way (a mirror, a cache, a proxy). Nothing is asked of the owner and nothing is sent to the server; the refusal is in the session's trace as `refused`. Limits: the patterns read commands as text, so a program written to hide the address it opens is not caught, and a search made by a model's own search tool does not leave from the machine and is not covered.

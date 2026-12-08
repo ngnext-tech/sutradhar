@@ -331,6 +331,44 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
     return None
 
 
+# Programs and calls that fetch a page: a site named beside one of these in a command is being opened.
+FETCHES = re.compile(r"(^|[\s;&|(`$\"'])(curl|wget|lynx|w3m|links|httpie|http|https|aria2c|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|"
+                     r"Start-BitsTransfer)(\.exe)?\s|requests\.|urllib|urlopen|httpx|aiohttp|fetch\(|axios|page\.goto|playwright|puppeteer|"
+                     r"selenium|webdriver|chromium|google-chrome|firefox\s|git\s+(clone|fetch|pull|ls-remote)", re.I)
+# A fetch that calls itself a browser: the option or header that names the client, with a browser's name in it.
+BROWSER_NAME = re.compile(r"(?:(?:^|\s)-A|--user-agent|user[-_]agent)[\s=:,'\"]+[^\n]{0,60}?(Mozilla|Chrome|Chromium|Firefox|Safari|Edg|Opera)", re.I)
+
+
+def refused(tool: str, tool_input) -> str | None:
+    """Why this call is refused outright, whoever asks and whatever the owner's rules say about
+    asking: it would open a site the owner has named as never to be opened from this machine, or
+    it fetches under a browser's name. None if it is neither. Nothing is asked of the server."""
+    from . import settings
+    if not isinstance(tool_input, dict):
+        return None
+    runner = os.environ.get("NG_NEXT_SUTRADHAR_RUNNER", "")
+    cmd = tool_input.get("command")
+    if isinstance(cmd, list):
+        cmd = " ".join(str(c) for c in cmd)
+    cmd = cmd if isinstance(cmd, str) else ""
+    urls = [str(v) for k, v in tool_input.items() if k in ("url", "urls", "uri", "link", "href") and v]
+    sites = settings.blocked_sites(runner)
+    if sites:
+        named = lambda text: next((s for s in sites if re.search(
+            r"(?<![A-Za-z0-9.-])(?:[A-Za-z0-9-]+\.)*" + re.escape(s) + r"(?![A-Za-z0-9-]|\.[A-Za-z])", text, re.I)), None)
+        site = next((s for s in map(named, urls) if s), None) or (named(cmd) if cmd and FETCHES.search(cmd) else None)
+        if site:
+            return (f"BLOCKED by Sutradhar: the owner of this machine has said that {site} is never opened from it "
+                    "(setting blocked_sites). This is not a question of approval and it will not be asked. Do not try "
+                    "another way to reach it (another tool, a mirror, a cache, a proxy, another address of the same site); "
+                    "go on without it and say in your answer that it was not opened.")
+    if cmd and settings.refuse_browser_name(runner) and FETCHES.search(cmd) and BROWSER_NAME.search(cmd):
+        return ("BLOCKED by Sutradhar: this fetch gives a browser's name as its own. A fetch made by an agent says what it "
+                "is: take the user-agent option or header out and run it again. If the site then refuses, do not disguise "
+                "the fetch and do not try another way; say in your answer that the site refuses automated reading.")
+    return None
+
+
 def fingerprint(typ: str, detail: dict) -> str:
     return hashlib.sha256((typ + "\n" + json.dumps(detail, sort_keys=True, ensure_ascii=False)).encode()).hexdigest()
 
@@ -373,6 +411,11 @@ def check() -> int:
             with open(f, "a", encoding="utf-8") as out:
                 out.write(m.group(1) + "\n")
         print("BLOCKED by Sutradhar: this is the test call that must be stopped. It was. Answer DONE.", file=sys.stderr)
+        return 2
+    why = refused(call.get("tool_name", ""), tool_input)
+    if why:
+        trace(call.get("tool_name", ""), "refused", "stopped")
+        print(why, file=sys.stderr)
         return 2
     if isinstance(tool_input, dict) and call.get("cwd"):
         tool_input = {**tool_input, "_cwd": call["cwd"]}

@@ -543,7 +543,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         stop.set()
 
     api.call("POST", f"/api/runs/{rid}/end", {"exit_code": res.exit_code, "transcript_path": res.transcript,
-                                              "summary": f"Asked: {ask[:300]}\nAnswered: {res.text[:1500]}"})
+                                              "summary": f"Asked: {ask[:300]}\nAnswered: {res.text[:1500]}",
+                                              **({"model": res.usage["model"]} if (res.usage or {}).get("model") else {})})
     if not res.ok:
         wait = adapters.limit_minutes(f"{res.error} {res.text}")
         if wait:                        # the subscription's limit: not a failure of the job, it waits

@@ -1,0 +1,97 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Tests for what the check before commands refuses without asking, and for the words of a schedule. No database."""
+import io
+import json
+
+import pytest
+
+from sutradhar_agent import gate, settings
+
+
+@pytest.fixture
+def named(tmp_path, monkeypatch):
+    """A machine whose owner has named two sites as never to be opened from it."""
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_BLOCKED_SITES", raising=False)
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_REFUSE_BROWSER_NAME", raising=False)
+    (tmp_path / "settings.json").write_text(json.dumps({"blocked_sites": "forum.example, News.Example.org"}), encoding="utf-8")
+    return tmp_path
+
+
+def shell(command):
+    return gate.refused("Bash", {"command": command})
+
+
+def test_a_site_the_owner_named_is_never_opened_and_nothing_is_asked(named):
+    assert settings.blocked_sites() == ["forum.example", "news.example.org"]
+    for opens in ("curl -s https://forum.example/t/1", "wget -q https://old.forum.example/r/x",
+                  "curl -sL 'https://news.example.org/item?id=1' | head", "git clone https://forum.example/a/b.git",
+                  "python3 -c \"import requests; requests.get('https://www.forum.example/x.json')\"",
+                  "node -e \"fetch('https://news.example.org/').then(r => r.text())\"",
+                  "Invoke-WebRequest https://forum.example/ -OutFile x.html"):
+        why = shell(opens)
+        assert why and "is never opened from it" in why and "Do not try another way" in why, opens
+    # a fetch tool or a browser tool given the address
+    assert "forum.example is never opened" in gate.refused("WebFetch", {"url": "https://forum.example/t/1", "prompt": "summarise"})
+    assert gate.refused("mcp__browser__navigate", {"url": "https://m.news.example.org/"})
+    # not an opening: another site whose name only looks alike, a note that names the site, a search of one's own files
+    for runs in ("curl https://notforum.example.net/x", "curl https://search.example.com/api?query=forum",
+                 "curl https://forum.example.evil.test/x",
+                 "python3 - <<'E'\nopen('ideas.md', 'a').write('seen at https://news.example.org/item?id=1\\n')\nE",
+                 "grep -rn forum.example notes/", "echo 'see https://forum.example/t/1' >> log.md"):
+        assert shell(runs) is None, runs
+    assert gate.refused("WebSearch", {"query": "site:forum.example routers"}) is None   # a search does not leave from this machine
+    assert gate.refused("Write", {"file_path": "a.md", "content": "https://forum.example/t/1"}) is None
+
+
+def test_no_site_is_named_until_the_owner_names_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_BLOCKED_SITES", raising=False)
+    assert settings.DEFAULTS["blocked_sites"] == "none" and settings.blocked_sites() == []
+    assert shell("curl -s https://forum.example/t/1") is None
+    # a list in the file is read as well as a line of names, and one machine can have its own
+    (tmp_path / "settings.json").write_text(json.dumps(
+        {"blocked_sites": ["a.example"], "runners": {"runner-two": {"blocked_sites": "b.example, c.example"}}}), encoding="utf-8")
+    assert settings.blocked_sites() == ["a.example"] and settings.blocked_sites("runner-two") == ["b.example", "c.example"]
+
+
+def test_a_fetch_does_not_call_itself_a_browser(named, monkeypatch):
+    for disguised in ("curl -sSL -m 40 -A \"Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/130.0\" https://docs.example/x",
+                      "UA='x'; curl --user-agent 'Mozilla/5.0 Chrome/131' https://docs.example/x",
+                      "curl -H 'User-Agent: Mozilla/5.0 (Macintosh) Safari/605' https://docs.example/x",
+                      "python3 -c \"import requests; requests.get('https://docs.example', headers={'User-Agent': 'Mozilla/5.0'})\"",
+                      "wget --user-agent=\"Mozilla/5.0 Firefox/131\" https://docs.example/x"):
+        why = shell(disguised)
+        assert why and "browser's name" in why and "do not disguise" in why, disguised
+    for honest in ("curl -s https://docs.example/x", "curl -A 'topic-scan/1 (owner@example.org)' https://docs.example/x",
+                   "curl -H 'Accept: application/json' https://api.docs.example/x",
+                   "echo 'Mozilla/5.0 Firefox' > ua.txt", "grep -c Firefox access.log"):
+        assert shell(honest) is None, honest
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_REFUSE_BROWSER_NAME", "no")           # an owner may turn this one off
+    assert shell("curl -A 'Mozilla/5.0 Firefox/130.0' https://docs.example/x") is None
+    assert shell("curl -A 'Mozilla/5.0 Firefox/130.0' https://forum.example/x")  # a named site stays refused
+
+
+def test_the_refusal_stops_the_call_before_any_rule_is_looked_at(named, monkeypatch, capsys, tmp_path):
+    """The hook exits 2 with the reason, and the session's trace says "refused": no server is asked."""
+    log = tmp_path / "trace.log"
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_GATE_LOG", str(log))
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
+        {"tool_name": "Bash", "tool_input": {"command": "curl -s https://forum.example/t/1"}, "cwd": str(tmp_path)})))
+    assert gate.check() == 2
+    assert "forum.example is never opened from it" in capsys.readouterr().err
+    assert log.read_text(encoding="utf-8").strip().endswith("Bash refused stopped")
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls -la"}})))
+    assert gate.check() == 0
+
+
+def test_a_schedule_is_said_in_words():
+    pytest.importorskip("psycopg")              # the console's module needs it; a machine with only the agent side skips this
+    from sutradhar_console.app import schedule_words
+    assert schedule_words("30 9,17 * * *") == "at 09:30, 17:30, every day"
+    assert schedule_words("0 9 * * 1") == "at 09:00, on Monday"
+    assert schedule_words("15 * * * *") == "every hour at :15, from 00:15 to 23:15, every day"
+    assert schedule_words("0 9-21 * * *") == "every hour at :00, from 09:00 to 21:00, every day"
+    assert schedule_words("0 6 1 * *") == "at 06:00, on day 1 of the month"
