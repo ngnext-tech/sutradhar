@@ -1,0 +1,30 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "activity" %}
+{% block title %}Settings · Sutradhar{% endblock %}
+{% block main %}
+<p class="crumb"><a href="/activity">Activity</a></p>
+<div class="head"><h1>Settings</h1></div>
+<p class="hint">How this installation is set, as the console on {{ server_name }} reads it. This page only shows for now: a setting is changed in <code>settings.json</code> in the data folder of the machine it is for (each machine has its own file; a runner's own values can also stand under <code>runners</code>). What each one does is in <code>docs/SETTINGS.md</code>.</p>
+
+<h2>Agents</h2>
+<p class="hint">An agent is a name, a brief and a set of rules over one of the model tools you already use; agents are not separate programs, and several can be the same tool underneath. Each runs on the machine named here, in its own folder, with its own tool unless you pick another for a message.</p>
+<ol class="log">{% for a in agents %}
+  <li><b><a href="/talk/{{ a.name }}">{{ a.name }}</a></b>{% if a.title %} · {{ a.title }}{% endif %}
+  <p class="pre"><b>Tool:</b> {{ a.cli }}{% if a.model %} · {{ a.model }}{% else %} · its own default model{% endif %}
+<b>Runs on:</b> {{ a.runner or "any runner" }}
+<b>Folder:</b> {{ a.cwd or "the home folder of the runner's user" }}
+<b>Routines:</b> {% if a.routines %}<a href="/routines?agent={{ a.name }}">{{ a.routines }}</a>{% else %}none{% endif %}</p></li>
+{% endfor %}</ol>
+
+<h2>Settings</h2>
+<ol class="log">{% for s in rows %}
+  <li id="setting-{{ s.key }}"><b><code>{{ s.key }}</code></b> {% if s.changed %}<span class="st st-done">set</span>{% else %}<span class="st st-cancelled">default</span>{% endif %}
+  <p class="pre"><b>Here:</b> {{ s.value }}{% if s.changed %} <span class="hint">(default {{ s.default }})</span>{% endif %}{% for r, v in s.runners %}
+<b>{{ r }}:</b> {{ v }}{% endfor %}
+{{ s.what }}</p></li>
+{% endfor %}</ol>
+
+<h2>More</h2>
+<ul class="plain"><li><a href="/routines">Routines</a>: what runs by itself, for which agent, how often and how.</li></ul>
+{% endblock %}

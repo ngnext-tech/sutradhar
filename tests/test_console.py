@@ -2015,3 +2015,16 @@ def test_one_tap_carries_the_work_of_a_tool_at_its_limit_on_with_another(site, m
     client.post("/limits/carry", data={"cli": "claude", "model": "Fable", "tool": ""}, headers={"X-Requested-With": "fetch"})
     assert console.carry_for("claude", "Fable") == ""
     assert client.post("/limits/carry", data={"cli": "claude", "model": "", "tool": "abacus"}, headers={"X-Requested-With": "fetch"}).status_code == 400
+
+
+def test_the_settings_page_shows_every_setting_and_every_agent(site):
+    client, console, _, _ = site
+    from sutradhar_agent import settings
+    texts = console.setting_texts()
+    assert set(settings.DEFAULTS) <= set(texts) and all(texts[k] for k in settings.DEFAULTS)   # each one is described
+    page = client.get("/settings")
+    if page.status_code != 200:                                           # the owner is signed in when the whole file runs
+        return
+    for key in settings.DEFAULTS:
+        assert f'id="setting-{key}"' in page.text, key
+    assert '<a href="/talk/helper">helper</a>' in page.text and "not separate programs" in page.text

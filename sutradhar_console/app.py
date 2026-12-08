@@ -1288,6 +1288,39 @@ def routine_rows(c, only: str = "") -> tuple[list[dict], dict]:
     return sorted(rows, key=lambda x: (x["agent"], x["name"])), bad
 
 
+def setting_texts() -> dict[str, str]:
+    """What each setting does, from the table in docs/SETTINGS.md: the one place it is written."""
+    out = {}
+    doc = Path(__file__).resolve().parent.parent / "docs" / "SETTINGS.md"
+    try:
+        for line in doc.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^\| `([a-z_]+)` \| `[^|]*` \| (.*?) \|(?: [^|]* \|)?\s*$", line)
+            if m and m.group(1) not in out:
+                out[m.group(1)] = re.sub(r"`([^`]*)`", r"\1", m.group(2))
+    except OSError:
+        pass
+    return out
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request, _: str = Depends(owner)):
+    texts, data = setting_texts(), settings.load()
+    per_runner = data.get("runners") or {}
+    rows = []
+    for key, default in settings.DEFAULTS.items():
+        value = settings.get(key)
+        rows.append({"key": key, "default": default, "value": value, "changed": str(value) != str(default),
+                     "runners": [(r, v[key]) for r, v in sorted(per_runner.items()) if isinstance(v, dict) and key in v],
+                     "what": texts.get(key, "")})
+    good, _bad = routines.all_routines()
+    count = {}
+    for r in good.values():
+        count[r.agent] = count.get(r.agent, 0) + 1
+    agents = [{"name": p.name, "title": p.title, "cli": p.cli or "claude", "model": p.model, "runner": p.runner, "cwd": p.cwd,
+               "routines": count.get(p.name, 0)} for p in sorted(profiles.all_profiles().values(), key=lambda p: p.name)]
+    return page(request, "settings.html", rows=rows, agents=agents)
+
+
 @app.get("/routines", response_class=HTMLResponse)
 def routines_page(request: Request, agent: str = "", _: str = Depends(owner)):
     with S.pool.connection() as c:
