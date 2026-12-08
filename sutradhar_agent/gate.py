@@ -70,6 +70,10 @@ TOOLS = [
     ("post.public", r"(^|_)(publish|tweet|share|post)(_|$)|create_(pr|pull_request|issue|release)"),
     ("production.dns", r"dns_record|create_store|update_store"),
 ]
+# A connector tool that only writes a draft sends nothing: the draft waits in the owner's mailbox
+# for the owner to read and send. Its name ends in "draft" after create, update, save, edit or
+# write ("create_reply_draft", "update_draft"). A tool that sends or removes a draft is not this.
+DRAFT_ONLY = re.compile(r"^(?!.*(?:^|_)(?:send|delete|trash|remove|discard)(?:_|$)).*(?:^|_)(?:create|update|save|edit|write)_(?:[a-z]+_){0,3}drafts?$", re.I)
 TEMP = re.compile(r"(^|[\s\"'=])(/tmp/|/var/tmp/|\$TMPDIR|\$env:TEMP|%TEMP%|\S*[\\/]AppData[\\/]Local[\\/]Temp[\\/]|\S*scratchpad[\\/])", re.I)
 PATHISH = re.compile(r"(?:^|\s)(?:\"([^\"]+)\"|'([^']+)'|([^\s\"';&|<>()]*[\\/][^\s\"';&|<>()]*))")
 SHELL_TOOLS = ("bash", "powershell", "shell", "exec", "run_command", "local_shell")
@@ -319,6 +323,8 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             return "protect.rules", f"{tool}: {path}"[:200], {"tool": tool, "path": path}
         return None
     short = name.split("__")[-1]
+    if DRAFT_ONLY.search(short):
+        return None
     for typ, pat in TOOLS:
         if re.search(pat, short, re.I):
             return typ, f"{tool}: {json.dumps(tool_input, ensure_ascii=False)[:160]}", {"tool": tool, "input": tool_input}

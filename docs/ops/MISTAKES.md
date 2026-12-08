@@ -300,3 +300,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **What happened:** for Grok the runner copied only the chat file. Grok lists a session from its summary file and resumes it from its update log; a session rebuilt from the chat file alone is not listed at all. The search was served, the carrying was not, and the documents promised both. It was found when Grok's own agent was asked to write the install for its threads and looked at what the archive had.
 - **Wrong mental model:** "the transcript is the session". That is true of a CLI that keeps one file per session, and the copy was designed on such a CLI. What a CLI lists and resumes from is a fact about that CLI, and nobody had asked it.
 - **Rule:** for each CLI, what is copied for a purpose is decided by a test with that CLI: rebuild a session from the copy alone, in an empty folder, and ask the CLI to list and open it. Run that test before a document says the copy serves the purpose.
+
+## 2026-12-08: a mail draft was treated as a sent message
+
+- **Expected:** the check before commands asks the owner before something leaves: a message sent, a reply, a forward. Writing a draft that waits in the owner's own mailbox is not that.
+- **What happened:** an agent that prepared reply drafts through a mail connector raised one approval request for each draft, each to be approved twice. The tool is named for what it makes, a reply draft, and the pattern for "send, reply or forward" matched the word "reply" in its name. The owner was asked to approve again and again something that sends nothing.
+- **Wrong mental model:** "a word in a tool's name says what the tool does". A name is built from several words, and the one that decides is the thing made (a draft), not every verb that appears on the way.
+- **Rule:** when a pattern classes a tool by its name, test it against the names real connectors use, including the harmless ones that share a word with a risky one, and write the harmless ones into the test as cases that must pass without asking.

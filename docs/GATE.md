@@ -29,7 +29,7 @@ Seeded, all "ask twice", as agreed: `delete`, `pay`, `post`, `production`. Actio
 | `pay` | payment provider addresses; connector tools for payments, purchases, carts |
 | `post.code` | `git push`, publishing a package, pushing an image |
 | `post.public` | pull requests and issues, social and chat webhooks, sending mail from a shell |
-| `post.message` | connector tools that send, reply or forward |
+| `post.message` | connector tools that send, reply or forward. A tool that only writes a draft (`create_draft`, `create_reply_draft`, `update_draft`) is not one: nothing leaves, and the call runs without asking. Sending a draft is a send |
 | `production.service` | `systemctl restart`, stopping services, reboot |
 | `production.deploy` | `kubectl apply`, `terraform apply`, `docker compose up`, deploy scripts |
 | `production.dns` | writes to DNS provider APIs |

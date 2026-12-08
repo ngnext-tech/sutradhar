@@ -576,6 +576,15 @@ def test_gate_classifies_commands_by_plain_patterns():
     assert kind("curl -X PUT https://api.cloudflare.com/client/v4/zones/z/dns_records/r -d @r.json") == "production.dns"
     assert kind("curl https://api.stripe.com/v1/charges -d amount=100") == "pay"
     assert classify("mcp__mail__send_message", {"to": "x"})[0] == "post.message"
+    # A draft sends nothing: writing one is not asked about, whatever words its name holds. Sending or removing one is.
+    for draft in ("create_draft", "update_draft", "outlook_create_draft", "outlook_create_reply_draft",
+                  "outlook_create_reply_all_draft", "outlook_update_draft", "save_message_draft"):
+        assert classify("mcp__mail__" + draft, {"body": "Hello"}) is None, draft
+    for sends in ("outlook_send_draft", "send_draft", "outlook_send_mail", "outlook_forward_mail", "reply", "reply_all",
+                  "create_reply", "forward"):
+        assert classify("mcp__mail__" + sends, {"to": "x"})[0] == "post.message", sends
+    assert classify("mcp__mail__outlook_delete_draft", {"id": "1"})[0] == "delete.remote"
+    assert classify("mcp__mail__delete_draft", {"id": "1"})[0] == "delete.remote"
     assert classify("mcp__drive__trash_file", {"id": "1"})[0] == "delete.remote"
     assert classify("mcp__drive__read_file_content", {"id": "1"}) is None
     assert classify("Read", {"file_path": "/etc/hosts"}) is None
