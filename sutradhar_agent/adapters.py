@@ -50,8 +50,16 @@ def child_env(extra: dict) -> dict:
     return env
 
 
+# Where a CLI's own installer puts it when that folder is not on a service's PATH (a runner started
+# by systemd or a scheduled task does not read the shell profile that adds it).
+INSTALL_DIRS = {"grok": (".grok/bin",), "claude": (".local/bin", ".claude/local"), "codex": (".npm-global/bin", ".local/bin")}
+
+
 def find(exe: str) -> str:
     p = shutil.which(exe)
+    if not p:
+        here = os.pathsep.join(str(Path.home() / d) for d in INSTALL_DIRS.get(exe, ()))
+        p = shutil.which(exe, path=here) if here else None
     if not p:
         raise FileNotFoundError(f"the {exe} CLI is not installed on this machine (not on PATH)")
     return p

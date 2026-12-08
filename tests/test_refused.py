@@ -123,3 +123,19 @@ def test_grok_runs_behind_a_hook_written_for_the_run_and_taken_away_after(tmp_pa
     assert gate.classify("search_replace", {"path": "/home/x/sutradhar-data/settings.json", "old_string": "a", "new_string": "b"})[0] == "protect.rules"
     assert gate.classify("write", {"path": "/w/.grok/hooks/sutradhar-gate-ab12.json", "content": "{}"})[0] == "protect.rules"   # the run's own check
     assert gate.classify("run_terminal_command", {"command": "rm .grok/hooks/sutradhar-gate-ab12.json"})[0] in ("protect.rules", "delete.files")
+
+
+def test_a_cli_in_its_own_install_folder_is_found_without_it_being_on_path(tmp_path, monkeypatch):
+    from sutradhar_agent import adapters
+    import os
+    import stat
+    home = tmp_path / "home"
+    (home / ".grok" / "bin").mkdir(parents=True)
+    exe = home / ".grok" / "bin" / ("grok.exe" if os.name == "nt" else "grok")
+    exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(adapters.Path, "home", lambda: home)
+    assert adapters.find("grok").lower() == str(exe).lower()
+    with pytest.raises(FileNotFoundError):
+        adapters.find("abacus")
