@@ -1831,7 +1831,9 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
         cands = [(t, own_model if t == own_cli else "", "tool") for t in others]
         cands += [(author_cli, m, "model") for m in MODELS_OFFERED.get(author_cli, ())
                   if author_model and m != author_model and m not in (worked_models or ())]   # only with a known author model
-        cands += [(author_cli, author_model, "fresh")]
+        # A fresh session: of the author's model when it is known; else of any model of that tool that can run now.
+        cands += ([(author_cli, author_model, "fresh")] if author_model else
+                  [(author_cli, m, "fresh") for m in MODELS_OFFERED.get(author_cli, ())] + [(author_cli, "", "fresh")])
     frees, passed = [], []
     for cli, model, how in cands:
         ok, free = tool_can_run(cli, model, agent.runner if agent else "")

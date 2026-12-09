@@ -2983,9 +2983,8 @@ def test_the_picker_reads_model_names_as_runs_record_them(site):
         p = console.choose_reviewer("claude", "sonnet", ["claude"], ["opus"])
         assert (p.get("model"), p.get("how")) == ("opus", "the same model in a fresh session")
         # an unknown author model is never "another model": any of them may have written it
-        console.WINDOWS.pop(("runner-t", "claude", "fable", "5-hour"))
-        p = console.choose_reviewer("claude", "", ["claude"], [])
-        assert p.get("how") == "the same model in a fresh session"
+        p = console.choose_reviewer("claude", "", ["claude"], [])      # Fable is at its limit; another model can run
+        assert p.get("how") == "the same model in a fresh session" and p.get("model") in ("opus", "sonnet")
     finally:
         console.WINDOWS.clear()
     # and being fresh never narrows a review: unless the change is small it gets the whole list too
@@ -3083,6 +3082,7 @@ def test_a_question_of_the_owners_is_answered_read_only(site, monkeypatch):
     from sutradhar_agent import adapters, questions, runner
     assert questions.asks("Compact done ?") and questions.asks("go ahead with both?")
     assert not questions.asks("run `ls?` then\n```\nwhat?\n```\ndeploy") and not questions.asks("go")
+    assert questions.asks("Use `~~~` for examples. Is the guide ready? If so, update it.")   # a fence opens only at a line start
     client.post("/login", data={"password": "a long password"})
     api = Via(client, remote["runner-t"])
     with console.S.pool.connection() as c:

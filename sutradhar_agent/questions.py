@@ -10,7 +10,7 @@ like any other. Whether a message means go is the agent's judgment, never this m
 """
 import re
 
-FENCE = re.compile(r"(```|~~~).*?(\1|\Z)", re.S)
+FENCE = re.compile(r"(?ms)^[ \t]*(```|~~~).*?(^[ \t]*\1|\Z)")   # a fence opens only at the start of a line
 INLINE = re.compile(r"`[^`\n]*`")
 READ_ONLY = {"claude": "plan", "codex": "read-only"}
 
