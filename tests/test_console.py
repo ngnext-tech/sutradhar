@@ -2598,6 +2598,16 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         # the second pass is told the first one's findings; ship lets the agent close it
         r = ask(h2)
         assert r.json()["pass"] == 2 and r.json()["small"]
+        # if the file of earlier findings is gone, the pass fails: it never falls back to a cut copy
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        kept = pathlib.Path(job["payload"]["review"]["before_file"])
+        held = kept.read_bytes(); kept.unlink()
+        runner.handle(job, api, "runner-t", 60)
+        kept.write_bytes(held)
+        with console.S.pool.connection() as c:
+            assert c.execute("select state from code_reviews where id = %s", (job["id"],)).fetchone()["state"] == "failed"
+        r = ask(h2)
+        assert r.json()["pass"] == 2
         monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda profile, prompt, cwd, env, timeout: (
             seen.update(prompt=prompt, cwd=cwd) or adapters.Result(True, "No findings.", 0, "")))     # no verdict line
         runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)

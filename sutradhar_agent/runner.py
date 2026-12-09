@@ -630,7 +630,10 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
     lens = review_lens(rv)
     # Every earlier finding no ship has covered, whole, in a file beside the code; the prompt never cuts them.
     earlier = Path(str(rv.get("before_file") or ""))
-    if earlier.is_file() and earlier.parent.parent == archive.parent.parent and earlier.suffix == ".md":
+    if rv.get("before_file") and not (earlier.is_file() and earlier.parent.parent == archive.parent.parent
+                                      and earlier.suffix == ".md"):
+        return failed(f"the earlier findings this pass must check are not on this machine ({earlier.name})")
+    if rv.get("before_file"):
         (folder / "earlier-findings.md").write_bytes(earlier.read_bytes())
         before = ("\nThis is a later pass. Earlier reviews said fix first; every finding of theirs that no ship has covered "
                   "is in `earlier-findings.md` in this folder. Read all of it, check that each finding is fixed, and that "
