@@ -6,7 +6,7 @@ Sutradhar ("the one who holds the thread") keeps one person's work moving across
 
 It runs only the official command-line tools (Claude Code, Codex and Grok Build), each signed in with your own subscription. A run that reaches a usage limit is held and tried again after the limit resets. Sutradhar does not pool accounts, rotate between accounts or get around any plan's limits, and it never reads a tool's sign-in.
 
-Status: 0.9.67, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
+Status: 0.9.68, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
 
 <img src="docs/img/console-waiting.png" alt="The console on a phone: the list of what waits on the owner, with an answer box under each item" width="320">
 
@@ -51,7 +51,7 @@ Sutradhar is built from those findings. See `docs/DESIGN.md`.
 | What | In short | Read |
 |---|---|---|
 | The ledger | Every change to a ticket is an event signed by the writer that made it; the tickets are what the events add up to | `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md` |
-| The console | "Waiting on me", a chat with each named agent, search, activity; works on a phone; notifications | `docs/ARCHITECTURE.md` |
+| The console | The agents down the side (pinned first, then by activity, each with its machine's state and what waits on the owner), the thread in the middle, the agent's panel beside it; "Waiting on you", search, activity; works on a phone; notifications | `docs/CONSOLE.md`, `docs/ARCHITECTURE.md` |
 | Runners | One on each machine. They take jobs from the queue and start the official CLI for the named agent | `docs/SURVIVE.md` |
 | Intake | A short reply is bound to what is pending by rule; a message with several asks becomes one ticket each; work starts in the folder of its subject | `docs/INTAKE.md` |
 | The queue | A job waits only for a job it is connected to (a ticket, a chat thread, a project folder and so on); anything else starts at once | `docs/SURVIVE.md` |
@@ -74,7 +74,7 @@ Sutradhar is built from those findings. See `docs/DESIGN.md`.
 | `docs/DESIGN.md` | Principles, the failure-to-requirement table, terms guardrails |
 | `docs/ARCHITECTURE.md` | The shape of the system and the decisions behind it |
 | `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md` | The ledger: events, signatures, the ticket format |
-| `docs/INTAKE.md`, `docs/GATE.md`, `docs/PROOF.md`, `docs/ROUTINES.md`, `docs/SESSIONS.md`, `docs/SURVIVE.md`, `docs/SEARCH.md`, `docs/THREADS.md` | One document per part, each with its status, code and tests |
+| `docs/INTAKE.md`, `docs/GATE.md`, `docs/PROOF.md`, `docs/ROUTINES.md`, `docs/SESSIONS.md`, `docs/SURVIVE.md`, `docs/SEARCH.md`, `docs/THREADS.md`, `docs/CONSOLE.md` | One document per part, each with its status, code and tests |
 | `docs/SETTINGS.md` | Every setting, its default and who reads it |
 | `db/migrations/` | The database schema, in order |
 | `sutradhar_db/` | The ledger in code: signing, storing, importing, exporting, verifying |

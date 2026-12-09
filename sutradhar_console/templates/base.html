@@ -14,9 +14,13 @@
 </head>
 <body class="{% block bodyclass %}{% endblock %}" data-server="{{ server_name }}">
 {% block shell %}
-<header class="top">
-  <a class="brand" href="/waiting">Sutradhar</a>
-  <form method="post" action="/logout"><button class="quiet" type="submit">Sign out</button></form>
+<div class="app">
+<aside id="side" class="side" aria-label="Agents and pages">{% include "_side.html" %}</aside>
+<a class="scrim" href="#" data-close aria-label="Close" tabindex="-1"></a>
+<div class="centre">
+<header class="bar{% if not self.bar() | trim %} plain{% endif %}">
+  <a class="icon menu" href="#side" data-open="side" aria-label="Agents and pages" aria-controls="side"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></a>
+  {% block bar %}{% endblock %}
 </header>
 {% for l in limits %}<form class="limit" role="status" method="post" action="/limits/release">{{ l.text }}
   <input type="hidden" name="runner" value="{{ l.runner }}"><input type="hidden" name="cli" value="{{ l.cli }}"><input type="hidden" name="model" value="{{ l.model }}">
@@ -27,12 +31,9 @@
   <button type="submit" class="quiet">Stop</button></form>{% endfor %}
 {% for w in warnings %}<p class="limit warn" role="status">{{ w.text }}</p>{% endfor %}
 <main>{% block main %}{% endblock %}{% include "_made.html" %}</main>
-<nav class="tabs" aria-label="Sections">
-  <a href="/waiting" class="{{ 'on' if tab == 'waiting' }}"><span>Waiting</span>{% if waiting_count %}<b>{{ waiting_count }}</b>{% endif %}</a>
-  <a href="/talk" class="{{ 'on' if tab == 'talk' }}"><span>Talk</span></a>
-  <a href="/search" class="{{ 'on' if tab == 'search' }}"><span>Search</span></a>
-  <a href="/activity" class="{{ 'on' if tab == 'activity' }}"><span>Activity</span></a>
-</nav>
+</div>
+{% block panel %}{% endblock %}
+</div>
 {% endblock %}
 <script src="/static/app.js?v={{ version }}" defer></script>
 </body>

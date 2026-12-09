@@ -271,14 +271,18 @@ def test_the_thread_notes_are_taken_out_of_the_answer():
     from sutradhar_agent.runner import take_notes
     assert take_notes("Done.") == ("Done.", None)
     assert take_notes("Done.\n\n<thread-notes>\nGoal: ship.\n</thread-notes>\n") == ("Done.", "Goal: ship.")
-    assert take_notes("A <thread-notes>old</thread-notes> B\n<thread-notes>new</thread-notes>") == ("A  B", "new")
+    # only a block that ends the answer is the notes: an earlier one (an example, a quotation) is the answer's own
+    assert take_notes("A <thread-notes>old</thread-notes> B\n<thread-notes>new</thread-notes>") == (
+        "A <thread-notes>old</thread-notes> B", "new")
+    assert take_notes("Write it as <thread-notes>x</thread-notes> at the end.") == (
+        "Write it as <thread-notes>x</thread-notes> at the end.", None)
 
 
 def test_a_thread_keeps_its_notes_continues_its_session_and_says_when_it_cannot(site, monkeypatch):
     """Every message to an agent started a fresh session that saw the last few messages as text.
     A thread now keeps notes the agent writes, continues its session where it can, and starts a new
     one from the notes where it cannot, saying so in the thread."""
-    client, console, remote, _ = site
+    client, console, remote, root = site
     from sutradhar_agent import adapters, runner
     r = client.post("/talk/helper/new")
     assert r.status_code == 303 and r.headers["location"].startswith("/talk/helper?t=")
@@ -338,6 +342,44 @@ def test_a_thread_keeps_its_notes_continues_its_session_and_says_when_it_cannot(
     assert said[-1]["body"] == "Answer 3."
     with console.S.pool.connection() as c:
         assert c.execute("select notes from threads where name = %s", (thread,)).fetchone()["notes"].endswith("Turn 3.")
+    # a turn on codex, which leaves no session: the next claude turn does not resume the older claude session
+    # past it, and says why (found in review: it resumed s-1 and missed the codex turn)
+    here["yes"] = True
+    monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda profile, prompt, cwd, env, timeout: (
+        calls.append({"prompt": prompt, "env": dict(env), "cli": profile.cli}) or
+        adapters.Result(True, "Codex answer.\n\n<thread-notes>\nGoal: plan the move. Codex turn.\n</thread-notes>", 0, "")))
+
+    def turn_with(text, tool):
+        assert client.post(f"/talk/helper?t={t}", data={"text": text, "tool": tool}).status_code == 303
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        runner.handle(job, api, "runner-t", 60)
+        return client.get(f"/talk/helper/messages?t={t}").json()["messages"]
+
+    said = turn_with("Check it with codex.", "codex")
+    assert said[-1]["body"] == "Codex answer." and calls[-1]["cli"] == "codex"
+    st = signed(client, remote["runner-t"], "GET", f"/api/threads/state?thread={thread}").json()
+    assert (st["session"], st["session_cli"]) == ("", "codex") and st["notes"].endswith("Codex turn.")
+    said = turn("Back to you.")
+    assert "NG_NEXT_SUTRADHAR_RESUME" not in calls[-1]["env"] and "Codex turn." in calls[-1]["prompt"]
+    assert [m for m in said if m["sender"] == "console"][-1]["body"].endswith("the thread's last turn was on codex.")
+    # the next turn continues that new session; a changed profile or rule ends it
+    turn("Go on.")
+    assert calls[-1]["env"].get("NG_NEXT_SUTRADHAR_RESUME") == "s-1"
+    prof = root / "data" / "agents" / "helper.md"
+    was = prof.read_text(encoding="utf-8")
+    try:
+        prof.write_text(was.replace("You help.", "You help, briefly."), encoding="utf-8")
+        said = turn("And now?")
+        assert "NG_NEXT_SUTRADHAR_RESUME" not in calls[-1]["env"] and "You help, briefly." in calls[-1]["prompt"]
+        assert [m for m in said if m["sender"] == "console"][-1]["body"].endswith("standing rules changed since its session started.")
+    finally:
+        prof.write_text(was, encoding="utf-8")
+    # a short reply in a thread he opened is that conversation's next turn, never an answer to a pending ticket
+    monkeypatch.setattr(console, "pending_for", lambda c, a: [{"id": "T-0001", "title": "Pick the launch date", "next_step": "x"}])
+    assert client.post(f"/talk/helper?t={t}", data={"text": "yes"}).status_code == 303
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert "bound" not in job["payload"] and job["payload"]["thread"] == thread
+    runner.handle(job, api, "runner-t", 60)
     # only a runner records a thread's state
     assert signed(client, remote["helper"], "POST", "/api/threads/state", {"thread": thread, "notes": "x"}).status_code == 403
 
@@ -2133,3 +2175,68 @@ def test_the_owner_changes_a_setting_from_the_settings_page_and_a_runner_gets_it
     assert "per_agent" not in json.loads(f.read_text(encoding="utf-8")) and settings.get("per_agent") == 2
     assert "runners" not in json.loads(f.read_text(encoding="utf-8"))
     assert len(list((root / "data" / "settings-backups").glob("settings.json.*"))) >= 3
+
+
+def test_the_frame_lists_agents_pinned_first_then_by_activity_and_the_panel_shows_one(site):
+    client, console, remote, root = site
+    client.post("/login", data={"password": "a long password"})
+    agents = root / "data" / "agents"
+    for name in ("quill", "harbor"):
+        (agents / f"{name}.md").write_text(f'---\nname: {name}\ntitle: "Made up {name}"\ncli: codex\nrunner: runner-u\n---\nYou help.\n',
+                                           encoding="utf-8")
+    try:
+        with console.S.pool.connection() as c:
+            store.say(c, console.S.owner, "harbor", "agent/harbor", "Fix the dock.")
+            store.say(c, console.S.console, "owner", "agent/harbor", "New codex session on runner-u, carried on from the thread's notes: a test.")
+        console.SEEN["runner-u"] = time.time()          # runner-u asks for work: awake; runner-t has not since long
+        console.SEEN["runner-t"] = time.time() - 10 * 3600
+        page = client.get("/waiting").text
+        # every page has the sidebar: waiting first, then agents by last activity (harbor spoke last)
+        assert 'class="side"' in page and "Waiting on you" in page and 'class="tabs"' not in page
+        order = [page.index(f'href="/talk/{n}"') for n in ("harbor", "helper", "quill") if f'href="/talk/{n}"' in page]
+        assert order == sorted(order) and len(order) == 3
+        assert 'dot awake' in page and 'dot down' in page
+        # pinning puts quill on top, before harbor; pinning again takes it off
+        assert client.post("/talk/quill/pin").status_code == 303
+        page = client.get("/waiting").text
+        assert page.index("Pinned") < page.index('href="/talk/quill"') < page.index('href="/talk/harbor"')
+        assert json.loads((root / "data" / "state" / "pins.json").read_text()) == ["quill"]
+        # the thread page: a pill that opens the panel, the console's line as a line in the stream, the panel's parts
+        page = client.get("/talk/harbor").text
+        assert 'class="pill"' in page and 'id="panel"' in page and "Fix the dock." in page
+        assert '<li class="sys"' in page and "carried on from the thread" in page
+        for part in ("Threads", "Activity", "Files", "Machine", "Works in", "Pin to the top"):
+            assert part in page
+        assert ">Awake<" in page
+        # the poll gives the thread list and the title, so the panel follows a new message without a reload
+        j = client.get("/talk/harbor/messages").json()
+        assert j["title"] == "Fix the dock." and 'class="th on"' in j["threads_html"]
+        assert "Awake" in j["panel"]["machine"] and "Fix the dock." not in j["panel"]["files"]       # and the panel's parts
+        # pinning from a thread he opened keeps him in that thread
+        t = client.post("/talk/harbor/new").headers["location"].rsplit("=", 1)[1]
+        assert client.post(f"/talk/harbor/pin?t={t}").headers["location"] == f"/talk/harbor?t={t}"
+        assert client.post(f"/talk/harbor/pin?t={t}").status_code == 303
+        # two pins at once (two tabs) both stay
+        import threading as th
+        runs = [th.Thread(target=console.talk_pin, args=(n, "", "owner")) for n in ("helper", "harbor")]
+        [r.start() for r in runs]; [r.join() for r in runs]
+        assert sorted(json.loads((root / "data" / "state" / "pins.json").read_text())) == ["harbor", "helper", "quill"]
+        save = json.loads((root / "data" / "state" / "pins.json").read_text())
+        console.save_pins([n for n in save if n == "quill"])
+        assert client.post("/talk/quill/pin").status_code == 303
+        assert json.loads((root / "data" / "state" / "pins.json").read_text()) == []
+        assert client.post("/talk/nobody/pin").status_code == 404
+    finally:
+        for name in ("quill", "harbor"):
+            (agents / f"{name}.md").unlink()
+        console.SEEN.pop("runner-u", None)
+        console.SEEN.pop("runner-t", None)
+
+
+def test_ago_and_initials():
+    from sutradhar_console import app as console
+    import datetime as dt
+    now = dt.datetime(2026, 12, 9, 12, 0, tzinfo=dt.timezone.utc)
+    assert [console.ago(now - dt.timedelta(seconds=s), now) for s in (5, 300, 7200, 200000)] == ["now", "5m", "2h", "2d"]
+    assert console.ago(None) == ""
+    assert console.initials(["saraswati", "shiva", "narad"]) == {"saraswati": "Sa", "shiva": "Sh", "narad": "N"}

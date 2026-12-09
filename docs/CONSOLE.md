@@ -1,0 +1,60 @@
+# The console's layout
+
+Status: built in 0.9.68. Code: `sutradhar_console/templates/base.html`, `_side.html`, `_siderow.html`, `_threads.html`, `thread.html`, `sutradhar_console/static/app.css` and `app.js` (the frame), `sutradhar_console/app.py` (`sidebar`, `agent_panel`, `usage_now`, `runner_state`, the route `/talk/{agent}/pin`). Tests: `tests/test_console.py` (`test_the_frame_lists_agents_pinned_first_then_by_activity_and_the_panel_shows_one`, `test_ago_and_initials`).
+
+## Why
+
+Until 0.9.67 the console was four tabs at the foot of the screen (Waiting, Talk, Search, Activity), and an agent was reached through a list. With many agents, each with threads, the owner had to go through the list to see who was working, who was waiting on him, and what each had been asked. The layout now follows the shape owners already know from chat apps: the agents down the side, the conversation in the middle, the agent's own details beside it.
+
+## The frame
+
+- **Sidebar**, on every page:
+  - "Waiting on you", with how many tickets and approvals wait on the owner;
+  - the agents he pinned, in the order he pinned them;
+  - then every other agent, the one spoken with last first.
+  - Each agent row shows:
+    - a dot for its runner: **awake** (it asked for work in the last 30 seconds), **asleep** (in the last three hours: a laptop with its lid shut), or **down**;
+    - how many things of its wait on the owner;
+    - "working" while one of its jobs runs;
+    - otherwise how long ago it was last spoken with.
+  - Below the agents: Search, Activity, Routines.
+  - At the foot, the owner's menu:
+    - usage per tool (the fullest window each runner last reported, and when it resets);
+    - Settings, notifications, sign out.
+  - On a wide screen the sidebar narrows to a rail of avatars, remembered on that device.
+- **Centre**: the page. On an agent's thread:
+  - a title pill at the top: the agent and the thread's title;
+  - the messages: the owner's on the right in dark, the agent's on the left;
+  - what the console itself says (a session started from the notes, a question about which ticket a reply is for) as a grey line in the stream;
+  - approval requests as cards;
+  - the message box pinned at the foot. Enter sends where there is a keyboard, Shift+Enter makes a new line; on a touch screen the send button sends.
+- **Panel** of the agent, opened from the title pill:
+  - its role;
+  - **Threads**: the thread list and this thread's notes;
+  - **Activity**: its work, running, waiting and lately ended;
+  - **Files**: files named in what it said lately;
+  - its machine and whether it is awake;
+  - the folder it works in;
+  - pin or unpin.
+  - The thread list and the title follow a new message without a reload.
+
+## Sizes
+
+| Width | Sidebar | Panel |
+|---|---|---|
+| over 1180 px | beside the page | beside the thread; its button hides or shows it, remembered on that device |
+| 901 to 1180 px | beside the page | a sheet over the thread from the right |
+| up to 900 px (a phone) | a drawer from the left, with a close button | full screen with a close button; the owner's menu is a sheet from the bottom |
+
+Every part opens without the script too: the menu button and the title pill are links to `#side` and `#panel`, which the stylesheet shows. The script adds the backdrop, Escape to close, and the panel's parts as tabs.
+
+## Pins
+
+The pinned agents are kept in `state/pins.json` in the data folder: a list of names, nothing else.
+
+## Limits
+
+- The sidebar is drawn with the page. Its counts and dots do not change while a page stands open; the thread itself and its panel do.
+- A runner's state is known from its requests for work since the console last started. Right after a restart every runner reads as asleep for a few seconds.
+- Usage per tool is what runners reported since the console last started. A tool no runner has reported reads "not reported".
+- Files lists paths named in the agent's last 80 messages, as links; a file on another machine is not reachable until that agent attaches it.

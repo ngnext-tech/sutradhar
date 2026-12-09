@@ -190,7 +190,7 @@
         if (action !== "note" && document.getElementById("left")) {
           card.classList.add("gone");
           var left = document.getElementById("left"); left.textContent = Math.max(0, parseInt(left.textContent, 10) - 1);
-          var tab = document.querySelector(".tabs b"); if (tab) { tab.textContent = left.textContent; }
+          var tab = document.querySelector(".waitrow .n"); if (tab) { tab.textContent = left.textContent; }
         } else if (action !== "note") { location.reload(); }
       }).catch(function (e) {
         out.hidden = false; out.classList.add("bad"); out.textContent = e.message;
@@ -217,7 +217,18 @@
     var agent = thread.dataset.agent, pending = document.getElementById("pending"), given = giver(say);
     function add(m) {
       if (thread.querySelector('[data-id="' + m.id + '"]')) { return; }
-      var li = document.createElement("li"); li.className = m.sender === "owner" ? "me" : "them"; li.dataset.id = m.id;
+      var none = thread.querySelector(".empty-thread"); if (none) { none.remove(); }
+      var li = document.createElement("li"); li.dataset.id = m.id;
+      if (m.sender === "console") {                   // what the console itself says: a line in the stream, not a bubble
+        li.className = "sys";
+        var st = document.createElement("time"); st.setAttribute("datetime", m.at);
+        var sb = document.createElement("span"); sb.className = "pre md"; sb.textContent = m.body; formatted(sb);
+        li.append(st, " ", sb);
+        var o = thread.querySelector("li.ask article.urgent");
+        thread.insertBefore(li, o ? o.closest("li") : null); localTimes(li); li.scrollIntoView({ block: "end" });
+        return;
+      }
+      li.className = m.sender === "owner" ? "me" : "them";
       var who = document.createElement("span"); who.className = "who"; who.textContent = m.who || m.sender;
       var t = document.createElement("time"); t.setAttribute("datetime", m.at);
       var body = document.createElement("div"); body.className = "pre md"; body.textContent = m.body; formatted(body);
@@ -248,6 +259,21 @@
             location.reload(); return;
           }
           j.messages.forEach(function (m) { add(m); thread.dataset.cursor = m.cursor; });
+          // The panel's thread list and this thread's title change once something is said in it.
+          var list = document.getElementById("threadlist"), title = document.getElementById("ttitle");
+          if (list && j.threads_html && list.dataset.was !== j.threads_html) {
+            var keep = list.querySelector("details.notes"), open = keep && keep.open;
+            list.innerHTML = j.threads_html; list.dataset.was = j.threads_html; localTimes(list);
+            list.querySelectorAll(".md").forEach(formatted);
+            var again = list.querySelector("details.notes"); if (again && open) { again.open = true; }
+          }
+          if (title && j.title && title.textContent !== j.title) { title.textContent = j.title; }
+          // The panel's work, files and machine as they are now.
+          var ids = { work: "worklist", files: "filelist", machine: "machine" };
+          Object.keys(j.panel || {}).forEach(function (k) {
+            var el = document.getElementById(ids[k]);
+            if (el && el.dataset.was !== j.panel[k]) { el.innerHTML = j.panel[k]; el.dataset.was = j.panel[k]; localTimes(el); }
+          });
           pending.hidden = !j.status;
           if (j.status) { if (j.status_html) { pending.innerHTML = j.status_html; } else { pending.textContent = j.status; } }
           // Approval cards: a new request is added, one answered here or elsewhere is redrawn.
@@ -271,9 +297,17 @@
         .catch(function (e) { pending.hidden = false; pending.textContent = e.message; })
         .finally(function () { b.disabled = false; });
     });
+    // Enter sends where there is a keyboard (Shift+Enter is a new line); on a touch screen Enter is a new line
+    // and the send button sends. Ctrl+Enter sends everywhere.
+    var keyboard = window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
     say.elements.text.addEventListener("keydown", function (ev) {
-      if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { say.requestSubmit(); }
+      if (ev.key !== "Enter" || ev.isComposing) { return; }
+      if (ev.ctrlKey || ev.metaKey || (keyboard && !ev.shiftKey)) { ev.preventDefault(); say.requestSubmit(); }
     });
+    // The box grows with what is typed, up to a part of the screen.
+    function grow() { var t = say.elements.text; t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight + 2, innerHeight * 0.4) + "px"; }
+    say.elements.text.addEventListener("input", grow);
+    say.addEventListener("submit", function () { setTimeout(grow, 0); });
     // An approval answered in the thread: saved in place, then the card is redrawn from the record.
     // Without a known button nothing is assumed: the form is sent as it is.
     thread.addEventListener("submit", function (ev) {
@@ -294,6 +328,61 @@
     document.addEventListener("visibilitychange", function () { if (!document.hidden) { poll(); } });
     var asked = /^#approval-[0-9a-f-]+$/.test(location.hash) ? document.getElementById(location.hash.slice(1)) : null;
     var last = asked || thread.lastElementChild; if (last) { last.scrollIntoView({ block: asked ? "center" : "end" }); }
+  }
+
+  // The frame. The sidebar is a drawer on a phone and the agent's panel a sheet over the thread on a
+  // narrower screen; both open by their links without this file too (#side, #panel). On a wide screen
+  // the panel stands beside the thread and its button hides or shows it, remembered on this device.
+  var side = document.getElementById("side"), panel = document.getElementById("panel"), scrim = document.querySelector(".scrim");
+  var wide = window.matchMedia("(min-width: 1181px)"), roomy = window.matchMedia("(min-width: 901px)");
+  function remember(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } }
+  function recall(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function shut() {
+    [side, panel].forEach(function (el) { if (el) { el.classList.remove("open"); } });
+    if (scrim) { scrim.classList.remove("on"); }
+    if (/^#(side|panel)$/.test(location.hash)) { history.replaceState(null, "", location.pathname + location.search); }
+  }
+  if (recall("rail") === "1") { document.body.classList.add("rail"); }
+  if (panel && recall("panel") === "0") { document.body.classList.add("nopanel"); }
+  document.addEventListener("click", function (ev) {
+    var open = ev.target.closest("[data-open]"), close = ev.target.closest("[data-close]"), rail = ev.target.closest("[data-rail]");
+    if (open) {
+      var el = document.getElementById(open.dataset.open); if (!el) { return; }
+      ev.preventDefault();
+      if (el === panel && wide.matches) {             // beside the thread: hide or show it
+        var hide = !document.body.classList.contains("nopanel");
+        document.body.classList.toggle("nopanel", hide); remember("panel", hide ? "0" : "1"); return;
+      }
+      el.classList.add("open"); if (scrim) { scrim.classList.add("on"); }
+      var first = el.querySelector("a, button"); if (first) { first.focus({ preventScroll: true }); }
+    } else if (close) {
+      ev.preventDefault();
+      if (close.closest("#panel") && wide.matches) { document.body.classList.add("nopanel"); remember("panel", "0"); return; }
+      shut();
+    } else if (rail) {
+      var on = document.body.classList.toggle("rail"); rail.setAttribute("aria-pressed", on ? "true" : "false"); remember("rail", on ? "1" : "0");
+    }
+    var menu = document.querySelector("details.me[open]");
+    if (menu && !ev.target.closest("details.me")) { menu.open = false; }
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Escape") { return; }
+    var menu = document.querySelector("details.me[open]"); if (menu) { menu.open = false; return; }
+    shut();
+  });
+  if (side) { side.querySelectorAll("a.row").forEach(function (a) { a.addEventListener("click", function () { if (!roomy.matches) { shut(); } }); }); }
+  // The panel's three parts as tabs, one shown at a time; without this file they stand one under another.
+  if (panel) {
+    var tabs = panel.querySelector(".ptabs"), panes = panel.querySelectorAll(".pane");
+    if (tabs) {
+      tabs.hidden = false; panel.classList.add("tabbed");
+      var pick = function (name) {
+        tabs.querySelectorAll("[data-pane]").forEach(function (b) { b.setAttribute("aria-selected", b.dataset.pane === name ? "true" : "false"); });
+        panes.forEach(function (p) { p.hidden = p.dataset.pane !== name; });
+      };
+      tabs.addEventListener("click", function (ev) { var b = ev.target.closest("[data-pane]"); if (b) { pick(b.dataset.pane); } });
+      pick("threads");
+    }
   }
 
   var worker = ("serviceWorker" in navigator && window.isSecureContext) ? navigator.serviceWorker.register("/sw.js") : null;

@@ -335,3 +335,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **What happened:** 0.9.66 kept the rule that splits a run-on message into one ticket per ask for every chat thread. The first live message in a new thread, one sentence with two clauses, became two tickets and two jobs instead of one answer. The test suite had passed: its thread test never reached the splitter with a message it would split.
 - **Wrong mental model:** "a thread is the old chat with notes added". The old chat is an inbox for asks; a thread is a conversation, and a rule written for the inbox does not carry over to it unchanged.
 - **Rule:** when a new kind of conversation reuses an old path, list every rule on that path and decide for each whether it holds; then send one real message through the live system before calling it done.
+
+## 2026-12-09: four defects in threads were found by a second model's review after release
+
+- **Expected:** threads (0.9.66 and 0.9.67) were reviewed and tested before release.
+- **What happened:** the author reviewed its own diff and the tests passed, then both releases ran. A read-only review by a second agent on another model, run afterwards, found four defects. A "yes" in a thread the owner opened could answer an unrelated pending ticket. A codex turn left the older claude session recorded, so the next claude turn resumed it and missed the codex turn. A continued session kept standing rules that had changed since. A notes block quoted inside an answer was cut out of it.
+- **Wrong mental model:** "my own review plus a green suite is a review". An author tests the paths they thought of, and a second reader on another model looks for the ones they did not.
+- **Rule:** every release gets a second-model review of its diff before it ships. Each finding is fixed with a test that fails without the fix.

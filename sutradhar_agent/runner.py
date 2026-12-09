@@ -12,6 +12,7 @@ should make and starts a model only when a job says so.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import dataclasses
 import json
 import os
@@ -341,11 +342,15 @@ NOTES_BLOCK = re.compile(r"<thread-notes>\s*(.*?)\s*</thread-notes>", re.S)
 
 
 def take_notes(text: str) -> tuple[str, str | None]:
-    """The answer as the owner sees it, and the thread's notes the agent wrote in it (None if it wrote none)."""
-    found = NOTES_BLOCK.findall(text or "")
-    if not found:
+    """The answer as the owner sees it, and the thread's notes the agent wrote in it (None if it wrote none).
+    Only a block that ends the answer is the notes: one earlier in it (an example, a quotation) is part of
+    the answer and stays."""
+    last = None
+    for last in NOTES_BLOCK.finditer(text or ""):
+        pass
+    if last is None or (text or "")[last.end():].strip():
         return text, None
-    return NOTES_BLOCK.sub("", text).rstrip(), found[-1].strip()[:20000]
+    return text[:last.start()].rstrip(), last.group(1).strip()[:20000]
 
 
 def thread_state(api: Client, thread: str) -> dict:
@@ -367,17 +372,28 @@ def keep_thread(api: Client, thread: str, what: dict) -> None:
         log(f"the notes and session of {thread} were not recorded: {e}")
 
 
+def rules_mark(pr) -> str:
+    """A short fingerprint of what the agent is told at the start of a session: who it is and its standing
+    rules. A session started under other rules is not continued, so a changed rule reaches the next turn."""
+    return hashlib.sha256("\n".join((pr.title, pr.brief, pr.rules_text())).encode("utf-8")).hexdigest()[:16]
+
+
 def why_not_continued(st: dict, pr, name: str, cwd: str, why: str) -> str:
     """Why a thread's next message cannot continue the session it was in; "" if it can."""
-    sid, cli, on, was = (str(st.get(k) or "") for k in ("session", "session_cli", "session_runner", "session_cwd"))
-    if not sid:
+    sid, cli, on, was, mark = (str(st.get(k) or "") for k in
+                               ("session", "session_cli", "session_runner", "session_cwd", "session_rules"))
+    if not sid and not cli:
         return "no session yet"
     if cli != pr.cli:
-        return f"this message is done with {pr.cli}; the thread's session was on {cli or 'another tool'}"
+        return f"this message is done with {pr.cli}; the thread's last turn was on {cli or 'another tool'}"
     if on != name:
         return f"the thread's session is on {on.removeprefix('runner-') or 'another machine'}"
     if pr.cli != "claude":
         return f"a {pr.cli} session {NOT_YET}"
+    if not sid:
+        return "its last turn left no session to continue"
+    if mark and mark != rules_mark(pr):
+        return "the agent's profile or standing rules changed since its session started"
     if why == "named in the owner's message" and cwd != was:
         return f"the work moved to {cwd}"
     if not was or not session_here(was, sid):
@@ -595,7 +611,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     prompt, ask = build_prompt(pr, job, api, where, notes=str(st.get("notes") or "") if in_thread else None)
     # The thread says so when a turn moves to a new session (another machine, another tool, another folder);
     # not on every turn of a tool whose sessions are not continued yet, which always starts from the notes.
-    how = ("continued" if go_on else "notes" if in_thread and st.get("session") and not moved.endswith(NOT_YET)
+    how = ("continued" if go_on else "notes" if in_thread and (st.get("session") or st.get("session_cli")) and not moved.endswith(NOT_YET)
            else "fresh")
     rid = str(uuid.uuid4())
     api.call("POST", "/api/runs", {"id": rid, "job_id": jid, "ticket": job.get("ticket_id"), "agent": agent,
@@ -694,7 +710,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         said, notes = take_notes(res.text)
         if notes is None:
             log(f"job {jid[:8]} wrote no thread notes; the notes kept so far stay")
-        keep_thread(api, thread, {"notes": notes, "session": res.session_id, "cli": pr.cli, "cwd": cwd, "how": how,
+        keep_thread(api, thread, {"notes": notes, "session": res.session_id or "", "cli": pr.cli, "cwd": cwd, "how": how,
+                                  "rules": rules_mark(pr),
                                   "why": moved if how == "notes" else ""})
         said = said or "(The answer held only the thread's notes.)"
     # The agent that did the work reports it, under its own name.

@@ -1,0 +1,3 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% for f in panel.files %}<a class="th" href="/file?path={{ f.path | urlencode }}"><b>{{ f.name }}</b><small>{{ ago(f.at) }} · {{ f.path }}</small></a>
+    {% else %}<p class="hint">No file named in what {{ agent.name }} said lately.</p>{% endfor %}

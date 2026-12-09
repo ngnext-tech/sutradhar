@@ -1,0 +1,28 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% set on_agent = agent.name if agent is defined and agent else "" %}
+<div class="sidehead">
+  <a class="brand" href="/waiting">Sutradhar</a>
+  <a class="icon" href="/search" aria-label="Search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></a>
+  <button class="icon railer" type="button" data-rail aria-label="Narrow the sidebar" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
+  <a class="icon closer" href="#" data-close aria-label="Close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></a>
+</div>
+<a class="row waitrow{{ ' on' if tab == 'waiting' }}" href="/waiting" title="Waiting on you"><span class="glyph"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 13h4l2 3h4l2-3h4"/><path d="M5 13l2-7h10l2 7v6H5z"/></svg></span><span class="nm">Waiting on you</span>{% if waiting_count %}<b class="n">{{ waiting_count }}</b>{% endif %}</a>
+{% if side.pinned %}<p class="lbl">Pinned</p>
+{% for a in side.pinned %}{% include "_siderow.html" %}{% endfor %}{% endif %}
+<p class="lbl"><span>Agents</span><a href="/talk">all</a></p>
+{% for a in side.recent %}{% include "_siderow.html" %}{% else %}<p class="hint nm">No agent profiles yet. A profile is a file in the data folder under <code>agents/</code>.</p>{% endfor %}
+<p class="lbl"><span>More</span></p>
+<a class="row{{ ' on' if tab == 'search' }}" href="/search" title="Search"><span class="glyph"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></span><span class="nm">Search</span></a>
+<a class="row{{ ' on' if tab == 'activity' }}" href="/activity" title="Activity"><span class="glyph"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></span><span class="nm">Activity</span></a>
+<a class="row{{ ' on' if tab == 'routines' }}" href="/routines" title="Routines"><span class="glyph"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></span><span class="nm">Routines</span></a>
+<details class="me">
+  <summary class="row" title="Usage, settings, sign out"><span class="av owner"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></span><span class="nm">You<small>{% for u in usage if u.used is not none %}{{ u.cli }} {{ u.pct }}%{{ " · " if not loop.last }}{% else %}usage not reported yet{% endfor %}</small></span></summary>
+  <div class="sheet" role="menu">
+    <p class="lbl"><span>Usage</span></p>
+    {% for u in usage %}<div class="use{{ ' warn' if u.warn }}"><span>{{ u.cli }}</span>{% if u.used is not none %}<meter min="0" max="100" value="{{ u.pct }}" low="0" high="{{ 89 }}" optimum="0" aria-label="{{ u.cli }} usage">{{ u.pct }}%</meter><small>{{ u.pct }}% of its {{ u.window }} window{% if u.resets %}, resets {{ u.resets }}{% endif %}</small>{% else %}<small>not reported since the console started</small>{% endif %}</div>
+    {% endfor %}
+    <a class="row" role="menuitem" href="/settings">Settings</a>
+    <a class="row" role="menuitem" href="/activity#push">Notifications on this device</a>
+    <form method="post" action="/logout"><button class="row quiet" role="menuitem" type="submit">Sign out</button></form>
+  </div>
+</details>

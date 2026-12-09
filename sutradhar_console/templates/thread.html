@@ -3,29 +3,57 @@
 {% set tab = "talk" %}
 {% block title %}{{ agent.name }} · Sutradhar{% endblock %}
 {% block bodyclass %}chat{% endblock %}
+{% block bar %}
+<a class="pill" href="#panel" data-open="panel" aria-controls="panel" title="{{ agent.name }}: its threads, work and machine"><span class="av sm" style="--c: {{ panel.colour }}">{{ panel.initials }}</span><span class="pilltext"><b>{{ agent.name }}</b> · <span id="ttitle">{{ here.title or "First thread" }}</span></span></a>
+<form class="newthread" method="post" action="/talk/{{ agent.name }}/new"><button class="alt" type="submit">New thread</button></form>
+{% endblock %}
 {% block main %}
-<p class="crumb"><a href="/talk">Talk</a></p>
-<h1 class="tt">{{ agent.name }}</h1>
-<p class="meta">{{ agent.title }} · {{ agent.cli }}{% if agent.runner %} · runs on {{ agent.runner }}{% endif %} · <a href="/routines?agent={{ agent.name }}">its routines</a></p>
-<nav class="threads" aria-label="Threads with {{ agent.name }}">
-{% for th in threads %}<a href="/talk/{{ agent.name }}{{ '?t=' ~ th.t if th.t }}"{% if th.name == thread %} class="on" aria-current="page"{% endif %}>{{ th.title }}</a>
-{% endfor %}<form method="post" action="/talk/{{ agent.name }}/new"><button class="quiet" type="submit">New thread</button></form>
-</nav>
-{% if here.notes %}<details class="notes"><summary>Thread notes{% if here.notes_at %} · <time datetime="{{ here.notes_at.isoformat() }}">{{ here.notes_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if here.session_cli %} · {{ here.session_cli }} on {{ here.session_runner | replace("runner-", "") }}{% endif %}</summary><div class="pre md">{{ here.notes }}</div></details>{% endif %}
 <ol id="thread" class="thread" data-agent="{{ agent.name }}" data-t="{{ t }}" data-cursor="{{ msgs[-1].recorded_at.isoformat() if msgs else '' }}">
 {% for kind, m in items %}{% if kind == "asks" %}{% set a = m %}
   <li class="them ask">{% include "_approval.html" %}</li>
+{% elif m.sender == "console" %}
+  <li class="sys" data-id="{{ m.id }}"><time datetime="{{ m.at.isoformat() }}">{{ m.at.strftime("%Y-%m-%d %H:%M") }}</time> <span class="pre md">{{ m.body }}</span></li>
 {% else %}
   <li class="{{ 'me' if m.sender == 'owner' else 'them' }}" data-id="{{ m.id }}"><span class="who">{{ m.who }}</span> <time datetime="{{ m.at.isoformat() }}">{{ m.at.strftime("%Y-%m-%d %H:%M") }}</time>{% if m.ticket_id and m.sender != 'owner' %} <a class="about" href="/ticket/{{ m.ticket_id }}">{{ m.ticket_id }}</a>{% endif %}<div class="pre md">{{ m.body }}</div>{% if m.searched %}<p class="searched">Searched before answering: {% for q in m.searched %}<a href="/search?q={{ q | urlencode }}">{{ q }}</a>{{ ", " if not loop.last }}{% endfor %}</p>{% endif %}</li>
-{% endif %}{% endfor %}
+{% endif %}{% else %}
+  <li class="sys empty-thread">Nothing said in this thread yet. {{ agent.name }} keeps notes on it as you go, and the next message carries on from them.</li>
+{% endfor %}
 </ol>
 <p id="pending" class="pending" role="status" {{ 'hidden' if not pending }}>{{ pending|safe }}</p>
 <form id="say" class="say" method="post" action="/talk/{{ agent.name }}{{ '?t=' ~ t if t }}">
   <ul class="given" hidden></ul>
-  <label class="give" title="Attach a photo, a video or any file"><input type="file" multiple hidden>Attach</label>
-  <textarea name="text" rows="2" placeholder="Message {{ agent.name }}" aria-label="Message"></textarea>
+  <div class="box">
+    <label class="give" title="Attach a photo, a video or any file"><input type="file" multiple hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="vh">Attach</span></label>
+    <textarea name="text" rows="1" placeholder="Message {{ agent.name }}" aria-label="Message"></textarea>
+    <button class="send" type="submit" aria-label="Send"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><span class="vh">Send</span></button>
+  </div>
   <label class="with" title="The tool that does this message's work. The agent, its rules and its memory of this thread stay the same.">with
     <select name="tool" aria-label="Model or tool for this message">{% for value, label in tools %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></label>
-  <button type="submit">Send</button>
 </form>
+{% endblock %}
+{% block panel %}
+<aside id="panel" class="panel" aria-label="{{ agent.name }}">
+  <div class="panelhead"><a class="icon" href="#" data-close aria-label="Close the panel"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></a></div>
+  <div class="ident">
+    <span class="av lg" style="--c: {{ panel.colour }}">{{ panel.initials }}</span>
+    <h2>{{ agent.name }}</h2>
+    <p>{{ agent.title }}</p>
+    <form method="post" action="/talk/{{ agent.name }}/pin{{ '?t=' ~ t if t }}"><button class="quiet" type="submit">{{ "Unpin from the top" if pinned_here else "Pin to the top" }}</button></form>
+  </div>
+  <div class="ptabs" role="tablist" aria-label="About {{ agent.name }}" hidden>
+    <button type="button" role="tab" aria-selected="true" data-pane="threads">Threads</button>
+    <button type="button" role="tab" aria-selected="false" data-pane="work">Activity</button>
+    <button type="button" role="tab" aria-selected="false" data-pane="files">Files</button>
+  </div>
+  <section class="pane" data-pane="threads" aria-label="Threads"><h3 class="lbl">Threads</h3><div id="threadlist" class="list">{% include "_threads.html" %}</div></section>
+  <section class="pane" data-pane="work" aria-label="Activity"><h3 class="lbl">Activity</h3>
+    <div id="worklist" class="list">{% include "_work.html" %}</div></section>
+  <section class="pane" data-pane="files" aria-label="Files"><h3 class="lbl">Files</h3>
+    <div id="filelist" class="list">{% include "_files.html" %}</div></section>
+  <h3 class="lbl">Machine</h3>
+  <div id="machine" class="boxed machine">{% include "_machine.html" %}</div>
+  <h3 class="lbl">Works in</h3>
+  <div class="boxed mono">{{ agent.cwd or "its runner's default folder" }}</div>
+  <p class="more"><a href="/routines?agent={{ agent.name }}">Its routines</a></p>
+</aside>
 {% endblock %}

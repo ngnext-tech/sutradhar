@@ -6,14 +6,14 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.67 (`VERSION`; 0.9.64 was skipped: its digits reduce to 1).
+0.9.68 (`VERSION`; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
 | Part | In one line | Read |
 |---|---|---|
 | Ledger | Every change to a ticket is a signed, chained event in PostgreSQL; tickets are what the events add up to | `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md` |
-| Console | "Waiting on me", a chat with each named agent, search, activity; installable on a phone | `docs/ARCHITECTURE.md` |
+| Console | Agents down the side (pinned, then by activity; each with its machine's state and what waits on the owner), the thread in the middle, the agent's panel (threads, activity, files, machine); a drawer and full-screen panel on a phone; installable on a phone | `docs/CONSOLE.md`, `docs/ARCHITECTURE.md` |
 | Threads | Each agent has threads; a thread keeps notes the agent writes and continues its `claude` session from one message to the next, and starts from the notes elsewhere, saying so | `docs/THREADS.md` |
 | Installing | By the owner's own agent, from `SETUP-PROMPT.md`: it asks, runs the steps of the guide and checks each one. One command says pass or fail per check (`python -m sutradhar_agent.doctor`). The console listens on its own machine only unless the owner chooses a wider address | `SETUP-PROMPT.md`, `docs/INSTALL.md` |
 | Sign-in | A password set with a one-time code, or Cloudflare Access verified by the console itself | `docs/INSTALL.md`, `sutradhar_console/access.py` |
@@ -37,7 +37,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 - **Making the repository fit for strangers.** Done: one documented settings file (`docs/SETTINGS.md`), with the name of the server as a setting. Done as well: an install guide (`docs/INSTALL.md`) and a set-up prompt for the owner's own agent (`SETUP-PROMPT.md`), followed from nothing on a clean Ubuntu 24.04 machine by an agent that knew only the repository; installation state moved out of the repository. Not yet rehearsed from nothing: a Windows second machine, and agent work on a machine whose CLI was signed in for the rehearsal. Code comments, some identifiers and several documents still carry the first installation's own names for its two machines.
 - **The owner is asked before any transcript is copied (0.9.49).** A runner copies session transcripts to the server only when its machine's `settings.json` says `copy_transcripts`: `all`; unanswered, it copies nothing, and the check command says so. The set-up prompt asks the question. An installation updated from an earlier version stops copying until the key is set (`docs/INSTALL.md`, section 10). Not built: a choice between all and none, and a command that removes what was copied.
-- **The console revamp (planned 2026-12-09).** 0.9.66 threads that keep their context, and 0.9.67 no splitting in a thread the owner opened: done. Next: 0.9.68 the new layout (personalities in a sidebar, the thread in the centre, a personality panel, phone layout); 0.9.69 a chief personality that understands a request and asks before starting; 0.9.70 Settings in sections. 0.9.73 is skipped (digits reduce to 1).
+- **The console revamp (planned 2026-12-09).** 0.9.66 threads that keep their context, 0.9.67 no splitting in a thread the owner opened, and 0.9.68 the new layout (agents in a sidebar, the thread in the centre, an agent panel, phone layout; `docs/CONSOLE.md`): done. Next: 0.9.69 a chief personality that understands a request and asks before starting; 0.9.70 Settings in sections; 0.9.71 `codex` and `grok` threads continue their own sessions; 0.9.72 a first-run wizard. 0.9.73 is skipped (digits reduce to 1).
 - **Not built yet, next in the planned order:** outbound routes (mail, posts), each send carrying a key so a retry cannot act twice; a container or operating-system sandbox around unattended runs.
 - **Thread sync** covers `claude` threads, and since 0.9.52 `grok` sessions when a pass names them (written by Grok's own agent against version 1.0.104; its CLI listed and exported a session installed from the three archived files; a resume inside its own screen is not shown, and no pass against a real machine's Grok folder has run). Nothing in this repository syncs `codex` threads.
 
@@ -57,6 +57,7 @@ Each part's document has its own "Limits" section. The ones a contributor should
 | Search | Words and phrases only, no search by meaning. A reader change that changes keys needs a reload and `verify` | `docs/SEARCH.md` |
 | Sessions | Cannot be listed or closed from the console. None on a machine without a runner | `docs/SESSIONS.md` |
 | Threads | Only `claude` sessions are continued; `codex` and `grok` threads start from the notes each turn. Threads cannot be renamed or closed. Approval requests stand in an agent's first thread only | `docs/THREADS.md` |
+| Console layout | The sidebar's counts and dots are drawn with the page and do not change while it stands open. A runner's state and the usage per tool are known only since the console last started | `docs/CONSOLE.md` |
 | Standby console | Answers on tickets only. The owner's key is protected by the operating system on Windows only | `sutradhar_console/standby.py`, `sutradhar_db/signing.py` |
 | Security | All writer credential files on the server are readable by one user. The console's port is plain HTTP, on an address chosen at install time. Through a public name Cloudflare can read what passes | `docs/INSTALL.md` |
 | Two machines | The code assumes one Linux server and one Windows second machine. Search tells them apart by the runner's name. No script installs a Linux second machine | `sutradhar_memory/load.py`, `deploy/` |

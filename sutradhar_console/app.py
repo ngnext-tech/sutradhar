@@ -342,11 +342,137 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
         n = c.execute("select (select count(*) from tickets where status = 'waiting-owner') + "
                       "(select count(*) from approvals where state = 'pending') as n").fetchone()["n"]
         held = limits_now(c)
+        side = sidebar(c)
     carrying = [{**r, "text": f"Work for {tool_words(r['cli'], r.get('model', ''))} is carried on with {r['tool']} until about "
                              f"{when_words(dt.datetime.fromtimestamp(r['until'], dt.timezone.utc))}, by your choice."} for r in carries()]
     return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(),
                                                       "limits": held, "warnings": warnings_now(), "carrying": carrying,
-                                                      "tools_offered": TOOLS_OFFERED, **ctx})
+                                                      "tools_offered": TOOLS_OFFERED, "side": side, "usage": usage_now(), **ctx})
+
+
+# ---------------------------------------------------------------- the frame of every page
+# A sidebar of agents (pinned first, then by last activity), the page in the centre, and on an
+# agent's thread a panel of that agent. See docs/CONSOLE.md.
+AWAKE_FOR = 30                 # seconds since a runner last asked for work: it is awake (they ask every few seconds)
+ASLEEP_FOR = 3 * 3600          # after that and up to this it is asleep (a laptop closed); after this, down
+COLOURS = ("#8a5a2b", "#3d5a80", "#6b4c7a", "#2f6b3d", "#7a6a2b", "#80423d", "#3f6b6b", "#5a5f2b")
+FILE_NAMED = re.compile(r"`((?:~|/home/[a-z0-9_-]+)/[^\s`\"'<>|]+)`", re.I)      # as app.js links a path in a message
+
+
+def pins_file() -> Path:
+    return profiles.data_dir() / "state" / "pins.json"
+
+
+def pinned() -> list[str]:
+    """The agents the owner pinned to the top of the sidebar, in the order he pinned them."""
+    try:
+        names = json.loads(pins_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [str(n) for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
+
+PINNING = threading.Lock()      # two pins at once (two tabs) must not lose one of them
+
+
+def save_pins(names: list[str]) -> None:
+    f = pins_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_name(f".pins-{uuid.uuid4().hex}.tmp")
+    tmp.write_text(json.dumps(names), encoding="utf-8")
+    os.replace(tmp, f)
+
+
+def ago(at: dt.datetime | None, now: dt.datetime | None = None) -> str:
+    """How long ago, in the fewest characters: "now", "5m", "3h", "2d", "7 Dec"."""
+    if not at:
+        return ""
+    s = ((now or dt.datetime.now(dt.timezone.utc)) - at).total_seconds()
+    if s < 60:
+        return "now"
+    if s < 3600:
+        return f"{int(s // 60)}m"
+    if s < 86400:
+        return f"{int(s // 3600)}h"
+    if s < 7 * 86400:
+        return f"{int(s // 86400)}d"
+    local = at.astimezone(routines.zone())
+    return f"{local.day} {local:%b}"
+
+
+templates.env.globals["ago"] = ago
+
+
+def runner_state(runner: str, now: float | None = None) -> str:
+    """"awake", "asleep" or "down" from when the runner last asked for work; "" for an agent with no runner.
+    Right after the console starts nothing has asked yet: every runner reads as asleep until it does."""
+    if not runner:
+        return ""
+    quiet = (now or time.time()) - SEEN.get(runner, STARTED - AWAKE_FOR)
+    return "awake" if quiet <= AWAKE_FOR else "asleep" if quiet <= ASLEEP_FOR else "down"
+
+
+STATE_WORDS = {"awake": "its machine is on and taking work", "asleep": "its machine has not asked for work for a while",
+               "down": "its machine has not asked for work for hours", "": "no runner named"}
+
+
+def initials(names: list[str]) -> dict[str, str]:
+    """One letter for each agent, two where two agents begin with the same letter."""
+    firsts: dict[str, int] = {}
+    for n in names:
+        firsts[n[:1].lower()] = firsts.get(n[:1].lower(), 0) + 1
+    return {n: (n[:2] if firsts[n[:1].lower()] > 1 else n[:1]).capitalize() for n in names}
+
+
+def colour(name: str) -> str:
+    return COLOURS[sum(map(ord, name)) % len(COLOURS)]
+
+
+def sidebar(c: psycopg.Connection) -> dict:
+    """The sidebar: every agent with its runner's state, what waits on the owner from it, whether it is
+    working, and when it was last spoken with; pinned ones first in the owner's order, then the rest by activity."""
+    agents = profiles.all_profiles()
+    last = {r["agent"]: r["at"] for r in c.execute(
+        "select split_part(thread, '/', 2) as agent, max(recorded_at) as at from messages "
+        "where thread like 'agent/%%' group by 1")}
+    asks = {r["requested_by"]: r["n"] for r in c.execute(
+        "select requested_by, count(*) as n from approvals where state = 'pending' group by 1")}
+    tickets = {r["w"]: r["n"] for r in c.execute(       # who put each waiting ticket in his hands (as pending_for decides)
+        "select (select e.writer from events e where e.ticket_id = t.id and "
+        " (e.payload->'set'->>'status' = 'waiting-owner' or e.payload->'fields'->>'status' = 'waiting-owner') "
+        " order by e.seq desc limit 1) as w, count(*) as n from tickets t where t.status = 'waiting-owner' group by 1")}
+    busy = {r["agent"]: r["n"] for r in c.execute(
+        "select agent, count(*) as n from jobs where state = 'claimed' and agent is not null group by 1")}
+    marks = initials(list(agents))
+    now = time.time()
+    rows = {}
+    for name, pr in agents.items():
+        st = runner_state(pr.runner, now)
+        rows[name] = {"name": name, "title": pr.title, "initials": marks[name], "colour": colour(name), "runner": pr.runner,
+                      "state": st, "state_words": STATE_WORDS[st], "waits": asks.get(name, 0) + tickets.get(name, 0),
+                      "busy": busy.get(name, 0), "last_at": last.get(name), "ago": ago(last.get(name))}
+    pins = [rows[n] for n in pinned() if n in rows]
+    never = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+    up = {r["name"] for r in pins}
+    rest = sorted(sorted((r for n, r in rows.items() if n not in up), key=lambda r: r["name"]),
+                  key=lambda r: r["last_at"] or never, reverse=True)
+    return {"pinned": pins, "recent": rest, "rows": rows}
+
+
+def usage_now() -> list[dict]:
+    """How full each tool's usage is, as the runners last reported it: per tool, the fullest window
+    not yet reset, with when it resets. For the profile menu."""
+    now = time.time()
+    best: dict[str, dict] = {}
+    for (runner, cli, model, window), w in WINDOWS.items():
+        if w["resets_at"] and w["resets_at"] <= now:
+            continue
+        used = 1.0 if w["stopped"] else w["used"]
+        if cli not in best or used > best[cli]["used"]:
+            best[cli] = {"cli": cli, "model": model, "window": window, "runner": runner, "used": used,
+                         "pct": round(used * 100), "warn": used >= limits.WARN_AT,
+                         "resets": when_words(dt.datetime.fromtimestamp(w["resets_at"], dt.timezone.utc)) if w["resets_at"] else ""}
+    return [best.get(t) or {"cli": t, "used": None} for t in TOOLS_OFFERED]
 
 
 def set_cookie(resp: Response, request: Request, token: str) -> None:
@@ -751,6 +877,7 @@ def talk(request: Request, agent: str, t: str = "", _: str = Depends(owner)):
         msgs = thread_messages(c, thread)
         pending = waiting_html(waiting_jobs(c, agent), pr.cwd)
         cards = approvals_of(c, agent, msgs[0]["recorded_at"] if msgs else None) if not t else []
+        panel = agent_panel(c, pr)
     here = next((x for x in threads if x["name"] == thread), {})
     # A request that still waits for him stands at the foot of the thread, where he reads and
     # types, however long ago it was made. Once answered it stands at the time it was made.
@@ -759,7 +886,42 @@ def talk(request: Request, agent: str, t: str = "", _: str = Depends(owner)):
                    + [(foot if a["state"] == "pending" else a["requested_at"], 1, "asks", a) for a in cards],
                    key=lambda x: (x[0], x[1], x[3].get("requested_at") or x[0]))
     return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending, back=thread_page(thread), tools=choices_for(pr),
-                items=[(kind, x) for _, _, kind, x in items], threads=threads, thread=thread, t=t, here=here)
+                items=[(kind, x) for _, _, kind, x in items], threads=threads, thread=thread, t=t, here=here,
+                panel=panel, pinned_here=agent in pinned())
+
+
+def agent_panel(c: psycopg.Connection, pr) -> dict:
+    """What the panel of an agent shows besides its threads: its work (running, waiting, lately ended),
+    the files named in what it said lately, and its machine."""
+    jobs = c.execute(
+        "select id, kind, state, ticket_id, created_at, finished_at, claimed_by, payload->>'routine' as routine, "
+        "coalesce(left(payload->>'instruction', 90), (select left(m.body, 90) from messages m "
+        " where m.id::text = jobs.payload->>'message')) as what, left(result->>'error', 120) as error "
+        "from jobs where agent = %s order by (state in ('claimed', 'queued')) desc, created_at desc limit 12",
+        (pr.name,)).fetchall()
+    seen, named = set(), []
+    for r in c.execute("select body, recorded_at from messages where thread like %s and sender = %s "
+                       "order by recorded_at desc limit 80", (thread_of(pr.name) + "%", pr.name)):
+        for path in FILE_NAMED.findall(r["body"] or ""):
+            if path not in seen and len(named) < 20:
+                seen.add(path)
+                named.append({"path": path, "name": path.rstrip("/").rsplit("/", 1)[-1], "at": r["recorded_at"]})
+    st = runner_state(pr.runner)
+    return {"jobs": jobs, "files": named, "state": st, "state_words": STATE_WORDS[st],
+            "busy": sum(1 for j in jobs if j["state"] == "claimed"), "initials": initials(list(profiles.all_profiles()))[pr.name],
+            "colour": colour(pr.name)}
+
+
+@app.post("/talk/{agent}/pin")
+def talk_pin(agent: str, t: str = "", _: str = Depends(owner)):
+    """Pin an agent to the top of the sidebar, or take it off again; the owner stays in the thread he was in."""
+    if agent not in profiles.all_profiles():
+        raise HTTPException(404, "no such agent")
+    back = thread_page(thread_named(agent, t))
+    with PINNING:
+        names = pinned()
+        save_pins([n for n in names if n != agent] if agent in names else names + [agent])
+    return RedirectResponse(back, status_code=303)
 
 
 @app.post("/talk/{agent}/new")
@@ -824,7 +986,10 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
         payload = {"thread": thread, "message": str(mid), **with_tool}
         # A short reply is bound to what is pending by rule, before any agent reads it.
         # ("T-0042 in D:\x" names a folder for a ticket: that is for the agent, not an answer to bind.)
-        pending = pending_for(c, agent) if intake.is_short_reply(text) and not intake.named_folders(text) else []
+        # Only in the agent's first thread, where its questions to him stand: in a thread he opened,
+        # a "yes" is the next turn of that conversation, not an answer to some other ticket.
+        pending = (pending_for(c, agent) if not t and intake.is_short_reply(text) and not intake.named_folders(text)
+                   else [])
         how, ids = intake.resolve(text, pending)
         if how == "which":
             store.say(c, S.console, "owner", thread, intake.which_text(pending))
@@ -851,8 +1016,13 @@ def talk_poll(agent: str, after: str = "", t: str = "", _: str = Depends(owner))
         jobs = waiting_jobs(c, agent)
         # An agent's approval requests stand in its first thread.
         cards = [] if t else approvals_of(c, agent, dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1))
+        threads = agent_threads(c, agent)
+        pr = profiles.all_profiles().get(agent)
+        panel = agent_panel(c, pr) if pr else None
     card = templates.get_template("_approval.html")
-    pr = profiles.all_profiles().get(agent)
+    here = next((x for x in threads if x["name"] == thread), {})
+    parts = {} if not panel else {
+        k: templates.get_template(f"_{k}.html").render(panel=panel, agent=pr, ago=ago) for k in ("work", "files", "machine")}
     return {"status": waiting_line(jobs, pr.cwd if pr else ""), "status_html": waiting_html(jobs, pr.cwd if pr else ""),
             # A page left open (an installed app is resumed, not reloaded) learns here that the
             # console has changed under it, and loads itself again.
@@ -863,7 +1033,12 @@ def talk_poll(agent: str, after: str = "", t: str = "", _: str = Depends(owner))
             # The cards of this agent's approval requests, as the page draws them: a card that
             # is new is added, one whose stamp has changed (answered here or elsewhere) is redrawn.
             "approvals": [{"id": str(a["id"]), "stamp": f"{a['state']}-{a['confirmations']}",
-                           "html": card.render(a=a, back=f"/talk/{agent}")} for a in cards]}
+                           "html": card.render(a=a, back=f"/talk/{agent}")} for a in cards],
+            # The thread list of the panel and this thread's title, which change once a message is said.
+            "title": here.get("title", ""),
+            "threads_html": templates.get_template("_threads.html").render(threads=threads, thread=thread, here=here,
+                                                                           agent={"name": agent}),
+            "panel": parts}
 
 
 # ---------------------------------------------------------------- activity
@@ -1297,7 +1472,7 @@ def api_thread(thread: str, limit: int = 12, ctx=Depends(signed)):
                           "text": m["body"], "at": m["at"].isoformat()} for m in msgs]}
 
 
-THREAD_KEEPS = ("notes", "notes_at", "session", "session_cli", "session_runner", "session_cwd", "session_at", "title")
+THREAD_KEEPS = ("notes", "notes_at", "session", "session_cli", "session_runner", "session_cwd", "session_rules", "session_at", "title")
 MOVED = {"notes": "from the thread's notes", "fresh": ""}
 
 
@@ -1330,9 +1505,13 @@ def api_thread_keep(ctx=Depends(signed)):
         vals.append(notes.strip())
     if d.get("forget"):
         sets += ["session = ''", "session_at = now()"]
-    elif d.get("session"):
-        sets += ["session = %s", "session_cli = %s", "session_runner = %s", "session_cwd = %s", "session_at = now()"]
-        vals += [str(d["session"])[:100], str(d.get("cli") or "")[:20], who, str(d.get("cwd") or "")[:500]]
+    elif "session" in d and d.get("cli"):
+        # Recorded even when the turn's tool left no session (codex, grok): the thread's last turn was there,
+        # so an older session of another tool is not continued past it.
+        sets += ["session = %s", "session_cli = %s", "session_runner = %s", "session_cwd = %s", "session_rules = %s",
+                 "session_at = now()"]
+        vals += [str(d.get("session") or "")[:100], str(d.get("cli") or "")[:20], who, str(d.get("cwd") or "")[:500],
+                 str(d.get("rules") or "")[:64]]
     with S.pool.connection() as c:
         c.execute("insert into threads (name, agent) values (%s, %s) on conflict (name) do nothing", (thread, named.group(1)))
         if sets:

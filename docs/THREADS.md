@@ -8,19 +8,25 @@ Until 0.9.66 each message to an agent was one job, one fresh model session that 
 
 ## What a thread is
 
-A conversation with one agent. Every agent has its first thread (`agent/<name>`); the owner opens more with "New thread" on the agent's page (`agent/<name>/<8 hex>`). Each thread has, in the `threads` table:
+A conversation with one agent. Every agent has its first thread (`agent/<name>`); the owner opens more with "New thread" at the top of the agent's page; the agent's panel lists them, the one spoken in last first (`agent/<name>/<8 hex>`). Each thread has, in the `threads` table:
 
-- **notes**: what the thread is for, what was decided, what is done, what is open, the next step. The agent writes them at the end of every answer, between a line `<thread-notes>` and a line `</thread-notes>`; the runner takes them out of the answer before the owner sees it and records them. They replace the notes kept so far. The owner can read them on the thread's page under "Thread notes".
+- **notes**: what the thread is for, what was decided, what is done, what is open, the next step. The agent writes them at the end of every answer, between a line `<thread-notes>` and a line `</thread-notes>`; the runner takes them out of the answer before the owner sees it and records them. They replace the notes kept so far. The owner can read them in the agent's panel, under the thread list, as "Thread notes".
 - **the session** it last ran in: the CLI's session id, the CLI, the runner and the folder.
 
 ## A turn
 
 When a message of the owner's in a thread is handled, the runner asks the console for the thread's notes and session, then:
 
-1. **Continues the session** when it can: same CLI, same runner, the session's transcript still on this machine, and the owner did not name another folder. The agent is given only what he said now and a line to keep the notes. It has the whole conversation, as in a long session. Only `claude` sessions are continued in 0.9.66.
+1. **Continues the session** when it can: same CLI as the thread's last turn, same runner, the agent's profile and standing rules unchanged since the session started, the session's transcript still on this machine, and the owner did not name another folder. The agent is given only what he said now and a line to keep the notes. It has the whole conversation, as in a long session. Only `claude` sessions are continued in 0.9.66.
 2. **Starts a new session from the notes** otherwise: the agent's profile and rules as for any job, the thread's notes, the last messages as text, and the ask. When this happens because the thread moved (another machine, another tool, another folder, a session that is gone), the console writes one line in the thread saying so and why. A tool whose sessions are not continued yet (`codex`, `grok`) starts from the notes every turn, without that line.
 
 A session that fails to continue (an error that is not a usage limit) is forgotten, so the next turn starts from the notes rather than failing again.
+
+The thread records the tool of every turn, even one that leaves no session to continue (`codex`, `grok`), so a later turn never resumes an older session of another tool past the turns that came after it. It records a fingerprint of the profile and rules a session started with (migration `0014_thread_rules.sql`): when the owner changes them, the next turn starts from the notes under the new ones.
+
+Only a notes block that ends the answer is taken as the notes. A block earlier in the answer, an example or a quotation, is part of the answer and is shown.
+
+A short reply ("yes", "2") is bound to a pending ticket only in the agent's first thread, where its questions to the owner stand. In a thread he opened it is the next turn of that conversation.
 
 This is how a person carries work from one assistant to another with a state file: the notes are the thread's memory, and a session is a faster way to the same place.
 

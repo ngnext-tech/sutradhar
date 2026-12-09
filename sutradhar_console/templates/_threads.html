@@ -1,0 +1,4 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% for th in threads %}<a class="th{{ ' on' if th.name == thread }}" href="/talk/{{ agent.name }}{{ '?t=' ~ th.t if th.t }}"{% if th.name == thread %} aria-current="page"{% endif %}><b>{{ th.title }}</b><small>{{ ago(th.last_at) or "new" }}{% if th.session_runner %} · {{ th.session_runner | replace("runner-", "") }} · {{ th.session_cli }}{% endif %}</small></a>
+{% endfor %}
+{% if here.notes %}<details class="notes"><summary>Thread notes{% if here.notes_at %} · <time datetime="{{ here.notes_at.isoformat() }}">{{ here.notes_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if here.session_cli %} · {{ here.session_cli }} on {{ here.session_runner | replace("runner-", "") }}{% endif %}</summary><div class="pre md">{{ here.notes }}</div></details>{% endif %}
