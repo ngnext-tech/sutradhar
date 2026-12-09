@@ -25,7 +25,8 @@ An author reviews the paths they thought of. On one day of releases, a second mo
    - The diff the reviewer reads begins with every path the change touches and whether it was added, deleted or
      changed. A change whose diff is larger than 5 MB is refused, never cut: review it in smaller ranges.
    - Beside the tree after the change (`code/`), the review's folder holds every changed path as it was before
-     (`before/`). A binary file shows in the diff by its size; the reviewer compares its two versions and is told to
+     (`before/`). A file that is not valid UTF-8, or has a null anywhere, is binary: it shows in the diff by its size
+     and the SHA-1 of each version, never as text with replaced bytes; the reviewer compares its two versions and is told to
      say fix first for one it cannot judge. An executable file is never documents and never a small change.
    - A review starts at an **accepted commit**: one a review already said ship for, or a baseline set in Settings
      (`review_baselines`). The diff from an accepted tree to the head shows everything new, whatever happened between,

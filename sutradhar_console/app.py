@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import datetime as dt
+import hashlib
 import html
 import json
 import os
@@ -1941,6 +1942,17 @@ def bound_end(d: dict, end: str) -> tuple[str, Path, dict]:
     return sha, archive, index
 
 
+def plain(x: bytes) -> bool:
+    """Bytes that read as themselves: valid UTF-8, no null anywhere."""
+    if b"\0" in x:
+        return False
+    try:
+        x.decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
 def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, bool]:
     """What changed from base to head, worked out here from the two checked trees: the paths, the lines added and
     removed outside documents and tests, the diff the reviewer reads, and whether anything in it is not plain text
@@ -1969,19 +1981,21 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
         header = [f"diff {path}\n"]
         if a_mode != b_mode:
             header.append(f"{names.get(a_mode, a_mode) or 'nothing'} ({a_mode or '-'}) -> {names.get(b_mode, b_mode) or 'nothing'} ({b_mode or '-'})\n")
-        text = all(m in ("", "100644", "100755") for m in (a_mode, b_mode)) and not any(
-            x is not None and b"\0" in x for x in (a, b))
+        # Text is valid UTF-8 with no null anywhere: anything else would be decoded with replacements, and two
+        # different bytes would read the same (found by the product's own review of 0.9.77).
+        text = all(m in ("", "100644", "100755") for m in (a_mode, b_mode)) and all(x is None or plain(x) for x in (a, b))
         if not text or a_mode != b_mode and a_mode and b_mode or "100755" in (a_mode, b_mode):
             special = True                      # a mode, an executable, a link, a submodule or a binary: never small
         if text:
-            ta = (a or b"").decode("utf-8", "replace").splitlines(keepends=True)
-            tb = (b or b"").decode("utf-8", "replace").splitlines(keepends=True)
+            ta = (a or b"").decode("utf-8").splitlines(keepends=True)
+            tb = (b or b"").decode("utf-8").splitlines(keepends=True)
             hunk = list(difflib.unified_diff(ta, tb, f"a/{path}", f"b/{path}"))
             body = hunk[2:]                     # the two header lines; every later + or - line is a change, whatever follows it
             n = sum(1 for x in body if x[:1] in "+-")
             out.extend(header + hunk)
         else:
-            show = lambda x: "(none)" if x is None else (x.decode("utf-8", "replace") if b"\0" not in x[:8000] else f"(binary, {len(x)} bytes)")
+            show = lambda x: "(none)" if x is None else (x.decode("utf-8") if plain(x) and len(x) < 4096 else
+                                                          f"(binary, {len(x)} bytes, sha1 {hashlib.sha1(x).hexdigest()})")
             out.extend(header + [f"- {show(a)}\n", f"+ {show(b)}\n"])
             n = max(1, len(a or b"") // 80 + len(b or b"") // 80)
         if not DOC_FILE.search(path):                # tests count: deleting an assertion is a change like any other
