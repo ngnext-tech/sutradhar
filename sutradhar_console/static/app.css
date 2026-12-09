@@ -166,3 +166,11 @@ pre.file { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9em; }
 body.chat .made { display: none; }
 .find input[type=text] { flex: 1 1 14rem; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem; }
 .notice { border-left: 3px solid var(--accent); padding: 0.3rem 0.6rem; }
+
+.threads { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; margin: 0.4rem 0 0.6rem; }
+.threads a { text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 0.25rem 0.7rem; font-size: 0.88rem;
+             max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+.threads a.on { background: var(--card); color: var(--ink); border-color: var(--soft); }
+.threads form { margin: 0; }
+.notes { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 0.4rem 0.8rem; margin: 0 0 0.6rem; font-size: 0.92rem; }
+.notes summary { cursor: pointer; color: var(--soft); }

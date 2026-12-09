@@ -501,6 +501,55 @@ def thread_of(agent: str) -> str:
     return f"agent/{agent}"
 
 
+THREAD_ID = re.compile(r"[0-9a-f]{8}")
+THREAD_NAME = re.compile(r"agent/([^/]+)(?:/([0-9a-f]{8}))?")
+
+
+def thread_named(agent: str, t: str = "") -> str:
+    """An agent's thread: its first (`agent/<name>`) or one opened later (`agent/<name>/<8 hex>`)."""
+    if not t:
+        return thread_of(agent)
+    if not THREAD_ID.fullmatch(t):
+        raise HTTPException(404, "no such thread")
+    return f"{thread_of(agent)}/{t}"
+
+
+def thread_page(thread: str) -> str:
+    """The console page of a thread, for links and notifications."""
+    m = THREAD_NAME.fullmatch(thread)
+    if not m:
+        return "/talk"
+    return f"/talk/{m.group(1)}" + (f"?t={m.group(2)}" if m.group(2) else "")
+
+
+def agent_threads(c: psycopg.Connection, agent: str) -> list[dict]:
+    """An agent's threads, the one spoken in last first. Its first thread is always there; a thread's
+    title is the one it was given, else how his first message in it begins."""
+    first = thread_of(agent)
+    rows = c.execute(
+        "select n.name, coalesce(th.title, '') as given, th.notes, th.notes_at, th.session_cli, th.session_runner, "
+        "  (select left(m.body, 70) from messages m where m.thread = n.name and m.sender = 'owner' "
+        "   order by m.recorded_at limit 1) as first_said, "
+        "  (select max(m.recorded_at) from messages m where m.thread = n.name) as last_at, "
+        "  coalesce(th.created_at, 'epoch'::timestamptz) as created "
+        "from (select %s::text as name union select name from threads where agent = %s) n "
+        "left join threads th on th.name = n.name "
+        "order by coalesce((select max(m.recorded_at) from messages m where m.thread = n.name), th.created_at) desc nulls last",
+        (first, agent)).fetchall()
+    out = []
+    for r in rows:
+        t = r["name"][len(first) + 1:] if r["name"] != first else ""
+        said = " ".join((r["first_said"] or "").split())
+        out.append({**r, "t": t, "title": r["given"] or (said[:60] + ("…" if len(said) > 60 else "")) or
+                    ("First thread" if not t else "New thread")})
+    return out
+
+
+def thread_exists(c: psycopg.Connection, thread: str) -> bool:
+    return THREAD_NAME.fullmatch(thread) is not None and (
+        thread.count("/") == 1 or c.execute("select 1 from threads where name = %s", (thread,)).fetchone() is not None)
+
+
 WORKING_ON = {"talk": "your message", "routine": "a scheduled run", "session": "opening a session"}
 
 
@@ -639,8 +688,9 @@ def thread_messages(c: psycopg.Connection, thread: str, after: str = "", limit: 
     q = ("select id, sender, recipient, body, at, recorded_at, ticket_id from messages where thread = %s "
          + ("and recorded_at > %s " if after else "") + "order by recorded_at desc limit %s")
     rows = c.execute(q, (thread, after, limit) if after else (thread, limit)).fetchall()
-    face = thread.partition("/")[2] if thread.startswith("agent/") else ""
-    mine = [str(r["id"]) for r in rows if r["sender"] == "owner"]
+    named = THREAD_NAME.fullmatch(thread)
+    face = named.group(1) if named else ""
+    mine =[str(r["id"]) for r in rows if r["sender"] == "owner"]
     ran: dict[str, list] = {}
     if mine:                      # what was searched for each of his messages (the job carries the message's id)
         for s in c.execute("select job, q from mem_searches where job = any(%s) order by id", (mine,)):
@@ -677,9 +727,10 @@ def shown_as(sender: str, face: str) -> str:
 def talk_index(request: Request, _: str = Depends(owner)):
     agents = profiles.all_profiles()
     with S.pool.connection() as c:
-        last = {r["thread"]: r for r in c.execute(
-            "select distinct on (thread) thread, sender, body, recorded_at from messages "
-            "where thread like 'agent/%%' order by thread, recorded_at desc")}
+        # The last word with each agent, in whichever of its threads it was said.
+        last = {thread_of(r["agent"]): r for r in c.execute(
+            "select distinct on (split_part(thread, '/', 2)) split_part(thread, '/', 2) as agent, thread, sender, body, recorded_at "
+            "from messages where thread like 'agent/%%' order by split_part(thread, '/', 2), recorded_at desc")}
     # Whoever was last spoken with comes first; an agent with no message yet comes after, by name.
     never = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
     when = lambda a: last[thread_of(a.name)]["recorded_at"] if thread_of(a.name) in last else never
@@ -688,22 +739,38 @@ def talk_index(request: Request, _: str = Depends(owner)):
 
 
 @app.get("/talk/{agent}", response_class=HTMLResponse)
-def talk(request: Request, agent: str, _: str = Depends(owner)):
+def talk(request: Request, agent: str, t: str = "", _: str = Depends(owner)):
     pr = profiles.all_profiles().get(agent)
     if not pr:
         raise HTTPException(404, "no such agent")
+    thread = thread_named(agent, t)
     with S.pool.connection() as c:
-        msgs = thread_messages(c, thread_of(agent))
+        if not thread_exists(c, thread):
+            raise HTTPException(404, "no such thread")
+        threads = agent_threads(c, agent)
+        msgs = thread_messages(c, thread)
         pending = waiting_html(waiting_jobs(c, agent), pr.cwd)
-        cards = approvals_of(c, agent, msgs[0]["recorded_at"] if msgs else None)
+        cards = approvals_of(c, agent, msgs[0]["recorded_at"] if msgs else None) if not t else []
+    here = next((x for x in threads if x["name"] == thread), {})
     # A request that still waits for him stands at the foot of the thread, where he reads and
     # types, however long ago it was made. Once answered it stands at the time it was made.
     foot = dt.datetime.max.replace(tzinfo=dt.timezone.utc)
     items = sorted([(m["recorded_at"], 0, "said", m) for m in msgs]
                    + [(foot if a["state"] == "pending" else a["requested_at"], 1, "asks", a) for a in cards],
                    key=lambda x: (x[0], x[1], x[3].get("requested_at") or x[0]))
-    return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending, back=f"/talk/{agent}", tools=choices_for(pr),
-                items=[(kind, x) for _, _, kind, x in items])
+    return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending, back=thread_page(thread), tools=choices_for(pr),
+                items=[(kind, x) for _, _, kind, x in items], threads=threads, thread=thread, t=t, here=here)
+
+
+@app.post("/talk/{agent}/new")
+def talk_new_thread(agent: str, _: str = Depends(owner)):
+    """A new thread with an agent: its own conversation, notes and model session."""
+    if agent not in profiles.all_profiles():
+        raise HTTPException(404, "no such agent")
+    t = uuid.uuid4().hex[:8]
+    with S.pool.connection() as c:
+        c.execute("insert into threads (name, agent) values (%s, %s)", (thread_named(agent, t), agent))
+    return RedirectResponse(f"/talk/{agent}?t={t}", status_code=303)
 
 
 TOOLS_OFFERED = ("claude", "codex", "grok")      # the model CLIs a runner has an adapter for (`sutradhar_agent/adapters.py`)
@@ -739,7 +806,8 @@ def tool_for(pr, asked: str) -> dict:
 
 
 @app.post("/talk/{agent}")
-def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = Form(""), _: str = Depends(owner)):
+def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = Form(""), t: str = "",
+              _: str = Depends(owner)):
     pr = profiles.all_profiles().get(agent)
     if not pr:
         raise HTTPException(404, "no such agent")
@@ -747,37 +815,42 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
     if not text:
         raise HTTPException(400, "empty message")
     with_tool = tool_for(pr, tool)
+    thread = thread_named(agent, t)
     mid = uuid.uuid4()
     with S.pool.connection() as c:
-        store.say(c, S.owner, agent, thread_of(agent), text, message_id=mid)
-        payload = {"thread": thread_of(agent), "message": str(mid), **with_tool}
+        if not thread_exists(c, thread):
+            raise HTTPException(404, "no such thread")
+        store.say(c, S.owner, agent, thread, text, message_id=mid)
+        payload = {"thread": thread, "message": str(mid), **with_tool}
         # A short reply is bound to what is pending by rule, before any agent reads it.
         # ("T-0042 in D:\x" names a folder for a ticket: that is for the agent, not an answer to bind.)
         pending = pending_for(c, agent) if intake.is_short_reply(text) and not intake.named_folders(text) else []
         how, ids = intake.resolve(text, pending)
         if how == "which":
-            store.say(c, S.console, "owner", thread_of(agent), intake.which_text(pending))
+            store.say(c, S.console, "owner", thread, intake.which_text(pending))
             if request.headers.get("x-requested-with") == "fetch":
                 return JSONResponse({"id": str(mid), "asked": "which"})
-            return RedirectResponse(f"/talk/{agent}", status_code=303)
+            return RedirectResponse(thread_page(thread), status_code=303)
         if how == "bind":
             items = [p for p in pending if p["id"] in ids]
             for p in items:
                 owner_decision(c, p["id"], "answer", text)
-            store.say(c, S.console, "owner", thread_of(agent), intake.bound_text(text, items))
+            store.say(c, S.console, "owner", thread, intake.bound_text(text, items))
             payload["bound"] = [{"id": p["id"], "title": p["title"]} for p in items]
         store.enqueue_job(c, "owner", "talk", agent=agent, runner=pr.runner or None, payload=payload, job_id=mid)
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"id": str(mid)})
-    return RedirectResponse(f"/talk/{agent}", status_code=303)
+    return RedirectResponse(thread_page(thread), status_code=303)
 
 
 @app.get("/talk/{agent}/messages")
-def talk_poll(agent: str, after: str = "", _: str = Depends(owner)):
+def talk_poll(agent: str, after: str = "", t: str = "", _: str = Depends(owner)):
+    thread = thread_named(agent, t)
     with S.pool.connection() as c:
-        msgs = thread_messages(c, thread_of(agent), after)
+        msgs = thread_messages(c, thread, after)
         jobs = waiting_jobs(c, agent)
-        cards = approvals_of(c, agent, dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1))
+        # An agent's approval requests stand in its first thread.
+        cards = [] if t else approvals_of(c, agent, dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1))
     card = templates.get_template("_approval.html")
     pr = profiles.all_profiles().get(agent)
     return {"status": waiting_line(jobs, pr.cwd if pr else ""), "status_html": waiting_html(jobs, pr.cwd if pr else ""),
@@ -1003,10 +1076,11 @@ def api_message(ctx=Depends(signed)):
         except psycopg.Error as err:
             raise db_error(err)
     if m["recipient"] == "owner":
-        agent = m["thread"].partition("/")[2] if m["thread"].startswith("agent/") else ""
+        named = THREAD_NAME.fullmatch(m["thread"])
+        agent = named.group(1) if named else ""
         script = agent and m["sender"].startswith("runner-")
         S.push.notify(agent.capitalize() if script else f"{m['sender']} replied", " ".join(m["body"].split()),
-                      f"/talk/{agent}" if agent else "/talk", tag=m["thread"])
+                      thread_page(m["thread"]), tag=m["thread"])
     return {"id": str(m["id"]), "thread": m["thread"]}
 
 
@@ -1221,6 +1295,55 @@ def api_thread(thread: str, limit: int = 12, ctx=Depends(signed)):
         msgs = thread_messages(c, thread, limit=max(1, min(limit, 100)))
     return {"messages": [{"id": str(m["id"]), "sender": m["sender"], "recipient": m["recipient"],
                           "text": m["body"], "at": m["at"].isoformat()} for m in msgs]}
+
+
+THREAD_KEEPS = ("notes", "notes_at", "session", "session_cli", "session_runner", "session_cwd", "session_at", "title")
+MOVED = {"notes": "from the thread's notes", "fresh": ""}
+
+
+@app.get("/api/threads/state")
+def api_thread_state(thread: str, ctx=Depends(signed)):
+    """What a runner needs to carry a thread on: its notes and the model session it last ran in."""
+    if not THREAD_NAME.fullmatch(thread):
+        raise HTTPException(400, "not a thread name")
+    with S.pool.connection() as c:
+        r = c.execute(f"select {', '.join(THREAD_KEEPS)} from threads where name = %s", (thread,)).fetchone() or {}
+    return {k: (v.isoformat() if isinstance(v, dt.datetime) else v) for k, v in r.items()}
+
+
+@app.post("/api/threads/state")
+def api_thread_keep(ctx=Depends(signed)):
+    """A runner records, after a turn, the session the thread is now in and the notes the agent wrote.
+    When the thread could not continue its last session, a line in the thread says so and why."""
+    who, d = ctx
+    runner_only(who)
+    thread = str(d.get("thread") or "")
+    named = THREAD_NAME.fullmatch(thread)
+    if not named:
+        raise HTTPException(400, "not a thread name")
+    notes = d.get("notes")
+    if notes is not None and (not isinstance(notes, str) or len(notes) > 20000):
+        raise HTTPException(400, "notes must be text of at most 20000 characters")
+    sets, vals = [], []
+    if notes is not None and notes.strip():
+        sets += ["notes = %s", "notes_at = now()"]
+        vals.append(notes.strip())
+    if d.get("forget"):
+        sets += ["session = ''", "session_at = now()"]
+    elif d.get("session"):
+        sets += ["session = %s", "session_cli = %s", "session_runner = %s", "session_cwd = %s", "session_at = now()"]
+        vals += [str(d["session"])[:100], str(d.get("cli") or "")[:20], who, str(d.get("cwd") or "")[:500]]
+    with S.pool.connection() as c:
+        c.execute("insert into threads (name, agent) values (%s, %s) on conflict (name) do nothing", (thread, named.group(1)))
+        if sets:
+            c.execute(f"update threads set {', '.join(sets)} where name = %s", (*vals, thread))
+        how, why = str(d.get("how") or ""), " ".join(str(d.get("why") or "").split())[:200]
+        if how == "notes":
+            # Said by the console in the thread, not to his phone: a line he sees when he reads it.
+            store.say(c, S.console, "owner", thread,
+                      f"New {d.get('cli') or 'model'} session on {who.removeprefix('runner-')}, carried on {MOVED['notes']}"
+                      + (f": {why}" if why else "") + ".")
+    return {"ok": True}
 
 
 def queue_routine(pr, jid: uuid.UUID, payload: dict) -> bool:

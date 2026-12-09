@@ -7,7 +7,12 @@
 <p class="crumb"><a href="/talk">Talk</a></p>
 <h1 class="tt">{{ agent.name }}</h1>
 <p class="meta">{{ agent.title }} · {{ agent.cli }}{% if agent.runner %} · runs on {{ agent.runner }}{% endif %} · <a href="/routines?agent={{ agent.name }}">its routines</a></p>
-<ol id="thread" class="thread" data-agent="{{ agent.name }}" data-cursor="{{ msgs[-1].recorded_at.isoformat() if msgs else '' }}">
+<nav class="threads" aria-label="Threads with {{ agent.name }}">
+{% for th in threads %}<a href="/talk/{{ agent.name }}{{ '?t=' ~ th.t if th.t }}"{% if th.name == thread %} class="on" aria-current="page"{% endif %}>{{ th.title }}</a>
+{% endfor %}<form method="post" action="/talk/{{ agent.name }}/new"><button class="quiet" type="submit">New thread</button></form>
+</nav>
+{% if here.notes %}<details class="notes"><summary>Thread notes{% if here.notes_at %} · <time datetime="{{ here.notes_at.isoformat() }}">{{ here.notes_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if here.session_cli %} · {{ here.session_cli }} on {{ here.session_runner | replace("runner-", "") }}{% endif %}</summary><div class="pre md">{{ here.notes }}</div></details>{% endif %}
+<ol id="thread" class="thread" data-agent="{{ agent.name }}" data-t="{{ t }}" data-cursor="{{ msgs[-1].recorded_at.isoformat() if msgs else '' }}">
 {% for kind, m in items %}{% if kind == "asks" %}{% set a = m %}
   <li class="them ask">{% include "_approval.html" %}</li>
 {% else %}
@@ -15,7 +20,7 @@
 {% endif %}{% endfor %}
 </ol>
 <p id="pending" class="pending" role="status" {{ 'hidden' if not pending }}>{{ pending|safe }}</p>
-<form id="say" class="say" method="post" action="/talk/{{ agent.name }}">
+<form id="say" class="say" method="post" action="/talk/{{ agent.name }}{{ '?t=' ~ t if t }}">
   <ul class="given" hidden></ul>
   <label class="give" title="Attach a photo, a video or any file"><input type="file" multiple hidden>Attach</label>
   <textarea name="text" rows="2" placeholder="Message {{ agent.name }}" aria-label="Message"></textarea>

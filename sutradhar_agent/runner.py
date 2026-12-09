@@ -15,6 +15,7 @@ import argparse
 import dataclasses
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -325,8 +326,68 @@ def job_folder(job: dict, api: Client, home: str, me=None) -> tuple[str, str]:
     return (f, "the folder recorded on the ticket") if f else (home, "")
 
 
-def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "") -> tuple[str, str]:
-    """The text given to the model, and the ask on its own (for the run summary)."""
+# A thread keeps its context in notes the agent writes after every turn: any later session of the
+# thread starts from them, on another machine or with another tool, as a person carries work from
+# one assistant to the next with a state file. The session is only a faster way to the same place.
+NOTES_RULE = """## Keep this thread's notes
+
+This is one thread of an ongoing conversation with the owner. At the very end of your answer, after everything else, write the
+thread's notes between a line `<thread-notes>` and a line `</thread-notes>`. They replace the notes kept so far and are what
+any later session of this thread starts from, on any machine and with any tool, so write them for a reader who has nothing
+else: what this thread is for; what was decided, with the owner's own words where they matter; what is done, with commits,
+files and paths; what is open; the next step. At most 400 words. The owner does not see this part of your answer."""
+NOTES_AGAIN = "(At the end of your answer, write the thread's notes again between `<thread-notes>` and `</thread-notes>`, as before.)"
+NOTES_BLOCK = re.compile(r"<thread-notes>\s*(.*?)\s*</thread-notes>", re.S)
+
+
+def take_notes(text: str) -> tuple[str, str | None]:
+    """The answer as the owner sees it, and the thread's notes the agent wrote in it (None if it wrote none)."""
+    found = NOTES_BLOCK.findall(text or "")
+    if not found:
+        return text, None
+    return NOTES_BLOCK.sub("", text).rstrip(), found[-1].strip()[:20000]
+
+
+def thread_state(api: Client, thread: str) -> dict:
+    try:
+        return api.call("GET", f"/api/threads/state?thread={thread}") or {}
+    except (ApiError, Offline):
+        return {}
+
+
+NOT_YET = "is not continued yet"
+
+
+def keep_thread(api: Client, thread: str, what: dict) -> None:
+    """Record a thread's notes and session at the console. A turn is not lost if this fails: the
+    answer is still given, and the next turn starts from the notes kept before."""
+    try:
+        api.call("POST", "/api/threads/state", {"thread": thread, **what})
+    except (ApiError, Offline) as e:
+        log(f"the notes and session of {thread} were not recorded: {e}")
+
+
+def why_not_continued(st: dict, pr, name: str, cwd: str, why: str) -> str:
+    """Why a thread's next message cannot continue the session it was in; "" if it can."""
+    sid, cli, on, was = (str(st.get(k) or "") for k in ("session", "session_cli", "session_runner", "session_cwd"))
+    if not sid:
+        return "no session yet"
+    if cli != pr.cli:
+        return f"this message is done with {pr.cli}; the thread's session was on {cli or 'another tool'}"
+    if on != name:
+        return f"the thread's session is on {on.removeprefix('runner-') or 'another machine'}"
+    if pr.cli != "claude":
+        return f"a {pr.cli} session {NOT_YET}"
+    if why == "named in the owner's message" and cwd != was:
+        return f"the work moved to {cwd}"
+    if not was or not session_here(was, sid):
+        return "its last session is not on this machine any more"
+    return ""
+
+
+def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", notes: str | None = None) -> tuple[str, str]:
+    """The text given to the model, and the ask on its own (for the run summary). `notes`: the job is a
+    turn of a thread that keeps notes; the notes so far ("" for none), and the rule to keep them is added."""
     p = job.get("payload") or {}
     parts = [f"You are {pr.name}: {pr.title}".rstrip(": "), pr.brief]
     rules = pr.rules_text()
@@ -352,6 +413,8 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "") 
         if msgs and not ask:
             ask = msgs[-1]["text"]
             msgs = msgs[:-1]
+        if notes:
+            parts.append("## This thread's notes, as last kept\n\n" + notes)
         if msgs:
             parts.append("## Conversation so far, oldest first\n\n" + "\n\n".join(
                 f"{m['sender']} ({m['at'][:16]}): {m['text']}" for m in msgs))
@@ -371,6 +434,8 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "") 
             "them again, and if the owner asks about one, say it is still running or waiting:\n\n" + "\n".join(
                 f"- {o['state']}: {o['ticket'] or what.get(o['kind'], 'a task')}" + (f" in `{o['folder']}`" if o["folder"] else "")
                 for o in others))
+    if notes is not None:
+        parts.append(NOTES_RULE)
     parts.append(f"## The ask, from {job['created_by']}\n\n{ask}")
     return "\n\n".join(x for x in parts if x), ask
 
@@ -500,6 +565,11 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     if not Path(home).is_dir():
         return fail(f"folder {home} does not exist on {name}")
 
+    # A message of the owner's in a chat thread is one turn of that thread: it keeps notes, and
+    # continues the thread's model session where it can.
+    in_thread = job.get("kind") == "talk" and job.get("created_by") == "owner" and bool(p.get("thread"))
+    st = thread_state(api, thread) if in_thread else {}
+
     # A message of the owner's that may hold several asks is split before any work starts.
     if job.get("kind") == "talk" and not p.get("bound") and pr.cli == "claude":
         try:
@@ -514,10 +584,18 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     except (ApiError, Offline, OSError, ValueError, KeyError) as e:
         log(f"job {jid[:8]} the folder could not be chosen ({e}); it starts in {home}")
         cwd, why = home, ""
+    moved = why_not_continued(st, pr, name, cwd, why) if in_thread else "no thread"
+    go_on = in_thread and not moved
+    if go_on:
+        cwd = str(st["session_cwd"])         # a session belongs to the folder it was started in
     where = "" if cwd == home else (
-        f"This work was started in `{cwd}` and not in your usual folder `{home}`: {why}. If it belongs somewhere else, "
-        "say so in your answer and name the folder.")
-    prompt, ask = build_prompt(pr, job, api, where)
+        f"This work was started in `{cwd}` and not in your usual folder `{home}`: {why or 'the thread is under way there'}. "
+        "If it belongs somewhere else, say so in your answer and name the folder.")
+    prompt, ask = build_prompt(pr, job, api, where, notes=str(st.get("notes") or "") if in_thread else None)
+    # The thread says so when a turn moves to a new session (another machine, another tool, another folder);
+    # not on every turn of a tool whose sessions are not continued yet, which always starts from the notes.
+    how = ("continued" if go_on else "notes" if in_thread and st.get("session") and not moved.endswith(NOT_YET)
+           else "fresh")
     rid = str(uuid.uuid4())
     api.call("POST", "/api/runs", {"id": rid, "job_id": jid, "ticket": job.get("ticket_id"), "agent": agent,
                                    "cli": pr.cli, "model": pr.model, "cwd": cwd})
@@ -556,6 +634,16 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
             log(f"job {jid[:8]} carries out an approved step in the session it was stopped in, {stopped[:8]}")
             try:
                 api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": stopped, "cli": pr.cli})
+            except (ApiError, Offline):
+                pass
+        elif go_on:
+            # The next turn of a thread, in the session that holds the whole conversation: it is told only
+            # what he said now, and to keep the notes.
+            env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
+            prompt = f"{ask}\n\n{NOTES_AGAIN}"
+            log(f"job {jid[:8]} continues the session {str(st['session'])[:8]} of {thread}")
+            try:
+                api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": str(st["session"]), "cli": pr.cli})
             except (ApiError, Offline):
                 pass
         else:
@@ -597,14 +685,24 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                                          if held.get("carried") else
                                          f"held for {held['minutes']} minutes: the {pr.cli} limit was reached ({lim.get('how')})"))
                 return
+        if go_on:       # a session that cannot be continued is not tried again: the next turn starts from the notes
+            keep_thread(api, thread, {"forget": True})
         return fail(res.error or res.text or f"{pr.cli} exited with {res.exit_code} and said nothing")
+    said = res.text
+    if in_thread:
+        said, notes = take_notes(res.text)
+        if notes is None:
+            log(f"job {jid[:8]} wrote no thread notes; the notes kept so far stay")
+        keep_thread(api, thread, {"notes": notes, "session": res.session_id, "cli": pr.cli, "cwd": cwd, "how": how,
+                                  "why": moved if how == "notes" else ""})
+        said = said or "(The answer held only the thread's notes.)"
     # The agent that did the work reports it, under its own name.
     if job.get("ticket_id"):
-        api.event(job["ticket_id"], "ticket.note", {"text": res.text, "job": jid}, signer=me,
+        api.event(job["ticket_id"], "ticket.note", {"text": said, "job": jid}, signer=me,
                   event_id=uuid.uuid5(uuid.UUID(jid), "note"))
-    nothing = job.get("kind") == "routine" and res.text.strip().strip(".").upper() == "NOTHING"
+    nothing = job.get("kind") == "routine" and said.strip().strip(".").upper() == "NOTHING"
     if thread and not nothing:
-        api.message(to, thread, res.text, job.get("ticket_id") or "", signer=me,
+        api.message(to, thread, said, job.get("ticket_id") or "", signer=me,
                     message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
     finish({"session_id": res.session_id, "chars": len(res.text), "model": True, "cli": pr.cli,
             "script": bool(found), **({"usage": res.usage} if res.usage else {})})

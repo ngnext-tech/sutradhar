@@ -267,6 +267,79 @@ def test_runner_runs_a_job_and_the_agent_reports_it(site, monkeypatch):
     assert j["state"] == "done" and (r["runner"], r["cli"], r["exit_code"]) == ("runner-t", "claude", 0)
 
 
+def test_the_thread_notes_are_taken_out_of_the_answer():
+    from sutradhar_agent.runner import take_notes
+    assert take_notes("Done.") == ("Done.", None)
+    assert take_notes("Done.\n\n<thread-notes>\nGoal: ship.\n</thread-notes>\n") == ("Done.", "Goal: ship.")
+    assert take_notes("A <thread-notes>old</thread-notes> B\n<thread-notes>new</thread-notes>") == ("A  B", "new")
+
+
+def test_a_thread_keeps_its_notes_continues_its_session_and_says_when_it_cannot(site, monkeypatch):
+    """Every message to an agent started a fresh session that saw the last few messages as text.
+    A thread now keeps notes the agent writes, continues its session where it can, and starts a new
+    one from the notes where it cannot, saying so in the thread."""
+    client, console, remote, _ = site
+    from sutradhar_agent import adapters, runner
+    r = client.post("/talk/helper/new")
+    assert r.status_code == 303 and r.headers["location"].startswith("/talk/helper?t=")
+    t = r.headers["location"].rsplit("=", 1)[1]
+    thread = f"agent/helper/{t}"
+    assert client.get("/talk/helper?t=0000000g").status_code == 404           # not a thread id
+    assert client.get("/talk/helper?t=00000000").status_code == 404           # no such thread
+    calls = []
+    here = {"yes": True}
+    monkeypatch.setattr(runner, "session_here", lambda cwd, sid: here["yes"] and sid == "s-1")
+
+    def fake_cli(profile, prompt, cwd, env, timeout):
+        calls.append({"prompt": prompt, "env": dict(env)})
+        n = len(calls)
+        return adapters.Result(True, f"Answer {n}.\n\n<thread-notes>\nGoal: plan the move. Turn {n}.\n</thread-notes>", 0,
+                               env.get("NG_NEXT_SUTRADHAR_RESUME") or "s-1")
+
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", fake_cli)
+    api = Via(client, remote["runner-t"])
+
+    def turn(text):
+        assert client.post(f"/talk/helper?t={t}", data={"text": text}).status_code == 303
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["payload"]["thread"] == thread
+        runner.handle(job, api, "runner-t", 60)
+        return client.get(f"/talk/helper/messages?t={t}").json()["messages"]
+
+    said = turn("Plan the move of the database.")
+    assert said[-1]["body"] == "Answer 1." and "<thread-notes>" not in said[-1]["body"]
+    assert "You help." in calls[0]["prompt"] and "Keep this thread's notes" in calls[0]["prompt"]
+    assert "NG_NEXT_SUTRADHAR_RESUME" not in calls[0]["env"]
+    st = signed(client, remote["runner-t"], "GET", f"/api/threads/state?thread={thread}").json()
+    assert st["notes"] == "Goal: plan the move. Turn 1." and (st["session"], st["session_runner"]) == ("s-1", "runner-t")
+    # the first thread did not get this message, and the page lists both threads with the notes
+    assert "Plan the move" not in json.dumps(client.get("/talk/helper/messages").json()["messages"])
+    page = client.get(f"/talk/helper?t={t}").text
+    assert "Plan the move of the database." in page and "Thread notes" in page and "Goal: plan the move. Turn 1." in page
+    assert 'href="/talk/helper"' in page and "New thread" in page
+
+    # the next turn continues the session, told only what he said now
+    said = turn("Which order?")
+    assert calls[1]["env"]["NG_NEXT_SUTRADHAR_RESUME"] == "s-1" and calls[1]["env"]["NG_NEXT_SUTRADHAR_RESUME_SAY"] == "1"
+    assert calls[1]["prompt"].startswith("Which order?") and "You help." not in calls[1]["prompt"]
+    assert said[-1]["body"] == "Answer 2."
+
+    # the session is gone from this machine: a new one starts from the notes, and the thread says so
+    here["yes"] = False
+    said = turn("And the rollback?")
+    assert "NG_NEXT_SUTRADHAR_RESUME" not in calls[2]["env"]
+    assert "## This thread's notes, as last kept\n\nGoal: plan the move. Turn 2." in calls[2]["prompt"]
+    assert "Which order?" in calls[2]["prompt"]                                   # the conversation as text too
+    line = [m for m in said if m["sender"] == "console"]
+    assert line and line[-1]["body"] == ("New claude session on t, carried on from the thread's notes: "
+                                         "its last session is not on this machine any more.")
+    assert said[-1]["body"] == "Answer 3."
+    with console.S.pool.connection() as c:
+        assert c.execute("select notes from threads where name = %s", (thread,)).fetchone()["notes"].endswith("Turn 3.")
+    # only a runner records a thread's state
+    assert signed(client, remote["helper"], "POST", "/api/threads/state", {"thread": thread, "notes": "x"}).status_code == 403
+
+
 def test_a_failed_run_is_reported_by_the_runner_not_hidden(site, monkeypatch):
     client, console, remote, _ = site
     from sutradhar_agent import adapters, runner

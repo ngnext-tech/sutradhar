@@ -237,7 +237,8 @@
       li.scrollIntoView({ block: "end" });
     }
     function poll() {
-      fetch("/talk/" + agent + "/messages?after=" + encodeURIComponent(thread.dataset.cursor), { credentials: "same-origin" })
+      fetch("/talk/" + agent + "/messages?after=" + encodeURIComponent(thread.dataset.cursor)
+            + (thread.dataset.t ? "&t=" + encodeURIComponent(thread.dataset.t) : ""), { credentials: "same-origin" })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (j) {
           if (!j) { return; }
