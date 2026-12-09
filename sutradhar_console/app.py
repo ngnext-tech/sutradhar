@@ -1860,7 +1860,10 @@ def ticket_reviews(c: psycopg.Connection, tid: str) -> tuple[list[dict], str]:
     if not rows:
         return [], ""
     done = [r for r in rows if r["state"] == "done"]
-    stands = next((r for r in reversed(rows) if r["state"] != "not-reviewed"), rows[-1])
+    # The line names a review still in hand first; else the one that finished last, as the closing gate reads them.
+    active = [r for r in rows if r["state"] in ("waiting", "running")]
+    fin = sorted((r for r in rows if r["state"] in ("done", "failed")), key=lambda r: r["done_at"] or r["created_at"])
+    stands = active[-1] if active else fin[-1] if fin else rows[-1]
     return rows, review_line(stands, len(done), sum(r["tokens"] for r in rows))
 
 
@@ -1895,11 +1898,13 @@ def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None
         return "its last review said fix first; fix, ask for the second pass (sut review), and close it when that says ship"
     # Every commit a review said fix first for must be covered by a later ship: a ship for some other commit does
     # not clear it (found by the product's own review of 0.9.75 to 0.9.77).
-    done = c.execute("select verdict, head, covers, coalesce(done_at, created_at) as at from code_reviews "
+    # It must also start from the same base: then its diff shows everything since that base, the rejected changes
+    # included, whereas a ship from a later base would only prove the commit is an ancestor, not that it was read.
+    done = c.execute("select verdict, head, base, covers, coalesce(done_at, created_at) as at from code_reviews "
                      "where ticket_id = %s and state = 'done' order by at", (tid,)).fetchall()
     for f in (x for x in done if x["verdict"] == "fix first"):
-        if not any(s["verdict"] == "ship" and s["at"] > f["at"] and (f["head"] == s["head"] or f["head"] in (s["covers"] or []))
-                   for s in done):
+        if not any(s["verdict"] == "ship" and s["at"] > f["at"] and s["base"] == f["base"]
+                   and (f["head"] == s["head"] or f["head"] in (s["covers"] or [])) for s in done):
             return (f"a review said fix first for commit {f['head'][:12]} and no later ship covers it; ask for a review "
                     "whose range contains that commit (sut review)")
     named = {m.lower() for e in (evidence or []) for m in COMMIT.findall(str(e))}
@@ -2073,7 +2078,7 @@ def api_review_ask(ctx=Depends(signed)):
                                      "or name another in Settings (code_reviewer)")
         dpath = files.save(f"{tid}-changes.diff", diff or b"(only modes or links changed; see code/)\n")
         last = c.execute("select verdict, findings from code_reviews where ticket_id = %s and state = 'done' "
-                         "order by created_at desc limit 1", (tid,)).fetchone()
+                         "order by coalesce(done_at, created_at) desc, created_at desc limit 1", (tid,)).fetchone()
         second = bool(last and last["verdict"] == "fix first")
         asker = profiles.all_profiles().get(who)
         # Whatever the caller says, a tool that did work on this ticket is not "another tool" for its review. With no
