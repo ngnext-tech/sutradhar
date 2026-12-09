@@ -2085,9 +2085,12 @@ def api_review_ask(ctx=Depends(signed)):
                                      "or name another in Settings (code_reviewer)")
         dpath = files.save(f"{tid}-changes.diff", diff or b"(only modes or links changed; see code/)\n")
         # The second pass is told every fix first no ship has covered yet, whatever finished after it.
+        # All of them, whole, in a file of the review's own: nothing is cut to fit a prompt.
         open_ = unresolved(c, tid)
-        last = {"verdict": "fix first", "findings": "\n\n".join(f["findings"][-3000:] for f in open_[-2:])} if open_ else None
+        earlier = "\n\n".join(f"## Review of {f['base'][:12]}..{f['head'][:12]} said fix first\n\n{f['findings']}" for f in open_)
+        last = {"verdict": "fix first", "findings": earlier} if open_ else None
         second = bool(last)
+        epath = files.save(f"{tid}-earlier-findings.md", earlier.encode("utf-8")) if open_ else None
         asker = profiles.all_profiles().get(who)
         # Whatever the caller says, a tool that did work on this ticket is not "another tool" for its review. With no
         # runs on record, an agent that asks is taken to have written it with its own tool, whatever it names.
@@ -2101,7 +2104,7 @@ def api_review_ask(ctx=Depends(signed)):
                   "diff": str(dpath), "worked": worked, "submodules": moved,
                   "author_cli": str(d.get("author_cli") or ""), "author_model": str(d.get("author_model") or ""),
                   "head": head[0], "base": base[0], "lines": lines, "small": small, "pass": 2 if second else 1,
-                  "before": (last["findings"][-6000:] if second else ""), "id": str(rid)}
+                  "before": (last["findings"][:6000] if second else ""), "before_file": str(epath or ""), "id": str(rid)}
         waits = "wait" in pick
         payload = {"review": review, **({} if waits else {"cli": pick["cli"], **({"model": pick["model"]} if pick["model"] else {})})}
         store.enqueue_job(c, who, "codereview", agent=agent.name, ticket=tid, runner=agent.runner or None, payload=payload,

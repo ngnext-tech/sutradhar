@@ -2599,9 +2599,11 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         r = ask(h2)
         assert r.json()["pass"] == 2 and r.json()["small"]
         monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda profile, prompt, cwd, env, timeout: (
-            seen.update(prompt=prompt) or adapters.Result(True, "No findings.", 0, "")))     # no verdict line
+            seen.update(prompt=prompt, cwd=cwd) or adapters.Result(True, "No findings.", 0, "")))     # no verdict line
         runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
-        assert "app.py:1 prints" in seen["prompt"] and "one question only" in seen["prompt"]
+        # every earlier finding, whole, in a file of the review's own; the brief points at it
+        assert "earlier-findings.md" in seen["prompt"] and "one question only" in seen["prompt"]
+        assert "app.py:1 prints" in (pathlib.Path(seen["cwd"]) / "earlier-findings.md").read_text()
         page = client.get("/ticket/T-0001").text
         assert "Second pass after fixes. Fix first." in page                # no verdict line counts as fix first
         # documents only: not reviewed, and it never clears the fix first before it

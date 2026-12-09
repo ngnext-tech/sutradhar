@@ -628,8 +628,16 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
         (folder / "changes.diff").write_bytes(diff.read_bytes())
     mistakes = folder / "code" / "docs" / "ops" / "MISTAKES.md"
     lens = review_lens(rv)
-    before = ("\nThis is the second pass. The first pass found what follows; check that each finding is fixed, and that "
-              "the fixes opened nothing new:\n\n" + str(rv["before"])[-6000:] + "\n") if rv.get("before") else ""
+    # Every earlier finding no ship has covered, whole, in a file beside the code; the prompt never cuts them.
+    earlier = Path(str(rv.get("before_file") or ""))
+    if earlier.is_file() and earlier.parent.parent == archive.parent.parent and earlier.suffix == ".md":
+        (folder / "earlier-findings.md").write_bytes(earlier.read_bytes())
+        before = ("\nThis is a later pass. Earlier reviews said fix first; every finding of theirs that no ship has covered "
+                  "is in `earlier-findings.md` in this folder. Read all of it, check that each finding is fixed, and that "
+                  "the fixes opened nothing new.\n")
+    else:
+        before = ("\nThis is the second pass. The first pass found what follows; check that each finding is fixed, and that "
+                  "the fixes opened nothing new:\n\n" + str(rv["before"]) + "\n") if rv.get("before") else ""
     prompt = REVIEW_BRIEF.format(
         mistakes=(f"\nThe repository's own record of past mistakes is `code/docs/ops/MISTAKES.md`: check the change against "
                   "each rule there." if mistakes.is_file() else ""), lens=lens, before=before)
