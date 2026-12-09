@@ -53,6 +53,7 @@ A sentence under the heading says what Sutradhar would pick right now.
 ## Limits
 
 - The binding uses SHA-1 commits, git's default. A repository in SHA-256 mode is refused until the code follows.
+- An archive `git archive` would not write is refused with its reason: a path written twice, a file where a folder is, a link that points outside the tree, a hard link or a device. Submodules are sent as their commit ids and hashed as git hashes them.
 - A repository with `export-ignore` attributes, or with `.gitattributes` rules that change line endings, archives other bytes than its tree holds, so its reviews are refused. `sut review` turns off `core.autocrlf` for the archive itself.
 - The gate knows the commit that was reviewed, not what is deployed. A closing that names the reviewed commit while something else was deployed is caught only by the deploy checks.
 - A review runs on the server: the agent named by `code_reviewer` must have its runner there.

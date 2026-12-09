@@ -662,7 +662,7 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
             break
         except ApiError as e:
             if e.status == 409:                 # recorded already, or not ours any more: never run the review again
-                log(f"job {jid[:8]} review result not taken: {e}")
+                log(f"job {jid[:8]} review result {'recorded by an earlier try' if 'not running' in e.detail else 'not taken'}: {e}")
                 return finish({"model": True, "review": said or "fix first", "usage": res.usage, "not_taken": str(e)[:200]})
             if attempt == 3:
                 return failed(f"the result of the review could not be recorded: {e}")

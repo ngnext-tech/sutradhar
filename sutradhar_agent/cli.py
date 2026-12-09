@@ -169,6 +169,11 @@ def review_request(a) -> dict:
            "author_cli": a.author_cli, "author_model": a.author_model}
     if not docs_only:
         out["commit_object"] = git("cat-file", "commit", head).decode("utf-8", "surrogateescape")
+        out["gitlinks"] = {}                    # submodules: git archive writes them as empty folders
+        for row in git("ls-tree", "-r", "-z", head).split(b"\0"):
+            meta, _, path = row.partition(b"\t")
+            if meta.startswith(b"160000 commit "):
+                out["gitlinks"][path.decode("utf-8", "surrogateescape")] = meta.split()[2].decode()
         # the committed bytes, not as this machine would check them out (core.autocrlf turns LF into CRLF on Windows)
         out["tree"] = git("-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "--format=tar.gz", head)
         out["diff_bytes"] = git("diff", base, head)

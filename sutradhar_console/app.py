@@ -1928,9 +1928,16 @@ def api_review_ask(ctx=Depends(signed)):
         except ValueError:
             raise HTTPException(400, "the files of a review are the ones sut review sends (kept by the console)")
         obj = str(d.get("commit_object") or "").encode("utf-8", "surrogateescape")
-        if not obj or gittree.commit_id(obj) != str(d["head"]).lower():
+        tree = gittree.commit_tree(obj)
+        if not obj or gittree.commit_id(obj) != str(d["head"]).lower() or not tree:
             raise HTTPException(400, "a review is of a commit: send its commit object (sut review does), whose hash is head")
-        if gittree.archive_tree(Path(d["archive"])) != gittree.commit_tree(obj):
+        try:
+            got = gittree.archive_tree(Path(d["archive"]), d.get("gitlinks") if isinstance(d.get("gitlinks"), dict) else {})
+        except gittree.Refused as e:
+            raise HTTPException(400, f"the files sent cannot be reviewed: {e}")
+        except (OSError, ValueError, EOFError) as e:
+            raise HTTPException(400, f"the files sent are not an archive: {str(e)[:120]}")
+        if got != tree:
             raise HTTPException(400, f"the files sent are not the tree of commit {str(d['head'])[:12]}: "
                                      "a review is of the commit it names (sut review sends git archive of it)")
         agent = profiles.all_profiles().get(settings.get("code_reviewer"))
@@ -1992,8 +1999,13 @@ def api_review_choose(rid: uuid.UUID, ctx=Depends(signed)):
 def api_review_wait(rid: uuid.UUID, ctx=Depends(signed)):
     """The runner holding a review found every reviewer near its limit: the review waits, as a review."""
     who, d = runner_only(ctx[0]), ctx[1] or {}
-    until = dt.datetime.fromtimestamp(min(max(float(d.get("until") or 0), time.time() + 300), time.time() + 8 * 86400),
-                                      dt.timezone.utc)
+    try:
+        asked = float(d.get("until") or 0)
+    except (TypeError, ValueError):
+        asked = 0.0
+    if asked != asked or asked in (float("inf"), float("-inf")):      # nan or infinite: not a time
+        asked = 0.0
+    until = dt.datetime.fromtimestamp(min(max(asked, time.time() + 300), time.time() + 8 * 86400), dt.timezone.utc)
     with S.pool.connection() as c:
         j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
                       "not_before = %s where id = %s and kind = 'codereview' and state = 'claimed' and claimed_by = %s "

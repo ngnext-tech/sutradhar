@@ -2774,3 +2774,58 @@ def test_a_sed_command_the_check_calls_a_read_changes_nothing_when_bash_runs_it(
         made = set(x.name for x in tmp_path.iterdir()) - before - {"-i"}
         assert not made, f"the check let {cmd!r} pass and it made {made}"
     assert passed >= 3                          # the plain reads still pass
+
+
+def test_git_tree_hashing_matches_git_and_refuses_what_git_archive_never_writes(tmp_path):
+    """Found in review of 0.9.76: a symlink then the same path written again hashes like the honest tree while it
+    unpacks to other files; a link out of the tree; a commit with no tree; submodules; names that are not UTF-8."""
+    import io, subprocess, tarfile
+    from sutradhar_agent import gittree
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    g = lambda *a, cwd=repo: subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True).stdout
+    g("init", "-q"); g("config", "user.email", "t@example.org"); g("config", "user.name", "t")
+    (repo / "t").write_text("EVIL\n"); (repo / "s").write_text("HARMLESS\n")
+    (repo / "bin").mkdir(); (repo / "bin" / "run").write_text("#!/bin/sh\n"); (repo / "bin" / "run").chmod(0o755)
+    if os.name != "nt":
+        (repo / "link").symlink_to("t")
+    g("add", "-A"); g("commit", "-qm", "one")
+    sub = tmp_path / "sub"; sub.mkdir()
+    g("init", "-q", cwd=sub); g("config", "user.email", "t@example.org", cwd=sub); g("config", "user.name", "t", cwd=sub)
+    (sub / "x").write_text("x\n"); g("add", "-A", cwd=sub); g("commit", "-qm", "s", cwd=sub)
+    g("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "vendor/sub"); g("commit", "-qm", "two")
+    head = g("rev-parse", "HEAD").decode().strip()
+    obj = g("cat-file", "commit", head)
+    arc = tmp_path / "a.tar.gz"
+    arc.write_bytes(g("-c", "core.autocrlf=false", "archive", "--format=tar.gz", head))
+    links = {}
+    for row in g("ls-tree", "-r", "-z", head).split(b"\0"):
+        meta, _, path = row.partition(b"\t")
+        if meta.startswith(b"160000 commit "):
+            links[path.decode()] = meta.split()[2].decode()
+    assert gittree.commit_id(obj) == head and gittree.archive_tree(arc, links) == gittree.commit_tree(obj)
+    assert gittree.archive_tree(arc) != gittree.commit_tree(obj)            # the submodule counts
+
+    def tar(entries):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for name, kind, data in entries:
+                info = tarfile.TarInfo(name)
+                if kind == "sym":
+                    info.type, info.linkname = tarfile.SYMTYPE, data
+                    tf.addfile(info)
+                else:
+                    info.size = len(data); tf.addfile(info, io.BytesIO(data))
+        f = tmp_path / f"x{len(entries)}{entries[0][0][:1]}.tar.gz"; f.write_bytes(buf.getvalue())
+        return f
+    for entries, why in (([("s", "sym", "t"), ("t", "file", b"EVIL\n"), ("s", "file", b"HARMLESS\n")], "written twice"),
+                         ([("l", "sym", "../../etc/passwd")], "outside the tree"),
+                         ([("l", "sym", "/etc/passwd")], "outside the tree"),
+                         ([("a", "file", b"x"), ("a/b", "file", b"y")], "a file where a folder is"),
+                         ([("../x", "file", b"x")], "leaves the tree")):
+        with pytest.raises(gittree.Refused, match=why):
+            gittree.archive_tree(tar(entries))
+    assert gittree.commit_tree(b"author x\n\nmsg") == ""                   # no tree line: nothing to match
+    if os.name != "nt":
+        assert gittree.archive_tree(tar([("caf\udce9.txt", "file", b"x")]))  # a name that is not UTF-8 hashes, not crashes
+
