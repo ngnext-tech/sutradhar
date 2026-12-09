@@ -289,6 +289,8 @@ def test_a_thread_keeps_its_notes_continues_its_session_and_says_when_it_cannot(
     calls = []
     here = {"yes": True}
     monkeypatch.setattr(runner, "session_here", lambda cwd, sid: here["yes"] and sid == "s-1")
+    # a thread he opened is one conversation: a message in it is never split into tickets
+    monkeypatch.setattr(runner, "split_message", lambda *a: pytest.fail("a message in a thread he opened was split"))
 
     def fake_cli(profile, prompt, cwd, env, timeout):
         calls.append({"prompt": prompt, "env": dict(env)})

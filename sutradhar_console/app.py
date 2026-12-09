@@ -541,7 +541,7 @@ def agent_threads(c: psycopg.Connection, agent: str) -> list[dict]:
         t = r["name"][len(first) + 1:] if r["name"] != first else ""
         said = " ".join((r["first_said"] or "").split())
         out.append({**r, "t": t, "title": r["given"] or (said[:60] + ("…" if len(said) > 60 else "")) or
-                    ("First thread" if not t else "New thread")})
+                    ("First thread" if not t else "Nothing said yet")})
     return out
 
 

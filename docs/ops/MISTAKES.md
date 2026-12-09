@@ -328,3 +328,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **What happened:** the recogniser was a list of sentences, and each new wording (a model's name in it, another CLI's phrase) was a failure until someone added it. Meanwhile the claude CLI reported the same limit as data on every run (HTTP 429, `usage_limit_reached`, the window, the reset as a clock value), and codex wrote its windows to its session file. The data had been there all along.
 - **Wrong mental model:** "the message is what the CLI says". The message is for a person; the record beside it is for a program.
 - **Rule:** before reading a tool's words, look at what it reports as data in the output a program is meant to read, and key on that; keep the words only as a general fallback, and make an unrecognised repeated failure loud instead of silent.
+
+## 2026-12-09: a message in a new thread was split into tickets
+
+- **Expected:** in a thread opened with "New thread", each message is the next turn of one conversation.
+- **What happened:** 0.9.66 kept the rule that splits a run-on message into one ticket per ask for every chat thread. The first live message in a new thread, one sentence with two clauses, became two tickets and two jobs instead of one answer. The test suite had passed: its thread test never reached the splitter with a message it would split.
+- **Wrong mental model:** "a thread is the old chat with notes added". The old chat is an inbox for asks; a thread is a conversation, and a rule written for the inbox does not carry over to it unchanged.
+- **Rule:** when a new kind of conversation reuses an old path, list every rule on that path and decide for each whether it holds; then send one real message through the live system before calling it done.

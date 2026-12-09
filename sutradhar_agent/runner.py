@@ -570,8 +570,9 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     in_thread = job.get("kind") == "talk" and job.get("created_by") == "owner" and bool(p.get("thread"))
     st = thread_state(api, thread) if in_thread else {}
 
-    # A message of the owner's that may hold several asks is split before any work starts.
-    if job.get("kind") == "talk" and not p.get("bound") and pr.cli == "claude":
+    # A message of the owner's that may hold several asks is split before any work starts, in an agent's
+    # first thread, its inbox. A thread he opened himself is one conversation: each message is its next turn.
+    if job.get("kind") == "talk" and not p.get("bound") and pr.cli == "claude" and thread.count("/") < 2:
         try:
             if split_message(job, api, pr, me, thread, cwd):
                 return finish({"model": True, "split": True})
