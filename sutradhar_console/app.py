@@ -1804,6 +1804,7 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
     """Who reviews a change written with author_cli/author_model: {"cli", "model", "how", "why"}, or
     {"wait": time, "why"} when every allowed choice is at its limit or near it."""
     want = settings.get("review_with")
+    author_model = short_model(author_model) or (worked_models[0] if worked_models and len(worked_models) == 1 else "")
     agent = profiles.all_profiles().get(settings.get("code_reviewer"))
     own_cli, own_model = (agent.cli, agent.model) if agent else ("", "")
     author_cli, author_model = (author_cli or "claude").lower(), (author_model or "").lower()
@@ -1813,7 +1814,7 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
         others = sorted((t for t in TOOLS_OFFERED if t != author_cli and t not in (worked or ())), key=lambda t: t != own_cli)
         cands = [(t, own_model if t == own_cli else "", "tool") for t in others]
         cands += [(author_cli, m, "model") for m in MODELS_OFFERED.get(author_cli, ())
-                  if m != author_model and author_model and m not in (worked_models or ())]   # an unknown author model: skip
+                  if m != author_model and m not in (worked_models or ())]
         cands += [(author_cli, author_model, "fresh")]
     frees, passed = [], []
     for cli, model, how in cands:
@@ -1911,11 +1912,27 @@ TEST_PATH = re.compile(r"(^|/)tests?/", re.I)
 MOST_DIFF_BYTES = 5 * 2**20
 
 
+def accepted_commit(c: psycopg.Connection, sha: str) -> bool:
+    """A commit whose tree has been accepted: a review said ship for it, or the owner set it as a baseline. The first
+    review of all, before any ship and with no baseline set, may start anywhere: it sets where reviews begin."""
+    marks = re.findall(r"[0-9a-f]{40}", str(settings.get("review_baselines")))
+    if sha in marks:
+        return True
+    if c.execute("select 1 from code_reviews where head = %s and verdict = 'ship'", (sha,)).fetchone():
+        return True
+    return not marks and not c.execute("select 1 from code_reviews where verdict = 'ship' limit 1").fetchone()
+
+
+def short_model(name: str) -> str:
+    """"claude-opus-4-5" -> "opus": the names the picker offers, whatever a run recorded."""
+    return limits.model_name(name or "").lower()
+
+
 def ticket_work(c: psycopg.Connection, tid: str) -> tuple[list, list]:
     """The tools and the models that ran the ticket's own work (its reviews do not count), from its runs."""
     rows = c.execute("select distinct r.cli, coalesce(r.model, '') as model from runs r left join jobs j on j.id = r.job_id "
                      "where r.ticket_id = %s and coalesce(j.kind, '') <> 'codereview'", (tid,)).fetchall()
-    return sorted({r["cli"] for r in rows}), sorted({r["model"].lower() for r in rows if r["model"]})
+    return sorted({r["cli"] for r in rows}), sorted({short_model(r["model"]) for r in rows if r["model"]})
 
 
 def bound_end(d: dict, end: str) -> tuple[str, Path, dict]:
@@ -1985,7 +2002,7 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
             show = lambda x: "(none)" if x is None else (x.decode("utf-8", "replace") if b"\0" not in x[:8000] else f"(binary, {len(x)} bytes)")
             out.extend(header + [f"- {show(a)}\n", f"+ {show(b)}\n"])
             n = max(1, len(a or b"") // 80 + len(b or b"") // 80)
-        if not DOC_FILE.search(path) and not TEST_PATH.search(path):
+        if not DOC_FILE.search(path):                # tests count: deleting an assertion is a change like any other
             lines += n
         if sum(len(x) for x in out) > MOST_DIFF_BYTES:
             out.append("\n[The diff is cut here: it is larger than a review shows. Read the files in code/.]\n")
@@ -2009,14 +2026,10 @@ def api_review_ask(ctx=Depends(signed)):
     with S.pool.connection() as c:
         # 1: a ship covers the change it read. After a ticket's first review, a review starts where the ticket's
         # reviews started, or where a shipped one ended, so nothing slips in below the base the caller picks.
-        prior = c.execute("select base, head, verdict, state from code_reviews where ticket_id = %s and state in ('done', 'running', 'waiting') "
-                          "order by created_at", (tid,)).fetchall()
-        if prior:
-            allowed = {prior[0]["base"]} | {r["head"] for r in prior if r["verdict"] == "ship"}
-            if base[0] not in allowed:
-                raise HTTPException(400, f"a review of this ticket starts at {prior[0]['base'][:12]} (where its reviews began)"
-                                         + (" or at a commit a review said ship for" if len(allowed) > 1 else "")
-                                         + f", not at {base[0][:12]}: what lies between would not be read")
+        if not accepted_commit(c, base[0]):
+            raise HTTPException(400, f"a review starts at an accepted commit: one a review said ship for, or one of the "
+                                     f"baselines in Settings (review_baselines); {base[0][:12]} is neither, so what lies "
+                                     "between it and what was accepted would not be read")
         if not changed or all(DOC_FILE.search(p) for p in changed):
             line = ("Not reviewed: nothing changed between the two commits." if not changed
                     else "Not reviewed: the change is to documents only.")
@@ -2040,7 +2053,8 @@ def api_review_ask(ctx=Depends(signed)):
         worked, worked_models = ticket_work(c, tid)
         pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked, worked_models)
         small = lines < settings.get("review_small_lines") and not special
-        review = {"ticket": tid, "archive": str(head[1]), "diff": str(dpath), "worked": worked,
+        moved = sorted(head[2][p][1].hex() for p in changed if p in head[2] and head[2][p][0] == b"160000")
+        review = {"ticket": tid, "archive": str(head[1]), "diff": str(dpath), "worked": worked, "submodules": moved,
                   "author_cli": str(d.get("author_cli") or ""), "author_model": str(d.get("author_model") or ""),
                   "head": head[0], "base": base[0], "lines": lines, "small": small, "pass": 2 if second else 1,
                   "before": (last["findings"][-6000:] if second else ""), "id": str(rid)}
@@ -2110,6 +2124,12 @@ def api_review_result(rid: uuid.UUID, ctx=Depends(signed)):
     said = review.read_verdict(text)
     verdict = said or "fix first"
     note = "" if said else "the review ended without a verdict line, so it counts as fix first"
+    with S.pool.connection() as c:
+        job = c.execute("select payload->'review'->'submodules' as subs from jobs where id = %s", (rid,)).fetchone()
+        unread = [x for x in ((job or {}).get("subs") or []) if not accepted_commit(c, x)]
+    if verdict == "ship" and unread:            # what a submodule moved to was not in this review: not a ship
+        verdict, note = "fix first", ("a submodule moved to a commit no review accepted (" + ", ".join(x[:12] for x in unread)
+                                      + "); review it where it lives first")
     with S.pool.connection() as c:
         if not c.execute("select 1 from jobs where id = %s and kind = 'codereview' and state = 'claimed' and claimed_by = %s",
                          (rid, who)).fetchone():

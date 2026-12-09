@@ -2587,9 +2587,13 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         page = client.get("/ticket/T-0001").text
         assert "Second pass after fixes. Fix first." in page                # no verdict line counts as fix first
         # documents only: not reviewed, and it never clears the fix first before it
-        # a review starts where the ticket's reviews began, or where a shipped one ended: nothing slips in below it
-        r = ask(h2, base=h1)
-        assert r.status_code == 400 and "would not be read" in r.json()["detail"]
+        # a review starts at an accepted commit (a baseline, or one a review said ship for): nothing slips in below it
+        settings.change("review_baselines", h0)
+        try:
+            r = ask(h2, base=h1)
+            assert r.status_code == 400 and "would not be read" in r.json()["detail"]
+        finally:
+            settings.change("review_baselines", None)
         # what is not reviewed, on a ticket of its own: documents only; code under docs/ and requirements.txt are code
         tid2 = cli_new = None
         with console.S.pool.connection() as c:
@@ -2865,3 +2869,19 @@ def test_git_tree_hashing_matches_git_and_refuses_what_git_archive_never_writes(
     if os.name != "nt":
         assert gittree.archive_tree(tar([("caf\udce9.txt", "file", b"x")]))  # a name that is not UTF-8 hashes, not crashes
 
+
+
+def test_the_picker_reads_model_names_as_runs_record_them(site):
+    _, console, _, _ = site
+    assert console.short_model("claude-opus-4-5") == "opus" and console.short_model("sonnet") == "sonnet"
+    console.WINDOWS.clear()
+    with console.S.pool.connection() as c:
+        c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', 'claude', 0)", (uuid.uuid4(),))
+    # every other tool at its limit; the ticket ran on Opus (recorded as claude-opus-4-5): Sonnet reviews, never Opus
+    for t in ("codex", "grok"):
+        console.WINDOWS[("runner-t", t, "", "5-hour")] = {"used": 0.99, "resets_at": time.time() + 3600, "stopped": False}
+    try:
+        p = console.choose_reviewer("claude", "", ["claude"], [console.short_model("claude-opus-4-5")])
+        assert p.get("model") != "opus" and p.get("how") == "another model of the same tool"
+    finally:
+        console.WINDOWS.clear()

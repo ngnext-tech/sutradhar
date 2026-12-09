@@ -22,8 +22,12 @@ An author reviews the paths they thought of. On one day of releases, a second mo
    - A change to documents only, or no change at all, is not reviewed, and the ticket says why.
    - Mode changes, links and submodules show in the diff with their old and new values; any of them, or a binary
      file, makes a full review, never a one-question one.
-   - After a ticket's first review, a new one starts where its reviews began or where a shipped one ended, so no
-     change can slip in below a base the caller picks. The ticket line names the range read.
+   - A review starts at an **accepted commit**: one a review already said ship for, or a baseline set in Settings
+     (`review_baselines`). The diff from an accepted tree to the head shows everything new, whatever happened between,
+     so nothing can slip in below a base the caller picks. The very first review of an installation, before any ship
+     and with no baseline set, may start anywhere: set a baseline to close that. The ticket line names the range read.
+   - A submodule's own files are not in the review. If a submodule moved to a commit no review accepted, the review
+     cannot say ship.
    - Run it again after fixing: that is the second pass, and the reviewer is told what the first pass found.
 2. **Choosing the reviewer** (setting `review_with`, default `auto`), in this order:
    1. **another tool** that can run now, and that did no work on the ticket itself (its runs say which tools did; reviews do not count): it has run on this installation in the last 30 days (so it is installed and signed in), is not held for a limit, and has no usage window at 90% or more. The reviewing agent's own tool comes first;

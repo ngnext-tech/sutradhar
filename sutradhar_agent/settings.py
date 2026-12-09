@@ -66,6 +66,9 @@ DEFAULTS: dict = {
     "review_small_lines": 40,
     # The agent whose name a review runs under: its runner, its folder, its key. Its tool is chosen per review.
     "code_reviewer": "code-reviewer",
+    # The commits a review may start from besides those a review already said ship for: where an installation's
+    # reviews begin ("none" or commit ids with commas between them). docs/REVIEW.md.
+    "review_baselines": "none",
 }
 
 COPY_ANSWERS = ("all", "none")
@@ -196,6 +199,13 @@ def parse(key: str, text: str):
         if word not in REVIEW_WITH:
             raise ValueError("auto, or one of " + ", ".join(REVIEW_WITH[1:]))
         return word
+    if key == "review_baselines":
+        if word == "none":
+            return word
+        ids = re.findall(r"[0-9a-f]{40}", word)
+        if not ids or len(ids) != len([x for x in re.split(r"[,\s]+", word) if x]):
+            raise ValueError("full commit ids (40 hex characters) with commas between them, or none")
+        return ", ".join(dict.fromkeys(ids))
     if key == "code_reviewer":
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,29}", word):
             raise ValueError("the name of an agent")
