@@ -11,7 +11,7 @@ like any other. Whether a message means go is the agent's judgment, never this m
 import re
 
 FENCE = re.compile(r"(?ms)^[ \t]*(```|~~~).*?(^[ \t]*\1|\Z)")   # a fence opens only at the start of a line
-INLINE = re.compile(r"`[^`\n]*`")
+INLINE = re.compile(r"(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)")   # a span closes on a run of the same length; an unclosed one hides nothing
 READ_ONLY = {"claude": "plan", "codex": "read-only"}
 
 NOTE = ("## This message is a question: answer it, then stop\n\n"

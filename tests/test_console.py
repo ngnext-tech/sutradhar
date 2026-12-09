@@ -3083,6 +3083,8 @@ def test_a_question_of_the_owners_is_answered_read_only(site, monkeypatch):
     assert questions.asks("Compact done ?") and questions.asks("go ahead with both?")
     assert not questions.asks("run `ls?` then\n```\nwhat?\n```\ndeploy") and not questions.asks("go")
     assert questions.asks("Use `~~~` for examples. Is the guide ready? If so, update it.")   # a fence opens only at a line start
+    assert questions.asks("Use `` ` `` for a backtick. Is the guide ready? If so, update `guide.md`.")   # runs match by length
+    assert not questions.asks("Run ``a?`b`` now") and questions.asks("Is `x ready?")       # an unclosed span hides nothing
     client.post("/login", data={"password": "a long password"})
     api = Via(client, remote["runner-t"])
     with console.S.pool.connection() as c:
