@@ -1863,7 +1863,8 @@ def ticket_reviews(c: psycopg.Connection, tid: str) -> tuple[list[dict], str]:
     # The line names a review still in hand first; else the one that finished last, as the closing gate reads them.
     active = [r for r in rows if r["state"] in ("waiting", "running")]
     fin = sorted((r for r in rows if r["state"] in ("done", "failed")), key=lambda r: r["done_at"] or r["created_at"])
-    stands = active[-1] if active else fin[-1] if fin else rows[-1]
+    open_ = unresolved(c, tid)          # a fix first no ship has covered stands over any unrelated ship
+    stands = active[-1] if active else open_[-1] if open_ and fin and fin[-1]["verdict"] == "ship" else fin[-1] if fin else rows[-1]
     return rows, review_line(stands, len(done), sum(r["tokens"] for r in rows))
 
 
@@ -1878,6 +1879,16 @@ def archive_commit(path: Path) -> str:
             return str(tf.pax_headers.get("comment") or "").strip().lower()
     except (tarfile.TarError, OSError, ValueError):
         return ""
+
+
+def unresolved(c: psycopg.Connection, tid: str) -> list[dict]:
+    """The ticket's fix-first reviews that no later ship from the same base covers, oldest first. The one rule the
+    closing gate, the ticket's line and the second pass all read (docs/REVIEW.md)."""
+    done = c.execute("select verdict, head, base, covers, findings, coalesce(done_at, created_at) as at, * from code_reviews "
+                     "where ticket_id = %s and state = 'done' order by at", (tid,)).fetchall()
+    return [f for f in done if f["verdict"] == "fix first" and not any(
+        s["verdict"] == "ship" and s["at"] > f["at"] and s["base"] == f["base"]
+        and (f["head"] == s["head"] or f["head"] in (s["covers"] or [])) for s in done)]
 
 
 def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None = None) -> str:
@@ -1900,13 +1911,9 @@ def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None
     # not clear it (found by the product's own review of 0.9.75 to 0.9.77).
     # It must also start from the same base: then its diff shows everything since that base, the rejected changes
     # included, whereas a ship from a later base would only prove the commit is an ancestor, not that it was read.
-    done = c.execute("select verdict, head, base, covers, coalesce(done_at, created_at) as at from code_reviews "
-                     "where ticket_id = %s and state = 'done' order by at", (tid,)).fetchall()
-    for f in (x for x in done if x["verdict"] == "fix first"):
-        if not any(s["verdict"] == "ship" and s["at"] > f["at"] and s["base"] == f["base"]
-                   and (f["head"] == s["head"] or f["head"] in (s["covers"] or [])) for s in done):
-            return (f"a review said fix first for commit {f['head'][:12]} and no later ship covers it; ask for a review "
-                    "whose range contains that commit (sut review)")
+    for f in unresolved(c, tid)[:1]:
+        return (f"a review said fix first for commit {f['head'][:12]} and no later ship from the same base covers it; "
+                "ask for a review from that base whose range contains that commit (sut review)")
     named = {m.lower() for e in (evidence or []) for m in COMMIT.findall(str(e))}
     head = (r["head"] or "").lower()
     if head and not any(head.startswith(n) or n.startswith(head) for n in named):
@@ -2077,9 +2084,10 @@ def api_review_ask(ctx=Depends(signed)):
             raise HTTPException(400, f"there is no agent named {settings.get('code_reviewer')!r} for reviews; add one, "
                                      "or name another in Settings (code_reviewer)")
         dpath = files.save(f"{tid}-changes.diff", diff or b"(only modes or links changed; see code/)\n")
-        last = c.execute("select verdict, findings from code_reviews where ticket_id = %s and state = 'done' "
-                         "order by coalesce(done_at, created_at) desc, created_at desc limit 1", (tid,)).fetchone()
-        second = bool(last and last["verdict"] == "fix first")
+        # The second pass is told every fix first no ship has covered yet, whatever finished after it.
+        open_ = unresolved(c, tid)
+        last = {"verdict": "fix first", "findings": "\n\n".join(f["findings"][-3000:] for f in open_[-2:])} if open_ else None
+        second = bool(last)
         asker = profiles.all_profiles().get(who)
         # Whatever the caller says, a tool that did work on this ticket is not "another tool" for its review. With no
         # runs on record, an agent that asks is taken to have written it with its own tool, whatever it names.

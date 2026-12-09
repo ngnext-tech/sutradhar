@@ -3001,6 +3001,8 @@ def test_a_fix_first_is_cleared_only_by_a_ship_that_covers_its_commit(site, tmp_
         add("fix first", h1, [h1])
         add("ship", h0, [h0])                                    # a ship for a harmless commit beside it
         assert f"fix first for commit {h1[:12]}" in console.review_blocks_closing(c, tid, [f"commit {h0}"])
+        # the ticket's line reads the same rule: the uncovered fix first stands, not the unrelated ship
+        assert "Fix first." in console.ticket_reviews(c, tid)[1] and [f["head"] for f in console.unresolved(c, tid)] == [h1]
         add("ship", h2, [h1, h2], base=h1)                       # h1 is an ancestor, but from base h1 its changes were not read
         assert f"fix first for commit {h1[:12]}" in console.review_blocks_closing(c, tid, [f"commit {h2}"])
         add("ship", h2, [h1, h2])                                # a ship whose range holds the flawed commit
