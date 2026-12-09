@@ -2543,6 +2543,14 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         r = ask(h1)
         assert r.status_code == 400 and "review_baselines the commit he trusts" in r.json()["detail"]
         settings.change("review_baselines", h0)
+        # a diff too large to read whole is refused, never cut: what lies past a cut would ship unread
+        most = console.MOST_DIFF_BYTES
+        console.MOST_DIFF_BYTES = 10
+        try:
+            r = ask(h1)
+            assert r.status_code == 400 and "smaller ranges" in r.json()["detail"]
+        finally:
+            console.MOST_DIFF_BYTES = most
         # the files must be the tree of the commit the review names: harmless files under another commit's name are refused
         r = ask(h1, tree_of=h2)
         assert r.status_code == 400 and "not the tree of commit" in r.json()["detail"]
@@ -2563,6 +2571,7 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         assert job["kind"] == "codereview"
         runner.handle(job, api, "runner-t", 60)
         assert seen["mode"] == "read-only" and (pathlib.Path(seen["cwd"]) / "code" / "app.py").is_file()
+        assert (pathlib.Path(seen["cwd"]) / "changes.diff").read_text().startswith("Every path this change touches (1):\n  added: app.py\n")
         assert "verdict: ship" in seen["prompt"] and "concrete" in seen["prompt"]
         page = client.get("/ticket/T-0001").text
         assert f"Reviewed {h0[:7]}..{h1[:7]} by codex gpt-x (another tool)" in page and "Fix first." in page

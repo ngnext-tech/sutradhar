@@ -1987,10 +1987,12 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
         if not DOC_FILE.search(path):                # tests count: deleting an assertion is a change like any other
             lines += n
         if sum(len(x) for x in out) > MOST_DIFF_BYTES:
-            out.append("\n[The diff is cut here: it is larger than a review shows. Read the files in code/.]\n")
-            lines, special = max(lines, 10 ** 6), True
-            break
-    return changed, lines, "".join(out).encode("utf-8", "replace"), special
+            # Never a cut diff: what is past the cut would be shipped unread (found by the product's own review of 0.9.77).
+            raise HTTPException(400, f"the change is larger than one review reads ({MOST_DIFF_BYTES // 2**20} MB of diff, "
+                                     f"{len(changed)} paths); review it in smaller ranges, each starting where the last shipped")
+    kind = lambda p: "added" if p not in base_ix else "deleted" if p not in head_ix else "changed"
+    paths = [f"Every path this change touches ({len(changed)}):\n"] + [f"  {kind(p)}: {p}\n" for p in changed] + ["\n"]
+    return changed, lines, "".join(paths + out).encode("utf-8", "replace"), special
 
 
 @app.post("/api/reviews")

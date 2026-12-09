@@ -22,6 +22,8 @@ An author reviews the paths they thought of. On one day of releases, a second mo
    - A change to documents only, or no change at all, is not reviewed, and the ticket says why.
    - Mode changes, links and submodules show in the diff with their old and new values; any of them, or a binary
      file, makes a full review, never a one-question one, and never "documents only", whatever the path is called.
+   - The diff the reviewer reads begins with every path the change touches and whether it was added, deleted or
+     changed. A change whose diff is larger than 5 MB is refused, never cut: review it in smaller ranges.
    - A review starts at an **accepted commit**: one a review already said ship for, or a baseline set in Settings
      (`review_baselines`). The diff from an accepted tree to the head shows everything new, whatever happened between,
      so nothing can slip in below a base the caller picks. Nothing else is accepted: before an installation's first
