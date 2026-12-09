@@ -77,5 +77,5 @@ A sentence under the heading says what Sutradhar would pick right now.
 - A review runs on the server: the agent named by `code_reviewer` must have its runner there.
 - Usage windows are known from what runners reported since the console last started. A tool no run has reported counts as free.
 - A reviewer cannot always judge a binary file; it is told to say fix first then, and the owner's own closing decides.
-- Who wrote a change is known from the ticket's runs. With none on record, the tool named with `--author-cli` and the asking agent's own tool are both taken as possible authors: neither counts as another tool for the review. A caller that is not an agent and names no tool leaves the author unknown.
+- Who wrote a change is known from the ticket's runs. With none on record, the tool named with `--author-cli` and the asking agent's own tool are both taken as possible authors: neither counts as another tool for the review. A caller that is not an agent and names no tool is refused until it names one.
 - The reviewer can be wrong. Each finding must name a concrete failing case so it can be checked, and the author writes a test that fails without the fix.

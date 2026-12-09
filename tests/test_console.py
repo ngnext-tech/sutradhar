@@ -2691,6 +2691,28 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
             assert "name that commit" in console.review_blocks_closing(c, "T-0001", ["deployed and checked"])
             assert console.review_blocks_closing(c, "T-0001", [f"commit {h2[:12]} pushed, verified"]) == ""
             assert "name that commit" in console.review_blocks_closing(c, "T-0001", ["commit 9999999 pushed"])
+        # no runs on a ticket: an agent asking about a change it says Grok wrote never gets Grok as "another tool",
+        # and a caller that is not an agent and names no tool is refused (found by the product's own review of 0.9.78)
+        with console.S.pool.connection() as c:
+            tid3 = c.execute("select next_ticket_id() as t").fetchone()["t"]
+            store.append(c, console.S.owner, tid3, "ticket.created", {"fields": {**FIELDS, "id": tid3, "status": "open"}})
+        settings.change("review_baselines", f"{h0}, {h2}")
+        settings.change("review_with", "grok")
+        try:
+            def ask3(writer, author):
+                d = cli.review_request(NS(repo=str(repo), range=f"{h0}..{h2}", ticket=tid3, author_cli=author, author_model=""))
+                for end in ("base", "head"):
+                    d[f"{end}_archive"] = up(f"{tid3}-{end}.tar.gz", d.pop(f"{end}_tree"))
+                return signed(client, writer, "POST", "/api/reviews", d)
+            r = ask3(remote["runner-u"], "")
+            assert r.status_code == 400 and "--author-cli" in r.json()["detail"]
+            r = ask3(w, "grok")
+            assert r.status_code == 200 and r.json()["how"] != "another tool"
+            with console.S.pool.connection() as c:
+                c.execute("update jobs set state = 'cancelled' where id = %s", (r.json()["id"],))
+                c.execute("update code_reviews set state = 'failed' where id = %s", (r.json()["id"],))
+        finally:
+            settings.change("review_with", None)
         # Settings shows the review section and what auto would pick now
         page = client.get("/settings").text
         assert 'id="review"' in page and "Sutradhar picks (another tool if one is free)" in page and "Now, for a change written with Claude" in page
@@ -3050,6 +3072,11 @@ def test_a_fix_first_is_cleared_only_by_a_ship_that_covers_its_commit(site, tmp_
     assert not step["done"] and "taking work" not in step["why"]
     # a runner whose slots are full does not ask, but its jobs report: that is a runner at work, and said so
     with console.S.pool.connection() as c:
-        c.execute("update jobs set heartbeat_at = now() where id = (select id from jobs order by created_at desc limit 1)")
+        last_job = c.execute("select id, state from jobs order by created_at desc limit 1").fetchone()
+        c.execute("update jobs set heartbeat_at = now(), state = 'done' where id = %s", (last_job["id"],))
         step = next(s for s in console.setup_steps(c, {}) if s["id"] == "runner")
+        assert not step["done"]                                  # a finished job is no runner at work
+        c.execute("update jobs set state = 'claimed' where id = %s", (last_job["id"],))
+        step = next(s for s in console.setup_steps(c, {}) if s["id"] == "runner")
+        c.execute("update jobs set state = %s where id = %s", (last_job["state"], last_job["id"]))
     assert step["done"] and "is at work" in step["why"] and "none has asked" not in step["why"]
