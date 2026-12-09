@@ -893,7 +893,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
             # The next turn of a thread, in the session that holds the whole conversation: it is told only
             # what he said now, and to keep the notes.
             env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
-            prompt = f"{ask}\n\n{NOTES_AGAIN}"
+            prompt = f"{ask}\n\n{NOTES_AGAIN}" + (f"\n\n{questions.NOTE}" if p.get("answer_only") else "")
             log(f"job {jid[:8]} continues the session {str(st['session'])[:8]} of {thread}")
             try:
                 api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": str(st["session"]), "cli": pr.cli})
@@ -908,7 +908,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     elif go_on:
         # codex and grok: the next turn of a thread in its own session, as for claude above
         env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
-        prompt = f"{ask}\n\n{NOTES_AGAIN}"
+        prompt = f"{ask}\n\n{NOTES_AGAIN}" + (f"\n\n{questions.NOTE}" if p.get("answer_only") else "")
         log(f"job {jid[:8]} continues the {pr.cli} session {str(st['session'])[:8]} of {thread}")
     try:
         api.call("POST", f"/api/jobs/{jid}/heartbeat", {"cwd": cwd})

@@ -1107,6 +1107,7 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
         # Only in the agent's first thread, where its questions to him stand: in a thread he opened,
         # a "yes" is the next turn of that conversation, not an answer to some other ticket.
         pending = (pending_for(c, agent) if not t and intake.is_short_reply(text) and not intake.named_folders(text)
+                   and not payload.get("answer_only")      # a question is answered, never taken as his decision
                    else [])
         how, ids = intake.resolve(text, pending)
         if how == "which":
@@ -1829,7 +1830,7 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
         others = sorted((t for t in TOOLS_OFFERED if t != author_cli and t not in (worked or ())), key=lambda t: t != own_cli)
         cands = [(t, own_model if t == own_cli else "", "tool") for t in others]
         cands += [(author_cli, m, "model") for m in MODELS_OFFERED.get(author_cli, ())
-                  if m != author_model and m not in (worked_models or ())]
+                  if author_model and m != author_model and m not in (worked_models or ())]   # only with a known author model
         cands += [(author_cli, author_model, "fresh")]
     frees, passed = [], []
     for cli, model, how in cands:

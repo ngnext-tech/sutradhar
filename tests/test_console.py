@@ -329,6 +329,7 @@ def test_a_thread_keeps_its_notes_continues_its_session_and_says_when_it_cannot(
     said = turn("Which order?")
     assert calls[1]["env"]["NG_NEXT_SUTRADHAR_RESUME"] == "s-1" and calls[1]["env"]["NG_NEXT_SUTRADHAR_RESUME_SAY"] == "1"
     assert calls[1]["prompt"].startswith("Which order?") and "You help." not in calls[1]["prompt"]
+    assert "answer it, then stop" in calls[1]["prompt"]     # a question resumed in its session keeps the answer-only note
     assert said[-1]["body"] == "Answer 2."
 
     # the session is gone from this machine: a new one starts from the notes, and the thread says so
@@ -2981,6 +2982,9 @@ def test_the_picker_reads_model_names_as_runs_record_them(site):
         console.WINDOWS[("runner-t", "claude", "fable", "5-hour")] = {"used": 0.99, "resets_at": time.time() + 3600, "stopped": False}
         p = console.choose_reviewer("claude", "sonnet", ["claude"], ["opus"])
         assert (p.get("model"), p.get("how")) == ("opus", "the same model in a fresh session")
+        # an unknown author model is never "another model": any of them may have written it
+        p = console.choose_reviewer("claude", "", ["claude"], [])
+        assert p.get("how") == "the same model in a fresh session"
     finally:
         console.WINDOWS.clear()
     # and being fresh never narrows a review: unless the change is small it gets the whole list too
@@ -3098,6 +3102,14 @@ def test_a_question_of_the_owners_is_answered_read_only(site, monkeypatch):
     mid = client.post("/talk/helper", data={"text": "Go ahead now and ship the next release of the console to both machines, then report what changed."}, headers={"X-Requested-With": "fetch"}).json()["id"]
     with console.S.pool.connection() as c:
         assert "answer_only" not in c.execute("select payload from jobs where id = %s", (mid,)).fetchone()["payload"]
+    # a short question is never bound as his answer on a ticket waiting for him
+    decided = []
+    monkeypatch.setattr(console, "pending_for", lambda c, agent: [{"id": "T-0042", "title": "Pick a date"}])
+    monkeypatch.setattr(console, "owner_decision", lambda *a, **k: decided.append(a))
+    r = client.post("/talk/helper", data={"text": "T-0042?"}, headers={"X-Requested-With": "fetch"})
+    assert decided == [] and "asked" not in r.json()
+    with console.S.pool.connection() as c:
+        assert c.execute("select payload from jobs where id = %s", (r.json()["id"],)).fetchone()["payload"].get("answer_only") is True
     # an owner who wants it otherwise says so in Settings
     from sutradhar_agent import settings
     settings.change("questions_answer_first", "no")
