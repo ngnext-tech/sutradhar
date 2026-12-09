@@ -147,6 +147,43 @@ def rules(area: str) -> int:
 DOCS = re.compile(r"(^|/)docs/|\.md$|(^|/)LICENSE$|(^|/)CITATION\.cff$", re.I)
 
 
+def committed_tree(repo: str, head: str) -> tuple[bytes, dict]:
+    """The tree of a commit as a tar.gz of its committed blobs, byte for byte: not `git archive`, which applies the
+    repository's .gitattributes (line endings, export-ignore, export-subst) and this machine's settings. With it the
+    submodules, {path: commit id}, which a tar cannot hold."""
+    import io
+    import subprocess
+    import tarfile
+    rows = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", "--full-tree", head], capture_output=True, check=True).stdout
+    entries, links = [], {}
+    for row in rows.split(b"\0"):
+        if not row:
+            continue
+        meta, _, path = row.partition(b"\t")
+        mode, kind, sha = meta.decode().split()
+        name = path.decode("utf-8", "surrogateescape")
+        if kind == "commit":
+            links[name] = sha
+        elif kind == "blob":
+            entries.append((mode, sha, name))
+    cat = subprocess.Popen(["git", "-C", repo, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT) as tf:
+        for mode, sha, name in entries:
+            cat.stdin.write(sha.encode() + b"\n"); cat.stdin.flush()
+            size = int(cat.stdout.readline().split()[2])
+            data = cat.stdout.read(size); cat.stdout.read(1)
+            info = tarfile.TarInfo(name)
+            if mode == "120000":
+                info.type, info.linkname = tarfile.SYMTYPE, data.decode("utf-8", "surrogateescape")
+                tf.addfile(info)
+            else:
+                info.size, info.mode = size, 0o755 if mode == "100755" else 0o644
+                tf.addfile(info, io.BytesIO(data))
+    cat.stdin.close(); cat.wait()
+    return buf.getvalue(), links
+
+
 def review_request(a) -> dict:
     """What `sut review` sends: the size of the change outside documents and tests, whether it is documents
     only, and (when it is not) the tree after it and the diff."""
@@ -169,13 +206,7 @@ def review_request(a) -> dict:
            "author_cli": a.author_cli, "author_model": a.author_model}
     if not docs_only:
         out["commit_object"] = git("cat-file", "commit", head).decode("utf-8", "surrogateescape")
-        out["gitlinks"] = {}                    # submodules: git archive writes them as empty folders
-        for row in git("ls-tree", "-r", "-z", head).split(b"\0"):
-            meta, _, path = row.partition(b"\t")
-            if meta.startswith(b"160000 commit "):
-                out["gitlinks"][path.decode("utf-8", "surrogateescape")] = meta.split()[2].decode()
-        # the committed bytes, not as this machine would check them out (core.autocrlf turns LF into CRLF on Windows)
-        out["tree"] = git("-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "--format=tar.gz", head)
+        out["tree"], out["gitlinks"] = committed_tree(a.repo, head)
         out["diff_bytes"] = git("diff", base, head)
     return out
 

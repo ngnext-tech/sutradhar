@@ -37,14 +37,40 @@ def commit_tree(commit_object: bytes) -> str:
     return tree if HEX40.fullmatch(tree) else ""
 
 
+def leaves_tree(name: str, target: str) -> bool:
+    """Whether a link at `name` pointing at `target` reaches outside the tree."""
+    if target.startswith("/"):
+        return True
+    parts = posixpath.normpath(posixpath.join(posixpath.dirname(name), target)).split("/")
+    return parts[0] == ".."
+
+
+MOST_BYTES = 500 * 2**20                    # a tree larger than this is not hashed, nor reviewed
+MOST_ENTRIES = 200000
+
+
+def _blob(f, size: int) -> bytes:
+    """git's id of a file, read in pieces."""
+    h = hashlib.sha1(b"blob " + str(size).encode() + b"\0")
+    while True:
+        piece = f.read(1 << 20)
+        if not piece:
+            return h.digest()
+        h.update(piece)
+
+
 def archive_tree(path, gitlinks: dict | None = None) -> str:
     """The id of the tree the files of this tar archive make, as git computes it. `gitlinks`: submodules
     ({path: commit id}), which `git archive` writes as empty folders. Raises Refused for anything git would
     not have written."""
     root: dict = {}
     seen: set = set()
+    total = 0
     with tarfile.open(path) as tf:
         for m in tf:
+            total += max(m.size, 0)
+            if total > MOST_BYTES or len(seen) > MOST_ENTRIES:
+                raise Refused(f"the tree is larger than a review takes ({MOST_BYTES // 2**20} MB, {MOST_ENTRIES} entries)")
             name = m.name.strip("/")
             if not name:
                 continue
@@ -67,13 +93,9 @@ def archive_tree(path, gitlinks: dict | None = None) -> str:
             if leaf in node:
                 raise Refused(f"a path written twice: {name!r}")
             if m.isfile():
-                data = tf.extractfile(m).read()
-                node[leaf] = (b"100755" if m.mode & 0o111 else b"100644", _obj("blob", data))
-            elif m.issym():
-                target = m.linkname
-                if target.startswith("/") or posixpath.normpath(posixpath.join(posixpath.dirname(name), target)).startswith(".."):
-                    raise Refused(f"a link that points outside the tree: {name!r} -> {target!r}")
-                node[leaf] = (b"120000", _obj("blob", _b(target)))
+                node[leaf] = (b"100755" if m.mode & 0o111 else b"100644", _blob(tf.extractfile(m), m.size))
+            elif m.issym():                     # hashed as git stores it, wherever it points (leaves_tree says)
+                node[leaf] = (b"120000", _obj("blob", _b(m.linkname)))
             else:
                 raise Refused(f"an entry git does not write (hard link or device): {name!r}")
     for link, sha in (gitlinks or {}).items():
@@ -82,13 +104,13 @@ def archive_tree(path, gitlinks: dict | None = None) -> str:
         parts = str(link).strip("/").split("/")
         node = root
         for p in parts[:-1]:
-            node = node.get(p) if isinstance(node, dict) else None
+            node = node.setdefault(p, {})
             if not isinstance(node, dict):
-                raise Refused(f"a submodule whose folder is not in the tree: {link!r}")
+                raise Refused(f"a submodule under a file: {link!r}")
         if node.get(parts[-1], {}) != {}:      # git archive writes a submodule as an empty folder, or not at all
             raise Refused(f"a submodule over files: {link!r}")
         node[parts[-1]] = (b"160000", bytes.fromhex(sha))
-    return _tree(root).hex() if root else ""
+    return _tree(root).hex()
 
 
 def _tree(node: dict) -> bytes:

@@ -543,6 +543,7 @@ REVIEW_FRESH = (
 FRESH_QUESTIONS = ("does it do what it says, in every case, without breaking what is around it?",
                    "what can a user, an agent or a stranger do with it that they should not be able to?")
 from .review import read_verdict  # noqa: E402  (the one reader of a verdict)
+from . import gittree  # noqa: E402
 
 
 REVIEW_MOST_BYTES = 500 * 2**20        # a review's tree, unpacked, is never larger than this
@@ -588,7 +589,10 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
             if size > REVIEW_MOST_BYTES or len(members) > 200000:
                 return failed(f"the files of the review unpack to {size // 2**20} MB in {len(members)} entries, more than a "
                               f"review takes ({REVIEW_MOST_BYTES // 2**20} MB)")
-            tf.extractall(folder / "code", members=members, filter="data")
+            out = [m for m in members if m.issym() and gittree.leaves_tree(m.name, m.linkname)]
+            if out:                             # kept in the tree's hash; not made in the review's folder
+                (folder / "links-left-out.txt").write_text("\n".join(f"{m.name} -> {m.linkname}" for m in out) + "\n")
+            tf.extractall(folder / "code", members=[m for m in members if m not in out], filter="data")
     except (tarfile.TarError, OSError, ValueError) as e:
         return failed(f"the files of the review could not be unpacked: {e}")
     diff = Path(str(rv.get("diff") or ""))

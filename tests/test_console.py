@@ -2819,13 +2819,24 @@ def test_git_tree_hashing_matches_git_and_refuses_what_git_archive_never_writes(
         f = tmp_path / f"x{len(entries)}{entries[0][0][:1]}.tar.gz"; f.write_bytes(buf.getvalue())
         return f
     for entries, why in (([("s", "sym", "t"), ("t", "file", b"EVIL\n"), ("s", "file", b"HARMLESS\n")], "written twice"),
-                         ([("l", "sym", "../../etc/passwd")], "outside the tree"),
-                         ([("l", "sym", "/etc/passwd")], "outside the tree"),
                          ([("a", "file", b"x"), ("a/b", "file", b"y")], "a file where a folder is"),
                          ([("../x", "file", b"x")], "leaves the tree")):
         with pytest.raises(gittree.Refused, match=why):
             gittree.archive_tree(tar(entries))
     assert gittree.commit_tree(b"author x\n\nmsg") == ""                   # no tree line: nothing to match
+    # a link out of the tree is hashed as git stores it, and said to leave the tree; one to ..foo does not leave it
+    assert gittree.leaves_tree("a/l", "../../etc/passwd") and gittree.leaves_tree("l", "/etc/hosts")
+    assert not gittree.leaves_tree("l", "..foo") and not gittree.leaves_tree("a/l", "../b")
+    assert gittree.archive_tree(tar([("l", "sym", "/etc/hosts")]))
+    # attributes that change bytes on checkout do not change what is reviewed: the tar is made from the blobs
+    from sutradhar_agent import cli
+    (repo / ".gitattributes").write_text("*.txt text eol=crlf\nskip.md export-ignore\n")
+    (repo / "a.txt").write_text("one\ntwo\n"); (repo / "skip.md").write_text("s\n")
+    g("add", "-A"); g("commit", "-qm", "three")
+    head = g("rev-parse", "HEAD").decode().strip()
+    data, links = cli.committed_tree(str(repo), head)
+    arc.write_bytes(data)
+    assert gittree.archive_tree(arc, links) == gittree.commit_tree(g("cat-file", "commit", head))
     if os.name != "nt":
         assert gittree.archive_tree(tar([("caf\udce9.txt", "file", b"x")]))  # a name that is not UTF-8 hashes, not crashes
 
