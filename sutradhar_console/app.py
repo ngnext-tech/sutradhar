@@ -33,6 +33,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from sutradhar_agent import profiles
+from sutradhar_agent import questions
 from sutradhar_db import export, signing, store
 
 from sutradhar_agent import about, intake, limits, settings
@@ -1099,7 +1100,8 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
         if not thread_exists(c, thread):
             raise HTTPException(404, "no such thread")
         store.say(c, S.owner, agent, thread, text, message_id=mid)
-        payload = {"thread": thread, "message": str(mid), **with_tool}
+        payload = {"thread": thread, "message": str(mid), **with_tool,
+                   **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) else {})}
         # A short reply is bound to what is pending by rule, before any agent reads it.
         # ("T-0042 in D:\x" names a folder for a ticket: that is for the agent, not an answer to bind.)
         # Only in the agent's first thread, where its questions to him stand: in a thread he opened,
@@ -2322,6 +2324,7 @@ SETTING_ROWS = {
     "reviewer_agent": ("Agent that reads what goes out to other people before you are asked", "agent", ""),
     "blocked_sites": ("Sites nothing a runner starts may open", "text", ""),
     "refuse_browser_name": ("Refuse a fetch that gives a browser's name as its own", "choice", ("yes", "no")),
+    "questions_answer_first": ("A message of yours with a question mark is answered, not acted on", "choice", ("yes", "no")),
     "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
     "review_with": ("Who reviews a release", "choice", ("auto", "claude", "codex", "grok")),
     "review_small_lines": ("A change smaller than this gets one question", "number", "lines"),
@@ -2333,7 +2336,8 @@ SETTING_SECTIONS = (
     ("machines", "Machines", (("Work at once", ("parallel", "per_agent")),
                               ("When something hangs", ("job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds")),
                               ("Checking for work", ("poll_seconds",)))),
-    ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),)),
+    ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),
+                        ("Your questions", ("questions_answer_first",)))),
     ("permissions", "Permissions", (("What runners may reach", ("blocked_sites", "refuse_browser_name")),
                                     ("Session transcripts", ("copy_transcripts",)))),
     ("review", "Review", (("A release is read by a second model before it ships", ("review_with", "review_small_lines", "code_reviewer")),)),

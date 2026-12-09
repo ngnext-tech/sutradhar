@@ -59,6 +59,7 @@ Sutradhar is built from those findings. See `docs/DESIGN.md`.
 | What stands behind "done" | A ticket is not closed on a sentence; what goes out to other people is read by a second agent first | `docs/PROOF.md` |
 | Routines | Work on a schedule, with a script in front that decides whether a model is needed at all; reminders with no model | `docs/ROUTINES.md` |
 | A second model reviews each release | `sut review` asks; another tool, else another model, else a fresh session reads the change, read-only; the verdict goes on the ticket, and an agent cannot close a ticket whose review says fix first | `docs/REVIEW.md` |
+| A question is answered first | A message of the owner's with a "?" is answered with the tool in its read-only mode, and nothing is done on it until his next message that means go | `docs/QUESTIONS.md` |
 | The chief | One agent marked as chief stands first: it understands a long request, says where the work belongs and how, asks before it starts, then does it or hands it to the right agent in a new thread; it writes new agents on the owner's yes | `docs/CHIEF.md` |
 | Threads | A conversation with an agent keeps notes the agent writes and continues its model session from one message to the next; it starts a new session from the notes on another machine or with another tool | `docs/THREADS.md` |
 | Sessions | A full interactive session opened as a named agent on the machine the owner names | `docs/SESSIONS.md` |
@@ -76,7 +77,7 @@ Sutradhar is built from those findings. See `docs/DESIGN.md`.
 | `docs/DESIGN.md` | Principles, the failure-to-requirement table, terms guardrails |
 | `docs/ARCHITECTURE.md` | The shape of the system and the decisions behind it |
 | `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md` | The ledger: events, signatures, the ticket format |
-| `docs/INTAKE.md`, `docs/GATE.md`, `docs/PROOF.md`, `docs/ROUTINES.md`, `docs/SESSIONS.md`, `docs/SURVIVE.md`, `docs/SEARCH.md`, `docs/THREADS.md`, `docs/CONSOLE.md`, `docs/CHIEF.md`, `docs/REVIEW.md` | One document per part, each with its status, code and tests |
+| `docs/INTAKE.md`, `docs/GATE.md`, `docs/PROOF.md`, `docs/ROUTINES.md`, `docs/SESSIONS.md`, `docs/SURVIVE.md`, `docs/SEARCH.md`, `docs/THREADS.md`, `docs/CONSOLE.md`, `docs/CHIEF.md`, `docs/REVIEW.md`, `docs/QUESTIONS.md` | One document per part, each with its status, code and tests |
 | `docs/SETTINGS.md` | Every setting, its default and who reads it |
 | `db/migrations/` | The database schema, in order |
 | `sutradhar_db/` | The ledger in code: signing, storing, importing, exporting, verifying |

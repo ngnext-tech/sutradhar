@@ -467,6 +467,8 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
                 for o in others))
     if notes is not None:
         parts.append(NOTES_RULE)
+    if p.get("answer_only"):
+        parts.append(questions.NOTE)
     parts.append(f"## The ask, from {job['created_by']}\n\n{ask}")
     return "\n\n".join(x for x in parts if x), ask
 
@@ -551,6 +553,7 @@ FRESH_QUESTIONS = ("does it do what it says, in every case, without breaking wha
                    "what can a user, an agent or a stranger do with it that they should not be able to?")
 from .review import read_verdict  # noqa: E402  (the one reader of a verdict)
 from . import gittree  # noqa: E402
+from . import questions  # noqa: E402
 
 
 REVIEW_MOST_BYTES = 500 * 2**20        # a review's tree, unpacked, is never larger than this
@@ -795,6 +798,10 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         log(f"job {jid[:8]} is done with {asked} for this once, by the owner's choice")
     if job.get("kind") == "codereview":
         return handle_codereview(job, api, name, pr, me, run, timeout, fail, finish)
+    if p.get("answer_only"):            # his message is a question: the tool's own read-only mode where it has one
+        pr = dataclasses.replace(pr, mode=questions.READ_ONLY.get(pr.cli, pr.mode))
+        log(f"job {jid[:8]} is a question of the owner's: answer only" + (f", {pr.cli} in {pr.mode} mode"
+            if pr.cli in questions.READ_ONLY else f"; {pr.cli} has no read-only mode, so it is told only"))
     unproven = gate_unproven(pr.cli)   # no agent work unless the check is shown to be called by this CLI
     if unproven:
         return fail(unproven)
@@ -814,7 +821,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
 
     # A message of the owner's that may hold several asks is split before any work starts, in an agent's
     # first thread, its inbox. A thread he opened himself is one conversation: each message is its next turn.
-    if job.get("kind") == "talk" and not p.get("bound") and pr.cli == "claude" and thread.count("/") < 2 and not pr.chief:
+    if job.get("kind") == "talk" and not p.get("bound") and not p.get("answer_only") and pr.cli == "claude" \
+            and thread.count("/") < 2 and not pr.chief:
         try:
             if split_message(job, api, pr, me, thread, cwd):
                 return finish({"model": True, "split": True})

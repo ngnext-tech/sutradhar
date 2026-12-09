@@ -1,0 +1,35 @@
+# A question is answered first
+
+Status: built in 0.9.78. Code:
+- `sutradhar_agent/questions.py` (`asks`, `READ_ONLY`, `NOTE`);
+- `sutradhar_console/app.py` (the Talk page marks the job `answer_only`);
+- `sutradhar_agent/runner.py` (`handle`: the tool's read-only mode; `build_prompt`: the note).
+
+Setting: `questions_answer_first` (`yes` by default; `docs/SETTINGS.md`).
+
+Tests: `tests/test_console.py` (`test_a_question_of_the_owners_is_answered_read_only`).
+
+## Why
+
+An owner who asks a question wants an answer, not an action. "Is the deploy done? If so ship it" asks first; an
+agent that ships on it has acted on a guess about the answer it never gave. The rule the owner set: a message with a
+"?" is answered, the agent stops, and it acts only on his next message that means go.
+
+## How it works
+
+1. **The mark.** When the owner sends a message to an agent, the console looks for a "?" outside fenced code and
+   inline code. If there is one, the job is marked `answer_only`. A "?" inside code does not count; any other does,
+   including one in a link, which errs on the side of answering.
+2. **The run.** The runner starts the tool in its own read-only mode where it has one: Claude in plan mode, Codex in
+   its read-only sandbox. Grok has none: it is only told. The agent is told to answer and stop, and that reading and
+   looking things up to build the answer is fine. A question is not split into tickets.
+3. **The go.** The owner's next message without a "?" is a job like any other. Whether it means go ("go", "proceed",
+   a reply that tells the work, "okay, now that it is clear, proceed") is the agent's judgment; if it cannot tell, it
+   asks one short question. A go covers what was proposed or what the reply says, nothing wider.
+
+## Limits
+
+- Grok has no read-only mode: for it the rule is only words in the prompt.
+- Only messages the owner sends on the Talk page are marked. Work an agent hands another (`sut call`), routines and
+  reviews are not questions of his.
+- The mark is per message: a later message with a "?" is answered only, even if it also says go.

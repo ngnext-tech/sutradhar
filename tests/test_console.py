@@ -3067,3 +3067,44 @@ def test_a_fix_first_is_cleared_only_by_a_later_ship_from_the_same_base(site, tm
         step = next(s for s in console.setup_steps(c, {}) if s["id"] == "runner")
         c.execute("update jobs set state = %s where id = %s", (last_job["state"], last_job["id"]))
     assert step["done"] and "is at work" in step["why"] and "none has asked" not in step["why"]
+
+
+def test_a_question_of_the_owners_is_answered_read_only(site, monkeypatch):
+    """His rule (10 Dec 2026): a message with "?" outside code is answered, then the agent stops; it acts only on a
+    later message that means go. The console marks the job; the runner starts the tool in its read-only mode
+    (Claude in plan mode, Codex in its read-only sandbox) and tells the agent so. His next message is a job like any
+    other (docs/QUESTIONS.md)."""
+    client, console, remote, _ = site
+    from sutradhar_agent import adapters, questions, runner
+    assert questions.asks("Compact done ?") and questions.asks("go ahead with both?")
+    assert not questions.asks("run `ls?` then\n```\nwhat?\n```\ndeploy") and not questions.asks("go")
+    client.post("/login", data={"password": "a long password"})
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    seen = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
+        seen.append((pr.mode, "answer it, then stop" in prompt)), adapters.Result(True, "It is done.", 0))[1])
+    r = client.post("/talk/helper", data={"text": "Is the deploy of the new console finished on both machines? If it is, ship the next release now."}, headers={"X-Requested-With": "fetch"})
+    mid = r.json()["id"]
+    with console.S.pool.connection() as c:
+        row = c.execute("select payload from jobs where id = %s", (mid,)).fetchone()
+        assert row and row["payload"].get("answer_only") is True, (r.json(), c.execute("select id, kind, state, payload from jobs order by created_at desc limit 2").fetchall())
+    got = api.call("POST", "/api/jobs/claim")
+    job = got["job"]
+    assert job and job["id"] == mid, got
+    runner.handle(job, api, "runner-t", 60)
+    assert seen == [("plan", True)]                                       # read-only, and told to answer and stop
+    mid = client.post("/talk/helper", data={"text": "Go ahead now and ship the next release of the console to both machines, then report what changed."}, headers={"X-Requested-With": "fetch"}).json()["id"]
+    with console.S.pool.connection() as c:
+        assert "answer_only" not in c.execute("select payload from jobs where id = %s", (mid,)).fetchone()["payload"]
+    # an owner who wants it otherwise says so in Settings
+    from sutradhar_agent import settings
+    settings.change("questions_answer_first", "no")
+    try:
+        mid = client.post("/talk/helper", data={"text": "Can you check the last release on both machines and tell me what changed?"},
+                          headers={"X-Requested-With": "fetch"}).json()["id"]
+        with console.S.pool.connection() as c:
+            assert "answer_only" not in c.execute("select payload from jobs where id = %s", (mid,)).fetchone()["payload"]
+    finally:
+        settings.change("questions_answer_first", None)

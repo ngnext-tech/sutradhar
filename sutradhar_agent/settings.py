@@ -55,6 +55,7 @@ DEFAULTS: dict = {
     # Whether a fetch that gives a browser's name as its own (a user-agent of Firefox, Chrome and
     # the like on a command-line fetch) is refused. An agent's fetch says what it is.
     "refuse_browser_name": "yes",       # "yes" or "no"
+    "questions_answer_first": "yes",    # "yes" or "no": an owner's message with "?" is answered, read-only (docs/QUESTIONS.md)
     # Which model CLI does Sutradhar's own small jobs (splitting a long message into asks, choosing a
     # folder): "claude", "codex", or "ask", which means the owner has not chosen yet and those jobs are not
     # done: a message is handed to the agent whole. The tool that ran the installation is never assumed.
@@ -121,6 +122,10 @@ def blocked_sites(runner: str = "") -> list[str]:
     said = get("blocked_sites", runner)
     text = " ".join(said) if isinstance(said, (list, tuple)) else str(said)
     return sorted({h.strip(".").lower() for h in re.findall(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", text)})
+
+
+def questions_answer_first() -> bool:
+    return str(get("questions_answer_first")).strip().lower() not in ("no", "false", "0", "off")
 
 
 def refuse_browser_name(runner: str = "") -> bool:
@@ -191,7 +196,7 @@ def parse(key: str, text: str):
         if word not in COPY_ANSWERS + ("ask",):
             raise ValueError("all, none or ask")
         return word
-    if key == "refuse_browser_name":
+    if key in ("refuse_browser_name", "questions_answer_first"):
         if word not in ("yes", "no"):
             raise ValueError("yes or no")
         return word
