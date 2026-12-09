@@ -393,3 +393,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **What happened:** an agent had installed the tool from the set-up prompt on a clean Ubuntu inside WSL, twice, and the check command passed both times. That result was written only in one installation's private notes. The guide said "a Linux server", so a Windows owner would conclude it cannot be installed. The document test checks the README's version and list of documents, not whether a guide tells the whole truth.
 - **Wrong mental model:** "documents are kept current by remembering to". A check that only one person remembers is no check.
 - **Rule:** documents are part of every release review. The reviewer names each document that describes what changed and says whether it is still true and whole; a missing or false one is a finding (`REVIEW_BRIEF` in `sutradhar_agent/runner.py`). Something proven about the product goes into the public document that a stranger would read, not only into an installation's notes.
+
+## 2026-12-09: a ship for one commit cleared a fix first for another
+
+- **Expected:** once a review says fix first for a commit, the ticket stays blocked until that commit's problems are shipped fixed.
+- **What happened:** the gate read only the newest review. An agent could review a harmless commit beside the flawed one, get a ship, and close. The console had no way to tell the two commits apart, because it saw only the two ends of each range. Found by the product's own review of 0.9.75 to 0.9.77, the first one to read the whole run at once.
+- **Wrong mental model:** "the newest verdict is the ticket's verdict". A verdict is about a commit; a later verdict about another commit says nothing about it.
+- **Rule:** a gate's verdicts are bound to what they judged, and a later verdict clears an earlier one only when it provably covers the same thing (here, by the hash-linked commits between base and head).

@@ -564,7 +564,10 @@ def setup_steps(c: psycopg.Connection, agents: dict | None = None) -> list[dict]
     done, whether it is needed or only advised, why it matters and where to do it. Read from the installation
     itself every time, through the same readers the rest of the tool uses."""
     agents = profiles.all_profiles() if agents is None else agents
-    seen = bool(SEEN) or bool(c.execute("select 1 from jobs where heartbeat_at > now() - interval '1 day' limit 1").fetchone())
+    # A live runner asks for work every few seconds, so SEEN fills soon after a restart. Until it does, only a job a
+    # runner touched in the last two minutes counts; an older one is named with its time, never as "taking work".
+    last = c.execute("select max(heartbeat_at) as t from jobs").fetchone()["t"]
+    seen = bool(SEEN) or bool(last and last > dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2))
     devices = c.execute("select count(*) as n from push_subscriptions").fetchone()["n"]
     reviewer = settings.get("reviewer_agent")
     folder = profiles.base_dir() / "agents"
@@ -610,7 +613,8 @@ def setup_steps(c: psycopg.Connection, agents: dict | None = None) -> list[dict]
            "copy": f"The server's transcripts: {settings.copy_transcripts()}.",
            "helper": f"Sutradhar's own small jobs are done with {', '.join(settings.helper_tools())}.",
            "agent": f"{len(agents)} agent{'s' if len(agents) != 1 else ''}: {', '.join(sorted(agents)[:6])}{'…' if len(agents) > 6 else ''}.",
-           "runner": f"{' and '.join(runners)} {'are' if len(runners) > 1 else 'is'} taking work.",
+           "runner": (f"{' and '.join(runners)} {'are' if len(runners) > 1 else 'is'} taking work." if SEEN else
+                      f"A runner took work at {when_words(last) if last else 'an unknown time'}; none has asked since the console started."),
            "chief": "The chief is " + ", ".join(sorted(n for n, pr in agents.items() if pr.chief)) + ".",
            "reviewer": f"{reviewer} reads what goes out.",
            "push": f"{pushes} device{'s' if pushes != 1 else ''} take{'s' if pushes == 1 else ''} notifications."}
@@ -1813,7 +1817,7 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
     author_cli, author_model = (author_cli or "claude").lower(), (author_model or "").lower()
     worked_models = list(worked_models or ()) + ([told] if told else [])
     if want != "auto":
-        cands = [(want, own_model if want == own_cli else "", "tool" if want != author_cli else "fresh")]
+        cands = [(want, own_model if want == own_cli else "", "tool" if want != author_cli and want not in (worked or ()) else "fresh")]
     else:
         others = sorted((t for t in TOOLS_OFFERED if t != author_cli and t not in (worked or ())), key=lambda t: t != own_cli)
         cands = [(t, own_model if t == own_cli else "", "tool") for t in others]
@@ -1886,6 +1890,15 @@ def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None
         return "its review did not finish; ask for it again (sut review)"
     if r["verdict"] == "fix first":
         return "its last review said fix first; fix, ask for the second pass (sut review), and close it when that says ship"
+    # Every commit a review said fix first for must be covered by a later ship: a ship for some other commit does
+    # not clear it (found by the product's own review of 0.9.75 to 0.9.77).
+    done = c.execute("select verdict, head, covers, created_at from code_reviews where ticket_id = %s and state = 'done' "
+                     "order by created_at", (tid,)).fetchall()
+    for f in (x for x in done if x["verdict"] == "fix first"):
+        if not any(s["verdict"] == "ship" and s["created_at"] > f["created_at"] and (f["head"] == s["head"] or f["head"] in (s["covers"] or []))
+                   for s in done):
+            return (f"a review said fix first for commit {f['head'][:12]} and no later ship covers it; ask for a review "
+                    "whose range contains that commit (sut review)")
     named = {m.lower() for e in (evidence or []) for m in COMMIT.findall(str(e))}
     head = (r["head"] or "").lower()
     if head and not any(head.startswith(n) or n.startswith(head) for n in named):
@@ -1963,15 +1976,19 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
     changed = sorted(p for p in set(base_ix) | set(head_ix) if base_ix.get(p) != head_ix.get(p))
     names = {"100644": "file", "100755": "executable file", "120000": "link", "160000": "submodule"}
 
+    # Each archive is opened once, and only the changed paths are read from it, not the whole archive per path.
+    tars = {id(base_arc): tarfile.open(base_arc), id(head_arc): tarfile.open(head_arc)}
+    wanted = set(changed)
+    members = {k: {m.name: m for m in tf.getmembers() if m.name in wanted} for k, tf in tars.items()}
+
     def raw(arc: Path, ix: dict, path: str) -> bytes | None:
         if path not in ix:
             return None
         mode = ix[path][0]
         if mode == b"160000":
             return ix[path][1].hex().encode()
-        with tarfile.open(arc) as tf:
-            m = tf.getmember(path)
-            return m.linkname.encode("utf-8", "surrogateescape") if m.issym() else tf.extractfile(m).read()
+        m = members[id(arc)][path]
+        return m.linkname.encode("utf-8", "surrogateescape") if m.issym() else tars[id(arc)].extractfile(m).read()
 
     out, lines, special = [], 0, False
     for path in changed:
@@ -2001,9 +2018,13 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
         if not DOC_FILE.search(path):                # tests count: deleting an assertion is a change like any other
             lines += n
         if sum(len(x) for x in out) > MOST_DIFF_BYTES:
+            for tf in tars.values():
+                tf.close()
             # Never a cut diff: what is past the cut would be shipped unread (found by the product's own review of 0.9.77).
             raise HTTPException(400, f"the change is larger than one review reads ({MOST_DIFF_BYTES // 2**20} MB of diff, "
                                      f"{len(changed)} paths); review it in smaller ranges, each starting where the last shipped")
+    for tf in tars.values():
+        tf.close()
     kind = lambda p: "added" if p not in base_ix else "deleted" if p not in head_ix else "changed"
     paths = [f"Every path this change touches ({len(changed)}):\n"] + [f"  {kind(p)}: {p}\n" for p in changed] + ["\n"]
     return changed, lines, "".join(paths + out).encode("utf-8", "replace"), special
@@ -2020,6 +2041,11 @@ def api_review_ask(ctx=Depends(signed)):
             raise HTTPException(404, "no such ticket")
     base, head = bound_end(d, "base"), bound_end(d, "head")
     changed, lines, diff, special = change_between(base, head)
+    # The commits this review covers: those proven, by git's hashes, to lie on the way from the head (a fix first is
+    # cleared only by a ship that covers its commit). What cannot be proven is dropped, not believed.
+    chain = d.get("chain") if isinstance(d.get("chain"), list) else []
+    covers = sorted(gittree.ancestors_shown(head[0], [str(x).encode("utf-8", "surrogateescape") for x in chain[:5001]]
+                                            + [str(d.get("head_object") or "").encode("utf-8", "surrogateescape")]))
     rid = uuid.uuid4()
     with S.pool.connection() as c:
         # 1: a ship covers the change it read. After a ticket's first review, a review starts where the ticket's
@@ -2047,10 +2073,11 @@ def api_review_ask(ctx=Depends(signed)):
                          "order by created_at desc limit 1", (tid,)).fetchone()
         second = bool(last and last["verdict"] == "fix first")
         asker = profiles.all_profiles().get(who)
-        if asker and not d.get("author_cli"):   # not said: the agent that asks wrote it, with its own tool and model
-            d["author_cli"], d["author_model"] = asker.cli, asker.model
-        # Whatever the caller says, a tool that did work on this ticket is not "another tool" for its review.
+        # Whatever the caller says, a tool that did work on this ticket is not "another tool" for its review. With no
+        # runs on record, an agent that asks is taken to have written it with its own tool, whatever it names.
         worked, worked_models = ticket_work(c, tid)
+        if asker and (not d.get("author_cli") or not worked):
+            d["author_cli"], d["author_model"] = asker.cli, asker.model
         pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked, worked_models)
         small = lines < settings.get("review_small_lines") and not special
         moved = sorted(head[2][p][1].hex() for p in changed if p in head[2] and head[2][p][0] == b"160000")
@@ -2063,10 +2090,10 @@ def api_review_ask(ctx=Depends(signed)):
         payload = {"review": review, **({} if waits else {"cli": pick["cli"], **({"model": pick["model"]} if pick["model"] else {})})}
         store.enqueue_job(c, who, "codereview", agent=agent.name, ticket=tid, runner=agent.runner or None, payload=payload,
                           job_id=rid, not_before=dt.datetime.fromtimestamp(pick["wait"], dt.timezone.utc) if waits else None)
-        c.execute("insert into code_reviews (id, ticket_id, pass, state, tool, model, how, why, head, base, lines, requested_by) "
-                  "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        c.execute("insert into code_reviews (id, ticket_id, pass, state, tool, model, how, why, head, base, lines, requested_by, covers) "
+                  "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                   (rid, tid, review["pass"], "waiting" if waits else "running", pick.get("cli", ""), pick.get("model", ""),
-                   pick.get("how", ""), pick["why"][:300], head[0], base[0], lines, who))
+                   pick.get("how", ""), pick["why"][:300], head[0], base[0], lines, who, covers))
         if waits:
             store.append(c, S.console, tid, "ticket.note", {"text": f"Review waiting for a limit until about "
                          f"{when_words(dt.datetime.fromtimestamp(pick['wait'], dt.timezone.utc))}: {pick['why']}."})

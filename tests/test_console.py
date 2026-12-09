@@ -2968,3 +2968,53 @@ def test_every_way_in_checks_a_setting_and_every_review_checks_the_documents(sit
     finally:
         settings.change("review_baselines", None)
     assert "is a finding" in runner.REVIEW_BRIEF and "document" in runner.REVIEW_BRIEF
+
+
+def test_a_fix_first_is_cleared_only_by_a_ship_that_covers_its_commit(site, tmp_path):
+    """Found by the product's own review of 0.9.75 to 0.9.77: a fix first for one commit was cleared by a ship for a
+    different, harmless one. sut review now sends the commits between base and head; the console keeps those proven
+    by git's hashes to be ancestors of the head, and a fix first needs a later ship that covers its commit."""
+    import subprocess
+    from types import SimpleNamespace as NS
+    from sutradhar_agent import cli, gittree, settings
+    _, console, _, _ = site
+    repo = tmp_path / "r"
+    repo.mkdir()
+    g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+    g("init", "-q"); g("config", "user.email", "t@example.org"); g("config", "user.name", "t")
+    (repo / "a.py").write_text("x = 1\n"); g("add", "-A"); g("commit", "-qm", "x"); x = g("rev-parse", "HEAD")
+    (repo / "a.py").write_text("x = 2\n"); g("commit", "-qam", "h1"); h1 = g("rev-parse", "HEAD")
+    (repo / "a.py").write_text("x = 3\n"); g("commit", "-qam", "h2"); h2 = g("rev-parse", "HEAD")
+    g("checkout", "-q", x); (repo / "a.py").write_text("x = 1  # comment\n"); g("commit", "-qam", "h0"); h0 = g("rev-parse", "HEAD")
+    d = cli.review_request(NS(repo=str(repo), range=f"{x}..{h2}", ticket="T", author_cli="claude", author_model=""))
+    objs = [s.encode("utf-8", "surrogateescape") for s in d["chain"]]
+    assert gittree.ancestors_shown(h2, objs) == {h1, h2}
+    side = cli.review_request(NS(repo=str(repo), range=f"{x}..{h0}", ticket="T", author_cli="claude", author_model=""))
+    assert gittree.ancestors_shown(h2, objs + [s.encode("utf-8", "surrogateescape") for s in side["chain"]]) == {h1, h2}
+    assert gittree.ancestors_shown(h0, objs) == set()           # a commit sent but not on the way from the head: dropped
+    with console.S.pool.connection() as c:
+        tid = c.execute("select next_ticket_id() as t").fetchone()["t"]
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
+        add = lambda verdict, head, covers: c.execute(
+            "insert into code_reviews (id, ticket_id, state, verdict, head, covers, created_at) values (%s, %s, 'done', %s, %s, %s, "
+            "now() + (select count(*) from code_reviews) * interval '1 second')", (uuid.uuid4(), tid, verdict, head, covers))
+        add("fix first", h1, [h1])
+        add("ship", h0, [h0])                                    # a ship for a harmless commit beside it
+        assert f"fix first for commit {h1[:12]}" in console.review_blocks_closing(c, tid, [f"commit {h0}"])
+        add("ship", h2, [h1, h2])                                # a ship whose range holds the flawed commit
+        assert console.review_blocks_closing(c, tid, [f"commit {h2}"]) == ""
+    # with review_with fixed to a tool that did the ticket's work, the label is never "another tool"
+    console.WINDOWS.clear()
+    with console.S.pool.connection() as c:
+        c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', 'claude', 0)", (uuid.uuid4(),))
+    settings.change("review_with", "claude")
+    try:
+        assert console.choose_reviewer("grok", "", ["claude"], [])["how"] == "the same model in a fresh session"
+    finally:
+        settings.change("review_with", None)
+    # Get started: no runner asked since the console started and none touched a job lately: not "taking work"
+    console.SEEN.clear()
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set heartbeat_at = now() - interval '3 hours' where heartbeat_at > now() - interval '3 hours'")
+        step = next(s for s in console.setup_steps(c, {}) if s["id"] == "runner")
+    assert not step["done"] and "taking work" not in step["why"]
