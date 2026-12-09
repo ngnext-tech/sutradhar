@@ -24,6 +24,9 @@ An author reviews the paths they thought of. On one day of releases, a second mo
      file, makes a full review, never a one-question one, and never "documents only", whatever the path is called.
    - The diff the reviewer reads begins with every path the change touches and whether it was added, deleted or
      changed. A change whose diff is larger than 5 MB is refused, never cut: review it in smaller ranges.
+   - Beside the tree after the change (`code/`), the review's folder holds every changed path as it was before
+     (`before/`). A binary file shows in the diff by its size; the reviewer compares its two versions and is told to
+     say fix first for one it cannot judge. An executable file is never documents and never a small change.
    - A review starts at an **accepted commit**: one a review already said ship for, or a baseline set in Settings
      (`review_baselines`). The diff from an accepted tree to the head shows everything new, whatever happened between,
      so nothing can slip in below a base the caller picks. Nothing else is accepted: before an installation's first
@@ -71,4 +74,5 @@ A sentence under the heading says what Sutradhar would pick right now.
 - The gate knows the commit that was reviewed, not what is deployed. A closing that names the reviewed commit while something else was deployed is caught only by the deploy checks.
 - A review runs on the server: the agent named by `code_reviewer` must have its runner there.
 - Usage windows are known from what runners reported since the console last started. A tool no run has reported counts as free.
+- A reviewer cannot always judge a binary file; it is told to say fix first then, and the owner's own closing decides.
 - The reviewer can be wrong. Each finding must name a concrete failing case so it can be checked, and the author writes a test that fails without the fix.

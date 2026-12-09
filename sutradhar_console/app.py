@@ -1971,8 +1971,8 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
             header.append(f"{names.get(a_mode, a_mode) or 'nothing'} ({a_mode or '-'}) -> {names.get(b_mode, b_mode) or 'nothing'} ({b_mode or '-'})\n")
         text = all(m in ("", "100644", "100755") for m in (a_mode, b_mode)) and not any(
             x is not None and b"\0" in x for x in (a, b))
-        if not text or a_mode != b_mode and a_mode and b_mode:
-            special = True                      # a mode, a link, a submodule or a binary: never a small review
+        if not text or a_mode != b_mode and a_mode and b_mode or "100755" in (a_mode, b_mode):
+            special = True                      # a mode, an executable, a link, a submodule or a binary: never small
         if text:
             ta = (a or b"").decode("utf-8", "replace").splitlines(keepends=True)
             tb = (b or b"").decode("utf-8", "replace").splitlines(keepends=True)
@@ -2040,7 +2040,8 @@ def api_review_ask(ctx=Depends(signed)):
         pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked, worked_models)
         small = lines < settings.get("review_small_lines") and not special
         moved = sorted(head[2][p][1].hex() for p in changed if p in head[2] and head[2][p][0] == b"160000")
-        review = {"ticket": tid, "archive": str(head[1]), "diff": str(dpath), "worked": worked, "submodules": moved,
+        review = {"ticket": tid, "archive": str(head[1]), "base_archive": str(base[1]), "changed": changed,
+                  "diff": str(dpath), "worked": worked, "submodules": moved,
                   "author_cli": str(d.get("author_cli") or ""), "author_model": str(d.get("author_model") or ""),
                   "head": head[0], "base": base[0], "lines": lines, "small": small, "pass": 2 if second else 1,
                   "before": (last["findings"][-6000:] if second else ""), "id": str(rid)}

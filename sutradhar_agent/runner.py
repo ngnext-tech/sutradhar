@@ -523,7 +523,9 @@ REVIEW_BRIEF = """You review a change for the owner, before it ships. You read; 
 To try something for real, work only in a new folder inside this review's folder (mkdir tries/NAME), and never delete
 anything, there or anywhere: leave what you made. A command that deletes stops to ask the owner, and he is not watching.
 
-The change is in this folder: `changes.diff` is the diff, `code/` is the whole tree after it.{mistakes}
+The change is in this folder: `changes.diff` is the diff, `code/` is the whole tree after it, and `before/` holds every
+changed path as it was before (a file not there was added). A binary file is shown in the diff by its size only:
+compare its two versions, and say fix first for one whose change you cannot judge.{mistakes}
 {lens}
 Answer as a numbered list, most serious first. For each finding: the file and line, what is wrong, and the concrete
 case that goes wrong (an input, a click, a sequence). A finding with no concrete case is not a finding. Say "no findings"
@@ -606,6 +608,16 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
             if out:                             # kept in the tree's hash; not made in the review's folder
                 (folder / "links-left-out.txt").write_text("\n".join(f"{m.name} -> {m.linkname}" for m in out) + "\n")
             tf.extractall(folder / "code", members=[m for m in members if m not in out], filter="data")
+        # every changed path as it was before, so a deletion or a binary patch has something to compare with
+        base_archive, touched = Path(str(rv.get("base_archive") or "")), set(rv.get("changed") or ())
+        if base_archive.is_file() and base_archive.parent.parent == archive.parent.parent and touched:
+            (folder / "before").mkdir(exist_ok=True)
+            with tarfile.open(base_archive) as tf:
+                was = [m for m in tf.getmembers() if m.name in touched and (m.isfile() or m.issym())
+                       and not (m.issym() and gittree.leaves_tree(m.name, m.linkname))]
+                if sum(m.size for m in was) > REVIEW_MOST_BYTES:
+                    return failed("the earlier versions of the changed files are larger than a review takes")
+                tf.extractall(folder / "before", members=was, filter="data")
     except (tarfile.TarError, OSError, ValueError) as e:
         return failed(f"the files of the review could not be unpacked: {e}")
     diff = Path(str(rv.get("diff") or ""))

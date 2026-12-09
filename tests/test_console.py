@@ -2523,7 +2523,8 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
         g("init", "-q"); g("config", "user.email", "t@example.org"); g("config", "user.name", "t")
         (repo / "README.md").write_text("r\n"); g("add", "-A"); g("commit", "-qm", "base"); h0 = g("rev-parse", "HEAD")
-        (repo / "app.py").write_text("print('hi')\n"); g("add", "-A"); g("commit", "-qm", "one"); h1 = g("rev-parse", "HEAD")
+        (repo / "app.py").write_text("print('hi')\n"); (repo / "README.md").write_text("r\nx\n")
+        g("add", "-A"); g("commit", "-qm", "one"); h1 = g("rev-parse", "HEAD")
         (repo / "app.py").write_text("print('hi')\nprint('fixed')\n"); g("commit", "-qam", "two"); h2 = g("rev-parse", "HEAD")
 
         def up(name, data):
@@ -2571,7 +2572,11 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         assert job["kind"] == "codereview"
         runner.handle(job, api, "runner-t", 60)
         assert seen["mode"] == "read-only" and (pathlib.Path(seen["cwd"]) / "code" / "app.py").is_file()
-        assert (pathlib.Path(seen["cwd"]) / "changes.diff").read_text().startswith("Every path this change touches (1):\n  added: app.py\n")
+        assert (pathlib.Path(seen["cwd"]) / "changes.diff").read_text().startswith(
+            "Every path this change touches (2):\n  changed: README.md\n  added: app.py\n")
+        # every changed path as it was before is beside the tree, so a deletion or a binary patch can be compared
+        assert (pathlib.Path(seen["cwd"]) / "before" / "README.md").read_text() == "r\n"
+        assert not (pathlib.Path(seen["cwd"]) / "before" / "app.py").exists() and "`before/`" in seen["prompt"]
         assert "verdict: ship" in seen["prompt"] and "concrete" in seen["prompt"]
         page = client.get("/ticket/T-0001").text
         assert f"Reviewed {h0[:7]}..{h1[:7]} by codex gpt-x (another tool)" in page and "Fix first." in page
@@ -2644,6 +2649,17 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
             with console.S.pool.connection() as c:
                 c.execute("update jobs set state = 'cancelled' where id = %s", (r.json()["id"],))
                 c.execute("update code_reviews set state = 'failed' where id = %s", (r.json()["id"],))
+        # an executable is never "documents", whatever it is called (found by the product's own review of 0.9.77)
+        hx = g("rev-parse", "HEAD")
+        settings.change("review_baselines", f"{h0}, {h2}, {h3}, {hx}")
+        (repo / "LICENSE").write_text("#!/bin/sh\necho hi\n"); g("add", "-A"); g("update-index", "--chmod=+x", "LICENSE")
+        g("commit", "-qm", "exe")
+        r = ask2(g("rev-parse", "HEAD"), hx)
+        assert "line" not in r.json() and r.json()["small"] is False
+        api.call("POST", "/api/jobs/claim")
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where id = %s", (r.json()["id"],))
+            c.execute("update code_reviews set state = 'failed' where id = %s", (r.json()["id"],))
         with console.S.pool.connection() as c:
             assert "fix first" in console.review_blocks_closing(c, "T-0001")
             # a ship holds for the commit it reviewed: the closing names it, or it is refused
