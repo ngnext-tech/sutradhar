@@ -164,3 +164,5 @@ pre.file { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9em; }
 .made { margin: 2.5rem 0 0; text-align: center; font-size: 0.78rem; color: var(--soft); }
 .made a { color: inherit; }
 body.chat .made { display: none; }
+.find input[type=text] { flex: 1 1 14rem; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem; }
+.notice { border-left: 3px solid var(--accent); padding: 0.3rem 0.6rem; }

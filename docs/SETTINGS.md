@@ -1,6 +1,6 @@
 # Settings
 
-Status: built 2026-12-05 (0.9.42); `copy_transcripts` since 0.9.49. Code: `sutradhar_agent/settings.py`. Tests: `tests/test_settings.py`.
+Status: built 2026-12-05 (0.9.42); `copy_transcripts` since 0.9.49; changed from the console's Settings page since 0.9.65. Code: `sutradhar_agent/settings.py`. Tests: `tests/test_settings.py`.
 
 How an installation behaves is set in one file its owner can read and change: `settings.json` in the private data folder (`NG_NEXT_SUTRADHAR_DATA`). Nothing about a particular installation is in this repository. Each machine has its own data folder and so its own file.
 
@@ -66,6 +66,18 @@ Changing the answer needs no restart; the runner reads it again on every pass. C
 | `machines` | Names the owner may use for a machine when he asks for a session on it, each with the runner on that machine | `sutradhar_console/app.py` |
 | `mail_app_config` | Where the mail watch finds the mail application's own settings file (a path outside the repository; the file is read in place) | `tools/mail_watch.py` |
 | `writer_required_from` | For ticket files from before the database: the date from which every log line must name its writer | `tools/sutradhar.py` |
+
+## Changing a setting from the console
+
+The console's Settings page (`/settings`, linked from Activity) shows every key of the first table, with its value on the server, the values a runner has of its own, and what it does. Under each is a box to change it, and where it applies: here, on the server, or for one runner.
+
+- **The value is checked first.** A number must be a whole number of 1 or more (`poll_seconds`: 0.2 to 3600 seconds); a word must be one the key knows; `helper_tool` takes only tools Sutradhar can start; `blocked_sites` must name at least one host; `source_url` must be a web address. A value that does not fit is refused with what the key takes, and the file is not touched.
+- **The file is changed safely.** The file as it was is copied into `settings-backups/` beside it first (the last 30 are kept); the new file replaces the old one in one step; only the one key changes, and every other key, those read at start included, stays as it was. A file that cannot be read is never written over. Each change is written to `settings-backups/changes.jsonl` (when, who, which key, for which runner, before and after) and the latest are listed on the page.
+- **An empty box takes a value out.** The value then comes from the top of the file, or is the default.
+- **A value for a runner** is kept in the server's file under `runners`. A runner on the server reads it there. A runner on another machine that keeps a working copy (`--local`) copies it into its own machine's file, under `runners`, when it next syncs (every three minutes by default). A key is taken out there again only if it came from the server, so a value set by hand on that machine stays until the same key is set for that runner on the page. A runner whose file cannot be read leaves it alone and says so in its sync state (`settings_problem`).
+- **What the page does not change:** an environment variable (`NG_NEXT_SUTRADHAR_<KEY>`) comes first, and the page says so beside a key set that way; the keys read at start (the second table below) are changed in the file.
+
+Only the signed-in owner can save, and only from the console's own page: a form sent from another site is refused.
 
 ## An example
 

@@ -2028,3 +2028,33 @@ def test_the_settings_page_shows_every_setting_and_every_agent(site):
     for key in settings.DEFAULTS:
         assert f'id="setting-{key}"' in page.text, key
     assert '<a href="/talk/helper">helper</a>' in page.text and "not separate programs" in page.text
+
+
+def test_the_owner_changes_a_setting_from_the_settings_page_and_a_runner_gets_its_own(site):
+    client, console, remote, root = site
+    from sutradhar_agent import settings
+    if client.get("/settings").status_code != 200:                        # the owner is signed in when the whole file runs
+        return
+    f = root / "data" / "settings.json"
+    r = client.post("/settings/set", data={"key": "per_agent", "value": "3", "where": ""})
+    assert r.status_code == 303 and "saved=per_agent" in r.headers["location"]
+    assert json.loads(f.read_text(encoding="utf-8"))["per_agent"] == 3 and settings.get("per_agent") == 3
+    r = client.post("/settings/set", data={"key": "per_agent", "value": "many", "where": ""})
+    assert r.status_code == 400 and settings.get("per_agent") == 3                                 # refused, file unchanged
+    assert "Not saved: per_agent takes a whole number" in r.text
+    r = client.post("/settings/set", data={"key": "helper_tool", "value": "grok, codex", "where": "runner-t"})
+    assert r.status_code == 303 and json.loads(f.read_text(encoding="utf-8"))["runners"]["runner-t"] == {"helper_tool": "grok, codex"}
+    assert client.post("/settings/set", data={"key": "per_agent", "value": "2", "where": "no-such-runner"}).status_code == 400
+    assert client.post("/settings/set", data={"key": "no_such_key", "value": "1"}).status_code == 400
+    assert client.post("/settings/set", data={"key": "per_agent", "value": "4"},
+                       headers={"origin": "https://elsewhere.example"}).status_code == 403          # another site cannot change it
+    assert signed(client, remote["runner-t"], "GET", "/api/sync").json()["settings"] == \
+        {"runner": "runner-t", "values": {"helper_tool": "grok, codex"}}                           # what the runner takes home
+    assert signed(client, remote["runner-u"], "GET", "/api/sync").json()["settings"]["values"] == {}
+    page = client.get("/settings").text
+    assert "per_agent" in page and "(not set) &rarr; 3" in page and "for runner-t" in page
+    client.post("/settings/set", data={"key": "per_agent", "value": "", "where": ""})                   # empty: taken out again
+    client.post("/settings/set", data={"key": "helper_tool", "value": "", "where": "runner-t"})
+    assert "per_agent" not in json.loads(f.read_text(encoding="utf-8")) and settings.get("per_agent") == 2
+    assert "runners" not in json.loads(f.read_text(encoding="utf-8"))
+    assert len(list((root / "data" / "settings-backups").glob("settings.json.*"))) >= 3

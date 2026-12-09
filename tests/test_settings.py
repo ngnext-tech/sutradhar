@@ -110,3 +110,68 @@ def test_helper_tools_are_tried_in_the_order_the_owner_gave(tmp_path, monkeypatc
     assert runner.helper("x", str(tmp_path), 10) == "split" and tried == ["codex", "grok"]    # codex gave nothing: grok answered
     monkeypatch.setattr(adapters, "helper_text", lambda tool, *a: "")
     assert runner.helper("x", str(tmp_path), 10) == "" and "no helper tool could answer" in runner.HELPER_SAID["why"]
+
+
+def test_a_typed_value_is_checked_before_it_is_kept(tmp_path, monkeypatch):
+    p = settings.parse
+    assert p("parallel", " 4 ") == 4 and p("poll_seconds", "0.5") == 0.5 and p("copy_transcripts", "ALL") == "all"
+    assert p("helper_tool", "Codex; grok, codex") == "codex, grok" and p("helper_tool", "ask") == "ask"
+    assert p("blocked_sites", "https://Example.org/x, other.example") == "example.org, other.example"
+    assert p("source_url", "https://example.org/copy") == "https://example.org/copy" and p("server_name", "  the  box ") == "the box"
+    for key, bad in (("parallel", "0"), ("parallel", "2.5"), ("poll_seconds", "never"), ("copy_transcripts", "some"),
+                     ("refuse_browser_name", "maybe"), ("helper_tool", "gemini"), ("blocked_sites", "nothing"),
+                     ("source_url", "javascript:alert(1)"), ("server_name", "x" * 81), ("no_such", "1")):
+        try:
+            p(key, bad)
+        except ValueError as e:
+            assert str(e), key
+        else:
+            raise AssertionError(f"{key}={bad!r} was taken")
+
+
+def test_a_change_keeps_the_old_file_and_never_writes_over_one_it_cannot_read(tmp_path, monkeypatch):
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    f = tmp_path / "settings.json"
+    f.write_text(json.dumps({"access": {"team": "t"}, "per_agent": 3}), encoding="utf-8")
+    assert settings.change("parallel", 4, "runner-b") is True and settings.change("parallel", 4, "runner-b") is False
+    data = json.loads(f.read_text(encoding="utf-8"))
+    assert data == {"access": {"team": "t"}, "per_agent": 3, "runners": {"runner-b": {"parallel": 4}}}   # nothing else touched
+    assert settings.get("parallel", "runner-b") == 4
+    assert len(list((tmp_path / "settings-backups").glob("settings.json.*"))) == 1
+    assert settings.changes()[0] == {**settings.changes()[0], "key": "parallel", "runner": "runner-b", "before": None, "after": 4}
+    f.write_text("{ broken", encoding="utf-8")
+    try:
+        settings.change("per_agent", 2)
+    except ValueError as e:
+        assert "not written over" in str(e)
+    assert f.read_text(encoding="utf-8") == "{ broken"
+
+
+def test_a_runner_takes_its_values_from_the_server_and_leaves_its_own_alone(tmp_path, monkeypatch):
+    from sutradhar_agent.local import Sync
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path / "data"))
+    (tmp_path / "data").mkdir()
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_HELPER_TOOL", raising=False)       # the environment would come first
+    f = tmp_path / "data" / "settings.json"
+    f.write_text(json.dumps({"copy_transcripts": "all", "runners": {"runner-l": {"parallel": 3}}}), encoding="utf-8")
+    said = {"values": {"helper_tool": "grok"}}
+
+    class Api:
+        def call(self, method, path, data=None, timeout=30):
+            if path.startswith("/api/next-ticket-id"):
+                return {"id": "T-9999"}
+            return {"cursor": "", "ids": [], "files": [], "tickets": [], "settings": {"runner": "runner-l", "values": said["values"]}}
+
+    sync = Sync(Api(), tmp_path / "wc", tmp_path / "sync.json")
+    (tmp_path / "wc" / "tickets").mkdir(parents=True)
+    sync.pull()
+    data = json.loads(f.read_text(encoding="utf-8"))
+    assert data["runners"]["runner-l"] == {"parallel": 3, "helper_tool": "grok"} and data["copy_transcripts"] == "all"
+    assert settings.helper_tools("runner-l") == ["grok"] and sync.state["settings_taken"] == ["helper_tool"]
+    said["values"] = {}                                       # taken out on the server: taken out here too
+    sync.pull()
+    assert json.loads(f.read_text(encoding="utf-8"))["runners"]["runner-l"] == {"parallel": 3}   # the hand-set value stays
+    f.write_text("{ broken", encoding="utf-8")
+    said["values"] = {"parallel": 5}
+    sync.pull()                                               # the copy still syncs; the unreadable file is left alone
+    assert "not written over" in sync.state["settings_problem"] and f.read_text(encoding="utf-8") == "{ broken"

@@ -117,6 +117,16 @@ class Sync:
                         changed += 1
         if "gate" in r:                            # the owner's saved rules, for checks made offline
             changed += _write_if_changed(self.dir / "gate-rules.json", json.dumps(r["gate"], indent=1, sort_keys=True))
+        own = r.get("settings")                    # what the owner set for this runner on the server's Settings page
+        if isinstance(own, dict) and own.get("runner") and isinstance(own.get("values"), dict):
+            before = settings.load()
+            try:                                   # a file that cannot be read is left alone; the copy still syncs
+                self.state["settings_taken"] = settings.take_for_runner(own["runner"], own["values"],
+                                                                        self.state.get("settings_taken") or [])
+                self.state.pop("settings_problem", None)
+            except (ValueError, OSError) as e:
+                self.state["settings_problem"] = str(e)
+            changed += settings.load() != before
         self.state["cursor"] = r["cursor"] or self.state["cursor"]
         self._drop_used()
         while len(self.state["reserved"]) < 5:     # ticket numbers to use while offline

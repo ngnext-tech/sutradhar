@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.63 (`VERSION`).
+0.9.65 (`VERSION`; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -27,6 +27,7 @@ The state of a particular installation (what runs where, since when, what waits 
 | Second machine | Working copy, outbox for offline writes, nightly snapshots, a standby console | `sutradhar_agent/local.py`, `sutradhar_console/standby.py` |
 | Notifications | Web push to the owner's own devices | `sutradhar_console/push.py` |
 | Files | A file named in an answer opens in the console; the owner can give a file | `sutradhar_console/files.py` |
+| Settings page | Every setting with its value here and per runner, changed from the console: checked, the old file kept, each change logged; a runner's own values reach its machine at its next sync | `docs/SETTINGS.md` |
 | Thread sync | A `claude` session run on one machine can be opened on the other, in the matching folder. The same for `grok` sessions when a pass names them (`--tools claude,grok`) | `sutradhar_agent/threads/` |
 | Nightly dump and export | A checked dump, 14 kept; every ticket as a file in a local git repository | `deploy/nightly.sh` |
 | Settings | One file in the data folder; every key has a default | `docs/SETTINGS.md` |

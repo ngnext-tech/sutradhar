@@ -21,6 +21,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import time
 from pathlib import Path
 
 DEFAULTS: dict = {
@@ -145,6 +147,159 @@ def copy_transcripts(runner: str = "") -> str:
     has not answered, and nothing is copied until they do."""
     said = str(get("copy_transcripts", runner)).strip().lower()
     return said if said in COPY_ANSWERS else "ask"
+
+
+# ---------------------------------------------------------------- changing a setting
+
+WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds")
+KEPT_COPIES = 30
+
+
+def parse(key: str, text: str):
+    """The value the owner typed for one setting, checked, in the form the file keeps it.
+    Raises ValueError with a sentence the owner can read when it cannot be used."""
+    if key not in DEFAULTS:
+        raise ValueError(f"there is no setting {key!r}")
+    t = " ".join(str(text).split())
+    if key in WHOLE_NUMBERS:
+        if not t.isdigit() or int(t) < 1:
+            raise ValueError("a whole number of 1 or more")
+        return int(t)
+    if key == "poll_seconds":
+        try:
+            n = float(t)
+        except ValueError:
+            raise ValueError("a number of seconds, such as 3 or 0.5") from None
+        if not 0.2 <= n <= 3600:
+            raise ValueError("a number of seconds from 0.2 to 3600")
+        return n
+    word = t.lower()
+    if key == "copy_transcripts":
+        if word not in COPY_ANSWERS + ("ask",):
+            raise ValueError("all, none or ask")
+        return word
+    if key == "refuse_browser_name":
+        if word not in ("yes", "no"):
+            raise ValueError("yes or no")
+        return word
+    if key == "helper_tool":
+        if word == "ask":
+            return word
+        names = [n.strip() for n in word.replace(";", ",").split(",") if n.strip()]
+        wrong = [n for n in names if n not in HELPER_TOOLS]
+        if not names or wrong:
+            raise ValueError("one or more of " + ", ".join(HELPER_TOOLS) + " with commas between them, or ask"
+                             + (f" ({', '.join(wrong)} is not one)" if wrong else ""))
+        return ", ".join(dict.fromkeys(names))
+    if key == "blocked_sites":
+        if word == "none":
+            return word
+        hosts = list(dict.fromkeys(h.strip(".").lower() for h in re.findall(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", t)))
+        if not hosts:
+            raise ValueError("host names with commas between them, such as example.org, or none")
+        return ", ".join(hosts)
+    if key == "source_url":
+        if not re.fullmatch(r"https?://[^\s\"'<>]+", t):
+            raise ValueError("an address that starts with https://")
+        return t
+    if not t or len(t) > 80:
+        raise ValueError("a short name, 1 to 80 characters")
+    return t
+
+
+def _raw(f: Path) -> dict:
+    """The file as it is on disk now. A file that cannot be read is never written over."""
+    if not f.is_file():
+        return {}
+    data = json.loads(f.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("settings.json does not hold an object")
+    return data
+
+
+def change(key: str, value, runner: str = "", who: str = "owner") -> bool:
+    """Set one setting in this machine's file, or take it out when value is None (the value then comes
+    from the top of the file or the default). For a runner it goes under "runners". The file as it was
+    is kept in settings-backups/ first, the new file replaces the old in one step, and the change is
+    written to settings-backups/changes.jsonl. Returns whether anything changed."""
+    f = _file()
+    if f is None:
+        raise ValueError("no data folder: NG_NEXT_SUTRADHAR_DATA is not set")
+    if key not in DEFAULTS:
+        raise ValueError(f"there is no setting {key!r}")
+    try:
+        data = _raw(f)
+    except ValueError as e:
+        raise ValueError(f"{f} cannot be read as it is ({e}); it is not written over") from None
+    place = data
+    if runner:
+        place = data.setdefault("runners", {}).setdefault(runner, {})
+        if not isinstance(place, dict):
+            raise ValueError(f"runners.{runner} in {f} is not an object; it is not written over")
+    before = place.get(key)
+    if value is None:
+        if key not in place:
+            return False
+        del place[key]
+        if runner and not place:
+            del data["runners"][runner]
+            if not data["runners"]:
+                del data["runners"]
+    elif before == value:
+        return False
+    else:
+        place[key] = value
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    if f.is_file():
+        kept = f.parent / "settings-backups"
+        kept.mkdir(exist_ok=True)
+        shutil.copy2(f, kept / f"settings.json.{stamp}.{time.time_ns() % 10**9:09d}")      # several in one second: each kept
+        for old in sorted(kept.glob("settings.json.*"))[:-KEPT_COPIES]:
+            old.unlink()
+    tmp = f.with_name(f".settings.json.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, f)
+    _cache["mtime"] = None
+    log = f.parent / "settings-backups" / "changes.jsonl"
+    log.parent.mkdir(exist_ok=True)
+    with log.open("a", encoding="utf-8") as out:
+        out.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "who": who, "key": key, "runner": runner,
+                              "before": before, "after": value}, ensure_ascii=False) + "\n")
+    return True
+
+
+def changes(n: int = 15) -> list[dict]:
+    """The latest changes made through change(), newest first."""
+    f = _file()
+    log = f.parent / "settings-backups" / "changes.jsonl" if f else None
+    if not log or not log.is_file():
+        return []
+    out = []
+    for line in log.read_text(encoding="utf-8").splitlines()[-n:]:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out[::-1]
+
+
+def for_runner(runner: str) -> dict:
+    """On the server: the values set for one runner, which the runner copies into its own machine's file."""
+    own = (load().get("runners") or {}).get(runner)
+    return {k: v for k, v in own.items() if k in DEFAULTS} if isinstance(own, dict) else {}
+
+
+def take_for_runner(runner: str, values: dict, taken: list) -> list:
+    """On a runner's machine: make its own file hold the values the server keeps for it. A key is taken
+    out again only if it came from the server before (taken), so a value set here by hand stays until
+    the same key is set for this runner on the server. Returns the keys now taken from the server."""
+    for key, value in values.items():
+        if key in DEFAULTS:
+            change(key, value, runner, who="server")
+    for key in taken:
+        if key not in values and key in DEFAULTS:
+            change(key, None, runner, who="server")
+    return sorted(k for k in values if k in DEFAULTS)
 
 
 # ---------------------------------------------------------------- the console installed on this machine

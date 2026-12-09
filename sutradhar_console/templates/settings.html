@@ -5,7 +5,8 @@
 {% block main %}
 <p class="crumb"><a href="/activity">Activity</a></p>
 <div class="head"><h1>Settings</h1></div>
-<p class="hint">How this installation is set, as the console on {{ server_name }} reads it. This page only shows for now: a setting is changed in <code>settings.json</code> in the data folder of the machine it is for (each machine has its own file; a runner's own values can also stand under <code>runners</code>). What each one does is in <code>docs/SETTINGS.md</code>.</p>
+<p class="hint">How this installation is set, as the console on {{ server_name }} reads it, and where you change it. A value saved here goes into <code>{{ file }}</code>; the file as it was is kept in <code>settings-backups</code> beside it. A value for one runner is kept there under <code>runners</code> and copied into that runner's own machine's file when it next syncs, within a few minutes. Leave the box empty and save to take a value out: it then comes from the top of the file, or is the default. Each other machine also has its own file; a value set there by hand stays until the same setting is saved here for that runner.</p>
+{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
 
 <h2>Agents</h2>
 <p class="hint">An agent is a name, a brief and a set of rules over one of the model tools you already use; agents are not separate programs, and several can be the same tool underneath. Each runs on the machine named here, in its own folder, with its own tool unless you pick another for a message.</p>
@@ -22,8 +23,20 @@
   <li id="setting-{{ s.key }}"><b><code>{{ s.key }}</code></b> {% if s.changed %}<span class="st st-done">set</span>{% else %}<span class="st st-cancelled">default</span>{% endif %}
   <p class="pre"><b>Here:</b> {{ s.value }}{% if s.changed %} <span class="hint">(default {{ s.default }})</span>{% endif %}{% for r, v in s.runners %}
 <b>{{ r }}:</b> {{ v }}{% endfor %}
-{{ s.what }}</p></li>
+{{ s.what }}</p>
+  {% if s.env %}<p class="hint">Set on this machine by the environment variable NG_NEXT_SUTRADHAR_{{ s.key|upper }}, which comes first: a value saved here for this server does not change what is used until that variable is removed.</p>{% endif %}
+  <form class="find" method="post" action="/settings/set">
+    <input type="hidden" name="key" value="{{ s.key }}">
+    <input type="text" name="value" value="{{ s.value }}" aria-label="New value of {{ s.key }}">
+    <select name="where" aria-label="Where {{ s.key }} applies"><option value="">here, for {{ server_name }}</option>{% for r in runners %}<option value="{{ r }}">for {{ r }} only</option>{% endfor %}</select>
+    <button type="submit">Save</button>
+  </form></li>
 {% endfor %}</ol>
+
+<h2>Changes made here</h2>
+{% if changes %}<ol class="log">{% for c in changes %}
+  <li><code>{{ c.key }}</code>{% if c.runner %} for {{ c.runner }}{% endif %}: {{ c.before if c.before is not none else "(not set)" }} &rarr; {{ c.after if c.after is not none else "(taken out)" }} <span class="hint">by {{ c.who }}, {{ c.at }}</span></li>
+{% endfor %}</ol>{% else %}<p class="hint">None yet.</p>{% endif %}
 
 <h2>More</h2>
 <ul class="plain"><li><a href="/routines">Routines</a>: what runs by itself, for which agent, how often and how.</li></ul>

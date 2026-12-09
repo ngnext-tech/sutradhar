@@ -1303,22 +1303,62 @@ def setting_texts() -> dict[str, str]:
 
 
 @app.get("/settings", response_class=HTMLResponse)
-def settings_page(request: Request, _: str = Depends(owner)):
+def settings_page(request: Request, saved: str = "", _: str = Depends(owner)):
+    return settings_view(request, saved)
+
+
+def settings_view(request: Request, saved: str = "", refused: str = "", why: str = "") -> HTMLResponse:
     texts, data = setting_texts(), settings.load()
     per_runner = data.get("runners") or {}
     rows = []
     for key, default in settings.DEFAULTS.items():
         value = settings.get(key)
         rows.append({"key": key, "default": default, "value": value, "changed": str(value) != str(default),
+                     "in_file": key in data, "env": os.environ.get("NG_NEXT_SUTRADHAR_" + key.upper(), ""),
                      "runners": [(r, v[key]) for r, v in sorted(per_runner.items()) if isinstance(v, dict) and key in v],
                      "what": texts.get(key, "")})
+    notice = ""
+    if refused in settings.DEFAULTS:
+        notice = f"Not saved: {refused} takes {why[:300]}."
+    elif saved in settings.DEFAULTS:
+        notice = f"Saved {saved}."
     good, _bad = routines.all_routines()
     count = {}
     for r in good.values():
         count[r.agent] = count.get(r.agent, 0) + 1
     agents = [{"name": p.name, "title": p.title, "cli": p.cli or "claude", "model": p.model, "runner": p.runner, "cwd": p.cwd,
                "routines": count.get(p.name, 0)} for p in sorted(profiles.all_profiles().values(), key=lambda p: p.name)]
-    return page(request, "settings.html", rows=rows, agents=agents)
+    return page(request, "settings.html", rows=rows, agents=agents, runners=runner_names(), notice=notice,
+                changes=settings.changes(), refused=refused, file=str(settings._file() or "settings.json"))
+
+
+def runner_names() -> list[str]:
+    """The runners the owner can set a value for: those that took work in the last 30 days, those
+    named by an agent, and those that already have values of their own."""
+    names = set((settings.load().get("runners") or {}).keys())
+    names |= {p.runner for p in profiles.all_profiles().values() if p.runner}
+    with S.pool.connection() as c:
+        names |= {r["claimed_by"] for r in c.execute(
+            "select distinct claimed_by from jobs where claimed_by is not null and claimed_at > now() - interval '30 days'")}
+    return sorted(n for n in names if n and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", n))
+
+
+@app.post("/settings/set")
+def settings_set(request: Request, key: str = Form(...), value: str = Form(""), where: str = Form(""), _: str = Depends(owner)):
+    """The owner changes one setting from the Settings page: in this server's file, or for one runner
+    (kept here under "runners" and copied to that runner's own machine at its next sync). An empty
+    value takes the setting out, so the value comes from the top of the file or the default."""
+    if key not in settings.DEFAULTS:
+        raise HTTPException(400, "no such setting")
+    if where and where not in runner_names():
+        raise HTTPException(400, "no such runner")
+    try:
+        settings.change(key, settings.parse(key, value) if value.strip() else None, where)
+    except ValueError as e:                        # said on the page itself; the reason never travels in a link
+        resp = settings_view(request, refused=key, why=str(e))
+        resp.status_code = 400
+        return resp
+    return RedirectResponse(f"/settings?saved={key}#setting-{key}", status_code=303)
 
 
 @app.get("/routines", response_class=HTMLResponse)
@@ -1731,6 +1771,7 @@ def api_sync(since: str = "", ctx=Depends(signed)):
     with S.pool.connection() as c:
         gate = {r["action_type"]: r["treatment"] for r in c.execute("select action_type, treatment from risk_rules")}
     return {"cursor": cursor.isoformat() if cursor else "", "ids": ids, "files": files, "gate": gate,
+            "settings": {"runner": ctx[0], "values": settings.for_runner(ctx[0])},
             "tickets": [{"id": r["id"], "last_seq": r["last_seq"], "text": r["text"]} for r in rows]}
 
 
