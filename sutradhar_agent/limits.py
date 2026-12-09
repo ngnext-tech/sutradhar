@@ -30,6 +30,14 @@ import time
 from pathlib import Path
 
 MOST_HELD_MINUTES = 8 * 1440        # a weekly limit can be days away; a job is never held longer than this
+# An account out of credits (a team workspace, prepaid use) does not come back at a reset: someone must add
+# credits. Its jobs are held this long between tries, and the owner is told that it needs a refill.
+CREDITS = re.compile(r"out of credits|insufficient credits?|credit balance is too low|no credits? (?:left|remaining)|ask your workspace owner to refill", re.I)
+CREDITS_WAIT_MINUTES = 180
+
+
+def out_of_credits(text: str) -> bool:
+    return bool(CREDITS.search(text or ""))
 WARN_AT = 0.9                       # a window this full is told to the owner before it runs out
 MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
 DAYS = {d: i for i, d in enumerate(("mon", "tue", "wed", "thu", "fri", "sat", "sun"))}
@@ -106,7 +114,8 @@ def codex_session_file(header: str, home: Path | None = None, now: float | None 
             found = sorted(day.glob(f"rollout-*{m.group(1)}.jsonl")) if day.is_dir() else []
             if found:
                 return found[-1]
-    return None
+    found = sorted(root.glob(f"*/*/*/rollout-*{m.group(1)}.jsonl")) if root.is_dir() else []    # a session resumed days later
+    return found[-1] if found else None
 
 
 def _find(obj, key: str):
@@ -175,7 +184,7 @@ def said_limit(text: str) -> bool:
     says so outright, or a word of limits together with a word of waiting or resetting."""
     if not text:
         return False
-    return bool(STRONG.search(text) or (WEAK.search(text) and WAIT.search(text)))
+    return bool(STRONG.search(text) or (WEAK.search(text) and WAIT.search(text)) or CREDITS.search(text))
 
 
 def reset_minutes(text: str, now: float | None = None) -> int:

@@ -388,7 +388,7 @@ def why_not_continued(st: dict, pr, name: str, cwd: str, why: str) -> str:
         return f"this message is done with {pr.cli}; the thread's last turn was on {cli or 'another tool'}"
     if on != name:
         return f"the thread's session is on {on.removeprefix('runner-') or 'another machine'}"
-    if pr.cli != "claude":
+    if pr.cli not in CONTINUED:
         return f"a {pr.cli} session {NOT_YET}"
     if not sid:
         return "its last turn left no session to continue"
@@ -398,7 +398,7 @@ def why_not_continued(st: dict, pr, name: str, cwd: str, why: str) -> str:
         return "the chief works in its own folder"
     if why == "named in the owner's message" and cwd != was:
         return f"the work moved to {cwd}"
-    if not was or not session_here(was, sid):
+    if not was or not session_here(was, sid, pr.cli):
         return "its last session is not on this machine any more"
     return ""
 
@@ -471,10 +471,21 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
     return "\n\n".join(x for x in parts if x), ask
 
 
-def session_here(cwd: str, sid: str) -> bool:
-    """Whether this machine holds the transcript of that Claude session for that folder."""
+def session_here(cwd: str, sid: str, cli: str = "claude") -> bool:
+    """Whether this machine holds that session of that CLI, where the CLI keeps it: claude by folder,
+    codex by day (`~/.codex/sessions/Y/M/D/rollout-...-<id>.jsonl`), grok by folder (`~/.grok/sessions/<folder>/<id>/`)."""
+    if not sid or not re.fullmatch(r"[0-9A-Za-z-]{8,64}", sid):
+        return False
+    if cli == "codex":
+        root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        return any((root / "sessions").glob(f"*/*/*/rollout-*-{sid}.jsonl"))
+    if cli == "grok":
+        return any(p.is_dir() for p in (Path.home() / ".grok" / "sessions").glob(f"*/{sid}"))
     slug = "".join(ch if ch.isalnum() else "-" for ch in str(Path(cwd).resolve()))
-    return bool(sid) and (Path.home() / ".claude" / "projects" / slug / f"{sid}.jsonl").is_file()
+    return (Path.home() / ".claude" / "projects" / slug / f"{sid}.jsonl").is_file()
+
+
+CONTINUED = ("claude", "codex", "grok")      # the CLIs whose sessions a thread continues
 
 
 def session_env(agent: str, api: Client, jid: str) -> dict:
@@ -689,6 +700,11 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                 api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": env["NG_NEXT_SUTRADHAR_SESSION_ID"], "cli": pr.cli})
             except (ApiError, Offline):
                 pass
+    elif go_on:
+        # codex and grok: the next turn of a thread in its own session, as for claude above
+        env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
+        prompt = f"{ask}\n\n{NOTES_AGAIN}"
+        log(f"job {jid[:8]} continues the {pr.cli} session {str(st['session'])[:8]} of {thread}")
     try:
         api.call("POST", f"/api/jobs/{jid}/heartbeat", {"cwd": cwd})
     except (ApiError, Offline):
@@ -714,6 +730,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         lim = res.limit or ({"how": "said"} if adapters.limit_minutes(f"{res.error} {res.text}") else None)
         if lim:
             wait = limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(f"{res.error} {res.text}")
+            if limits.out_of_credits(res.error or ""):      # does not pass by itself: wait long, say so
+                lim, wait = {**lim, "how": "credits"}, max(wait or 0, limits.CREDITS_WAIT_MINUTES)
             held = api.call("POST", f"/api/jobs/{jid}/hold", {
                 "minutes": wait, "cli": pr.cli, "model": lim.get("model") or res.model, "window": lim.get("window", ""),
                 "how": lim.get("how", ""), "reason": (lim.get("said") or res.error or res.text).strip()[-200:]})

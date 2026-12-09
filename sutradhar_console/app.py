@@ -1590,14 +1590,16 @@ def api_handoff(ctx=Depends(signed)):
             msg = store.post_message(c, env["body"], base64.b64decode(env.get("sig") or ""), str(env.get("key_id") or ""))
         except psycopg.Error as err:
             raise db_error(err)
+        store.enqueue_job(c, who, "talk", agent=target.name, runner=target.runner or None,
+                          payload={"thread": thread, "message": str(msg["id"]), "handoff": {"by": who, "from": src}},
+                          job_id=uuid.UUID(str(msg["id"])))
+    # The console's lines after the chief's message, not in the same moment: a thread reads in order.
+    with S.pool.connection() as c:
         if src:
             store.say(c, S.console, "owner", src, f"Handed to {target.name}, in a new thread: {title or body['text'][:80]} "
                                                   f"[open it]({thread_page(thread)})")
         store.say(c, S.console, "owner", thread, f"Handed over by {who}" + (f" from [its thread]({thread_page(src)})" if src else "")
                   + ". The notes start from what was agreed there.")
-        store.enqueue_job(c, who, "talk", agent=target.name, runner=target.runner or None,
-                          payload={"thread": thread, "message": str(msg["id"]), "handoff": {"by": who, "from": src}},
-                          job_id=uuid.UUID(str(msg["id"])))
     return {"thread": thread, "page": thread_page(thread), "job": str(msg["id"])}
 
 
@@ -2071,6 +2073,13 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
             TOLD_LIMIT[(who, cli, model)] = time.time() + minutes * 60
             until = when_words(j["not_before"])
             name = tool_words(cli, model)
+            if str(d.get("how") or "") == "credits":
+                tell_owner(c, j["agent"] or "", f"{name} on {who} is out of credits: its account needs a refill, which does not happen "
+                           f"by itself. Work for it is held and tried again at about {until}; once credits are added, press \"Try now\" "
+                           "on the line at the top of any console page. Meanwhile another model or tool can be picked for a message, "
+                           "or its work carried on with another tool from that line." + (f" The CLI said: {reason[:160]}" if reason else ""),
+                           j["ticket_id"] or "", title=f"{name} out of credits on {who}", tag=f"limit-{who}-{cli}-{model}", urgent=True)
+                return {"ok": True, "minutes": minutes}
             tell_owner(c, j["agent"] or "", f"{name} has reached its {window + ' ' if window else ''}usage limit on {who}: work for it is on hold "
                        f"until about {until}. Held jobs start again by themselves; if you lift the limit sooner, press \"Try now\" on the line "
                        "at the top of any console page. Meanwhile another model or tool can be picked for a message beside its Send button."

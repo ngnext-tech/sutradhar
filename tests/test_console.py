@@ -292,7 +292,7 @@ def test_a_thread_keeps_its_notes_continues_its_session_and_says_when_it_cannot(
     assert client.get("/talk/helper?t=00000000").status_code == 404           # no such thread
     calls = []
     here = {"yes": True}
-    monkeypatch.setattr(runner, "session_here", lambda cwd, sid: here["yes"] and sid == "s-1")
+    monkeypatch.setattr(runner, "session_here", lambda cwd, sid, cli="claude": here["yes"] and sid == "s-1")
     # a thread he opened is one conversation: a message in it is never split into tickets
     monkeypatch.setattr(runner, "split_message", lambda *a: pytest.fail("a message in a thread he opened was split"))
 
@@ -2380,3 +2380,63 @@ def test_the_chief_never_continues_a_session_outside_its_own_folder():
     chief = NS(cli="claude", chief=True, title="t", brief="b", rules_text=lambda: "")
     st = {"session": "s-1", "session_cli": "claude", "session_runner": "runner-t", "session_cwd": "/work/project"}
     assert runner.why_not_continued(st, chief, "runner-t", "/data", "") == "the chief works in its own folder"
+
+
+def test_codex_and_grok_continue_their_own_sessions(tmp_path, monkeypatch):
+    """A thread on codex or grok continues its session like one on claude: codex by `exec resume`, its id read
+    from what it prints; grok by --resume, its id from its JSON. Where each keeps its sessions is checked."""
+    from types import SimpleNamespace as NS
+    from sutradhar_agent import adapters, runner
+    argv = adapters.codex_resume_argv("read-only", "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "/tmp/last")
+    assert argv[1:3] == ["exec", "resume"] and argv[-2:] == ["0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "-"]
+    assert 'sandbox_mode="read-only"' in argv and "-s" not in argv
+    assert adapters.grok_argv("/w", "/p", resume="s-7")[-2:] == ["--resume", "s-7"]
+    seen = {}
+
+    def fake(argv, prompt, cwd, env, timeout):
+        seen["argv"] = argv
+        out = [a for a in argv if a.endswith("last-message.txt")]
+        if out:
+            open(out[0], "w", encoding="utf-8").write("Done.")
+        return 0, "", "OpenAI Codex\n--------\nsession id: 0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001\n--------\ntokens used\n1,234\n"
+    monkeypatch.setattr(adapters, "run_process", fake)
+    monkeypatch.setattr(adapters, "find", lambda name: name)
+    pr = NS(mode="", model="gpt-x")
+    res = adapters.run_codex(pr, "hello", str(tmp_path), {}, 60)
+    assert res.ok and res.session_id == "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001" and "resume" not in seen["argv"]
+    res = adapters.run_codex(pr, "again", str(tmp_path), {"NG_NEXT_SUTRADHAR_RESUME": "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001",
+                                                          "NG_NEXT_SUTRADHAR_RESUME_SAY": "1"}, 60)
+    assert seen["argv"][1:5] == ["exec", "resume", "-m", "gpt-x"] and seen["argv"][-2] == "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001"
+    # where each CLI keeps a session
+    monkeypatch.setattr(runner.Path, "home", lambda: tmp_path)
+    (tmp_path / ".codex/sessions/2026/12/09").mkdir(parents=True)
+    (tmp_path / ".codex/sessions/2026/12/09/rollout-2026-12-09T10-00-00-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001.jsonl").write_text("{}")
+    (tmp_path / ".grok/sessions/%2Fw/s-grok-1").mkdir(parents=True)
+    assert runner.session_here("/w", "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001", "codex")
+    assert not runner.session_here("/w", "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0009", "codex")
+    assert runner.session_here("/w", "s-grok-1", "grok") and not runner.session_here("/w", "../x", "grok")
+    codex = NS(cli="codex", chief=False, title="t", brief="b", rules_text=lambda: "")
+    st = {"session": "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001", "session_cli": "codex", "session_runner": "runner-t", "session_cwd": "/w"}
+    assert runner.why_not_continued(st, codex, "runner-t", "/w", "") == ""
+
+
+def test_a_held_job_does_not_hold_back_connected_work_and_out_of_credits_is_said_so(site):
+    client, console, remote, _ = site
+    from sutradhar_agent import limits
+    assert limits.out_of_credits("ERROR: Your workspace is out of credits. Ask your workspace owner to refill")
+    assert not limits.out_of_credits("You've hit your usage limit. Try again at 3pm.")
+    assert limits.said_limit("Your credit balance is too low to access the API")       # a limit, so held, not failed
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        first = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0001", payload={"instruction": "a"})
+        second = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0001", payload={"instruction": "b", "cli": "codex"})
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(first)
+    assert api.call("POST", f"/api/jobs/{first}/hold", {"minutes": 180, "cli": "claude", "how": "credits",
+                                                         "reason": "Your workspace is out of credits."})["ok"]
+    # the held job no longer holds back the other job on the same ticket
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(second)
+    said = client.get("/talk/helper/messages").json()["messages"]
+    assert any("is out of credits: its account needs a refill" in m["body"] for m in said)
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = any(%s)", ([first, second],))

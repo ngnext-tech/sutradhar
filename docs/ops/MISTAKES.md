@@ -350,3 +350,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Wrong mental model:** "one page at phone width stands for all of them". Pages share the frame, but each fills it differently, and an absolutely placed button depends on its parent.
 - **Rule:** a layout change is looked at on a phone width on every kind of page (a thread, a list, a form, a page with a banner), not only the one that changed most.
 
+## 2026-12-09: work for another tool waited behind a job held for a limit
+
+- **Expected:** when one tool reaches its limit, work picked for another tool goes on.
+- **What happened:** a review was sent to an agent on one tool; that tool's workspace ran out of credits and the job was held. The same review, sent again on another tool, waited for ten minutes and more: it shared the ticket with the held job, and a held job counted as an older connected job. Work on the ticket was stuck until the credits came back, whichever tool it named.
+- **Wrong mental model:** "a held job is a queued job". It is waiting for a reason that belongs to one tool, and the order it protects means nothing to work that will not use that tool.
+- **Rule:** a wait that belongs to one resource holds back only work that needs that resource.
+

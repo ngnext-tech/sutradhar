@@ -17,7 +17,7 @@ A conversation with one agent. Every agent has its first thread (`agent/<name>`)
 
 When a message of the owner's in a thread is handled, the runner asks the console for the thread's notes and session, then:
 
-1. **Continues the session** when it can: same CLI as the thread's last turn, same runner, the agent's profile and standing rules unchanged since the session started, the session's transcript still on this machine, and the owner did not name another folder. The agent is given only what he said now and a line to keep the notes. It has the whole conversation, as in a long session. Only `claude` sessions are continued in 0.9.66.
+1. **Continues the session** when it can: same CLI as the thread's last turn, same runner, the agent's profile and standing rules unchanged since the session started, the session's transcript still on this machine, and the owner did not name another folder. The agent is given only what he said now and a line to keep the notes. It has the whole conversation, as in a long session. Since 0.9.72 `codex` sessions (`codex exec resume`, the id read from what codex prints) and `grok` sessions (`--resume`, the id from its JSON) are continued as well; in 0.9.66 to 0.9.71 only `claude` sessions were.
 2. **Starts a new session from the notes** otherwise: the agent's profile and rules as for any job, the thread's notes, the last messages as text, and the ask. When this happens because the thread moved (another machine, another tool, another folder, a session that is gone), the console writes one line in the thread saying so and why. A tool whose sessions are not continued yet (`codex`, `grok`) starts from the notes every turn, without that line.
 
 A session that fails to continue (an error that is not a usage limit) is forgotten, so the next turn starts from the notes rather than failing again.
@@ -32,7 +32,7 @@ This is how a person carries work from one assistant to another with a state fil
 
 ## Limits
 
-- Only `claude` sessions are continued. `codex` and `grok` threads start from the notes on every turn.
+- A `codex` or `grok` session is looked for where that CLI keeps it (`~/.codex/sessions/<day>/rollout-...-<id>.jsonl`, `~/.grok/sessions/<folder>/<id>/`). If a CLI moves its store, its threads start from the notes until the code follows. `codex exec resume` takes no folder: the session goes on in the folder it began in.
 - The notes are only as good as the agent writes them. A turn whose answer has no notes keeps the notes from before, and the runner's log says so.
 - An agent's approval requests stand in its first thread only.
 - A message that holds several asks is split into one ticket per ask (`docs/INTAKE.md`) only in an agent's first thread, its inbox. In a thread the owner opened, every message is the next turn of one conversation (0.9.67; in 0.9.66 a one-line message in a new thread was split into two tickets).
