@@ -16,6 +16,7 @@ profile, does the job and ends.
     cwd: "/path/the/cli/starts/in"
     rules: ["knowledge.md"]     # files in <NG_NEXT_SUTRADHAR_DATA>/rules loaded on every call
     lanes: ["engineering"]      # ticket lanes it covers
+    chief: true                 # optional: the chief, first in the console, who hands work on (docs/CHIEF.md)
     ---
     The brief: who the agent is and how it works. Given to the model on every call.
 
@@ -53,6 +54,7 @@ class Profile:
     cli: str = "claude"
     model: str = ""
     mode: str = ""
+    chief: bool = False
     runner: str = ""
     cwd: str = ""
     rules: list = field(default_factory=list)
@@ -98,6 +100,8 @@ def load(path: Path) -> Profile:
     if name != path.stem or not NAME.match(name):
         raise ValueError(f"{path.name}: name must equal the file name, lower case")
     known = {k: d[k] for k in ("title", "cli", "model", "mode", "runner", "cwd", "rules", "lanes") if k in d}
+    if "chief" in d:
+        known["chief"] = d["chief"] in (True, "true", "yes")
     return Profile(name=name, brief=m.group(2).strip(), **known)
 
 

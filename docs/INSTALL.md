@@ -202,7 +202,7 @@ To add a named agent:
 2. Register a writer of the same name with `--kind agent`. On the server this also makes the agent's key there, so an agent whose runner is the server's needs nothing more.
 3. For an agent that a runner on another machine will run, give it a key on that machine as well (`key-new` there, `writer-add ... --pubkey` on the server). Without one the job fails with "agent NAME has no signing key on RUNNER".
 
-`model`, `mode`, `cwd`, `rules` and `lanes` may be left empty (`""`, `[]`); a lane is any word you sort tickets by. A profile is read when a job starts, so neither the console nor a runner needs a restart for a new or changed profile (the line "agents here" in a runner's log is written once, at its start). The check command lists the profiles that load and names a file that does not.
+One profile may say `chief: true`: that agent stands first in the console and may hand work on and write new agents (`docs/CHIEF.md`). `model`, `mode`, `cwd`, `rules` and `lanes` may be left empty (`""`, `[]`); a lane is any word you sort tickets by. A profile is read when a job starts, so neither the console nor a runner needs a restart for a new or changed profile (the line "agents here" in a runner's log is written once, at its start). The check command lists the profiles that load and names a file that does not.
 
 `mode` is passed to the `claude` CLI as `--permission-mode`. For `codex` it is a sandbox mode; with none, codex is started without its own sandbox and approvals, with the check before commands in front of it. Read `docs/GATE.md` before you rely on that check.
 

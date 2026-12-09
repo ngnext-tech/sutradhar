@@ -426,7 +426,20 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
                      + ". Read each with `sut ticket` and act on his answer there. Do not ask him what he meant.")
     if p.get("thread"):
         msgs = api.call("GET", f"/api/threads?thread={p['thread']}&limit=12")["messages"]
-        if msgs and not ask:
+        if p.get("message") and not ask:
+            # The message this job was made for; what came before it is the conversation. Looked for further
+            # back when much was said after it; never replaced by another message.
+            mine = [i for i, m in enumerate(msgs) if m.get("id") == p["message"]]
+            if not mine:
+                msgs = api.call("GET", f"/api/threads?thread={p['thread']}&limit=100")["messages"]
+                mine = [i for i, m in enumerate(msgs) if m.get("id") == p["message"]]
+            if mine:
+                ask, msgs = msgs[mine[-1]]["text"], msgs[:mine[-1]][-12:]
+            else:
+                log(f"job {job['id'][:8]}: its message {p['message'][:8]} is not among the last 100 of {p['thread']}")
+                ask = ("(The message this work was made for could not be found in the thread. Say so to the owner "
+                       "and ask him to send it again; do nothing else.)")
+        elif msgs and not ask:
             ask = msgs[-1]["text"]
             msgs = msgs[:-1]
         if notes:
@@ -583,12 +596,15 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
 
     # A message of the owner's in a chat thread is one turn of that thread: it keeps notes, and
     # continues the thread's model session where it can.
-    in_thread = job.get("kind") == "talk" and job.get("created_by") == "owner" and bool(p.get("thread"))
+    # A turn of a thread: the owner's message, or work the chief handed on into a new thread (docs/CHIEF.md).
+    handed = bool(p.get("handoff")) and (p["handoff"] or {}).get("by") == job.get("created_by") and \
+        getattr(profiles.all_profiles().get(str(job.get("created_by") or "")), "chief", False)
+    in_thread = job.get("kind") == "talk" and (job.get("created_by") == "owner" or handed) and bool(p.get("thread"))
     st = thread_state(api, thread) if in_thread else {}
 
     # A message of the owner's that may hold several asks is split before any work starts, in an agent's
     # first thread, its inbox. A thread he opened himself is one conversation: each message is its next turn.
-    if job.get("kind") == "talk" and not p.get("bound") and pr.cli == "claude" and thread.count("/") < 2:
+    if job.get("kind") == "talk" and not p.get("bound") and pr.cli == "claude" and thread.count("/") < 2 and not pr.chief:
         try:
             if split_message(job, api, pr, me, thread, cwd):
                 return finish({"model": True, "split": True})
@@ -628,7 +644,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     threading.Thread(target=beat, daemon=True).start()
     env = adapters.child_env({
         "NG_NEXT_SUTRADHAR_WRITER": agent, "NG_NEXT_SUTRADHAR_URL": api.url, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable,
-        "NG_NEXT_SUTRADHAR_JOB": jid, "NG_NEXT_SUTRADHAR_RUN": rid,
+        "NG_NEXT_SUTRADHAR_JOB": jid, "NG_NEXT_SUTRADHAR_RUN": rid, "NG_NEXT_SUTRADHAR_THREAD": str(p.get("thread") or ""),
         "PYTHONPATH": str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", ""),
         "PATH": str(REPO / "bin") + os.pathsep + os.environ.get("PATH", ""),
     })

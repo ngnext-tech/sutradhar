@@ -7,6 +7,8 @@
   <a class="icon closer" href="#" data-close aria-label="Close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></a>
 </div>
 <a class="row waitrow{{ ' on' if tab == 'waiting' }}" href="/waiting" title="Waiting on you"><span class="glyph"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 13h4l2 3h4l2-3h4"/><path d="M5 13l2-7h10l2 7v6H5z"/></svg></span><span class="nm">Waiting on you</span>{% if waiting_count %}<b class="n">{{ waiting_count }}</b>{% endif %}</a>
+{% if side.chief %}<p class="lbl"><span>Chief</span></p>
+{% for a in side.chief %}{% include "_siderow.html" %}{% endfor %}{% endif %}
 <p class="lbl"><span>Agents</span><a href="/talk">all</a></p>
 <nav class="agents" aria-label="Agents">
 {% if side.pinned %}<p class="lbl in">Pinned</p>{% for a in side.pinned %}{% include "_siderow.html" %}{% endfor %}<p class="lbl in">Recent</p>{% endif %}

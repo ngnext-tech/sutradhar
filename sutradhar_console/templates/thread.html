@@ -38,7 +38,7 @@
     <span class="av lg" style="--c: {{ panel.colour }}">{{ panel.initials }}</span>
     <h2>{{ agent.name }}</h2>
     <p>{{ agent.title }}</p>
-    <form method="post" action="/talk/{{ agent.name }}/pin{{ '?t=' ~ t if t }}"><button class="quiet" type="submit">{{ "Unpin from the top" if pinned_here else "Pin to the top" }}</button></form>
+    {% if not agent.chief %}<form method="post" action="/talk/{{ agent.name }}/pin{{ '?t=' ~ t if t }}"><button class="quiet" type="submit">{{ "Unpin from the top" if pinned_here else "Pin to the top" }}</button></form>{% else %}<p class="hint">The chief: it understands a request, says where it belongs, and asks before it starts.</p>{% endif %}
   </div>
   <div class="ptabs" role="tablist" aria-label="About {{ agent.name }}" hidden>
     <button type="button" role="tab" aria-selected="true" data-pane="threads">Threads</button>

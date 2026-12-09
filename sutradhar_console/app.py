@@ -451,12 +451,13 @@ def sidebar(c: psycopg.Connection) -> dict:
         rows[name] = {"name": name, "title": pr.title, "initials": marks[name], "colour": colour(name), "runner": pr.runner,
                       "state": st, "state_words": STATE_WORDS[st], "waits": asks.get(name, 0) + tickets.get(name, 0),
                       "busy": busy.get(name, 0), "last_at": last.get(name), "ago": ago(last.get(name))}
-    pins = [rows[n] for n in pinned() if n in rows]
+    chief = [rows[n] for n, pr in agents.items() if pr.chief]
+    pins = [rows[n] for n in pinned() if n in rows and not agents[n].chief]
     never = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
-    up = {r["name"] for r in pins}
+    up = {r["name"] for r in pins + chief}
     rest = sorted(sorted((r for n, r in rows.items() if n not in up), key=lambda r: r["name"]),
                   key=lambda r: r["last_at"] or never, reverse=True)
-    return {"pinned": pins, "recent": rest, "rows": rows}
+    return {"chief": chief, "pinned": pins, "recent": rest, "rows": rows}
 
 
 def usage_now() -> list[dict]:
@@ -915,8 +916,11 @@ def agent_panel(c: psycopg.Connection, pr) -> dict:
 @app.post("/talk/{agent}/pin")
 def talk_pin(agent: str, t: str = "", _: str = Depends(owner)):
     """Pin an agent to the top of the sidebar, or take it off again; the owner stays in the thread he was in."""
-    if agent not in profiles.all_profiles():
+    pr = profiles.all_profiles().get(agent)
+    if not pr:
         raise HTTPException(404, "no such agent")
+    if pr.chief:
+        raise HTTPException(400, "the chief always stands first; it is not pinned")
     back = thread_page(thread_named(agent, t))
     with PINNING:
         names = pinned()
@@ -1137,8 +1141,17 @@ async def signed(request: Request) -> tuple[str, dict]:
         raise HTTPException(400, "body is not JSON")
 
 
+RUNNERS: dict[str, bool] = {}       # writer name -> is a runner (a script writer named runner-...)
+
+
 def runner_only(who: str) -> str:
     if not who.startswith("runner-"):
+        raise HTTPException(403, "only a runner may do this")
+    if who not in RUNNERS:
+        with S.pool.connection() as c:
+            row = c.execute("select kind from writers where name = %s", (who,)).fetchone()
+        RUNNERS[who] = bool(row) and row["kind"] == "script"
+    if not RUNNERS[who]:
         raise HTTPException(403, "only a runner may do this")
     return who
 
@@ -1525,6 +1538,134 @@ def api_thread_keep(ctx=Depends(signed)):
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- the chief: handing work on, new agents
+# docs/CHIEF.md. Only an agent whose profile says `chief: true` may do these.
+def chief_only(who: str):
+    pr = profiles.all_profiles().get(who)
+    if not pr or not pr.chief:
+        raise HTTPException(403, "only the chief may do this")
+    return pr
+
+
+@app.get("/api/agents")
+def api_agents(ctx=Depends(signed)):
+    """Every agent and what it is for: whom work can be handed to."""
+    return {"agents": [{"name": pr.name, "title": pr.title, "cli": pr.cli, "model": pr.model, "runner": pr.runner,
+                        "cwd": pr.cwd, "lanes": pr.lanes, "chief": pr.chief} for pr in profiles.all_profiles().values()]}
+
+
+@app.post("/api/threads/handoff")
+def api_handoff(ctx=Depends(signed)):
+    """The chief hands agreed work to another agent: a new thread of that agent, its title and first notes
+    from what was agreed, the chief's message in it, and a turn queued. A line in the chief's thread links it."""
+    who, d = ctx
+    chief_only(who)
+    target = profiles.all_profiles().get(str(d.get("agent") or ""))
+    if not target or target.name == who:
+        raise HTTPException(404, "no such agent to hand to")
+    t = str(d.get("t") or "")
+    if not THREAD_ID.fullmatch(t):
+        raise HTTPException(400, "t must be 8 hex characters")
+    thread = thread_named(target.name, t)
+    title = " ".join(str(d.get("title") or "").split())[:120]
+    notes = str(d.get("notes") or "").strip()
+    if len(notes) > 20000:
+        raise HTTPException(400, "notes of at most 20000 characters")
+    src = str(d.get("from") or "")
+    m = THREAD_NAME.fullmatch(src)
+    src = src if m and m.group(1) == who else ""
+    env = d.get("message") or {}
+    try:
+        body = json.loads(env.get("body") or "")
+    except ValueError:
+        raise HTTPException(400, "message must be a signed message")
+    if (body.get("sender"), body.get("recipient"), body.get("thread")) != (who, target.name, thread) or not str(body.get("text") or "").strip():
+        raise HTTPException(400, "the message must be the chief's, to that agent, in the new thread, and say something")
+    with S.pool.connection() as c:
+        if c.execute("select 1 from threads where name = %s", (thread,)).fetchone():
+            raise HTTPException(409, "that thread exists")
+        c.execute("insert into threads (name, agent, title, notes, notes_at) values (%s, %s, %s, %s, %s)",
+                  (thread, target.name, title, notes, dt.datetime.now(dt.timezone.utc) if notes else None))
+        try:
+            msg = store.post_message(c, env["body"], base64.b64decode(env.get("sig") or ""), str(env.get("key_id") or ""))
+        except psycopg.Error as err:
+            raise db_error(err)
+        if src:
+            store.say(c, S.console, "owner", src, f"Handed to {target.name}, in a new thread: {title or body['text'][:80]} "
+                                                  f"[open it]({thread_page(thread)})")
+        store.say(c, S.console, "owner", thread, f"Handed over by {who}" + (f" from [its thread]({thread_page(src)})" if src else "")
+                  + ". The notes start from what was agreed there.")
+        store.enqueue_job(c, who, "talk", agent=target.name, runner=target.runner or None,
+                          payload={"thread": thread, "message": str(msg["id"]), "handoff": {"by": who, "from": src}},
+                          job_id=uuid.UUID(str(msg["id"])))
+    return {"thread": thread, "page": thread_page(thread), "job": str(msg["id"])}
+
+
+NEW_AGENT_CLIS = ("claude", "codex", "grok")
+WORD = re.compile(r"[A-Za-z0-9._-]{0,40}")
+
+
+@app.post("/api/agents/new")
+def api_agent_new(ctx=Depends(signed)):
+    """The chief writes a new agent, on the owner's yes: its profile file and its signing key on this machine,
+    registered for the agent's own writes. An agent whose runner is on another machine needs its key made there."""
+    who, d = ctx
+    chief = chief_only(who)
+    name = str(d.get("name") or "").strip().lower()
+    if not profiles.NAME.match(name) or len(name) > 30 or name.startswith("runner-") or name in ("owner", "console"):
+        raise HTTPException(400, "a name of lower-case letters, digits and hyphens, at most 30, not runner-... owner or console")
+    folder = profiles.base_dir() / "agents"
+    if name in profiles.all_profiles() or (folder / f"{name}.md").exists():
+        raise HTTPException(409, f"an agent named {name} exists")
+    title = " ".join(str(d.get("title") or "").split())
+    brief = str(d.get("brief") or "").strip()
+    if brief.startswith("---") or "\n---" in brief:
+        raise HTTPException(400, "the brief may not hold a line of three hyphens")
+    if not title or len(title) > 120 or not brief or len(brief) > 8000:
+        raise HTTPException(400, "a title (at most 120) and a brief (at most 8000) are needed")
+    cli = str(d.get("cli") or chief.cli).lower()
+    model, mode = str(d.get("model") or ""), str(d.get("mode") or "")
+    if cli not in NEW_AGENT_CLIS or not WORD.fullmatch(model) or not WORD.fullmatch(mode):
+        raise HTTPException(400, f"cli is one of {', '.join(NEW_AGENT_CLIS)}; model and mode are single words")
+    runner = str(d.get("runner") or chief.runner)
+    if runner not in set(machines().values()):
+        raise HTTPException(400, "runner must be one of " + ", ".join(sorted(set(machines().values()))))
+    cwd = str(d.get("cwd") or chief.cwd)
+    rules = d.get("rules") if isinstance(d.get("rules"), list) else chief.rules
+    lanes = d.get("lanes") if isinstance(d.get("lanes"), list) else []
+    if "\n" in cwd or len(cwd) > 500 or not all(isinstance(x, str) and WORD.fullmatch(x) for x in list(rules) + list(lanes)):
+        raise HTTPException(400, "cwd is one line; rules and lanes are lists of single words")
+    with S.pool.connection() as c:
+        if c.execute("select 1 from writers where name = %s", (name,)).fetchone() or signing.writer_path(name).exists():
+            raise HTTPException(409, f"a writer named {name} exists")
+    head = "\n".join(f"{k}: {json.dumps(v) if not isinstance(v, str) or k in ('title', 'model', 'mode', 'cwd') else v}"
+                     for k, v in (("name", name), ("title", title), ("cli", cli), ("model", model), ("mode", mode),
+                                  ("runner", runner), ("cwd", cwd), ("rules", list(rules)), ("lanes", list(lanes))))
+    folder.mkdir(parents=True, exist_ok=True)
+    f = folder / f"{name}.md"
+    tmp = folder / f".{name}.{uuid.uuid4().hex}.tmp"
+    tmp.write_text(f"---\n{head}\n---\n{brief}\n", encoding="utf-8")
+    try:
+        w = signing.create_writer(name, with_login=False)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        signing.writer_path(name).unlink(missing_ok=True)       # a key half written (it did not exist before: checked above)
+        raise
+    try:
+        os.replace(tmp, f)                  # in place before the key is registered: nothing registered points at no profile
+        with S.pool.connection() as c:
+            c.execute("select register_agent_key(%s, %s, %s)", (name, w.key_id, w.public_bytes))
+    except Exception:
+        f.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+        signing.writer_path(name).unlink(missing_ok=True)
+        raise
+    log_line = f"New agent {name} ({title}), written by {who}: {cli}{' · ' + model if model else ''} on {runner}."
+    with S.pool.connection() as c:
+        store.say(c, S.console, "owner", thread_of(who), log_line + f" [Talk to it](/talk/{name})")
+    return {"name": name, "file": str(folder / f"{name}.md"), "key_id": w.key_id, "runner": runner}
+
+
 def queue_routine(pr, jid: uuid.UUID, payload: dict) -> bool:
     """Queue one run of a routine for its agent. False if that run was already queued."""
     with S.pool.connection() as c:
@@ -1717,6 +1858,8 @@ def api_enqueue(ctx=Depends(signed)):
     if not pr:
         raise HTTPException(404, "no such agent")
     runner, payload = pr.runner or None, d.get("payload") or {}
+    if not isinstance(payload, dict) or "handoff" in payload:
+        raise HTTPException(400, "work is handed on only by the chief, with sut handoff")
     if d.get("kind") == "session":
         # A session opens on the machine the owner names, whatever machine the agent's
         # one-shot runs go to.

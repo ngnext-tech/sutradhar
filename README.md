@@ -6,7 +6,7 @@ Sutradhar ("the one who holds the thread") keeps one person's work moving across
 
 It runs only the official command-line tools (Claude Code, Codex and Grok Build), each signed in with your own subscription. A run that reaches a usage limit is held and tried again after the limit resets. Sutradhar does not pool accounts, rotate between accounts or get around any plan's limits, and it never reads a tool's sign-in.
 
-Status: 0.9.69, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
+Status: 0.9.70, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
 
 <img src="docs/img/console-waiting.png" alt="The console on a phone: the list of what waits on the owner, with an answer box under each item" width="320">
 
@@ -58,6 +58,7 @@ Sutradhar is built from those findings. See `docs/DESIGN.md`.
 | The check before commands | Deleting, paying, posting and changing production need the owner's own word, asked in the agent's chat and on the waiting list | `docs/GATE.md` |
 | What stands behind "done" | A ticket is not closed on a sentence; what goes out to other people is read by a second agent first | `docs/PROOF.md` |
 | Routines | Work on a schedule, with a script in front that decides whether a model is needed at all; reminders with no model | `docs/ROUTINES.md` |
+| The chief | One agent marked as chief stands first: it understands a long request, says where the work belongs and how, asks before it starts, then does it or hands it to the right agent in a new thread; it writes new agents on the owner's yes | `docs/CHIEF.md` |
 | Threads | A conversation with an agent keeps notes the agent writes and continues its model session from one message to the next; it starts a new session from the notes on another machine or with another tool | `docs/THREADS.md` |
 | Sessions | A full interactive session opened as a named agent on the machine the owner names | `docs/SESSIONS.md` |
 | Archive and search | If the owner of a machine says so, every session transcript of every CLI on it is kept unchanged on the server and can be searched together with the ledger. Until they have answered, nothing is copied | `docs/SEARCH.md`, `docs/SETTINGS.md` |
@@ -74,7 +75,7 @@ Sutradhar is built from those findings. See `docs/DESIGN.md`.
 | `docs/DESIGN.md` | Principles, the failure-to-requirement table, terms guardrails |
 | `docs/ARCHITECTURE.md` | The shape of the system and the decisions behind it |
 | `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md` | The ledger: events, signatures, the ticket format |
-| `docs/INTAKE.md`, `docs/GATE.md`, `docs/PROOF.md`, `docs/ROUTINES.md`, `docs/SESSIONS.md`, `docs/SURVIVE.md`, `docs/SEARCH.md`, `docs/THREADS.md`, `docs/CONSOLE.md` | One document per part, each with its status, code and tests |
+| `docs/INTAKE.md`, `docs/GATE.md`, `docs/PROOF.md`, `docs/ROUTINES.md`, `docs/SESSIONS.md`, `docs/SURVIVE.md`, `docs/SEARCH.md`, `docs/THREADS.md`, `docs/CONSOLE.md`, `docs/CHIEF.md` | One document per part, each with its status, code and tests |
 | `docs/SETTINGS.md` | Every setting, its default and who reads it |
 | `db/migrations/` | The database schema, in order |
 | `sutradhar_db/` | The ledger in code: signing, storing, importing, exporting, verifying |

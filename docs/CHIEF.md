@@ -1,0 +1,99 @@
+# The chief
+
+Status: built in 0.9.70. Code:
+- `sutradhar_agent/profiles.py` (the field `chief`);
+- `sutradhar_console/app.py` (`chief_only`, `/api/agents`, `/api/threads/handoff`, `/api/agents/new`, the sidebar);
+- `sutradhar_agent/cli.py` (`sut agents`, `sut handoff`, `sut agent-new`);
+- `sutradhar_agent/runner.py` (a handed-over turn is a thread turn);
+- `db/migrations/0015_chief.sql`.
+
+Tests: `tests/test_console.py` (`test_the_chief_stands_first_hands_work_on_in_a_new_thread_and_writes_a_new_agent`).
+
+## Why
+
+With many agents, the owner had to know which agent a request belonged to, in which folder and on which machine, before he could ask. A long request, the kind given to a coding assistant in one message, has no single agent. The chief takes it as a person would:
+1. it understands the request;
+2. it says where the work belongs and how it would go about it;
+3. it waits for the owner's yes;
+4. then it does the work, or hands it to the right agent.
+
+## What the chief is
+
+An agent like the others: a profile in `agents/`, with `chief: true` in its header.
+- It stands first in the console's sidebar, under "Chief", and cannot be pinned or moved.
+- Its threads keep notes and continue their session like any thread (`docs/THREADS.md`).
+- Only an agent marked as chief may hand work on or write a new agent; the console refuses anyone else.
+- One installation has one chief. If several profiles are marked, all of them stand under "Chief".
+
+## How it works
+
+1. **The owner writes a request** in the chief's thread, as long as he likes.
+2. **The chief replies without starting.** It finds out what it can itself first: the state files, `sut search`, `sut lookup`, `sut tickets`, `sut agents`. Then it says:
+   - what it understood;
+   - where the work belongs: the folder, the machine, the agent;
+   - how it would go about it;
+   - what it will not touch.
+
+   It ends with one question: go ahead?
+3. **On his yes** it either does the work itself, or hands it on:
+
+   ```
+   sut handoff AGENT "what to do, with everything agreed" --title "short title" --notes "goal, where, how, limits"
+   ```
+
+   This makes a new thread of that agent:
+   - its title and first notes come from what was agreed;
+   - the chief's message is in it;
+   - a turn is queued at once.
+
+   A line in each thread links to the other. The agent's first turn starts from those notes, as any thread does that cannot continue a session.
+4. **A new agent**, when the owner asks for one:
+   - The chief drafts the profile in its reply: name, title, tool, model, machine, folder, rules, and a brief of a few sentences. Then it asks.
+   - On his yes it writes the agent:
+
+     ```
+     sut agent-new NAME --title T --brief "who it is" [--cli claude] [--model M] [--runner R] [--cwd PATH] [--rules a.md] [--lanes x]
+     ```
+
+   - The console writes the profile file and makes the agent's signing key on the server. It registers the key through `register_agent_key`, which adds an agent with no database login and nothing else.
+   - The new agent is in the sidebar at once, and a line in the chief's thread links to it.
+   - Values not given are the chief's own (tool, machine, folder, rules).
+
+## A profile for the chief
+
+The installation writes its own. A starting point:
+
+```
+---
+name: sutradhar
+title: "Chief: understands a request, says where it belongs, asks before starting"
+cli: claude
+model: ""
+runner: runner-home
+cwd: "/home/USER/sutradhar-data"
+rules: ["team.md"]
+lanes: []
+chief: true
+---
+You are the chief. The owner gives you requests of any size, as he would to a coding assistant.
+
+1. Read the request whole. Find out what you can yourself before you ask: the state files here
+   (state/NOW.md), `sut search`, `sut lookup`, `sut tickets`, `sut agents`.
+2. Reply in plain words: what you understood; where the work belongs (repository or folder, machine,
+   agent); how you would go about it; what you will not touch. End with one question: "Go ahead?"
+   Do not start the work in that turn.
+3. On his yes in this thread: do it yourself if it is small and belongs here. Otherwise hand it on with
+   `sut handoff AGENT "..." --title "..." --notes "..."`, putting everything that was agreed in the
+   notes, and say in your reply to whom and why.
+4. Never start on a guess. If he changes the plan, propose again and ask again.
+5. When he asks for a new agent, draft its profile in your reply and ask. On his yes, write it with
+   `sut agent-new`.
+```
+
+Leave `model` empty to run on the CLI's default model of the moment.
+
+## Limits
+
+- The confirm-first rule is in the chief's brief: a rule for a model, not a check in code. The console checks who hands work on and who writes agents, not whether the owner said yes. The check before commands (`docs/GATE.md`) still stands in front of anything risky the chief or the agent does.
+- A new agent's key is made on the server. An agent whose runner is on another machine also needs a key made there (`python -m sutradhar_db key-new NAME`, then `writer-add NAME --kind agent --pubkey HEX` on the server). Until then its jobs fail with "has no signing key".
+- The chief does not see the handed-over agent's answers in its own thread. The owner reads them in that agent's thread, which the link opens.

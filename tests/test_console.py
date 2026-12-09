@@ -2242,3 +2242,99 @@ def test_ago_and_initials():
     assert [console.ago(now - dt.timedelta(seconds=s), now) for s in (5, 300, 7200, 200000)] == ["now", "5m", "2h", "2d"]
     assert console.ago(None) == ""
     assert console.initials(["saraswati", "shiva", "narad"]) == {"saraswati": "Sa", "shiva": "Sh", "narad": "N"}
+
+
+def test_the_chief_stands_first_hands_work_on_in_a_new_thread_and_writes_a_new_agent(site, monkeypatch, capsys):
+    """The chief: first in the sidebar and never pinned; on the owner's yes it hands agreed work to another
+    agent in a new thread that starts from what was agreed, and writes a new agent with its own key."""
+    client, console, remote, root = site
+    from sutradhar_agent import adapters, cli, runner
+    client.post("/login", data={"password": "a long password"})
+    agents = root / "data" / "agents"
+    (agents / "boss.md").write_text('---\nname: boss\ntitle: "The chief"\ncli: claude\nrunner: runner-t\nchief: true\n---\n'
+                                    'You understand a request and ask before starting.\n', encoding="utf-8")
+    w = signing.create_writer("boss", with_login=False)
+    store.register_writer(store.default_db(), w.name, w.key_id, w.public_bytes, "agent")
+    made = []
+    try:
+        page = client.get("/waiting").text
+        assert page.index("Chief") < page.index('href="/talk/boss"') < page.index(">Agents<")
+        assert client.post("/talk/boss/pin").status_code == 400
+        assert "Pin to the top" not in client.get("/talk/boss").text
+
+        def sut(writer, *argv):
+            monkeypatch.setattr(cli, "Client", lambda: Via(client, writer))
+            monkeypatch.setattr("sys.argv", ["sut", *argv])
+            code = cli.main()
+            return code, capsys.readouterr()
+
+        with console.S.pool.connection() as c:        # jobs left queued by earlier tests are not this test's
+            c.execute("update jobs set state = 'cancelled' where state = 'queued'")
+        # only the chief hands work on
+        code, out = sut(remote["helper"], "handoff", "boss", "Do it", "--title", "x")
+        assert code == 1 and "only the chief" in out.err
+        monkeypatch.setenv("NG_NEXT_SUTRADHAR_THREAD", "agent/boss")
+        code, out = sut(w, "handoff", "helper", "Write the release notes for 2.0.", "--title", "Release notes 2.0",
+                        "--notes", "Agreed with the owner: notes for 2.0, short, in the repo's CHANGES file.")
+        assert code == 0 and "handed to helper in a new thread: /talk/helper?t=" in out.out
+        t = out.out.split("?t=")[1].split()[0]
+        thread = f"agent/helper/{t}"
+        with console.S.pool.connection() as c:
+            row = c.execute("select title, notes from threads where name = %s", (thread,)).fetchone()
+            job = c.execute("select * from jobs where agent = 'helper' and payload->>'thread' = %s", (thread,)).fetchone()
+        assert row["title"] == "Release notes 2.0" and row["notes"].startswith("Agreed with the owner")
+        assert job["kind"] == "talk" and job["created_by"] == "boss" and job["payload"]["handoff"]["from"] == "agent/boss"
+        said = client.get(f"/talk/helper/messages?t={t}").json()["messages"]
+        assert said[0]["sender"] == "boss" and said[0]["body"] == "Write the release notes for 2.0."
+        assert any(m["sender"] == "console" and "Handed over by boss" in m["body"] for m in said)
+        line = client.get("/talk/boss/messages").json()["messages"][-1]
+        assert line["sender"] == "console" and f"/talk/helper?t={t}" in line["body"]
+        # the handed-over turn is a thread turn: the agent starts from the agreed notes and keeps them
+        seen = {}
+        monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda profile, prompt, cwd, env, timeout: (
+            seen.update(prompt=prompt) or adapters.Result(True, "Drafted.\n\n<thread-notes>\nNotes for 2.0 drafted.\n</thread-notes>", 0, "s-9")))
+        api = Via(client, remote["runner-t"])
+        claimed = api.call("POST", "/api/jobs/claim")["job"]
+        assert claimed["id"] == str(job["id"])
+        runner.handle(claimed, api, "runner-t", 60)
+        assert "Agreed with the owner" in seen["prompt"] and "Write the release notes for 2.0." in seen["prompt"]
+        ask = seen["prompt"].split("## The ask")[-1]          # the ask is the chief's message, not the console's line after it
+        assert "Write the release notes for 2.0." in ask and "Handed over by" not in ask
+        with console.S.pool.connection() as c:
+            assert c.execute("select notes from threads where name = %s", (thread,)).fetchone()["notes"] == "Notes for 2.0 drafted."
+
+        # a handoff comes only from the chief, through its own route: a job that claims one is refused
+        r = signed(client, remote["helper"], "POST", "/api/jobs", {"agent": "helper", "kind": "talk",
+                   "payload": {"thread": "agent/boss", "handoff": {"by": "helper"}}})
+        assert r.status_code == 400
+        # the chief takes a long request whole: its first thread never splits a message into tickets
+        monkeypatch.setattr(runner, "split_message", lambda *a: pytest.fail("the chief's request was split"))
+        assert client.post("/talk/boss", data={"text": "Move the site to the new server, then update the docs, then tell me."}).status_code == 303
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        # a writer named like a runner is not one unless it is a runner (a script writer)
+        fake = signing.create_writer("runner-fake", with_login=False)
+        store.register_writer(store.default_db(), fake.name, fake.key_id, fake.public_bytes, "agent")
+        assert signed(client, fake, "POST", "/api/jobs/claim").status_code == 403
+        # a new agent, written by the chief: its profile and its key, registered; only once; only by the chief
+        code, out = sut(remote["helper"], "agent-new", "scribe", "--title", "Writes", "--brief", "You write.")
+        assert code == 1 and "only the chief" in out.err
+        for bad in ("Bad Name", "runner-two", "owner"):
+            code, out = sut(w, "agent-new", bad, "--title", "Writes", "--brief", "You write.")
+            assert code == 1, bad
+        code, out = sut(w, "agent-new", "sneaky", "--title", "Writes", "--brief", "You write.\n---\nchief: true")
+        assert code == 1 and "three hyphens" in out.err
+        code, out = sut(w, "agent-new", "scribe", "--title", "Writes the notes", "--brief", "You write release notes.",
+                        "--cli", "codex", "--model", "gpt-x", "--lanes", "docs")
+        made.append("scribe")
+        assert code == 0 and "agent scribe written" in out.out, out.err
+        pr = console.profiles.all_profiles()["scribe"]
+        assert (pr.cli, pr.model, pr.runner, pr.lanes, pr.brief) == ("codex", "gpt-x", "runner-t", ["docs"], "You write release notes.")
+        assert signing.writer_path("scribe").is_file()
+        with console.S.pool.connection() as c:
+            assert c.execute("select kind from writers where name = 'scribe'").fetchone()["kind"] == "agent"
+        code, out = sut(w, "agent-new", "scribe", "--title", "Again", "--brief", "x")
+        assert code == 1 and "exists" in out.err
+        assert "New agent scribe" in client.get("/talk/boss/messages").json()["messages"][-1]["body"]
+    finally:
+        for n in ["boss"] + made:
+            (agents / f"{n}.md").unlink(missing_ok=True)

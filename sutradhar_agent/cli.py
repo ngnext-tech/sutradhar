@@ -28,6 +28,11 @@
                                          a path or an id is matched exactly; put a phrase in double quotes
   sut search --open c:KEY [--around N]   the messages around a hit in its session
   sut lookup "words"                     what is already on record about them: tickets, the owner's own words, rules
+  sut agents                             every agent: what it is for, its tool, machine and folder
+  sut handoff AGENT "what to do" --title T [--notes "what was agreed"]
+                                         the chief only: hand agreed work to an agent in a new thread of its own
+  sut agent-new NAME --title T --brief "who it is" [--cli claude] [--model M] [--runner R] [--cwd PATH]
+                [--rules a.md,b.md] [--lanes x,y]  the chief only, on the owner's yes: write a new agent
   sut rules [AREA]                       the rule files there are | the rules of one area, to
                                          read before working in it (posting, mail, engineering ...)
 
@@ -42,9 +47,11 @@ import os
 import re
 import sys
 import urllib.parse
+import uuid
 
 from . import about, intake, settings
 from .client import ApiError, Client, Offline
+from sutradhar_db import signing
 
 
 def parse_set(pairs: list[str]) -> dict:
@@ -173,6 +180,13 @@ def main() -> int:
     p = sub.add_parser("reminders"); p.add_argument("--cancel", default="")
     p = sub.add_parser("usage"); p.add_argument("--days", type=int, default=7)
     p = sub.add_parser("approvals"); p.add_argument("--withdraw", default=""); p.add_argument("--why", default="")
+    sub.add_parser("agents")
+    p = sub.add_parser("handoff"); p.add_argument("agent"); p.add_argument("text"); p.add_argument("--title", required=True)
+    p.add_argument("--notes", default="")
+    p = sub.add_parser("agent-new"); p.add_argument("name"); p.add_argument("--title", required=True)
+    p.add_argument("--brief", required=True)
+    for f in ("cli", "model", "mode", "runner", "cwd", "rules", "lanes"):
+        p.add_argument(f"--{f}", default="")
     a = ap.parse_args()
     if a.cmd == "rules":                # local files; no key and no network needed
         return rules(a.area)
@@ -349,6 +363,26 @@ def main() -> int:
             for r in d["rows"]:
                 print(f"{r['what'][:30]:<30} {r['agent']:<12} {r['runs']:>4} {r['model_runs']:>4} {r['silent']:>4} "
                       f"{r['failed']:>3} {r['turns']:>5} {r['tokens']:>10,} {r['cost_usd']:>7.2f}")
+        elif a.cmd == "agents":
+            for g in api.call("GET", "/api/agents")["agents"]:
+                print(f"{g['name']:<14} {g['cli']}{' · ' + g['model'] if g['model'] else ''} on {g['runner'] or '-'}"
+                      f"{'  (chief)' if g['chief'] else ''}\n{'':<14} {g['title']}\n{'':<14} works in {g['cwd'] or '-'}")
+        elif a.cmd == "handoff":
+            t = uuid.uuid4().hex[:8]
+            thread = f"agent/{a.agent}/{t}"
+            env = api._envelope(api.w, signing.make_message(api.w.name, a.agent, thread, a.text))
+            j = api.call("POST", "/api/threads/handoff", {"agent": a.agent, "t": t, "title": a.title, "notes": a.notes,
+                                                          "from": os.environ.get("NG_NEXT_SUTRADHAR_THREAD", ""), "message": env})
+            print(f"handed to {a.agent} in a new thread: {j['page']} (job {j['job']})")
+        elif a.cmd == "agent-new":
+            split = lambda v: [x.strip() for x in v.split(",") if x.strip()]
+            d = {"name": a.name, "title": a.title, "brief": a.brief, **{k: getattr(a, k) for k in ("cli", "model", "mode", "runner", "cwd") if getattr(a, k)}}
+            if a.rules:
+                d["rules"] = split(a.rules)
+            if a.lanes:
+                d["lanes"] = split(a.lanes)
+            j = api.call("POST", "/api/agents/new", d)
+            print(f"agent {j['name']} written: {j['file']}, key {j['key_id']}, runs on {j['runner']}")
         elif a.cmd == "call":
             payload = {"instruction": a.instruction, "reply_thread": f"agent/{a.agent}", **({"cli": a.tool.lower()} if a.tool else {}),
                        **({"model": a.model.lower()} if a.model else {})}
