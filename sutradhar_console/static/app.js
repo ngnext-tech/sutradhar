@@ -26,11 +26,22 @@
     var a = document.createElement("a"); a.href = "/file?path=" + encodeURIComponent(path); a.className = "filelink";
     a.append(inner); return a;
   }
+  var LINK = /^\[([^\]\n]+)\]\(([^()\s]+)\)$/;
+  function linked(label, target) {
+    var path = target.replace(/:\d+(?::\d+)?$/, ""), a;
+    if (FILE.test(path)) { a = fileLink(path, label); a.title = target; return a; }
+    if (/^https?:\/\//i.test(target)) {
+      a = document.createElement("a"); a.href = target; a.rel = "noopener noreferrer"; a.target = "_blank"; a.append(label); return a;
+    }
+    var span = document.createElement("span"); span.title = target; span.append(label); return span;
+  }
   function inline(parent, text) {
-    var re = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/g, last = 0, m, el;
+    var re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^()\s]+\))/g, last = 0, m, el;
     while ((m = re.exec(text))) {
       if (m.index > last) { parent.append(text.slice(last, m.index)); }
-      if (m[0].charAt(0) === "`") {
+      if (m[0].charAt(0) === "[") {
+        var lk = LINK.exec(m[0]); el = linked(lk[1], lk[2]);
+      } else if (m[0].charAt(0) === "`") {
         el = document.createElement("code"); el.textContent = m[0].slice(1, -1);
         if (FILE.test(el.textContent)) { el = fileLink(el.textContent, el); }       // a file he can open
       }
@@ -75,6 +86,11 @@
         node = document.createElement("h3"); inline(node, ln.replace(HEAD, "")); out.append(node); i++;
       } else if (ITEM.test(ln)) {
         node = document.createElement(/^\s*\d/.test(ln) ? "ol" : "ul");
+        var num = /^\s*(\d+)[.)]/.exec(ln);
+        if (num && num[1] !== "1") { node.start = parseInt(num[1], 10); }
+        else if (num && out.lastChild && out.lastChild.nodeName === "OL") {        // "1." again after a blank line: the same list
+          node.start = (out.lastChild.start || 1) + out.lastChild.children.length;
+        }
         while (i < lines.length && lines[i].trim() && !FENCE.test(lines[i]) && (ITEM.test(lines[i]) || /^\s+\S/.test(lines[i]))) {
           if (ITEM.test(lines[i])) { item = document.createElement("li"); inline(item, lines[i].replace(ITEM, "")); node.append(item); }
           else { item.append(" "); inline(item, lines[i].trim()); }

@@ -342,3 +342,11 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **What happened:** the author reviewed its own diff and the tests passed, then both releases ran. A read-only review by a second agent on another model, run afterwards, found four defects. A "yes" in a thread the owner opened could answer an unrelated pending ticket. A codex turn left the older claude session recorded, so the next claude turn resumed it and missed the codex turn. A continued session kept standing rules that had changed since. A notes block quoted inside an answer was cut out of it.
 - **Wrong mental model:** "my own review plus a green suite is a review". An author tests the paths they thought of, and a second reader on another model looks for the ones they did not.
 - **Rule:** every release gets a second-model review of its diff before it ships. Each finding is fixed with a test that fails without the fix.
+
+## 2026-12-09: the phone could not open the menu on most pages
+
+- **Expected:** on a phone every page of the new layout (0.9.68) has its menu button.
+- **What happened:** on pages other than a thread the button was placed absolutely in a bar that was not itself positioned. It went to the top of the page, under the banner that follows it. The thread page has a positioned bar, so the only page checked at phone width looked right. The suite had no way to see it.
+- **Wrong mental model:** "one page at phone width stands for all of them". Pages share the frame, but each fills it differently, and an absolutely placed button depends on its parent.
+- **Rule:** a layout change is looked at on a phone width on every kind of page (a thread, a list, a form, a page with a banner), not only the one that changed most.
+

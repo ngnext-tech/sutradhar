@@ -185,8 +185,11 @@ body.chat .made { display: none; }
 .icon:hover { background: var(--hover); color: var(--ink); }
 
 .side { flex: 0 0 16.5rem; width: 16.5rem; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column;
-        gap: 2px; padding: calc(0.7rem + env(safe-area-inset-top)) 0.6rem 0.6rem; position: sticky; top: 0; height: 100vh; height: 100dvh;
-        overflow-y: auto; z-index: 20; }
+        gap: 2px; padding: calc(0.7rem + env(safe-area-inset-top)) 0.6rem calc(0.6rem + env(safe-area-inset-bottom));
+        position: sticky; top: 0; height: 100vh; height: 100dvh; overflow: hidden; z-index: 20; }
+.side .agents { flex: 1 1 auto; min-height: 6rem; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; margin: 0 -0.2rem; padding: 0 0.2rem; }
+.side .agents .lbl.in { margin-top: 0.5rem; }
+.side .foot { flex: 0 0 auto; display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--line); padding-top: 0.3rem; }
 .sidehead { display: flex; align-items: center; gap: 0.1rem; padding: 0 0.2rem 0.5rem 0.4rem; }
 .sidehead .brand { flex: 1; font-size: 1.15rem; color: var(--ink); }
 .sidehead .closer { display: none; }
@@ -202,6 +205,7 @@ body.chat .made { display: none; }
 .waitrow { background: var(--card); border: 1px solid var(--line); font-weight: 600; margin-bottom: 0.2rem; }
 .waitrow .glyph { color: var(--accent); }
 .glyph { display: inline-flex; width: 1.75rem; justify-content: center; color: var(--soft); flex: 0 0 1.75rem; }
+.foot .lbl { display: none; }
 .lbl { display: flex; justify-content: space-between; align-items: baseline; font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase;
        color: var(--soft); margin: 0.9rem 0.55rem 0.2rem; font-weight: 600; font-family: var(--sans); }
 .lbl a { text-transform: none; letter-spacing: 0; font-weight: 500; }
@@ -212,7 +216,7 @@ body.chat .made { display: none; }
 .av.lg { width: 4rem; height: 4rem; font-size: 1.6rem; }
 .dot { position: absolute; right: -2px; bottom: -2px; width: 0.62rem; height: 0.62rem; border-radius: 50%; border: 2px solid var(--side); background: var(--mute); }
 .dot.awake { background: var(--ok); } .dot.asleep { background: var(--warn); } .dot.down { background: var(--mute); }
-details.me { margin-top: auto; border-top: 1px solid var(--line); padding-top: 0.5rem; position: relative; }
+details.me { position: relative; }
 details.me > summary { list-style: none; }
 details.me > summary::-webkit-details-marker { display: none; }
 .sheet { position: absolute; bottom: calc(100% + 0.3rem); left: 0; right: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
@@ -279,10 +283,11 @@ body.rail .side .hint { display: none; }
 body.rail .side .row { justify-content: center; padding-inline: 0; position: relative; }
 body.rail .side .row .n { position: absolute; top: 0; right: 0; font-size: 0.65rem; padding: 0 0.3rem; line-height: 1.1rem; }
 body.rail .sidehead { justify-content: center; padding-inline: 0; }
-body.rail .sheet { right: auto; width: 16rem; }
+body.rail .sheet { position: fixed; left: 4.6rem; right: auto; bottom: 0.6rem; width: 16rem; }
 }
 
 @media (max-width: 1180px) {
+  body:has(.panel:target) .scrim { display: block; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 15; }
   .panel { display: none; position: fixed; top: 0; right: 0; bottom: 0; width: min(23rem, 100%); box-shadow: -8px 0 28px rgba(0, 0, 0, 0.14); }
   .panel:target, .panel.open, body.nopanel .panel.open { display: block; }
 }
@@ -293,11 +298,10 @@ body.rail .sheet { right: auto; width: 16rem; }
   .sidehead .closer { display: inline-flex; }
   .sidehead .railer { display: none; }
   .bar .menu { display: inline-flex; }
-  .bar.plain { display: flex; justify-content: flex-start; padding-left: 3.6rem; background: transparent; position: static; min-height: 0; }
-  .bar.plain .menu { left: 0.4rem; top: calc(0.4rem + env(safe-area-inset-top)); }
-  .scrim.on { display: block; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 15; }
+  .bar.plain { display: flex; justify-content: flex-start; padding-left: 0.5rem; min-height: 3rem; }
+  .bar.plain .menu { position: static; }
+  .scrim.on, body:has(.side:target) .scrim { display: block; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 15; }
   main { padding-inline: 0.9rem; }
-  .bar.plain + * + main h1:first-child, main > .head:first-child h1 { margin-top: 0.15rem; }
 }
 @media (max-width: 640px) {
   .panel { width: 100%; box-shadow: none; }

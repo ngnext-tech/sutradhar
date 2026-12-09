@@ -1,6 +1,6 @@
 # The console's layout
 
-Status: built in 0.9.68. Code: `sutradhar_console/templates/base.html`, `_side.html`, `_siderow.html`, `_threads.html`, `thread.html`, `sutradhar_console/static/app.css` and `app.js` (the frame), `sutradhar_console/app.py` (`sidebar`, `agent_panel`, `usage_now`, `runner_state`, the route `/talk/{agent}/pin`). Tests: `tests/test_console.py` (`test_the_frame_lists_agents_pinned_first_then_by_activity_and_the_panel_shows_one`, `test_ago_and_initials`).
+Status: built in 0.9.68; fixes from the screen review in 0.9.69. Code: `sutradhar_console/templates/base.html`, `_side.html`, `_siderow.html`, `_threads.html`, `thread.html`, `sutradhar_console/static/app.css` and `app.js` (the frame), `sutradhar_console/app.py` (`sidebar`, `agent_panel`, `usage_now`, `runner_state`, the route `/talk/{agent}/pin`). Tests: `tests/test_console.py` (`test_the_frame_lists_agents_pinned_first_then_by_activity_and_the_panel_shows_one`, `test_ago_and_initials`).
 
 ## Why
 
@@ -17,7 +17,7 @@ Until 0.9.67 the console was four tabs at the foot of the screen (Waiting, Talk,
     - how many things of its wait on the owner;
     - "working" while one of its jobs runs;
     - otherwise how long ago it was last spoken with.
-  - Below the agents: Search, Activity, Routines.
+  - The agents scroll; below them, always in view: Search, Activity, Routines.
   - At the foot, the owner's menu:
     - usage per tool (the fullest window each runner last reported, and when it resets);
     - Settings, notifications, sign out.
@@ -26,6 +26,7 @@ Until 0.9.67 the console was four tabs at the foot of the screen (Waiting, Talk,
   - a title pill at the top: the agent and the thread's title;
   - the messages: the owner's on the right in dark, the agent's on the left;
   - what the console itself says (a session started from the notes, a question about which ticket a reply is for) as a grey line in the stream;
+  - a link an agent writes as `[label](target)` shows its label: a file on the server opens in the console (a `:line` after the path is kept as the link's title), a web address opens in a new tab, anything else is shown as its label. A numbered list keeps its numbers when its items stand apart;
   - approval requests as cards;
   - the message box pinned at the foot. Enter sends where there is a keyboard, Shift+Enter makes a new line; on a touch screen the send button sends.
 - **Panel** of the agent, opened from the title pill:
@@ -44,7 +45,7 @@ Until 0.9.67 the console was four tabs at the foot of the screen (Waiting, Talk,
 |---|---|---|
 | over 1180 px | beside the page | beside the thread; its button hides or shows it, remembered on that device |
 | 901 to 1180 px | beside the page | a sheet over the thread from the right |
-| up to 900 px (a phone) | a drawer from the left, with a close button | full screen with a close button; the owner's menu is a sheet from the bottom |
+| up to 900 px (a phone) | a drawer from the left over a dimmed page, with a close button; every page has the menu button at its top | full screen with a close button; the owner's menu is a sheet from the bottom |
 
 Every part opens without the script too: the menu button and the title pill are links to `#side` and `#panel`, which the stylesheet shows. The script adds the backdrop, Escape to close, and the panel's parts as tabs.
 

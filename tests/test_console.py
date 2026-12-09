@@ -2193,6 +2193,8 @@ def test_the_frame_lists_agents_pinned_first_then_by_activity_and_the_panel_show
         page = client.get("/waiting").text
         # every page has the sidebar: waiting first, then agents by last activity (harbor spoke last)
         assert 'class="side"' in page and "Waiting on you" in page and 'class="tabs"' not in page
+        # the agents scroll between the waiting row and a foot that always shows search, activity and the owner's menu
+        assert page.index('class="agents"') < page.index('class="foot"') < page.index('class="me"')
         order = [page.index(f'href="/talk/{n}"') for n in ("harbor", "helper", "quill") if f'href="/talk/{n}"' in page]
         assert order == sorted(order) and len(order) == 3
         assert 'dot awake' in page and 'dot down' in page
