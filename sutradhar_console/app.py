@@ -1857,7 +1857,6 @@ def ticket_reviews(c: psycopg.Connection, tid: str) -> tuple[list[dict], str]:
 
 
 COMMIT = re.compile(r"\b[0-9a-f]{7,40}\b")
-DOCS_PATH = re.compile(r"(^|/)docs/|\.md$|(^|/)LICENSE$|(^|/)CITATION\.cff$|(^|/)tests/", re.I)
 
 
 def archive_commit(path: Path) -> str:
@@ -1868,22 +1867,6 @@ def archive_commit(path: Path) -> str:
             return str(tf.pax_headers.get("comment") or "").strip().lower()
     except (tarfile.TarError, OSError, ValueError):
         return ""
-
-
-def diff_lines(path: Path) -> int:
-    """Lines added and removed in a diff, outside documents and tests: what decides a small change."""
-    n, counted = 0, True
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if line.startswith("diff --git "):
-                    target = line.rsplit(" b/", 1)[-1].strip()
-                    counted = not DOCS_PATH.search(target)
-                elif counted and line[:1] in "+-" and not line.startswith(("+++", "---")):
-                    n += 1
-    except OSError:
-        return 10 ** 6                      # unknown: never taken for a small change
-    return n
 
 
 def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None = None) -> str:
@@ -1908,7 +1891,6 @@ def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None
 
 
 DOC_FILE = re.compile(r"\.(md|markdown|rst)$|(^|/)(LICENSE|COPYING|NOTICE|CITATION\.cff)$", re.I)
-TEST_PATH = re.compile(r"(^|/)tests?/", re.I)
 MOST_DIFF_BYTES = 5 * 2**20
 
 

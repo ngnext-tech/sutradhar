@@ -566,7 +566,7 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
 
     # Who can do it is asked again as it starts: a tool may have reached its limit while the review waited.
     pick = api.call("POST", f"/api/reviews/{jid}/choose", {"author_cli": rv.get("author_cli", ""),
-                                                           "author_model": rv.get("author_model", ""), "worked": rv.get("worked", [])})
+                                                           "author_model": rv.get("author_model", "")})
     if "wait" in pick:                          # back to wait as a review: no tool is said to be at its limit by this
         api.call("POST", f"/api/reviews/{jid}/wait", {"until": pick["wait"], "why": pick["why"][:200]})
         return

@@ -17,7 +17,7 @@ An author reviews the paths they thought of. On one day of releases, a second mo
 1. **Asking:** `sut review T-0001 --repo PATH --range BASE..HEAD`.
    - It sends both ends of the change to the server: each commit's object and its committed files. Nothing else it
      sends is believed: the server works out what changed, whether the change is to documents only (Markdown and
-     text files, LICENSE and the like; code under `docs/` is code), how many lines it is outside documents and tests,
+     reStructuredText files, LICENSE and the like; `.txt`, such as `requirements.txt`, and code under `docs/` are code), how many lines it is outside documents and tests,
      and the diff the reviewer reads (0.9.77).
    - A change to documents only, or no change at all, is not reviewed, and the ticket says why.
    - Mode changes, links and submodules show in the diff with their old and new values; any of them, or a binary
