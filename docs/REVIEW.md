@@ -19,11 +19,15 @@ An author reviews the paths they thought of. On one day of releases, a second mo
      sends is believed: the server works out what changed, whether the change is to documents only (Markdown and
      text files, LICENSE and the like; code under `docs/` is code), how many lines it is outside documents and tests,
      and the diff the reviewer reads (0.9.77).
-   - A change to documents only, or no change at all, is not reviewed, and the ticket says so.
+   - A change to documents only, or no change at all, is not reviewed, and the ticket says why.
+   - Mode changes, links and submodules show in the diff with their old and new values; any of them, or a binary
+     file, makes a full review, never a one-question one.
+   - After a ticket's first review, a new one starts where its reviews began or where a shipped one ended, so no
+     change can slip in below a base the caller picks. The ticket line names the range read.
    - Run it again after fixing: that is the second pass, and the reviewer is told what the first pass found.
 2. **Choosing the reviewer** (setting `review_with`, default `auto`), in this order:
    1. **another tool** that can run now, and that did no work on the ticket itself (its runs say which tools did; reviews do not count): it has run on this installation in the last 30 days (so it is installed and signed in), is not held for a limit, and has no usage window at 90% or more. The reviewing agent's own tool comes first;
-   2. else **another model of the same tool** (a change written on Claude Opus is reviewed on Claude Sonnet);
+   2. else **another model of the same tool**, never one that ran the ticket's work, and only when the author's model is known (a change written on Claude Opus is reviewed on Claude Sonnet);
    3. else **the same model in a fresh session**. It knows nothing of how the change was made and is told the author believes it works. It gets one narrow question per pass: does it do what it says in every case, then what can someone do with it that they should not. Its checklist is the reviewed repository's `docs/ops/MISTAKES.md`.
 
    If every choice is at or near its limit, the review waits, says until when, and starts by itself; it never runs an allowance out.

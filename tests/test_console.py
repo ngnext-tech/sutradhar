@@ -2561,7 +2561,7 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         assert seen["mode"] == "read-only" and (pathlib.Path(seen["cwd"]) / "code" / "app.py").is_file()
         assert "verdict: ship" in seen["prompt"] and "concrete" in seen["prompt"]
         page = client.get("/ticket/T-0001").text
-        assert "Reviewed by codex gpt-x (another tool)" in page and "Fix first." in page
+        assert f"Reviewed {h0[:7]}..{h1[:7]} by codex gpt-x (another tool)" in page and "Fix first." in page
         # a result is taken only from the runner holding the review, once
         assert signed(client, remote["runner-u"], "POST", f"/api/reviews/{job['id']}/result", {"text": "verdict: ship"}).status_code in (403, 409)
         # nobody queues a review job but the console
@@ -2587,22 +2587,37 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         page = client.get("/ticket/T-0001").text
         assert "Second pass after fixes. Fix first." in page                # no verdict line counts as fix first
         # documents only: not reviewed, and it never clears the fix first before it
+        # a review starts where the ticket's reviews began, or where a shipped one ended: nothing slips in below it
+        r = ask(h2, base=h1)
+        assert r.status_code == 400 and "would not be read" in r.json()["detail"]
+        # what is not reviewed, on a ticket of its own: documents only; code under docs/ and requirements.txt are code
+        tid2 = cli_new = None
+        with console.S.pool.connection() as c:
+            tid2 = c.execute("select next_ticket_id() as t").fetchone()["t"]
+            store.append(c, console.S.owner, tid2, "ticket.created", {"fields": {**FIELDS, "id": tid2, "status": "open"}})
+
+        def ask2(rev, base):
+            d = cli.review_request(NS(repo=str(repo), range=f"{base}..{rev}", ticket=tid2, author_cli="claude", author_model=""))
+            for end in ("base", "head"):
+                d[f"{end}_archive"] = up(f"{tid2}-{end}.tar.gz", d.pop(f"{end}_tree"))
+            return signed(client, remote["helper"], "POST", "/api/reviews", d)
         (repo / "README.md").write_text("r\nmore\n"); g("commit", "-qam", "docs"); h3 = g("rev-parse", "HEAD")
-        r = ask(h3, base=h2)
-        assert r.json()["line"] == "Not reviewed: the change is to documents only."
-        (repo / "docs").mkdir(); (repo / "docs" / "gen.py").write_text("import os\n"); g("add", "-A"); g("commit", "-qm", "c")
-        r = ask(g("rev-parse", "HEAD"), base=h3)             # code under docs/ is code (found by Grok)
+        assert ask2(h3, h2).json()["line"] == "Not reviewed: the change is to documents only."
+        assert ask2(h3, h3).json()["line"] == "Not reviewed: nothing changed between the two commits."
+        assert "nothing changed" in client.get(f"/ticket/{tid2}").text
+        (repo / "requirements.txt").write_text("evil-package\n"); g("add", "-A"); g("commit", "-qm", "req")
+        r = ask2(g("rev-parse", "HEAD"), h3)
         assert "line" not in r.json() and r.json()["changed"] == 1
         api.call("POST", "/api/jobs/claim")                   # that review's job, out of the way
         with console.S.pool.connection() as c:
-            c.execute("update code_reviews set state = 'done', verdict = 'fix first' where id = %s", (r.json()["id"],))
             c.execute("update jobs set state = 'cancelled' where id = %s", (r.json()["id"],))
+            c.execute("update code_reviews set state = 'failed' where id = %s", (r.json()["id"],))
         with console.S.pool.connection() as c:
             assert "fix first" in console.review_blocks_closing(c, "T-0001")
             # a ship holds for the commit it reviewed: the closing names it, or it is refused
             c.execute("update code_reviews set verdict = 'ship' where ticket_id = 'T-0001' and state = 'done'")
             assert "name that commit" in console.review_blocks_closing(c, "T-0001", ["deployed and checked"])
-            assert console.review_blocks_closing(c, "T-0001", [f"commit {g('rev-parse', 'HEAD')[:12]} pushed, verified"]) == ""
+            assert console.review_blocks_closing(c, "T-0001", [f"commit {h2[:12]} pushed, verified"]) == ""
             assert "name that commit" in console.review_blocks_closing(c, "T-0001", ["commit 9999999 pushed"])
         # Settings shows the review section and what auto would pick now
         page = client.get("/settings").text

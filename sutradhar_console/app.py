@@ -1800,7 +1800,7 @@ def tool_can_run(cli: str, model: str = "", runner: str = "") -> tuple[bool, flo
     return True, None
 
 
-def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None = None) -> dict:
+def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None = None, worked_models: list | None = None) -> dict:
     """Who reviews a change written with author_cli/author_model: {"cli", "model", "how", "why"}, or
     {"wait": time, "why"} when every allowed choice is at its limit or near it."""
     want = settings.get("review_with")
@@ -1812,7 +1812,8 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
     else:
         others = sorted((t for t in TOOLS_OFFERED if t != author_cli and t not in (worked or ())), key=lambda t: t != own_cli)
         cands = [(t, own_model if t == own_cli else "", "tool") for t in others]
-        cands += [(author_cli, m, "model") for m in MODELS_OFFERED.get(author_cli, ()) if m != author_model]
+        cands += [(author_cli, m, "model") for m in MODELS_OFFERED.get(author_cli, ())
+                  if m != author_model and author_model and m not in (worked_models or ())]   # an unknown author model: skip
         cands += [(author_cli, author_model, "fresh")]
     frees, passed = [], []
     for cli, model, how in cands:
@@ -1831,14 +1832,14 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
 def review_line(r: dict, runs: int, tokens: int) -> str:
     """The one line a review leaves on its ticket."""
     if r["state"] == "not-reviewed":
-        return "Not reviewed: the change is to documents only."
+        return r["why"] or "Not reviewed: the change is to documents only."
     if r["state"] == "failed":
         return f"The review did not finish ({r['why'] or 'no reason given'}). Ask for it again with sut review."
     if r["state"] in ("waiting", "running"):
         return (f"Review {'waiting for a limit' if r['state'] == 'waiting' else 'running'}: "
                 f"{tool_words(r['tool'], r['model']) if r['tool'] else 'reviewer to be picked'}"
                 + (f" ({r['how']})" if r["how"] else "") + ".")
-    return (f"Reviewed by {tool_words(r['tool'], r['model'])} ({r['how']}"
+    return (f"Reviewed {r['base'][:7]}..{r['head'][:7]} by {tool_words(r['tool'], r['model'])} ({r['how']}"
             + (f"; {r['why']}" if r["why"] else "") + "). "
             + ("Second pass after fixes. " if r["pass"] > 1 else "")
             + ("Ship." if r["verdict"] == "ship" else "Fix first.")
@@ -1905,9 +1906,16 @@ def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None
     return ""
 
 
-DOC_FILE = re.compile(r"\.(md|markdown|rst|txt)$|(^|/)(LICENSE|COPYING|NOTICE|CITATION\.cff)$", re.I)
+DOC_FILE = re.compile(r"\.(md|markdown|rst)$|(^|/)(LICENSE|COPYING|NOTICE|CITATION\.cff)$", re.I)
 TEST_PATH = re.compile(r"(^|/)tests?/", re.I)
 MOST_DIFF_BYTES = 5 * 2**20
+
+
+def ticket_work(c: psycopg.Connection, tid: str) -> tuple[list, list]:
+    """The tools and the models that ran the ticket's own work (its reviews do not count), from its runs."""
+    rows = c.execute("select distinct r.cli, coalesce(r.model, '') as model from runs r left join jobs j on j.id = r.job_id "
+                     "where r.ticket_id = %s and coalesce(j.kind, '') <> 'codereview'", (tid,)).fetchall()
+    return sorted({r["cli"] for r in rows}), sorted({r["model"].lower() for r in rows if r["model"]})
 
 
 def bound_end(d: dict, end: str) -> tuple[str, Path, dict]:
@@ -1934,40 +1942,56 @@ def bound_end(d: dict, end: str) -> tuple[str, Path, dict]:
     return sha, archive, index
 
 
-def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes]:
+def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, bool]:
     """What changed from base to head, worked out here from the two checked trees: the paths, the lines added and
-    removed outside documents and tests, and the diff the reviewer reads."""
+    removed outside documents and tests, the diff the reviewer reads, and whether anything in it is not plain text
+    (a mode, a link, a submodule, a binary file), which always gets a full review."""
     import difflib
     import tarfile
     (_, base_arc, base_ix), (_, head_arc, head_ix) = base, head
     changed = sorted(p for p in set(base_ix) | set(head_ix) if base_ix.get(p) != head_ix.get(p))
+    names = {"100644": "file", "100755": "executable file", "120000": "link", "160000": "submodule"}
 
-    def text(arc: Path, ix: dict, path: str) -> list[str] | None:
-        if path not in ix or ix[path][0] not in (b"100644", b"100755"):
-            return [] if path not in ix else None
+    def raw(arc: Path, ix: dict, path: str) -> bytes | None:
+        if path not in ix:
+            return None
+        mode = ix[path][0]
+        if mode == b"160000":
+            return ix[path][1].hex().encode()
         with tarfile.open(arc) as tf:
-            data = tf.extractfile(path).read()
-        if b"\0" in data[:8000]:
-            return None                             # binary: counted, not shown
-        return data.decode("utf-8", "replace").splitlines(keepends=True)
+            m = tf.getmember(path)
+            return m.linkname.encode("utf-8", "surrogateescape") if m.issym() else tf.extractfile(m).read()
 
-    out, lines = [], 0
+    out, lines, special = [], 0, False
     for path in changed:
-        a, b = text(base_arc, base_ix, path), text(head_arc, head_ix, path)
-        if a is None or b is None:
-            out.append(f"Binary or special file changed: {path}\n")
-            n = 1
+        a_mode = base_ix[path][0].decode() if path in base_ix else ""
+        b_mode = head_ix[path][0].decode() if path in head_ix else ""
+        a, b = raw(base_arc, base_ix, path), raw(head_arc, head_ix, path)
+        header = [f"diff {path}\n"]
+        if a_mode != b_mode:
+            header.append(f"{names.get(a_mode, a_mode) or 'nothing'} ({a_mode or '-'}) -> {names.get(b_mode, b_mode) or 'nothing'} ({b_mode or '-'})\n")
+        text = all(m in ("", "100644", "100755") for m in (a_mode, b_mode)) and not any(
+            x is not None and b"\0" in x for x in (a, b))
+        if not text or a_mode != b_mode and a_mode and b_mode:
+            special = True                      # a mode, a link, a submodule or a binary: never a small review
+        if text:
+            ta = (a or b"").decode("utf-8", "replace").splitlines(keepends=True)
+            tb = (b or b"").decode("utf-8", "replace").splitlines(keepends=True)
+            hunk = list(difflib.unified_diff(ta, tb, f"a/{path}", f"b/{path}"))
+            body = hunk[2:]                     # the two header lines; every later + or - line is a change, whatever follows it
+            n = sum(1 for x in body if x[:1] in "+-")
+            out.extend(header + hunk)
         else:
-            hunk = list(difflib.unified_diff(a, b, f"a/{path}", f"b/{path}"))
-            out.extend(hunk)
-            n = sum(1 for x in hunk if x[:1] in "+-" and not x.startswith(("+++", "---")))
+            show = lambda x: "(none)" if x is None else (x.decode("utf-8", "replace") if b"\0" not in x[:8000] else f"(binary, {len(x)} bytes)")
+            out.extend(header + [f"- {show(a)}\n", f"+ {show(b)}\n"])
+            n = max(1, len(a or b"") // 80 + len(b or b"") // 80)
         if not DOC_FILE.search(path) and not TEST_PATH.search(path):
             lines += n
         if sum(len(x) for x in out) > MOST_DIFF_BYTES:
             out.append("\n[The diff is cut here: it is larger than a review shows. Read the files in code/.]\n")
-            lines = max(lines, 10 ** 6)
+            lines, special = max(lines, 10 ** 6), True
             break
-    return changed, lines, "".join(out).encode("utf-8", "replace")
+    return changed, lines, "".join(out).encode("utf-8", "replace"), special
 
 
 @app.post("/api/reviews")
@@ -1980,14 +2004,25 @@ def api_review_ask(ctx=Depends(signed)):
         if not c.execute("select 1 from tickets where id = %s", (tid,)).fetchone():
             raise HTTPException(404, "no such ticket")
     base, head = bound_end(d, "base"), bound_end(d, "head")
-    changed, lines, diff = change_between(base, head)
+    changed, lines, diff, special = change_between(base, head)
     rid = uuid.uuid4()
     with S.pool.connection() as c:
+        # 1: a ship covers the change it read. After a ticket's first review, a review starts where the ticket's
+        # reviews started, or where a shipped one ended, so nothing slips in below the base the caller picks.
+        prior = c.execute("select base, head, verdict, state from code_reviews where ticket_id = %s and state in ('done', 'running', 'waiting') "
+                          "order by created_at", (tid,)).fetchall()
+        if prior:
+            allowed = {prior[0]["base"]} | {r["head"] for r in prior if r["verdict"] == "ship"}
+            if base[0] not in allowed:
+                raise HTTPException(400, f"a review of this ticket starts at {prior[0]['base'][:12]} (where its reviews began)"
+                                         + (" or at a commit a review said ship for" if len(allowed) > 1 else "")
+                                         + f", not at {base[0][:12]}: what lies between would not be read")
         if not changed or all(DOC_FILE.search(p) for p in changed):
             line = ("Not reviewed: nothing changed between the two commits." if not changed
                     else "Not reviewed: the change is to documents only.")
-            c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, base, requested_by) "
-                      "values (%s, %s, 'not-reviewed', 'not reviewed', %s, %s, %s)", (rid, tid, head[0], base[0], who))
+            c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, base, why, requested_by) "
+                      "values (%s, %s, 'not-reviewed', 'not reviewed', %s, %s, %s, %s)",
+                      (rid, tid, head[0], base[0], line, who))
             store.append(c, S.console, tid, "ticket.note", {"text": line})
             return {"id": str(rid), "line": line}
         agent = profiles.all_profiles().get(settings.get("code_reviewer"))
@@ -2002,11 +2037,9 @@ def api_review_ask(ctx=Depends(signed)):
         if asker and not d.get("author_cli"):   # not said: the agent that asks wrote it, with its own tool and model
             d["author_cli"], d["author_model"] = asker.cli, asker.model
         # Whatever the caller says, a tool that did work on this ticket is not "another tool" for its review.
-        worked = sorted({r["cli"] for r in c.execute(       # the ticket's work, not its earlier reviews
-            "select distinct r.cli from runs r left join jobs j on j.id = r.job_id "
-            "where r.ticket_id = %s and coalesce(j.kind, '') <> 'codereview'", (tid,))})
-        pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked)
-        small = lines < settings.get("review_small_lines")
+        worked, worked_models = ticket_work(c, tid)
+        pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked, worked_models)
+        small = lines < settings.get("review_small_lines") and not special
         review = {"ticket": tid, "archive": str(head[1]), "diff": str(dpath), "worked": worked,
                   "author_cli": str(d.get("author_cli") or ""), "author_model": str(d.get("author_model") or ""),
                   "head": head[0], "base": base[0], "lines": lines, "small": small, "pass": 2 if second else 1,
@@ -2035,8 +2068,10 @@ def api_review_choose(rid: uuid.UUID, ctx=Depends(signed)):
         if not c.execute("select 1 from jobs where id = %s and kind = 'codereview' and state = 'claimed' and claimed_by = %s",
                          (rid, who)).fetchone():
             raise HTTPException(409, "this runner does not hold that review now")
-    pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""),
-                           [str(w) for w in d.get("worked") or [] if isinstance(w, str)])
+    with S.pool.connection() as c:
+        row = c.execute("select ticket_id from code_reviews where id = %s", (rid,)).fetchone()
+        worked, worked_models = ticket_work(c, row["ticket_id"]) if row else ([], [])
+    pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked, worked_models)
     with S.pool.connection() as c:
         if "wait" not in pick:
             c.execute("update code_reviews set state = 'running', tool = %s, model = %s, how = %s, why = %s "
