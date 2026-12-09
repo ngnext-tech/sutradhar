@@ -37,7 +37,7 @@ from sutradhar_db import export, signing, store
 from sutradhar_agent import about, intake, limits, settings
 from sutradhar_memory import load as memload, search as memsearch
 from . import access, archive, auth, decisions, files, proof, push, routines
-from sutradhar_agent import review
+from sutradhar_agent import gittree, review
 
 HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -1920,16 +1920,18 @@ def api_review_ask(ctx=Depends(signed)):
                       (rid, tid, str(d.get("head") or "")[:64], str(d.get("base") or "")[:64], who))
             store.append(c, S.console, tid, "ticket.note", {"text": "Not reviewed: the change is to documents only."})
             return {"id": str(rid), "line": "Not reviewed: the change is to documents only."}
-        if not COMMIT.fullmatch(str(d.get("head") or "").lower()):
+        if not re.fullmatch(r"[0-9a-f]{40}", str(d.get("head") or "").lower()):
             raise HTTPException(400, "a review is of a commit: give head, the commit the change ends at")
         try:
             for key in ("archive", "diff"):
                 d[key] = str(files.in_store(str(d.get(key) or "")))
         except ValueError:
             raise HTTPException(400, "the files of a review are the ones sut review sends (kept by the console)")
-        made_from = archive_commit(Path(d["archive"]))
-        if not made_from or not made_from.startswith(str(d["head"]).lower()):
-            raise HTTPException(400, f"the tree sent is of commit {made_from[:12] or 'unknown'}, not of {str(d['head'])[:12]}: "
+        obj = str(d.get("commit_object") or "").encode("utf-8", "surrogateescape")
+        if not obj or gittree.commit_id(obj) != str(d["head"]).lower():
+            raise HTTPException(400, "a review is of a commit: send its commit object (sut review does), whose hash is head")
+        if gittree.archive_tree(Path(d["archive"])) != gittree.commit_tree(obj):
+            raise HTTPException(400, f"the files sent are not the tree of commit {str(d['head'])[:12]}: "
                                      "a review is of the commit it names (sut review sends git archive of it)")
         agent = profiles.all_profiles().get(settings.get("code_reviewer"))
         if not agent:
@@ -1984,6 +1986,22 @@ def api_review_choose(rid: uuid.UUID, ctx=Depends(signed)):
                       "where id = %s and state in ('waiting', 'running')",
                       (pick["cli"], pick["model"], pick["how"], pick["why"][:300], rid))
     return pick
+
+
+@app.post("/api/reviews/{rid}/wait")
+def api_review_wait(rid: uuid.UUID, ctx=Depends(signed)):
+    """The runner holding a review found every reviewer near its limit: the review waits, as a review."""
+    who, d = runner_only(ctx[0]), ctx[1] or {}
+    until = dt.datetime.fromtimestamp(min(max(float(d.get("until") or 0), time.time() + 300), time.time() + 8 * 86400),
+                                      dt.timezone.utc)
+    with S.pool.connection() as c:
+        j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
+                      "not_before = %s where id = %s and kind = 'codereview' and state = 'claimed' and claimed_by = %s "
+                      "returning ticket_id", (until, rid, who)).fetchone()
+        if not j:
+            raise HTTPException(409, "this runner does not hold that review now")
+        c.execute("update code_reviews set state = 'waiting', why = %s where id = %s", (str(d.get("why") or "")[:300], rid))
+    return {"ok": True}
 
 
 @app.post("/api/reviews/{rid}/result")

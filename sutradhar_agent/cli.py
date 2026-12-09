@@ -168,7 +168,9 @@ def review_request(a) -> dict:
     out = {"ticket": a.ticket, "base": base, "head": head, "lines": lines, "docs_only": docs_only,
            "author_cli": a.author_cli, "author_model": a.author_model}
     if not docs_only:
-        out["tree"] = git("archive", "--format=tar.gz", head)
+        out["commit_object"] = git("cat-file", "commit", head).decode("utf-8", "surrogateescape")
+        # the committed bytes, not as this machine would check them out (core.autocrlf turns LF into CRLF on Windows)
+        out["tree"] = git("-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "--format=tar.gz", head)
         out["diff_bytes"] = git("diff", base, head)
     return out
 

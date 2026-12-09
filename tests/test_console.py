@@ -2515,30 +2515,38 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         # a review asked for, done read-only, its verdict on the ticket
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
-        import io, tarfile
+        import subprocess
+        from types import SimpleNamespace as NS
+        from sutradhar_agent import cli
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        g("init", "-q"); g("config", "user.email", "t@example.org"); g("config", "user.name", "t")
+        (repo / "README.md").write_text("r\n"); g("add", "-A"); g("commit", "-qm", "base"); h0 = g("rev-parse", "HEAD")
+        (repo / "app.py").write_text("print('hi')\n"); g("add", "-A"); g("commit", "-qm", "one"); h1 = g("rev-parse", "HEAD")
+        (repo / "app.py").write_text("print('hi')\nprint('fixed')\n"); g("commit", "-qam", "two"); h2 = g("rev-parse", "HEAD")
 
-        def tree(commit):
-            buf = io.BytesIO()
-            with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": commit}) as tf:
-                data = b"print('hi')\n"
-                info = tarfile.TarInfo("app.py"); info.size = len(data); tf.addfile(info, io.BytesIO(data))
-            return buf.getvalue()
         def up(name, data):
             path = f"/api/files?name={name}"
             return client.request("POST", path, content=data, headers=signing.sign_request(remote["helper"], "POST", path, data)).json()["path"]
-        arc, dif = up("T-0001-tree.tar.gz", tree("abc1230")), up("T-0001-changes.diff", b"+print('hi')\n")
-        arc2 = up("T-0001-tree2.tar.gz", tree("abc1240"))
-        # the tree must be of the commit the review names
-        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": arc2, "diff": dif,
-                   "head": "abc1230", "base": "abc0000"})
-        assert r.status_code == 400 and "not of abc1230" in r.json()["detail"]
-        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": "/etc/passwd", "diff": dif,
-                   "head": "abc1230", "base": "abc000", "lines": 5})
+
+        def ask(rev, tree_of=None, **more):
+            d = cli.review_request(NS(repo=str(repo), range=f"{h0}..{rev}", ticket="T-0001", author_cli="claude", author_model="opus"))
+            if tree_of:                         # the files of another commit, under this one's name
+                d["tree"] = cli.review_request(NS(repo=str(repo), range=f"{h0}..{tree_of}", ticket="T-0001",
+                                                  author_cli="claude", author_model=""))["tree"]
+            d["archive"], d["diff"] = up("T-0001-tree.tar.gz", d.pop("tree")), up("T-0001-changes.diff", d.pop("diff_bytes"))
+            return signed(client, remote["helper"], "POST", "/api/reviews", {**d, **more})
+        # the files must be the tree of the commit the review names: harmless files under another commit's name are refused
+        r = ask(h1, tree_of=h2)
+        assert r.status_code == 400 and "not the tree of commit" in r.json()["detail"]
+        r = ask(h1, commit_object="tree 0000\n")
+        assert r.status_code == 400 and "commit object" in r.json()["detail"]
+        r = ask(h1, archive="/etc/passwd")
         assert r.status_code == 400                         # a review reads only the files sut review sent
-        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": arc, "diff": dif, "lines": 5})
+        r = ask(h1, head="abc1230")
         assert r.status_code == 400 and "commit" in r.json()["detail"]     # a review is of a named commit
-        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": str(arc), "diff": str(dif),
-                   "head": "abc1230", "base": "abc000", "lines": 120, "author_cli": "claude", "author_model": "opus"})
+        r = ask(h1, lines=120)
         # the size is counted from the diff the console keeps: the caller's 120 lines do not count
         assert r.status_code == 200 and r.json()["cli"] == "codex" and r.json()["small"]
         seen = {}
@@ -2568,8 +2576,7 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
             remote["helper"], signing.make_body("helper", "T-0001", "ticket.imported", {"fields": {**fields, "status": "done"}})))
         assert r.status_code == 400 and "fix first" in r.json()["detail"]
         # the second pass is told the first one's findings; ship lets the agent close it
-        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": arc2, "diff": dif,
-                   "head": "abc1240", "base": "abc000", "lines": 10, "author_cli": "claude"})
+        r = ask(h2)
         assert r.json()["pass"] == 2 and r.json()["small"]
         monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda profile, prompt, cwd, env, timeout: (
             seen.update(prompt=prompt) or adapters.Result(True, "No findings.", 0, "")))     # no verdict line
@@ -2585,7 +2592,7 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
             # a ship holds for the commit it reviewed: the closing names it, or it is refused
             c.execute("update code_reviews set verdict = 'ship' where ticket_id = 'T-0001' and state = 'done'")
             assert "name that commit" in console.review_blocks_closing(c, "T-0001", ["deployed and checked"])
-            assert console.review_blocks_closing(c, "T-0001", ["commit abc1240 pushed, verified"]) == ""
+            assert console.review_blocks_closing(c, "T-0001", [f"commit {h2[:12]} pushed, verified"]) == ""
             assert "name that commit" in console.review_blocks_closing(c, "T-0001", ["commit 9999999 pushed"])
         # Settings shows the review section and what auto would pick now
         page = client.get("/settings").text

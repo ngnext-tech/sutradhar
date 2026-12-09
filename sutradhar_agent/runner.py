@@ -564,9 +564,8 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
     # Who can do it is asked again as it starts: a tool may have reached its limit while the review waited.
     pick = api.call("POST", f"/api/reviews/{jid}/choose", {"author_cli": rv.get("author_cli", ""),
                                                            "author_model": rv.get("author_model", "")})
-    if "wait" in pick:
-        api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": max(5, int((pick["wait"] - time.time()) // 60) + 1),
-                                                   "cli": pr.cli, "how": "review", "reason": pick["why"][:200]})
+    if "wait" in pick:                          # back to wait as a review: no tool is said to be at its limit by this
+        api.call("POST", f"/api/reviews/{jid}/wait", {"until": pick["wait"], "why": pick["why"][:200]})
         return
     if pick["cli"] not in adapters.ADAPTERS:
         return failed(f"no adapter for {pick['cli']!r} on {name}")
@@ -656,11 +655,21 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
     said = read_verdict(res.text)
     u = res.usage or {}
     tokens = int(u.get("tokens") or 0) + int(u.get("tokens_in") or 0) + int(u.get("tokens_out") or 0)
-    try:
-        out = api.call("POST", f"/api/reviews/{jid}/result", {"text": res.text, "tokens": tokens})
-    except ApiError as e:                       # recorded already, or not ours any more: never run the review again
-        log(f"job {jid[:8]} review result not taken: {e}")
-        return finish({"model": True, "review": said or "fix first", "usage": res.usage, "not_taken": str(e)[:200]})
+    out = None
+    for attempt in range(4):
+        try:
+            out = api.call("POST", f"/api/reviews/{jid}/result", {"text": res.text, "tokens": tokens})
+            break
+        except ApiError as e:
+            if e.status == 409:                 # recorded already, or not ours any more: never run the review again
+                log(f"job {jid[:8]} review result not taken: {e}")
+                return finish({"model": True, "review": said or "fix first", "usage": res.usage, "not_taken": str(e)[:200]})
+            if attempt == 3:
+                return failed(f"the result of the review could not be recorded: {e}")
+        except Offline as e:
+            if attempt == 3:
+                return failed(f"the result of the review could not be recorded: {e}")
+        time.sleep(5 * (attempt + 1))
     log(f"job {jid[:8]} review of {rv.get('ticket')}: {said or 'no verdict line (fix first)'}")
     finish({"model": True, "review": said or "fix first", "usage": res.usage, "line": out.get("line", "")})
 
