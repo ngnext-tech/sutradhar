@@ -3037,6 +3037,9 @@ def test_a_fix_first_is_cleared_only_by_a_ship_that_covers_its_commit(site, tmp_
     settings.change("review_with", "claude")
     try:
         assert console.choose_reviewer("grok", "", ["claude"], [])["how"] == "the same model in a fresh session"
+        # no runs on record: a Claude agent asking about a change it says Grok wrote leaves both out as "another tool"
+        both = console.possible_authors("grok", "claude")
+        assert both == ["claude", "grok"] and console.choose_reviewer("grok", "", both, [])["how"] != "another tool"
     finally:
         settings.change("review_with", None)
     # Get started: no runner asked since the console started and none touched a job lately: not "taking work"
@@ -3045,3 +3048,8 @@ def test_a_fix_first_is_cleared_only_by_a_ship_that_covers_its_commit(site, tmp_
         c.execute("update jobs set heartbeat_at = now() - interval '3 hours' where heartbeat_at > now() - interval '3 hours'")
         step = next(s for s in console.setup_steps(c, {}) if s["id"] == "runner")
     assert not step["done"] and "taking work" not in step["why"]
+    # a runner whose slots are full does not ask, but its jobs report: that is a runner at work, and said so
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set heartbeat_at = now() where id = (select id from jobs order by created_at desc limit 1)")
+        step = next(s for s in console.setup_steps(c, {}) if s["id"] == "runner")
+    assert step["done"] and "is at work" in step["why"] and "none has asked" not in step["why"]

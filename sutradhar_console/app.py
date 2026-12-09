@@ -614,6 +614,7 @@ def setup_steps(c: psycopg.Connection, agents: dict | None = None) -> list[dict]
            "helper": f"Sutradhar's own small jobs are done with {', '.join(settings.helper_tools())}.",
            "agent": f"{len(agents)} agent{'s' if len(agents) != 1 else ''}: {', '.join(sorted(agents)[:6])}{'…' if len(agents) > 6 else ''}.",
            "runner": (f"{' and '.join(runners)} {'are' if len(runners) > 1 else 'is'} taking work." if SEEN else
+                      f"A runner is at work: a job it holds reported at {when_words(last)}." if seen else
                       f"A runner took work at {when_words(last) if last else 'an unknown time'}; none has asked since the console started."),
            "chief": "The chief is " + ", ".join(sorted(n for n, pr in agents.items() if pr.chief)) + ".",
            "reviewer": f"{reviewer} reads what goes out.",
@@ -1881,6 +1882,11 @@ def archive_commit(path: Path) -> str:
         return ""
 
 
+def possible_authors(named: str, asker_cli: str) -> list[str]:
+    """With no runs on record: the tool the caller names and the asking agent's own may each have written it."""
+    return sorted({t.lower() for t in (named, asker_cli) if t})
+
+
 def unresolved(c: psycopg.Connection, tid: str) -> list[dict]:
     """The ticket's fix-first reviews that no later ship from the same base covers, oldest first. The one rule the
     closing gate, the ticket's line and the second pass all read (docs/REVIEW.md)."""
@@ -2095,8 +2101,10 @@ def api_review_ask(ctx=Depends(signed)):
         # Whatever the caller says, a tool that did work on this ticket is not "another tool" for its review. With no
         # runs on record, an agent that asks is taken to have written it with its own tool, whatever it names.
         worked, worked_models = ticket_work(c, tid)
-        if asker and (not d.get("author_cli") or not worked):
+        if asker and not d.get("author_cli"):
             d["author_cli"], d["author_model"] = asker.cli, asker.model
+        if not worked:                  # no runs to go by: the tool named and the asking agent's own may each have written it
+            worked = possible_authors(str(d.get("author_cli") or ""), asker.cli if asker else "")
         pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked, worked_models)
         small = lines < settings.get("review_small_lines") and not special
         moved = sorted(head[2][p][1].hex() for p in changed if p in head[2] and head[2][p][0] == b"160000")
@@ -2132,6 +2140,9 @@ def api_review_choose(rid: uuid.UUID, ctx=Depends(signed)):
     with S.pool.connection() as c:
         row = c.execute("select ticket_id from code_reviews where id = %s", (rid,)).fetchone()
         worked, worked_models = ticket_work(c, row["ticket_id"]) if row else ([], [])
+        if not worked:                  # as decided when it was asked: the possible authors kept with the job
+            got = c.execute("select payload->'review'->'worked' as w from jobs where id = %s", (rid,)).fetchone()
+            worked = [str(t) for t in ((got or {}).get("w") or [])]
     pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked, worked_models)
     with S.pool.connection() as c:
         if "wait" not in pick:
