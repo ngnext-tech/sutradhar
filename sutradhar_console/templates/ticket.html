@@ -5,6 +5,9 @@
 <p class="crumb"><a href="/waiting">Waiting on me</a></p>
 <h1 class="tt"><span class="tid">{{ t.id }}</span> {{ t.title }}</h1>
 <p class="meta"><span class="st st-{{ t.status }}">{{ t.status }}</span> · {{ t.lane }}{% if t.priority %} · {{ t.priority }}{% endif %} · asked {{ f.asked }}</p>
+{% if review_now %}<details class="verdict{{ ' bad' if reviews[-1].verdict == 'fix first' else (' good' if reviews[-1].verdict == 'ship' else '') }}"><summary>{{ review_now }}</summary>
+  <ol class="log">{% for r in reviews|reverse %}<li><b>{{ r.state if r.state != "done" else r.verdict }}</b> · pass {{ r.pass }} · {{ r.tool or "—" }}{{ " · " ~ r.model if r.model }}{% if r.how %} · {{ r.how }}{% endif %}{% if r.head %} · <code>{{ r.head[:12] }}</code>{% endif %} · {{ r.lines }} lines · {{ "{:,}".format(r.tokens) }} tokens <time datetime="{{ r.created_at.isoformat() }}">{{ r.created_at.strftime("%Y-%m-%d %H:%M") }}</time>{% if r.findings %}<div class="pre md">{{ r.findings }}</div>{% endif %}</li>{% endfor %}</ol>
+</details>{% endif %}
 <dl class="fields">
   <dt>The ask</dt><dd class="pre">{{ f.ask }}</dd>
   <dt>Done means</dt><dd class="pre">{{ f.done_means }}</dd>

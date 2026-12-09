@@ -357,3 +357,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Wrong mental model:** "a held job is a queued job". It is waiting for a reason that belongs to one tool, and the order it protects means nothing to work that will not use that tool.
 - **Rule:** a wait that belongs to one resource holds back only work that needs that resource.
 
+## 2026-12-09: reading a rule file with sed was taken for changing it
+
+- **Expected:** reading a protected file (a rule, a profile) is free; only changing one needs the owner.
+- **What happened:** an agent ran `sed -n 15,28p` on a rule file, a read, and the check stopped it as a change to a rule file, so the owner was asked to approve a read. `sed` was not in the list of programs that only read, because with `-i` or a `w` command it writes.
+- **Wrong mental model:** "a program either reads or writes". Some programs do either, depending on their options.
+- **Rule:** a program that can do both is judged by its options: `sed` with no in-place flag and no write or execute command reads (`sed_reads` in `sutradhar_agent/gate.py`).
+

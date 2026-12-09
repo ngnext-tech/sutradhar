@@ -1,0 +1,57 @@
+# A second model reviews every release
+
+Status: built in 0.9.75. Code:
+- `sutradhar_agent/cli.py` (`sut review`, `review_request`);
+- `sutradhar_console/app.py` (`choose_reviewer`, `tool_can_run`, `/api/reviews`, `review_blocks_closing`, the ticket page's line);
+- `sutradhar_agent/runner.py` (`handle_codereview`, `read_verdict`);
+- `db/migrations/0017_code_reviews.sql`.
+
+Tests: `tests/test_console.py` (`test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_closing_it`, `test_the_review_reads_the_size_and_the_verdict_and_sed_only_reads`).
+
+## Why
+
+An author reviews the paths they thought of. On one day of releases, a second model reading each diff found about forty defects that the author's own review and a green test suite had passed, three of them privilege holes. Until 0.9.75 that review happened only when someone remembered to ask for it, by hand.
+
+## How it works
+
+1. **Asking:** `sut review T-0001 --repo PATH --range BASE..HEAD`.
+   - It measures the change outside documents and tests.
+   - A change to documents only is not reviewed, and the ticket says so.
+   - Otherwise it sends the tree after the change and the diff to the server.
+   - Run it again after fixing: that is the second pass, and the reviewer is told what the first pass found.
+2. **Choosing the reviewer** (setting `review_with`, default `auto`), in this order:
+   1. **another tool** that can run now: it has run on this installation in the last 30 days (so it is installed and signed in), is not held for a limit, and has no usage window at 90% or more. The reviewing agent's own tool comes first;
+   2. else **another model of the same tool** (a change written on Claude Opus is reviewed on Claude Sonnet);
+   3. else **the same model in a fresh session**. It knows nothing of how the change was made and is told the author believes it works. It gets one narrow question per pass: does it do what it says in every case, then what can someone do with it that they should not. Its checklist is the reviewed repository's `docs/ops/MISTAKES.md`.
+
+   If every choice is at or near its limit, the review waits, says until when, and starts by itself; it never runs an allowance out.
+
+   The setting may name one tool to fix the choice. It has no "off".
+3. **Running it:**
+   - The review runs on the server under the agent named by `code_reviewer`, in a folder of its own.
+   - It is read-only by the tool's own means: Codex in its read-only sandbox, Claude in plan mode. Grok has none, so it is told not to change files.
+   - A change smaller than `review_small_lines` (40 lines outside documents and tests) gets one question.
+4. **The verdict** is the review's last line, `verdict: ship` or `verdict: fix first`, read by rule. A review that ends without one counts as "fix first".
+5. **On the ticket:**
+   - one line at the top of its page names how the review was done, for example "Reviewed by codex gpt-6-astra (another tool). Second pass after fixes. Ship. 2 runs, 1,300,000 tokens.";
+   - each pass and its findings sit behind that line;
+   - the same line and findings are a note in the ticket's log.
+6. **The gate:** an agent cannot set the ticket to done while its last review says "fix first", has not finished, or failed. Once it says "ship", the closing must name the commit that was reviewed: if the code changed since, a new review is asked for. A review of documents only never clears an earlier verdict. The refusal says which. The owner's own closing is never refused.
+7. **Who can report:** only the runner that holds the review's job can report its result, once. The verdict is read from the review's own text by the console. Only `sut review` queues a review, and only with files the console itself keeps.
+8. **Asked again as it starts:** who can do a review is decided again when it starts, from the tool and model that wrote the change, because a tool may have reached its limit while the review waited. Every review reports how full the tool's windows are.
+
+## Choosing it in Settings
+
+Settings → Review:
+- "Who reviews a release": Sutradhar picks, or Claude, Codex or Grok;
+- the size under which a change gets one question;
+- the agent a review runs under.
+
+A sentence under the heading says what Sutradhar would pick right now.
+
+## Limits
+
+- The gate knows the commit that was reviewed, not what is deployed. A closing that names the reviewed commit while something else was deployed is caught only by the deploy checks.
+- A review runs on the server: the agent named by `code_reviewer` must have its runner there.
+- Usage windows are known from what runners reported since the console last started. A tool no run has reported counts as free.
+- The reviewer can be wrong. Each finding must name a concrete failing case so it can be checked, and the author writes a test that fails without the fix.

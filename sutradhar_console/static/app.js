@@ -434,6 +434,35 @@
     });
   }
 
+  // The sidebar's counts follow what happens while a page stands open: "Waiting on you", each agent's count, its dot.
+  function badge(row, n) {
+    var b = row.querySelector("b.n");
+    if (!n) { if (b) { b.remove(); } return; }
+    if (!b) { b = document.createElement("b"); b.className = "n"; row.append(b); }
+    b.textContent = n;
+  }
+  function counts() {
+    if (document.hidden || !side) { return; }
+    fetch("/side/counts", { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+      if (!j) { return; }
+      var w = side.querySelector(".waitrow"); if (w) { badge(w, j.waiting); }
+      side.querySelectorAll("a.row[data-agent]").forEach(function (row) {
+        var a = j.agents[row.dataset.agent]; if (!a) { return; }
+        var dot = row.querySelector(".dot"); if (dot && a.state) { dot.className = "dot " + a.state; }
+        var small = row.querySelector(":scope > small");
+        if (small && small.dataset.was === undefined) { small.dataset.was = small.className === "busy" ? "" : small.textContent; }
+        if (a.waits) { if (small) { small.hidden = true; } badge(row, a.waits); }
+        else {
+          badge(row, 0);
+          if (small) { small.hidden = false; small.className = a.busy ? "busy" : ""; small.textContent = a.busy ? "working" : small.dataset.was; }
+        }
+      });
+    }).catch(function () {});
+  }
+  setInterval(counts, 15000);
+  document.addEventListener("visibilitychange", counts);
+  document.addEventListener("submit", function () { setTimeout(counts, 1500); }, true);
+
   var worker = ("serviceWorker" in navigator && window.isSecureContext) ? navigator.serviceWorker.register("/sw.js") : null;
   if (worker) { worker.catch(function () {}); }
 

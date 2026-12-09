@@ -8,6 +8,7 @@ import json
 import time
 import os
 import uuid
+import pathlib
 import secrets
 
 import pytest
@@ -2479,3 +2480,270 @@ def test_get_started_says_what_a_new_installation_still_needs(site, monkeypatch)
         assert client.get("/waiting").status_code == 200
     finally:
         console.setup_steps = console_steps
+
+
+def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_closing_it(site, monkeypatch, tmp_path):
+    """sut review: the console picks the reviewer (another tool, else another model, else a fresh session),
+    moves on from a tool at 90%, waits when all are; the runner reviews read-only and reports; the verdict
+    line goes on the ticket; an agent cannot close the ticket while it says fix first; the owner can."""
+    client, console, remote, root = site
+    from sutradhar_agent import adapters, runner, settings
+    client.post("/login", data={"password": "a long password"})
+    agents = root / "data" / "agents"
+    (agents / "code-reviewer.md").write_text('---\nname: code-reviewer\ntitle: "Reviews code"\ncli: codex\nmodel: "gpt-x"\n'
+                                             f'runner: runner-t\ncwd: "{tmp_path.as_posix()}"\n---\nYou review.\n', encoding="utf-8")
+    w = signing.create_writer("code-reviewer", with_login=False)
+    store.register_writer(store.default_db(), w.name, w.key_id, w.public_bytes, "agent")
+    console.WINDOWS.clear()
+    with console.S.pool.connection() as c:              # each tool has run here lately: it is installed and signed in
+        for cli in ("claude", "codex", "grok"):
+            c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', %s, 0)", (uuid.uuid4(), cli))
+    try:
+        # the three steps of auto
+        assert console.choose_reviewer("claude", "opus") == {"cli": "codex", "model": "gpt-x", "how": "another tool", "why": ""}
+        console.WINDOWS[("runner-t", "codex", "", "5-hour")] = {"used": 0.95, "resets_at": time.time() + 3600, "stopped": False}
+        console.WINDOWS[("runner-t", "grok", "", "5-hour")] = {"used": 0.91, "resets_at": time.time() + 7200, "stopped": False}
+        p = console.choose_reviewer("claude", "opus")
+        assert (p["cli"], p["model"], p["how"]) == ("claude", "sonnet", "another model of the same tool") and "codex" in p["why"]
+        console.WINDOWS[("runner-t", "claude", "", "5-hour")] = {"used": 0.99, "resets_at": time.time() + 600, "stopped": False}
+        p = console.choose_reviewer("claude", "opus")
+        assert "wait" in p and p["wait"] <= time.time() + 601                 # every choice near its limit: wait, never run out
+        console.WINDOWS.clear()
+        settings.change("review_with", "claude")
+        assert console.choose_reviewer("claude", "opus")["how"] == "the same model in a fresh session"
+        settings.change("review_with", None)
+        # a review asked for, done read-only, its verdict on the ticket
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        import io, tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            data = b"print('hi')\n"
+            info = tarfile.TarInfo("app.py"); info.size = len(data); tf.addfile(info, io.BytesIO(data))
+        def up(name, data):
+            path = f"/api/files?name={name}"
+            return client.request("POST", path, content=data, headers=signing.sign_request(remote["helper"], "POST", path, data)).json()["path"]
+        arc, dif = up("T-0001-tree.tar.gz", buf.getvalue()), up("T-0001-changes.diff", b"+print('hi')\n")
+        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": "/etc/passwd", "diff": dif,
+                   "head": "abc1230", "base": "abc000", "lines": 5})
+        assert r.status_code == 400                         # a review reads only the files sut review sent
+        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": arc, "diff": dif, "lines": 5})
+        assert r.status_code == 400 and "commit" in r.json()["detail"]     # a review is of a named commit
+        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": str(arc), "diff": str(dif),
+                   "head": "abc1230", "base": "abc000", "lines": 120, "author_cli": "claude", "author_model": "opus"})
+        # the size is counted from the diff the console keeps: the caller's 120 lines do not count
+        assert r.status_code == 200 and r.json()["cli"] == "codex" and r.json()["small"]
+        seen = {}
+        monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda profile, prompt, cwd, env, timeout: (
+            seen.update(mode=profile.mode, prompt=prompt, cwd=cwd) or adapters.Result(True, "1. app.py:1 prints. Case: run it.\nverdict: fix first", 0, "")))
+        api = Via(client, remote["runner-t"])
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["kind"] == "codereview"
+        runner.handle(job, api, "runner-t", 60)
+        assert seen["mode"] == "read-only" and (pathlib.Path(seen["cwd"]) / "code" / "app.py").is_file()
+        assert "verdict: ship" in seen["prompt"] and "concrete" in seen["prompt"]
+        page = client.get("/ticket/T-0001").text
+        assert "Reviewed by codex gpt-x (another tool)" in page and "Fix first." in page
+        # a result is taken only from the runner holding the review, once
+        assert signed(client, remote["runner-u"], "POST", f"/api/reviews/{job['id']}/result", {"text": "verdict: ship"}).status_code in (403, 409)
+        # nobody queues a review job but the console
+        assert signed(client, remote["helper"], "POST", "/api/jobs", {"agent": "code-reviewer", "kind": "codereview",
+                      "payload": {"review": {"archive": "/etc/passwd"}}}).status_code == 400
+        # an agent cannot close it now; the owner can
+        r = signed(client, remote["helper"], "POST", "/api/events", Via(client, remote["helper"])._envelope(
+            remote["helper"], signing.make_body("helper", "T-0001", "ticket.changed", {"set": {"status": "done", "evidence": ["x"]}})))
+        assert r.status_code == 400 and "its last review said fix first" in r.json()["detail"]
+        # the second pass is told the first one's findings; ship lets the agent close it
+        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": str(arc), "diff": str(dif),
+                   "head": "abc1240", "base": "abc000", "lines": 10, "author_cli": "claude"})
+        assert r.json()["pass"] == 2 and r.json()["small"]
+        monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda profile, prompt, cwd, env, timeout: (
+            seen.update(prompt=prompt) or adapters.Result(True, "No findings.", 0, "")))     # no verdict line
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        assert "app.py:1 prints" in seen["prompt"] and "one question only" in seen["prompt"]
+        page = client.get("/ticket/T-0001").text
+        assert "Second pass after fixes. Fix first." in page                # no verdict line counts as fix first
+        # documents only: not reviewed, and it never clears the fix first before it
+        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "docs_only": True, "head": "d", "base": "c"})
+        assert r.json()["line"] == "Not reviewed: the change is to documents only."
+        with console.S.pool.connection() as c:
+            assert "fix first" in console.review_blocks_closing(c, "T-0001")
+            # a ship holds for the commit it reviewed: the closing names it, or it is refused
+            c.execute("update code_reviews set verdict = 'ship' where ticket_id = 'T-0001' and state = 'done'")
+            assert "name that commit" in console.review_blocks_closing(c, "T-0001", ["deployed and checked"])
+            assert console.review_blocks_closing(c, "T-0001", ["commit abc1240 pushed, verified"]) == ""
+            assert "name that commit" in console.review_blocks_closing(c, "T-0001", ["commit 9999999 pushed"])
+        # Settings shows the review section and what auto would pick now
+        page = client.get("/settings").text
+        assert 'id="review"' in page and "Sutradhar picks (another tool if one is free)" in page and "Now, for a change written with Claude" in page
+    finally:
+        (agents / "code-reviewer.md").unlink(missing_ok=True)
+        console.WINDOWS.clear()
+
+
+def test_the_review_reads_the_size_and_the_verdict_and_sed_only_reads(tmp_path):
+    import subprocess
+    from types import SimpleNamespace as NS
+    from sutradhar_agent import cli, gate, runner
+    assert runner.read_verdict("Findings.\nverdict: ship") == "ship"
+    assert runner.read_verdict("1. bad\n\n**verdict: fix first**\n") == "fix first"
+    assert runner.read_verdict("All good, ship it.") is None
+    g = lambda *a: subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True)
+    g("init", "-q"); g("config", "user.email", "t@example.org"); g("config", "user.name", "t")
+    (tmp_path / "docs").mkdir(); (tmp_path / "docs" / "a.md").write_text("a\n"); (tmp_path / "x.py").write_text("x = 1\n")
+    g("add", "-A"); g("commit", "-qm", "one")
+    (tmp_path / "docs" / "a.md").write_text("a\nb\n"); g("commit", "-qam", "docs")
+    d = cli.review_request(NS(repo=str(tmp_path), range="HEAD~1..HEAD", ticket="T-1", author_cli="claude", author_model=""))
+    assert d["docs_only"] and d["lines"] == 0 and "tree" not in d
+    (tmp_path / "x.py").write_text("x = 2\ny = 3\n"); g("commit", "-qam", "code")
+    d = cli.review_request(NS(repo=str(tmp_path), range="HEAD~1..HEAD", ticket="T-1", author_cli="claude", author_model=""))
+    assert not d["docs_only"] and d["lines"] == 3 and d["tree"][:2] == b"\x1f\x8b"
+    # reading a protected rule file with sed -n is a read, not a change (found while planning 0.9.75)
+    assert gate.classify("Bash", {"command": "sed -n 15,28p /home/u/sutradhar-data/rules/team.md"}) is None
+    assert gate.classify("Bash", {"command": "sed -i s/a/b/ /home/u/sutradhar-data/rules/team.md"})[0] == "protect.rules"
+    # found in review: a write hidden in an attached expression, another delimiter, or a script file
+    for cmd in ("sed -n -e p '-ew /home/u/sutradhar-data/rules/team.md' in.txt",
+                "sed -n 's#x#y#w /home/u/sutradhar-data/rules/team.md' in.txt",
+                "sed -nf script.sed /home/u/sutradhar-data/rules/team.md",
+                "sed --in -e s/a/b/ /home/u/sutradhar-data/rules/team.md",          # found by Grok: GNU sed takes --in for --in-place
+                "sed --fi=evil.sed /home/u/sutradhar-data/rules/team.md",
+                "sed -n --e 'w /home/u/sutradhar-data/rules/team.md' in.txt"):
+        assert gate.classify("Bash", {"command": cmd})[0] == "protect.rules", cmd
+    assert gate.classify("Bash", {"command": "sed -ne 5p /home/u/sutradhar-data/rules/team.md"}) is None
+
+
+@pytest.mark.skipif(not __import__("shutil").which("sed") or os.name == "nt", reason="needs a real GNU sed")
+def test_sed_said_to_read_never_writes_a_file_when_real_sed_runs_it(tmp_path):
+    """The chief's rule for sed_reads: whatever it calls a read, real sed run on it creates no file. Generated over
+    options and script pieces, the harmless and the hostile together; every one it calls a read is run for real."""
+    import itertools, subprocess
+    from sutradhar_agent.gate import sed_reads
+    options = [[], ["-n"], ["-E"], ["-ne"], ["--quiet"], ["--line-length", "5"], ["--l", "5"], ["-s"], ["--in"], ["-z"],
+               ["--expression"], ["-e"], ["--e=w e1.txt"], ["--debug"], ["-u"]]
+    pieces = ["p", "5p", "/x/p", "$p", "1~2p", "s/a/b/g", "s/a/b/w w1.txt", "s|a|b|w w2.txt", "s\\a\\b\\w w3.txt",
+              "w w4.txt", "1e touch e2.txt", "y/ab/xy/", "/a/{p;q}", "s/a/b/e", "l 3", "W w5.txt", "r /etc/hostname",
+              "R /etc/hostname", "b end;:end", "s/a/b/;w w6.txt", "#w w7.txt\np", "s/x/y/I", "F", "=",
+              ":L w w8.txt", ":L e touch e3.txt", "b end;:end e touch e4.txt", "t end;:end w w9.txt", ":L W w10.txt",
+              "bL w w11.txt", ":L;p", "b;p", "tL;:L;p"]              # found by Grok: a label ends at a space
+    (tmp_path / "in.txt").write_text("a\nb\nx\n")
+    said_read = 0
+    for opt, piece in itertools.product(options, pieces):
+        args = [*opt, piece, "in.txt"] if opt[-1:] not in (["--expression"], ["-e"]) else [*opt, piece, "in.txt"]
+        if not sed_reads(args):
+            continue
+        said_read += 1
+        before = set(p.name for p in tmp_path.iterdir())
+        subprocess.run(["sed", *args], cwd=tmp_path, capture_output=True, timeout=10)
+        made = set(p.name for p in tmp_path.iterdir()) - before
+        assert not made, f"sed_reads said {args} reads, and real sed made {made}"
+    assert said_read > 20                     # the harmless ones are still reads
+
+
+def test_a_review_that_cannot_run_ends_as_failed_and_says_so(site, monkeypatch, tmp_path):
+    client, console, remote, root = site
+    from sutradhar_agent import adapters, runner
+    client.post("/login", data={"password": "a long password"})
+    agents = root / "data" / "agents"
+    (agents / "code-reviewer.md").write_text('---\nname: code-reviewer\ntitle: "Reviews code"\ncli: codex\n'
+                                             f'runner: runner-t\ncwd: "{tmp_path.as_posix()}"\n---\nYou review.\n', encoding="utf-8")
+    try:
+        signing.load_writer("code-reviewer")
+    except FileNotFoundError:
+        w = signing.create_writer("code-reviewer", with_login=False)
+        store.register_writer(store.default_db(), w.name, w.key_id, w.public_bytes, "agent")
+    monkeypatch.setattr(runner, "gate_unproven", lambda cli="claude": "")
+    try:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', 'codex', 0)", (uuid.uuid4(),))
+
+        def up(name, data):
+            path = f"/api/files?name={name}"
+            return client.request("POST", path, content=data, headers=signing.sign_request(remote["helper"], "POST", path, data)).json()["path"]
+        bad = up("T-0001-tree.tar.gz", b"not a tar file")
+        dif = up("T-0001-changes.diff", b"diff --git a/app.py b/app.py\n+x\n")
+        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": bad, "diff": dif,
+                   "head": "abc1234", "base": "abc0000"})
+        assert r.status_code == 200
+        api = Via(client, remote["runner-t"])
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        page = client.get("/ticket/T-0001").text
+        assert "The review did not finish (the files of the review could not be unpacked" in page
+        with console.S.pool.connection() as c:
+            assert "did not finish" in console.review_blocks_closing(c, "T-0001")
+            # a review whose job ended without a result (given up by the sweep) does not stand as running
+            rid = uuid.uuid4()
+            store.enqueue_job(c, "helper", "codereview", agent="code-reviewer", ticket="T-0001", payload={"review": {}}, job_id=rid)
+            c.execute("insert into code_reviews (id, ticket_id, state) values (%s, 'T-0001', 'running')", (rid,))
+            c.execute("update jobs set state = 'failed', result = '{\"error\": \"runner stopped answering, 3 attempts\"}' where id = %s", (rid,))
+            console.sweep(c, time.time())
+            assert c.execute("select state from code_reviews where id = %s", (rid,)).fetchone()["state"] == "failed"
+        # the sidebar's counts, for an open page
+        j = client.get("/side/counts").json()
+        assert "waiting" in j and "helper" in j["agents"] and set(j["agents"]["helper"]) == {"waits", "busy", "state"}
+    finally:
+        (agents / "code-reviewer.md").unlink(missing_ok=True)
+
+
+def test_a_review_tree_too_large_to_unpack_is_refused(tmp_path, monkeypatch):
+    import io, tarfile
+    from types import SimpleNamespace as NS
+    from sutradhar_agent import runner
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        info = tarfile.TarInfo("big.bin"); info.size = 2 * 2**20
+        tf.addfile(info, io.BytesIO(b"\0" * info.size))
+    arc = tmp_path / "t.tar.gz"; arc.write_bytes(buf.getvalue())
+    monkeypatch.setattr(runner, "REVIEW_MOST_BYTES", 2**20)
+    monkeypatch.setattr(runner, "gate_unproven", lambda cli="claude": "")
+    said = {}
+
+    class Api:
+        url = "http://x"
+        def call(self, method, path, data=None, timeout=30):
+            if path.endswith("/choose"):
+                return {"cli": "codex", "model": "", "how": "another tool", "why": ""}
+            said[path] = data
+            return {}
+    job = {"id": str(uuid.uuid4()), "payload": {"review": {"archive": str(arc), "ticket": "T-9"}}}
+    runner.handle_codereview(job, Api(), "runner-t", __import__("sutradhar_agent.profiles", fromlist=["Profile"]).Profile(name="r", cli="codex", cwd=str(tmp_path)), None,
+                             None, 60, lambda reason: said.setdefault("failed", reason), lambda r: said.setdefault("done", r))
+    assert "more than a review takes" in said["failed"]
+    assert not (tmp_path / "reviews" / f"T-9-{job['id'][:8]}" / "code" / "big.bin").exists()
+
+
+@pytest.mark.skipif(not __import__("shutil").which("bash") or not __import__("shutil").which("sed") or os.name == "nt",
+                    reason="needs bash and GNU sed")
+def test_a_sed_command_the_check_calls_a_read_changes_nothing_when_bash_runs_it(tmp_path):
+    """Found by the chief: the shell rewrites a command before sed sees it. A sed command the check lets pass
+    (classify says None) must leave a protected file as it was and make no file, when run through bash -c."""
+    import subprocess
+    from sutradhar_agent import gate
+    rules = tmp_path / "sutradhar-data" / "rules"
+    rules.mkdir(parents=True)
+    cases = ["p=-i; sed $p s/KEEP/GONE/ {f}", "o=-i; sed s/KEEP/GONE/ {f} $o", "sed s/KEEP/GONE/ {{{f},-i}}",
+             "touch ./-i; sed s/KEEP/GONE/ {f} *", "p='w {f}'; sed -n \"$p\" in.txt",
+             "sed -n $'s/a\\x2fb\\x2fw {f}\\x0a/c/p' in.txt", "sed -n 's/a/b/p' {f}", "sed -n \"1p\" {f}",
+             "sed -n 15,28p {f}", "sed -e p {f}", "x=-i sed s/a/b/ {f}", "sed `echo -i` s/KEEP/GONE/ {f}",
+             # found by Grok: a wrapper adds -i, a function or an alias redefines sed, history rewrites an earlier line
+             "printf '%s\\n' -i | xargs sed s/KEEP/GONE/ {f}",
+             "sed() {{ command sed -i \"$@\"; }}; sed s/KEEP/GONE/ {f}",
+             "shopt -s expand_aliases; alias sed='sed -i'; sed s/KEEP/GONE/ {f}",
+             "set -o history; set -H; sed -n p {f}; ^-n p^-i s/KEEP/GONE/"]
+    passed = 0
+    for case in cases:
+        f = rules / "team.md"
+        f.write_text("KEEP\n")
+        (tmp_path / "in.txt").write_text("a\n")
+        for extra in tmp_path.glob("-*"):
+            extra.unlink()
+        cmd = case.format(f=f.as_posix())
+        if gate.classify("Bash", {"command": cmd}) is not None:
+            continue                            # asked, as it should be when unsure
+        passed += 1
+        before = set(x.name for x in tmp_path.iterdir())
+        subprocess.run(["bash", "-c", cmd], cwd=tmp_path, capture_output=True, timeout=10)
+        assert f.read_text() == "KEEP\n", f"the check let {cmd!r} pass and it changed the rule file"
+        made = set(x.name for x in tmp_path.iterdir()) - before - {"-i"}
+        assert not made, f"the check let {cmd!r} pass and it made {made}"
+    assert passed >= 3                          # the plain reads still pass

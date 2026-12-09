@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.74 (`VERSION`; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+0.9.75 (`VERSION`; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -14,6 +14,7 @@ The state of a particular installation (what runs where, since when, what waits 
 |---|---|---|
 | Ledger | Every change to a ticket is a signed, chained event in PostgreSQL; tickets are what the events add up to | `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md` |
 | Console | Agents down the side (pinned, then by activity; each with its machine's state and what waits on the owner), the thread in the middle, the agent's panel (threads, activity, files, machine); a drawer and full-screen panel on a phone; installable on a phone | `docs/CONSOLE.md`, `docs/ARCHITECTURE.md` |
+| Review | `sut review` has a second model read a change (another tool, else another model, else a fresh session), read-only; the verdict on the ticket; an agent cannot close it on fix first | `docs/REVIEW.md` |
 | Chief | An agent marked `chief: true` stands first, confirms a request before starting, hands agreed work to another agent in a new thread (`sut handoff`), writes new agents on the owner's yes (`sut agent-new`) | `docs/CHIEF.md` |
 | Threads | Each agent has threads; a thread keeps notes the agent writes and continues its `claude` session from one message to the next, and starts from the notes elsewhere, saying so | `docs/THREADS.md` |
 | Installing | By the owner's own agent, from `SETUP-PROMPT.md`: it asks, runs the steps of the guide and checks each one. One command says pass or fail per check (`python -m sutradhar_agent.doctor`). The console listens on its own machine only unless the owner chooses a wider address | `SETUP-PROMPT.md`, `docs/INSTALL.md` |

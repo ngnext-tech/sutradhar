@@ -34,6 +34,9 @@ The file is read again when it changes. The keys in the first table need no rest
 | `refuse_browser_name` | `yes` | `yes` or `no`: whether a command-line fetch that gives a browser's name as its own (a user-agent of Firefox, Chrome and the like) is refused. An agent's fetch says what it is; a site that refuses automated reading is not read under a disguise |
 | `copy_transcripts` | `ask` | Whether the runner on this machine copies session transcripts to the server: `all`, `none`, or `ask`, which means the owner has not answered yet and nothing is copied. See "Copying session transcripts" below. Per runner under `runners` | runner |
 | `helper_tool` | `ask` | One name or several in order, `"codex, grok"`: the next is used only while the one before cannot answer. Which model CLI does Sutradhar's own small jobs (splitting a long message into asks, choosing the folder work starts in): `claude`, `codex`, or `ask`, which means the owner has not chosen: those jobs are not done, a message goes to the agent whole, and the check command says so. The tool that ran the installation is never taken as the answer. Per runner under `runners` |
+| `review_with` | `auto` | Who reviews a release (`sut review`, `docs/REVIEW.md`): `auto` picks another tool that can run now, else another model of the same tool, else the same model in a fresh session; or `claude`, `codex` or `grok` to fix the choice. There is no "off" | console |
+| `review_small_lines` | `40` | A change smaller than this many lines, outside documents and tests, gets one review pass with one question | console |
+| `code_reviewer` | `code-reviewer` | The agent a review runs under: its machine, its folder and its key. The tool is chosen for each review | console |
 
 Order in the queue is first in, first out among connected jobs. There is no setting that lets a later job pass an earlier one it is connected to.
 

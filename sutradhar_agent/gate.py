@@ -209,6 +209,144 @@ def _after_target(args: list[str], takes: set) -> str:
     return " ".join(args[k + 1:])
 
 
+SHELL_PLAIN = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 \t_./,:=+@%-")
+# sed as the command itself, not handed its words by a wrapper such as xargs (which can add -i from its input)
+SED_FIRST = re.compile(r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:/usr)?(?:/bin/)?sed(?:\s|$)")
+REDEFINES = re.compile(r"\balias\b|\bfunction\b|\b[\w.-]+\s*\(\s*\)|\bset\s+-[a-zA-Z]*H|\bset\s+-o\s+history\b|"
+                       r"\bhistexpand\b|\bshopt\b|(?:^|[;&|\n]\s*)\^|\bfc\b|\benable\b|\bhash\s+-p\b|\bPATH=")
+
+
+def shell_leaves_alone(raw: str) -> bool:
+    """Whether the shell passes this command's words on as written: no variable, no glob, no braces, no escapes
+    it would turn into other characters. Outside quotes only plain characters; inside double quotes no $, `, \\ or !;
+    no $'...' anywhere. A command the shell would rewrite is not judged as a read, whatever it looks like."""
+    if "$'" in raw:
+        return False
+    quote = ""
+    for ch in raw:
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+        elif quote == '"':
+            if ch == '"':
+                quote = ""
+            elif ch in "$`\\!":
+                return False
+        elif ch in "'\"":
+            quote = ch
+        elif ch not in SHELL_PLAIN:
+            return False
+    return not quote
+
+
+SED_LONG = {"--quiet", "--silent", "--regexp-extended", "--separate", "--unbuffered", "--null-data", "--zero-terminated",
+            "--posix", "--debug", "--sandbox"}
+SED_SHORT = set("nErsuz")                      # options that take no value and change nothing on disk
+SED_PLAIN = set("pPnNdDgGhHxz=qQF")            # script commands that only print, move or end
+SED_FLAGS = set("gpiIM0123456789")             # flags of s that do not write or run anything
+
+
+def sed_reads(args: list[str]) -> bool:
+    """`sed` only reads, judged by a known shape and nothing else: options from a short list that take no value
+    (no abbreviations), and a script whose every command is from a short list, with s and y delimited by / only.
+    Anything else, however harmless, is not taken as a read; the check then decides as for any other command."""
+    scripts, k, given = [], 0, False
+    while k < len(args):
+        a = args[k]
+        if a == "--expression" or a == "-e":
+            if k + 1 >= len(args):
+                return False
+            scripts.append(args[k + 1]); given = True; k += 2; continue
+        if a.startswith("--expression="):
+            scripts.append(a.split("=", 1)[1]); given = True
+        elif a.startswith("--"):
+            if a not in SED_LONG:
+                return False
+        elif a.startswith("-") and len(a) > 1:
+            body = a[1:]
+            if "e" in body:                            # a cluster that ends in e: the script follows, attached or next
+                head, _, rest = body.partition("e")
+                if not set(head) <= SED_SHORT:
+                    return False
+                if rest:
+                    scripts.append(rest)
+                elif k + 1 < len(args):
+                    scripts.append(args[k + 1]); k += 1
+                else:
+                    return False
+                given = True
+            elif not set(body) <= SED_SHORT:
+                return False
+        elif not given and not scripts:
+            scripts.append(a)
+        k += 1
+    return bool(scripts) and all(_sed_script_reads(sc) for sc in scripts)
+
+
+def _sed_slashed(sc: str, i: int, parts: int) -> int:
+    """From just after an opening /, the index after `parts` more unescaped slashes; -1 if they are not there."""
+    n = len(sc)
+    while i < n and parts:
+        if sc[i] == "\\":
+            i += 2; continue
+        if sc[i] == "\n":
+            return -1
+        if sc[i] == "/":
+            parts -= 1
+        i += 1
+    return i if not parts else -1
+
+
+def _sed_script_reads(sc: str) -> bool:
+    i, n = 0, len(sc)
+    while i < n:
+        c = sc[i]
+        if c in " \t\n;{}!,$0123456789~+":
+            i += 1; continue
+        if c == "/":                                   # an address /re/
+            i = _sed_slashed(sc, i + 1, 1)
+            if i < 0:
+                return False
+            if i < n and sc[i] in "IM":
+                i += 1
+            continue
+        if c in SED_PLAIN:
+            i += 1; continue
+        if c == "l":
+            i += 1
+            while i < n and sc[i].isdigit():
+                i += 1
+            continue
+        if c in "s" + "y":
+            if i + 1 >= n or sc[i + 1] != "/":
+                return False
+            i = _sed_slashed(sc, i + 2, 2)
+            if i < 0:
+                return False
+            while i < n and sc[i] not in ";\n}":
+                if c == "y" or sc[i] not in SED_FLAGS:
+                    if not sc[i].isspace():
+                        return False
+                i += 1
+            continue
+        if c in "btT:":                                # a jump or a label: letters and digits, then nothing but an end
+            i += 1
+            if c != ":":
+                while i < n and sc[i] in " \t":
+                    i += 1
+            while i < n and (sc[i].isalnum() or sc[i] == "_"):
+                i += 1
+            if i < n and sc[i] not in ";\n}":           # GNU sed ends a label at a space and reads what follows as a command
+                return False
+            continue
+        if c == "#":
+            while i < n and sc[i] != "\n":
+                i += 1
+            continue
+        return False
+    return True
+
+
 def _texts(cmd: str, depth: int = 0, inside: bool = False) -> list[str]:
     """Every piece of the command that must be judged."""
     mark = INSIDE if inside else ""
@@ -220,6 +358,9 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False) -> list[str]:
         # command of its own, so that nothing is read more kindly than before.
         return [mark + cmd, mark + re.sub(r"\s+", " ; ", cmd)] + [mark + body for _, body in docs]
     out = []
+    # A command that defines a function or an alias, or turns on history, can change what a later word means:
+    # then no sed in it is taken as a read (found by Grok in 0.9.75).
+    redefined = bool(REDEFINES.search(cmd))
     for pipe in pipelines:
         raw = " | ".join(pipe)
         try:
@@ -227,7 +368,9 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False) -> list[str]:
         except ValueError:
             out.append(mark + raw); continue
         reads = all(prog in READONLY or (prog in READ_VERBS and args[:1] and args[0] in READ_VERBS[prog])
-                    for prog, args in parts)
+                    or (prog == "sed" and sed_reads(args) and shell_leaves_alone(text) and not redefined
+                        and SED_FIRST.match(text))
+                    for text, (prog, args) in zip(pipe, parts))
         writes = re.search(r"(?<![0-9&])>(?!&|\s*/dev/null|\s*\$null)|[0-9]>(?!&|\s*/dev/null|\s*\$null)|\$\(|`|<\(", raw)
         if reads and not writes:
             continue

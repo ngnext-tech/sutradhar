@@ -98,3 +98,19 @@ Two things are stopped by the same check before any rule about asking is looked 
 - **A fetch under a browser's name**: a command-line fetch whose user-agent option or header says Firefox, Chrome or the like (`refuse_browser_name`, `yes` unless the owner sets `no`). A model that is refused by a site tends to try this by itself; a site that refuses automated reading is then simply not read.
 
 The model is told why and told not to look for another way (a mirror, a cache, a proxy). Nothing is asked of the owner and nothing is sent to the server; the refusal is in the session's trace as `refused`. Limits: the patterns read commands as text, so a program written to hide the address it opens is not caught, and a search made by a model's own search tool does not leave from the machine and is not covered.
+
+## sed: a read only in a known shape (0.9.75)
+
+`sed` both reads and writes, depending on its options and its script. It counts as a read only in a known shape (`sed_reads` in `sutradhar_agent/gate.py`):
+- options from a short list that take no value, written in full (`-n`, `-E`, `-r`, `-s`, `-u`, `-z`, `--quiet` and the like); no abbreviation, no `-i`, no `-f`;
+- a script whose every command is one that prints, moves or ends (`p`, `d`, `q`, `n` and the like);
+- `s` and `y` delimited by `/`, with flags that neither write nor run anything.
+
+- the shell leaves its words as written: outside quotes only letters, digits, spaces and `_ . / , : = + @ % ^ -`; inside double quotes no `$`, backtick, backslash or `!`; no `$'...'`. A variable, a glob, braces or an escape would let the shell turn a read into a write before sed sees it (`p=-i; sed $p ...`).
+
+Anything else, however harmless, is judged like any other command. Two tests run real sed: one over generated options and scripts, one through `bash -c` on commands a shell rewrites. Each fails if a file appears or a protected file changes where the check let a command pass. Reviews in 0.9.75 found six ways earlier versions let a write through: another delimiter, `-f`, an attached `-e`, an abbreviated long option, a long option taking the next word, and a space after a label (GNU sed ends a label there and reads the next word as a command).
+
+Two more conditions came from the same reviews: sed must be the command itself, not words handed to it by a wrapper such as `xargs` (which can add `-i` from its input), and nothing in the command may define a function or an alias, turn on history, or change `PATH`, since any of these can change what a later `sed` means.
+
+**A limit this does not close.** A protected path built by the shell (a glob such as `sutradhar-dat?/rules`, braces, a variable, `$'...'`) is not recognised as protected, for any command that writes, not only sed. The same holds for a redefinition made by indirection: a function built by `eval` from pieces, a sourced file, `BASH_ENV`, a `BASH_FUNC_sed%%` variable passed through `env`, or `LD_PRELOAD` in front of a command. Words are not the right tool for this; the operating-system sandbox for unattended runs (planned next) is, and these cases are on its test list.
+

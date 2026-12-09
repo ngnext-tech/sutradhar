@@ -37,6 +37,7 @@ from sutradhar_db import export, signing, store
 from sutradhar_agent import about, intake, limits, settings
 from sutradhar_memory import load as memload, search as memsearch
 from . import access, archive, auth, decisions, files, proof, push, routines
+from sutradhar_agent import review
 
 HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -194,6 +195,12 @@ def sweep(c, now: float) -> dict:
                    "three times while working on it. Nothing more will happen to it unless it is started again.", j["ticket_id"] or "")
         c.execute("update jobs set result = result || '{\"told\": true}'::jsonb where id = %s", (j["id"],))
         did["gave_up"] += 1
+    # A review whose job ended without its result (given up, failed) does not stand as running.
+    for r in c.execute("update code_reviews r set state = 'failed', why = 'its job ended without a result', done_at = now() "
+                       "from jobs j where j.id = r.id and j.state in ('failed', 'cancelled') and r.state in ('waiting', 'running') "
+                       "returning r.ticket_id").fetchall():
+        store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": "The review did not finish: its job ended without a "
+                     "result. Ask for it again with sut review."})
     # A runner that has stopped asking for work while work waits for it.
     waiting = c.execute("select runner, count(*) as n, min(not_before) as oldest from jobs where state = 'queued' "
                         "and runner is not null and not_before < now() - interval '10 minutes' group by runner").fetchall()
@@ -560,7 +567,9 @@ def setup_steps(c: psycopg.Connection, agents: dict | None = None) -> list[dict]
     devices = c.execute("select count(*) as n from push_subscriptions").fetchone()["n"]
     reviewer = settings.get("reviewer_agent")
     folder = profiles.base_dir() / "agents"
-    return [
+    runners = sorted(r.removeprefix("runner-") for r in SEEN) or ["a runner"]
+    pushes = devices
+    steps = [
         {"id": "name", "need": True, "done": settings.server() != settings.DEFAULTS["server_name"],
          "title": "Name the server", "why": "What the console, sut and the agents call the machine that holds the ledger.",
          "go": "/settings#setting-server_name", "act": "Name it"},
@@ -596,6 +605,18 @@ def setup_steps(c: psycopg.Connection, agents: dict | None = None) -> list[dict]
                 "https; the button is on the Activity page.",
          "go": "/activity#push", "act": "Turn on"},
     ]
+    now = {"name": f"The server is called {settings.server()}.",
+           "copy": f"The server's transcripts: {settings.copy_transcripts()}.",
+           "helper": f"Sutradhar's own small jobs are done with {', '.join(settings.helper_tools())}.",
+           "agent": f"{len(agents)} agent{'s' if len(agents) != 1 else ''}: {', '.join(sorted(agents)[:6])}{'…' if len(agents) > 6 else ''}.",
+           "runner": f"{' and '.join(runners)} {'are' if len(runners) > 1 else 'is'} taking work.",
+           "chief": "The chief is " + ", ".join(sorted(n for n, pr in agents.items() if pr.chief)) + ".",
+           "reviewer": f"{reviewer} reads what goes out.",
+           "push": f"{pushes} device{'s' if pushes != 1 else ''} take{'s' if pushes == 1 else ''} notifications."}
+    for st in steps:                        # a done step says what is true now, never its "not yet" sentence
+        if st["done"]:
+            st["why"] = now[st["id"]]
+    return steps
 
 
 def steps_left(c: psycopg.Connection, agents: dict | None = None) -> int:
@@ -605,6 +626,17 @@ def steps_left(c: psycopg.Connection, agents: dict | None = None) -> int:
     except (psycopg.Error, OSError, ValueError) as e:
         print(f"setup steps could not be read: {e}", flush=True)
         return 0
+
+
+@app.get("/side/counts")
+def side_counts(_: str = Depends(owner)):
+    """The sidebar's counts as they are now, so an open page follows them without a reload."""
+    with S.pool.connection() as c:
+        n = c.execute("select (select count(*) from tickets where status = 'waiting-owner') + "
+                      "(select count(*) from approvals where state = 'pending') as n").fetchone()["n"]
+        side = sidebar(c)
+    return {"waiting": n, "agents": {name: {"waits": r["waits"], "busy": r["busy"], "state": r["state"]}
+                                     for name, r in side["rows"].items()}}
 
 
 @app.get("/welcome", response_class=HTMLResponse)
@@ -677,6 +709,8 @@ def describe(e: dict) -> str:
 @app.get("/ticket/{tid}", response_class=HTMLResponse)
 def ticket(request: Request, tid: str, _: str = Depends(owner)):
     with S.pool.connection() as c:
+        reviews, review_now = ticket_reviews(c, tid)
+    with S.pool.connection() as c:
         t = c.execute("select * from tickets where id = %s", (tid,)).fetchone()
         if not t:
             raise HTTPException(404, "no such ticket")
@@ -687,7 +721,7 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
         e["what"] = describe(e)
         if e["kind"] == "ticket.imported":
             old_log = e["payload"].get("file", {}).get("text", "").partition("## Log")[2].strip()
-    return page(request, "ticket.html", t=t, f=t["fields"], events=events, old_log=old_log)
+    return page(request, "ticket.html", t=t, f=t["fields"], events=events, old_log=old_log, reviews=reviews, review_now=review_now)
 
 
 # ---------------------------------------------------------------- talk to a named agent
@@ -1291,6 +1325,9 @@ def api_event(ctx=Depends(signed)):
             judged = proof.judge(new, exists, S.fetch)
             if judged["failed"]:
                 raise HTTPException(400, f"{tid}: {proof.refusal(judged)}")
+            blocked = review_blocks_closing(c, tid, list(change.get("evidence") or []) + had)
+            if blocked:
+                raise HTTPException(400, f"{tid} is not closed: {blocked}")
         try:
             e = store.relay_event(c, d["body"], base64.b64decode(d["sig"]), d["key_id"])
         except psycopg.Error as err:
@@ -1736,6 +1773,234 @@ def api_agent_new(ctx=Depends(signed)):
     return {"name": name, "file": str(folder / f"{name}.md"), "key_id": w.key_id, "runner": runner}
 
 
+# ---------------------------------------------------------------- reviews of a release by a second model
+# docs/REVIEW.md. `sut review` asks; the console picks the reviewer and queues the job; the runner reports.
+REVIEW_HOW = {"tool": "another tool", "model": "another model of the same tool", "fresh": "the same model in a fresh session"}
+
+
+def tool_can_run(cli: str, model: str = "", runner: str = "") -> tuple[bool, float | None]:
+    """Whether a tool can take a review now: not held for a limit, and no window of it at 90% or more.
+    With it, when it frees up (a time, or None when not known)."""
+    now = time.time()
+    with S.pool.connection() as c:
+        if not c.execute("select 1 from runs where cli = %s and exit_code = 0 and started_at > now() - interval '30 days' "
+                         "and (%s = '' or runner = %s) limit 1", (cli, runner, runner)).fetchone():
+            return False, None              # never ran here lately: not installed, not signed in, or not used
+        held = c.execute("select min(not_before) as until from jobs where state = 'queued' and not_before > now() "
+                         "and result->>'held_cli' = %s and (coalesce(result->>'held_model', '') in ('', %s))",
+                         (cli, model)).fetchone()["until"]
+    if held:
+        return False, held.timestamp()
+    full = [w for (r, c_, m, _), w in WINDOWS.items() if c_ == cli and (not model or not m or m.lower() == model.lower())
+            and w["resets_at"] > now and (w["stopped"] or w["used"] >= limits.WARN_AT)]
+    if full:
+        return False, min(w["resets_at"] for w in full)
+    return True, None
+
+
+def choose_reviewer(author_cli: str, author_model: str = "") -> dict:
+    """Who reviews a change written with author_cli/author_model: {"cli", "model", "how", "why"}, or
+    {"wait": time, "why"} when every allowed choice is at its limit or near it."""
+    want = settings.get("review_with")
+    agent = profiles.all_profiles().get(settings.get("code_reviewer"))
+    own_cli, own_model = (agent.cli, agent.model) if agent else ("", "")
+    author_cli, author_model = (author_cli or "claude").lower(), (author_model or "").lower()
+    if want != "auto":
+        cands = [(want, own_model if want == own_cli else "", "tool" if want != author_cli else "fresh")]
+    else:
+        others = sorted((t for t in TOOLS_OFFERED if t != author_cli), key=lambda t: t != own_cli)
+        cands = [(t, own_model if t == own_cli else "", "tool") for t in others]
+        cands += [(author_cli, m, "model") for m in MODELS_OFFERED.get(author_cli, ()) if m != author_model]
+        cands += [(author_cli, author_model, "fresh")]
+    frees, passed = [], []
+    for cli, model, how in cands:
+        ok, free = tool_can_run(cli, model, agent.runner if agent else "")
+        if ok:
+            why = "; ".join(passed)
+            return {"cli": cli, "model": model, "how": REVIEW_HOW[how], "why": why}
+        passed.append(f"{tool_words(cli, model)} " + (f"at or near its limit until {when_words(dt.datetime.fromtimestamp(free, dt.timezone.utc))}"
+                                                     if free else "not run here lately"))
+        if free:
+            frees.append(free)
+    until = min(frees) if frees else time.time() + 1800
+    return {"wait": until, "why": "; ".join(passed)}
+
+
+def review_line(r: dict, runs: int, tokens: int) -> str:
+    """The one line a review leaves on its ticket."""
+    if r["state"] == "not-reviewed":
+        return "Not reviewed: the change is to documents only."
+    if r["state"] == "failed":
+        return f"The review did not finish ({r['why'] or 'no reason given'}). Ask for it again with sut review."
+    if r["state"] in ("waiting", "running"):
+        return (f"Review {'waiting for a limit' if r['state'] == 'waiting' else 'running'}: "
+                f"{tool_words(r['tool'], r['model']) if r['tool'] else 'reviewer to be picked'}"
+                + (f" ({r['how']})" if r["how"] else "") + ".")
+    return (f"Reviewed by {tool_words(r['tool'], r['model'])} ({r['how']}"
+            + (f"; {r['why']}" if r["why"] else "") + "). "
+            + ("Second pass after fixes. " if r["pass"] > 1 else "")
+            + ("Ship." if r["verdict"] == "ship" else "Fix first.")
+            + f" {runs} run{'s' if runs != 1 else ''}, {tokens:,} tokens.")
+
+
+def ticket_reviews(c: psycopg.Connection, tid: str) -> tuple[list[dict], str]:
+    rows = c.execute("select * from code_reviews where ticket_id = %s order by created_at", (tid,)).fetchall()
+    if not rows:
+        return [], ""
+    done = [r for r in rows if r["state"] == "done"]
+    stands = next((r for r in reversed(rows) if r["state"] != "not-reviewed"), rows[-1])
+    return rows, review_line(stands, len(done), sum(r["tokens"] for r in rows))
+
+
+COMMIT = re.compile(r"\b[0-9a-f]{7,40}\b")
+DOCS_PATH = re.compile(r"(^|/)docs/|\.md$|(^|/)LICENSE$|(^|/)CITATION\.cff$|(^|/)tests/", re.I)
+
+
+def diff_lines(path: Path) -> int:
+    """Lines added and removed in a diff, outside documents and tests: what decides a small change."""
+    n, counted = 0, True
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("diff --git "):
+                    target = line.rsplit(" b/", 1)[-1].strip()
+                    counted = not DOCS_PATH.search(target)
+                elif counted and line[:1] in "+-" and not line.startswith(("+++", "---")):
+                    n += 1
+    except OSError:
+        return 10 ** 6                      # unknown: never taken for a small change
+    return n
+
+
+def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None = None) -> str:
+    """Why an agent may not close this ticket because of its review; "" if nothing stands in the way. A review of
+    documents only never clears an earlier verdict. "Ship" holds for the commit it reviewed: the closing names it."""
+    r = c.execute("select state, verdict, head from code_reviews where ticket_id = %s and state <> 'not-reviewed' "
+                  "order by created_at desc limit 1", (tid,)).fetchone()
+    if not r:
+        return ""
+    if r["state"] in ("waiting", "running"):
+        return "its review has not finished; close it when the review has said ship"
+    if r["state"] == "failed":
+        return "its review did not finish; ask for it again (sut review)"
+    if r["verdict"] == "fix first":
+        return "its last review said fix first; fix, ask for the second pass (sut review), and close it when that says ship"
+    named = {m.lower() for e in (evidence or []) for m in COMMIT.findall(str(e))}
+    head = (r["head"] or "").lower()
+    if head and not any(head.startswith(n) or n.startswith(head) for n in named):
+        return (f"the review said ship for commit {head[:12]}; name that commit in the evidence, or, if the code changed "
+                "since, ask for a review of the change (sut review)")
+    return ""
+
+
+@app.post("/api/reviews")
+def api_review_ask(ctx=Depends(signed)):
+    """Ask for a review of a change on a ticket. The files are already on the server (sut attach)."""
+    who, d = ctx
+    tid = str(d.get("ticket") or "")
+    with S.pool.connection() as c:
+        if not c.execute("select 1 from tickets where id = %s", (tid,)).fetchone():
+            raise HTTPException(404, "no such ticket")
+        rid = uuid.uuid4()
+        if d.get("docs_only"):
+            c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, base, requested_by) "
+                      "values (%s, %s, 'not-reviewed', 'not reviewed', %s, %s, %s)",
+                      (rid, tid, str(d.get("head") or "")[:64], str(d.get("base") or "")[:64], who))
+            store.append(c, S.console, tid, "ticket.note", {"text": "Not reviewed: the change is to documents only."})
+            return {"id": str(rid), "line": "Not reviewed: the change is to documents only."}
+        if not COMMIT.fullmatch(str(d.get("head") or "").lower()):
+            raise HTTPException(400, "a review is of a commit: give head, the commit the change ends at")
+        try:
+            for key in ("archive", "diff"):
+                d[key] = str(files.in_store(str(d.get(key) or "")))
+        except ValueError:
+            raise HTTPException(400, "the files of a review are the ones sut review sends (kept by the console)")
+        agent = profiles.all_profiles().get(settings.get("code_reviewer"))
+        if not agent:
+            raise HTTPException(400, f"there is no agent named {settings.get('code_reviewer')!r} for reviews; add one, "
+                                     "or name another in Settings (code_reviewer)")
+        lines_counted = diff_lines(Path(d["diff"]))
+        d["lines"] = lines_counted
+        last = c.execute("select verdict, findings from code_reviews where ticket_id = %s and state = 'done' "
+                         "order by created_at desc limit 1", (tid,)).fetchone()
+        second = bool(last and last["verdict"] == "fix first")
+        asker = profiles.all_profiles().get(who)
+        if asker:                               # the agent that asks wrote the change: its own tool and model
+            d["author_cli"], d["author_model"] = asker.cli, asker.model
+        pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""))
+        lines = int(d.get("lines") or 0)
+        small = lines < settings.get("review_small_lines")
+        review = {"ticket": tid, "archive": d["archive"], "diff": d["diff"],
+                  "author_cli": str(d.get("author_cli") or ""), "author_model": str(d.get("author_model") or ""),
+                  "head": str(d.get("head") or "")[:64], "base": str(d.get("base") or "")[:64], "lines": lines,
+                  "small": small, "pass": 2 if second else 1,
+                  "before": (last["findings"][-6000:] if second else ""), "id": str(rid)}
+        waits = "wait" in pick
+        payload = {"review": review, **({} if waits else {"cli": pick["cli"], **({"model": pick["model"]} if pick["model"] else {})})}
+        if waits:
+            payload["review"]["choose_again"] = True
+        store.enqueue_job(c, who, "codereview", agent=agent.name, ticket=tid, runner=agent.runner or None, payload=payload,
+                          job_id=rid, not_before=dt.datetime.fromtimestamp(pick["wait"], dt.timezone.utc) if waits else None)
+        c.execute("insert into code_reviews (id, ticket_id, pass, state, tool, model, how, why, head, base, lines, requested_by) "
+                  "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                  (rid, tid, review["pass"], "waiting" if waits else "running", pick.get("cli", ""), pick.get("model", ""),
+                   pick.get("how", ""), pick["why"][:300], review["head"], review["base"], lines, who))
+        if waits:
+            store.append(c, S.console, tid, "ticket.note", {"text": f"Review waiting for a limit until about "
+                         f"{when_words(dt.datetime.fromtimestamp(pick['wait'], dt.timezone.utc))}: {pick['why']}."})
+    return {"id": str(rid), "pass": review["pass"], "small": small,
+            **({"wait": pick["wait"], "why": pick["why"]} if waits else {"cli": pick["cli"], "model": pick["model"], "how": pick["how"]})}
+
+
+@app.post("/api/reviews/{rid}/choose")
+def api_review_choose(rid: uuid.UUID, ctx=Depends(signed)):
+    """A review that waited for a limit asks again, when its time comes, who can do it now."""
+    who = runner_only(ctx[0])
+    d = ctx[1] or {}
+    with S.pool.connection() as c:
+        if not c.execute("select 1 from jobs where id = %s and kind = 'codereview' and state = 'claimed' and claimed_by = %s",
+                         (rid, who)).fetchone():
+            raise HTTPException(409, "this runner does not hold that review now")
+    pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""))
+    with S.pool.connection() as c:
+        if "wait" not in pick:
+            c.execute("update code_reviews set state = 'running', tool = %s, model = %s, how = %s, why = %s "
+                      "where id = %s and state in ('waiting', 'running')",
+                      (pick["cli"], pick["model"], pick["how"], pick["why"][:300], rid))
+    return pick
+
+
+@app.post("/api/reviews/{rid}/result")
+def api_review_result(rid: uuid.UUID, ctx=Depends(signed)):
+    """The runner reports what a review said. The verdict line goes on the ticket."""
+    who = runner_only(ctx[0])
+    d = ctx[1] or {}
+    text = str(d.get("text") or "")
+    said = review.read_verdict(text)
+    verdict = said or "fix first"
+    note = "" if said else "the review ended without a verdict line, so it counts as fix first"
+    with S.pool.connection() as c:
+        if not c.execute("select 1 from jobs where id = %s and kind = 'codereview' and state = 'claimed' and claimed_by = %s",
+                         (rid, who)).fetchone():
+            raise HTTPException(409, "this runner does not hold that review now")
+        if d.get("failed"):
+            r = c.execute("update code_reviews set state = 'failed', why = %s, done_at = now() where id = %s and state in "
+                          "('waiting', 'running') returning ticket_id", (str(d["failed"])[:300], rid)).fetchone()
+            if r:
+                store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": f"The review did not finish: {str(d['failed'])[:300]}. "
+                             "Ask for it again with sut review."})
+            return {"ok": bool(r)}
+        r = c.execute("update code_reviews set state = 'done', verdict = %s, findings = %s, tokens = %s, done_at = now(), "
+                      "why = case when %s <> '' then why || case when why = '' then '' else '; ' end || %s else why end "
+                      "where id = %s and state = 'running' returning *",
+                      (verdict, text[:60000], int(d.get("tokens") or 0), note, note[:200], rid)).fetchone()
+        if not r:
+            raise HTTPException(409, "that review is not running")
+        _, line = ticket_reviews(c, r["ticket_id"])
+        store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": line + "\n\n" + str(d.get("text") or "")[:20000]})
+    return {"ok": True, "line": line}
+
+
 def queue_routine(pr, jid: uuid.UUID, payload: dict) -> bool:
     """Queue one run of a routine for its agent. False if that run was already queued."""
     with S.pool.connection() as c:
@@ -1831,7 +2096,11 @@ SETTING_ROWS = {
     "blocked_sites": ("Sites nothing a runner starts may open", "text", ""),
     "refuse_browser_name": ("Refuse a fetch that gives a browser's name as its own", "choice", ("yes", "no")),
     "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
+    "review_with": ("Who reviews a release", "choice", ("auto", "claude", "codex", "grok")),
+    "review_small_lines": ("A change smaller than this gets one question", "number", "lines"),
+    "code_reviewer": ("The agent a review runs under", "agent", ""),
 }
+CHOICE_LABELS = {"auto": "Sutradhar picks (another tool if one is free)", "claude": "Claude", "codex": "Codex", "grok": "Grok"}
 SETTING_SECTIONS = (
     ("general", "General", (("Names and links", ("server_name", "source_url")),)),
     ("machines", "Machines", (("Work at once", ("parallel", "per_agent")),
@@ -1840,7 +2109,19 @@ SETTING_SECTIONS = (
     ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),)),
     ("permissions", "Permissions", (("What runners may reach", ("blocked_sites", "refuse_browser_name")),
                                     ("Session transcripts", ("copy_transcripts",)))),
+    ("review", "Review", (("A release is read by a second model before it ships", ("review_with", "review_small_lines", "code_reviewer")),)),
 )
+
+
+def review_pick_words() -> str:
+    """What `auto` would pick right now, for a change written with claude: one sentence for Settings."""
+    try:
+        p = choose_reviewer("claude", "")
+    except (psycopg.Error, OSError):
+        return ""
+    if "wait" in p:
+        return f"Now: every choice is at or near its limit; a review would wait until about {when_words(dt.datetime.fromtimestamp(p['wait'], dt.timezone.utc))}."
+    return f"Now, for a change written with Claude: {tool_words(p['cli'], p['model'])} ({p['how']})."
 
 
 def first_sentence(text: str) -> str:
@@ -1898,6 +2179,7 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
         held = limits_now(c)
     return page(request, "settings.html", rows=rows, sections=sections, agents=agents, runners=runner_names(), notice=notice,
                 changes=settings.changes(), refused=refused, file=str(settings._file() or "settings.json"), on=on, source_url=settings.get("source_url"),
+                choice_labels=CHOICE_LABELS, review_pick=review_pick_words(),
                 agent_names=sorted(profiles.all_profiles()), usage=usage_now(), held=held, carries_now=[
                     {**r, "until_words": when_words(dt.datetime.fromtimestamp(r["until"], dt.timezone.utc))} for r in carries()])
 
@@ -1991,6 +2273,8 @@ def api_enqueue(ctx=Depends(signed)):
     runner, payload = pr.runner or None, d.get("payload") or {}
     if not isinstance(payload, dict) or "handoff" in payload:
         raise HTTPException(400, "work is handed on only by the chief, with sut handoff")
+    if d.get("kind") == "codereview" or "review" in payload:
+        raise HTTPException(400, "a review is asked for with sut review")
     if d.get("kind") == "session":
         # A session opens on the machine the owner names, whatever machine the agent's
         # one-shot runs go to.
@@ -2051,7 +2335,7 @@ def api_usage(days: int = 7, ctx=Depends(signed)):
     since = dt.datetime.now(routines.zone()).replace(hour=0, minute=0, second=0, microsecond=0) - dt.timedelta(days=max(0, days - 1))
     with S.pool.connection() as c:
         rows = c.execute(
-            "select coalesce(payload->>'routine', kind) as what, agent, "
+            "select coalesce(payload->>'routine', case kind when 'codereview' then 'review' else kind end) as what, agent, "
             "count(*) as runs, count(*) filter (where result->>'model' = 'true') as model_runs, "
             "count(*) filter (where result->>'nothing' = 'true') as silent, "
             "count(*) filter (where state = 'failed') as failed, "

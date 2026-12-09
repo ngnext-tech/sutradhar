@@ -519,6 +519,140 @@ def handle_session(job: dict, api: Client, name: str, pr: profiles.Profile, me, 
     log(f"job {jid[:8]} session {out['name']} open, pid {out.get('pid')}")
 
 
+REVIEW_BRIEF = """You review a change for the owner, before it ships. You read; you never change a file.
+
+The change is in this folder: `changes.diff` is the diff, `code/` is the whole tree after it.{mistakes}
+{lens}
+Answer as a numbered list, most serious first. For each finding: the file and line, what is wrong, and the concrete
+case that goes wrong (an input, a click, a sequence). A finding with no concrete case is not a finding. Say "no findings"
+when you find none; do not pad the list with style preferences.
+{before}
+End with one line, the last of your answer, exactly one of:
+verdict: ship
+verdict: fix first
+"""
+REVIEW_LENSES = (
+    "Look for: wrong behaviour; a failure that passes silently; a missing case; a test that would pass even if the code "
+    "were wrong; a security hole (user text reaching HTML, SQL or a shell; a route without the right check; a privilege "
+    "given by a name); and text a stranger would misread.",
+)
+REVIEW_FRESH = (
+    "You did not write this change and know nothing of how it was made: judge only what is here. The author believes it "
+    "works; your job is to find where it does not. One question only: {question}"
+)
+FRESH_QUESTIONS = ("does it do what it says, in every case, without breaking what is around it?",
+                   "what can a user, an agent or a stranger do with it that they should not be able to?")
+from .review import read_verdict  # noqa: E402  (the one reader of a verdict)
+
+
+REVIEW_MOST_BYTES = 500 * 2**20        # a review's tree, unpacked, is never larger than this
+
+
+def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: int, fail, finish) -> None:
+    """A review of a change (docs/REVIEW.md): unpack it into a folder of its own, run the reviewer read-only,
+    report the verdict. A review asked for while every tool was near its limit asks again who can do it now."""
+    jid, p = job["id"], job.get("payload") or {}
+    rv = p.get("review") or {}
+
+    def failed(reason: str) -> None:
+        try:                            # the ticket must not say "running" for a review that ended
+            api.call("POST", f"/api/reviews/{jid}/result", {"failed": reason[:300]})
+        except (ApiError, Offline):
+            pass
+        fail(reason)
+
+    # Who can do it is asked again as it starts: a tool may have reached its limit while the review waited.
+    pick = api.call("POST", f"/api/reviews/{jid}/choose", {"author_cli": rv.get("author_cli", ""),
+                                                           "author_model": rv.get("author_model", "")})
+    if "wait" in pick:
+        api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": max(5, int((pick["wait"] - time.time()) // 60) + 1),
+                                                   "cli": pr.cli, "how": "review", "reason": pick["why"][:200]})
+        return
+    if pick["cli"] not in adapters.ADAPTERS:
+        return failed(f"no adapter for {pick['cli']!r} on {name}")
+    unproven = gate_unproven(pick["cli"])      # as for any agent work: the check must be shown to run for this tool
+    if unproven:
+        return failed(f"the check before commands is not shown to run for {pick['cli']} on {name}: {unproven}")
+    pr = dataclasses.replace(pr, cli=pick["cli"], model=pick["model"], mode="")
+    run = adapters.ADAPTERS[pick["cli"]]
+    rv = {**rv, "fresh": pick["how"].startswith("the same model")}
+    archive = Path(str(rv.get("archive") or ""))
+    if not archive.is_file():
+        return failed(f"the files of the review are not on this machine ({archive}); a review runs on the server")
+    folder = Path(pr.cwd or Path.home()).expanduser() / "reviews" / f"{rv.get('ticket', 'T')}-{jid[:8]}"
+    (folder / "code").mkdir(parents=True, exist_ok=True)
+    import tarfile
+    try:
+        with tarfile.open(archive) as tf:
+            members = tf.getmembers()
+            size = sum(m.size for m in members if m.isfile())
+            if size > REVIEW_MOST_BYTES or len(members) > 200000:
+                return failed(f"the files of the review unpack to {size // 2**20} MB in {len(members)} entries, more than a "
+                              f"review takes ({REVIEW_MOST_BYTES // 2**20} MB)")
+            tf.extractall(folder / "code", members=members, filter="data")
+    except (tarfile.TarError, OSError, ValueError) as e:
+        return failed(f"the files of the review could not be unpacked: {e}")
+    diff = Path(str(rv.get("diff") or ""))
+    if diff.is_file() and diff.parent == archive.parent.parent / diff.parent.name and diff.suffix == ".diff":
+        (folder / "changes.diff").write_bytes(diff.read_bytes())
+    mistakes = folder / "code" / "docs" / "ops" / "MISTAKES.md"
+    lens = (REVIEW_FRESH.format(question=FRESH_QUESTIONS[(int(rv.get("pass") or 1) - 1) % len(FRESH_QUESTIONS)])
+            if rv.get("fresh") else
+            "Small change: one question only: does it do what it says, without breaking what is around it?" if rv.get("small")
+            else REVIEW_LENSES[0])
+    before = ("\nThis is the second pass. The first pass found what follows; check that each finding is fixed, and that "
+              "the fixes opened nothing new:\n\n" + str(rv["before"])[-6000:] + "\n") if rv.get("before") else ""
+    prompt = REVIEW_BRIEF.format(
+        mistakes=(f"\nThe repository's own record of past mistakes is `code/docs/ops/MISTAKES.md`: check the change against "
+                  "each rule there." if mistakes.is_file() else ""), lens=lens, before=before)
+    # Read-only by the tool's own means where it has them.
+    pr = dataclasses.replace(pr, mode={"codex": "read-only", "claude": "plan"}.get(pr.cli, ""))
+    env = adapters.child_env({"NG_NEXT_SUTRADHAR_WRITER": pr.name, "NG_NEXT_SUTRADHAR_URL": api.url,
+                              "NG_NEXT_SUTRADHAR_PYTHON": sys.executable, "NG_NEXT_SUTRADHAR_JOB": jid,
+                              "PYTHONPATH": str(REPO), "PATH": str(REPO / "bin") + os.pathsep + os.environ.get("PATH", "")})
+    log(f"job {jid[:8]} reviews {rv.get('ticket')} (pass {rv.get('pass')}) with {pr.cli}{' ' + pr.model if pr.model else ''} in {folder}")
+    stop = threading.Event()
+
+    def beat() -> None:                 # alive, so the review is not handed to another runner as stale
+        while not stop.wait(30):
+            try:
+                api.call("POST", f"/api/jobs/{jid}/heartbeat")
+            except (ApiError, Offline):
+                pass
+
+    threading.Thread(target=beat, daemon=True).start()
+    try:
+        res = run(pr, prompt, str(folder), env, timeout)
+    except FileNotFoundError as e:
+        res = adapters.Result(False, "", 127, error=str(e))
+    finally:
+        stop.set()
+    if res.windows:                     # how full each window is: the next review is chosen from the truth
+        try:
+            api.call("POST", "/api/limits/windows", {"cli": pr.cli, "model": res.model, "windows": res.windows})
+        except (ApiError, Offline):
+            pass
+    if not res.ok:
+        lim = res.limit or ({"how": "said"} if adapters.limit_minutes(f"{res.error} {res.text}") else None)
+        if lim:
+            api.call("POST", f"/api/jobs/{jid}/hold", {
+                "minutes": limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(f"{res.error} {res.text}"),
+                "cli": pr.cli, "model": lim.get("model") or res.model, "how": lim.get("how", ""),
+                "reason": (lim.get("said") or res.error or res.text).strip()[-200:]})
+            return
+        return failed(res.error or res.text or f"{pr.cli} exited with {res.exit_code} and said nothing")
+    said = read_verdict(res.text)
+    u = res.usage or {}
+    tokens = int(u.get("tokens") or 0) + int(u.get("tokens_in") or 0) + int(u.get("tokens_out") or 0)
+    try:
+        out = api.call("POST", f"/api/reviews/{jid}/result", {"text": res.text, "tokens": tokens})
+    except ApiError as e:                       # recorded already, or not ours any more: never run the review again
+        log(f"job {jid[:8]} review result not taken: {e}")
+        return finish({"model": True, "review": said or "fix first", "usage": res.usage, "not_taken": str(e)[:200]})
+    log(f"job {jid[:8]} review of {rv.get('ticket')}: {said or 'no verdict line (fix first)'}")
+    finish({"model": True, "review": said or "fix first", "usage": res.usage, "line": out.get("line", "")})
+
+
 def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     HELPER_SAID["runner"] = name
     jid, agent = job["id"], job.get("agent") or ""
@@ -598,6 +732,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         pr = dataclasses.replace(pr, cli=asked, model=str(p.get("model") or ""), mode="")
         run = adapters.ADAPTERS[asked]
         log(f"job {jid[:8]} is done with {asked} for this once, by the owner's choice")
+    if job.get("kind") == "codereview":
+        return handle_codereview(job, api, name, pr, me, run, timeout, fail, finish)
     unproven = gate_unproven(pr.cli)   # no agent work unless the check is shown to be called by this CLI
     if unproven:
         return fail(unproven)

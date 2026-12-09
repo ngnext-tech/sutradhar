@@ -59,6 +59,13 @@ DEFAULTS: dict = {
     # folder): "claude", "codex", or "ask", which means the owner has not chosen yet and those jobs are not
     # done: a message is handed to the agent whole. The tool that ran the installation is never assumed.
     "helper_tool": "ask",
+    # Who reviews a release (docs/REVIEW.md): "auto" picks another tool that can run now, else another model
+    # of the same tool, else the same model in a fresh session; or one tool by name. There is no "off".
+    "review_with": "auto",
+    # A change smaller than this many lines (outside documents and tests) gets one pass with one question.
+    "review_small_lines": 40,
+    # The agent whose name a review runs under: its runner, its folder, its key. Its tool is chosen per review.
+    "code_reviewer": "code-reviewer",
 }
 
 COPY_ANSWERS = ("all", "none")
@@ -153,7 +160,8 @@ def copy_transcripts(runner: str = "") -> str:
 
 # ---------------------------------------------------------------- changing a setting
 
-WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds")
+WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds", "review_small_lines")
+REVIEW_WITH = ("auto", "claude", "codex", "grok")
 KEPT_COPIES = 30
 
 
@@ -183,6 +191,14 @@ def parse(key: str, text: str):
     if key == "refuse_browser_name":
         if word not in ("yes", "no"):
             raise ValueError("yes or no")
+        return word
+    if key == "review_with":
+        if word not in REVIEW_WITH:
+            raise ValueError("auto, or one of " + ", ".join(REVIEW_WITH[1:]))
+        return word
+    if key == "code_reviewer":
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,29}", word):
+            raise ValueError("the name of an agent")
         return word
     if key == "helper_tool":
         if word == "ask":

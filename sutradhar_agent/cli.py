@@ -29,6 +29,9 @@
   sut search --open c:KEY [--around N]   the messages around a hit in its session
   sut lookup "words"                     what is already on record about them: tickets, the owner's own words, rules
   sut agents                             every agent: what it is for, its tool, machine and folder
+  sut review T-0001 --repo PATH --range A..B [--author-cli claude] [--author-model opus]
+                                         a second model reviews that change; run again after fixes for the second
+                                         pass. The verdict goes on the ticket (docs/REVIEW.md)
   sut handoff AGENT "what to do" --title T [--notes "what was agreed"]
                                          the chief only: hand agreed work to an agent in a new thread of its own
   sut agent-new NAME --title T --brief "who it is" [--cli claude] [--model M] [--runner R] [--cwd PATH]
@@ -141,6 +144,35 @@ def rules(area: str) -> int:
     return 0
 
 
+DOCS = re.compile(r"(^|/)docs/|\.md$|(^|/)LICENSE$|(^|/)CITATION\.cff$", re.I)
+
+
+def review_request(a) -> dict:
+    """What `sut review` sends: the size of the change outside documents and tests, whether it is documents
+    only, and (when it is not) the tree after it and the diff."""
+    import subprocess
+    base, _, head = a.range.partition("..")
+    if not base or not head:
+        raise SystemExit("--range is BASE..HEAD")
+    git = lambda *x: subprocess.run(["git", "-C", a.repo, *x], capture_output=True, check=True).stdout
+    head = git("rev-parse", head).decode().strip()
+    base = git("rev-parse", base).decode().strip()
+    lines, docs_only = 0, True
+    for row in git("diff", "--numstat", base, head).decode("utf-8", "replace").splitlines():
+        added, removed, path = (row.split("\t") + ["", "", ""])[:3]
+        if DOCS.search(path):
+            continue
+        docs_only = False
+        if not path.startswith("tests/"):
+            lines += (int(added) if added.isdigit() else 0) + (int(removed) if removed.isdigit() else 0)
+    out = {"ticket": a.ticket, "base": base, "head": head, "lines": lines, "docs_only": docs_only,
+           "author_cli": a.author_cli, "author_model": a.author_model}
+    if not docs_only:
+        out["tree"] = git("archive", "--format=tar.gz", head)
+        out["diff_bytes"] = git("diff", base, head)
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="sut", description=__doc__.replace(settings.DEFAULTS["server_name"], settings.server()),
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -181,6 +213,10 @@ def main() -> int:
     p = sub.add_parser("usage"); p.add_argument("--days", type=int, default=7)
     p = sub.add_parser("approvals"); p.add_argument("--withdraw", default=""); p.add_argument("--why", default="")
     sub.add_parser("agents")
+    p = sub.add_parser("review"); p.add_argument("ticket"); p.add_argument("--repo", default=".")
+    p.add_argument("--range", required=True, help="BASE..HEAD of the change")
+    p.add_argument("--author-cli", default=os.environ.get("NG_NEXT_SUTRADHAR_AUTHOR_CLI", "claude"))
+    p.add_argument("--author-model", default=os.environ.get("NG_NEXT_SUTRADHAR_AUTHOR_MODEL", ""))
     p = sub.add_parser("handoff"); p.add_argument("agent"); p.add_argument("text"); p.add_argument("--title", required=True)
     p.add_argument("--notes", default="")
     p = sub.add_parser("agent-new"); p.add_argument("name"); p.add_argument("--title", required=True)
@@ -363,6 +399,19 @@ def main() -> int:
             for r in d["rows"]:
                 print(f"{r['what'][:30]:<30} {r['agent']:<12} {r['runs']:>4} {r['model_runs']:>4} {r['silent']:>4} "
                       f"{r['failed']:>3} {r['turns']:>5} {r['tokens']:>10,} {r['cost_usd']:>7.2f}")
+        elif a.cmd == "review":
+            d = review_request(a)
+            if not d["docs_only"]:          # the change goes to the server first; the review runs there
+                d["archive"] = api.call_raw("POST", f"/api/files?name={a.ticket}-tree.tar.gz", d.pop("tree"), timeout=900)["path"]
+                d["diff"] = api.call_raw("POST", f"/api/files?name={a.ticket}-changes.diff", d.pop("diff_bytes"), timeout=300)["path"]
+            j = api.call("POST", "/api/reviews", d)
+            if j.get("line"):
+                print(j["line"])
+            elif j.get("wait"):
+                print(f"review {j['id']} waits for a limit ({j['why']}); it starts by itself")
+            else:
+                print(f"review {j['id']} (pass {j['pass']}{', small' if j['small'] else ''}) queued with "
+                      f"{j['cli']}{' ' + j['model'] if j['model'] else ''}: {j['how']}. The verdict goes on {a.ticket}.")
         elif a.cmd == "agents":
             for g in api.call("GET", "/api/agents")["agents"]:
                 print(f"{g['name']:<14} {g['cli']}{' · ' + g['model'] if g['model'] else ''} on {g['runner'] or '-'}"

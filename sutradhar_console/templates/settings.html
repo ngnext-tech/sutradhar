@@ -28,6 +28,7 @@
 {% for s in sections %}
 <section id="{{ s.id }}" class="setsec">
   <h2>{{ s.name }}</h2>
+  {% if s.id == "review" and review_pick %}<p class="hint">{{ review_pick }}</p>{% endif %}
   {% for g, items in s.groups %}{% if g %}<p class="lbl"><span>{{ g }}</span></p>{% endif %}
   <div class="setcard">
   {% for r in items %}
@@ -40,7 +41,7 @@
         {% if r.env and not on %}<p class="help">The environment variable NG_NEXT_SUTRADHAR_{{ r.key|upper }} sets it on this machine and comes first.</p>{% endif %}
       </div>
       <div class="setcontrol">
-        {% if r.control == "choice" %}<select id="v-{{ r.key }}" name="value"><option value=""{{ " selected" if r.shown == "" }}>not set here</option>{% if r.shown != "" and r.shown|string not in r.choices %}<option value="{{ r.shown }}" selected>{{ r.shown }} (not one of the choices)</option>{% endif %}{% for c in r.choices %}<option value="{{ c }}"{{ " selected" if c == r.shown|string }}>{{ c }}</option>{% endfor %}</select>
+        {% if r.control == "choice" %}<select id="v-{{ r.key }}" name="value"><option value=""{{ " selected" if r.shown == "" }}>not set here</option>{% if r.shown != "" and r.shown|string not in r.choices %}<option value="{{ r.shown }}" selected>{{ r.shown }} (not one of the choices)</option>{% endif %}{% for c in r.choices %}<option value="{{ c }}"{{ " selected" if c == r.shown|string }}>{{ choice_labels.get(c, c) }}</option>{% endfor %}</select>
         {% elif r.control == "agent" %}<select id="v-{{ r.key }}" name="value"><option value=""{{ " selected" if r.shown == "" }}>not set here</option>{% if r.shown and r.shown not in agent_names %}<option value="{{ r.shown }}" selected>{{ r.shown }} (no such agent: nothing is reviewed)</option>{% endif %}{% for a in agent_names %}<option value="{{ a }}"{{ " selected" if a == r.shown }}>{{ a }}</option>{% endfor %}</select>
         {% elif r.control == "number" %}<input id="v-{{ r.key }}" name="value" type="number" step="any" min="0" value="{{ r.shown }}" placeholder="{{ r.default if on or not r.changed else r.value }}" inputmode="decimal">{% if r.unit %}<span class="unit">{{ r.unit }}</span>{% endif %}
         {% else %}<input id="v-{{ r.key }}" name="value" type="text" value="{{ r.shown }}" placeholder="{{ r.default }}">{% endif %}
