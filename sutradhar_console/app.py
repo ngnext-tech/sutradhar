@@ -23,7 +23,7 @@ import uuid
 from pathlib import Path
 
 import psycopg
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -1745,21 +1745,67 @@ def setting_texts() -> dict[str, str]:
     return out
 
 
+# Settings in sections, each a group of rows: a plain label, its key in small print, the control.
+# (key, label, control, choices or unit). A key not listed here still shows, under "Other".
+SETTING_ROWS = {
+    "server_name": ("What the console calls the server", "text", ""),
+    "source_url": ("Where the Source link at the foot of a page leads", "text", ""),
+    "parallel": ("Jobs a machine works on at once", "number", ""),
+    "per_agent": ("Jobs one agent works on at once", "number", ""),
+    "job_timeout_seconds": ("Stop a job that runs longer than", "number", "seconds"),
+    "stale_job_minutes": ("Hand a job back when its runner goes quiet for", "number", "minutes"),
+    "runner_quiet_seconds": ("Tell me when a runner with work waiting has been quiet for", "number", "seconds"),
+    "poll_seconds": ("An idle runner looks for work every", "number", "seconds"),
+    "helper_tool": ("Tool for Sutradhar's own small jobs (splitting a message, choosing a folder)", "text", ""),
+    "reviewer_agent": ("Agent that reads what goes out to other people before you are asked", "agent", ""),
+    "blocked_sites": ("Sites nothing a runner starts may open", "text", ""),
+    "refuse_browser_name": ("Refuse a fetch that gives a browser's name as its own", "choice", ("yes", "no")),
+    "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
+}
+SETTING_SECTIONS = (
+    ("general", "General", (("Names and links", ("server_name", "source_url")),)),
+    ("machines", "Machines", (("Work at once", ("parallel", "per_agent")),
+                              ("When something hangs", ("job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds")),
+                              ("Checking for work", ("poll_seconds",)))),
+    ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),)),
+    ("permissions", "Permissions", (("What runners may reach", ("blocked_sites", "refuse_browser_name")),
+                                    ("Session transcripts", ("copy_transcripts",)))),
+)
+
+
+def first_sentence(text: str) -> str:
+    """The help line under a setting: its description up to the first full stop."""
+    m = re.match(r"(.+?\.)(\s|$)", text or "")
+    return m.group(1) if m else (text or "")
+
+
 @app.get("/settings", response_class=HTMLResponse)
-def settings_page(request: Request, saved: str = "", _: str = Depends(owner)):
-    return settings_view(request, saved)
+def settings_page(request: Request, saved: str = "", runner: str = Query("", alias="for"), _: str = Depends(owner)):
+    return settings_view(request, saved, on=runner if runner in runner_names() else "")
 
 
-def settings_view(request: Request, saved: str = "", refused: str = "", why: str = "") -> HTMLResponse:
+def settings_view(request: Request, saved: str = "", refused: str = "", why: str = "", on: str = "") -> HTMLResponse:
     texts, data = setting_texts(), settings.load()
     per_runner = data.get("runners") or {}
     rows = []
     for key, default in settings.DEFAULTS.items():
         value = settings.get(key)
-        rows.append({"key": key, "default": default, "value": value, "changed": str(value) != str(default),
-                     "in_file": key in data, "env": os.environ.get("NG_NEXT_SUTRADHAR_" + key.upper(), ""),
+        mine = (per_runner.get(on) or {}).get(key) if on and isinstance(per_runner.get(on), dict) else None
+        env = os.environ.get("NG_NEXT_SUTRADHAR_" + key.upper(), "")
+        label, control, extra = SETTING_ROWS.get(key, (key.replace("_", " ").capitalize(), "text", ""))
+        if on:          # that runner's own value kept here; without one, its own machine's file or the default applies
+            shown = "" if mine is None else mine
+            source = (f"set for {on} on this page" if mine is not None else
+                      f"not set for {on} here: its own machine's file applies, else the default ({default})")
+        else:
+            shown = data[key] if key in data else ""
+            source = ("the environment of this machine" if env else "settings.json" if key in data
+                      else f"the default ({default})")
+        rows.append({"key": key, "default": default, "value": value, "shown": shown, "changed": str(value) != str(default),
+                     "in_file": key in data, "env": env, "source": source, "label": label, "control": control,
+                     "choices": extra if isinstance(extra, tuple) else (), "unit": extra if isinstance(extra, str) else "",
                      "runners": [(r, v[key]) for r, v in sorted(per_runner.items()) if isinstance(v, dict) and key in v],
-                     "what": texts.get(key, "")})
+                     "what": texts.get(key, ""), "help": first_sentence(texts.get(key, ""))})
     notice = ""
     if refused in settings.DEFAULTS:
         notice = f"Not saved: {refused} takes {why[:300]}."
@@ -1771,8 +1817,19 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
         count[r.agent] = count.get(r.agent, 0) + 1
     agents = [{"name": p.name, "title": p.title, "cli": p.cli or "claude", "model": p.model, "runner": p.runner, "cwd": p.cwd,
                "routines": count.get(p.name, 0)} for p in sorted(profiles.all_profiles().values(), key=lambda p: p.name)]
-    return page(request, "settings.html", rows=rows, agents=agents, runners=runner_names(), notice=notice,
-                changes=settings.changes(), refused=refused, file=str(settings._file() or "settings.json"))
+    by_key = {r["key"]: r for r in rows}
+    listed = {k for _, _, groups in SETTING_SECTIONS for _, keys in groups for k in keys}
+    sections = [{"id": sid, "name": name, "groups": [(g, [by_key[k] for k in keys if k in by_key]) for g, keys in groups]}
+                for sid, name, groups in SETTING_SECTIONS]
+    other = [r for r in rows if r["key"] not in listed]
+    if other:
+        sections.append({"id": "other", "name": "Other", "groups": [("", other)]})
+    with S.pool.connection() as c:
+        held = limits_now(c)
+    return page(request, "settings.html", rows=rows, sections=sections, agents=agents, runners=runner_names(), notice=notice,
+                changes=settings.changes(), refused=refused, file=str(settings._file() or "settings.json"), on=on, source_url=settings.get("source_url"),
+                agent_names=sorted(profiles.all_profiles()), usage=usage_now(), held=held, carries_now=[
+                    {**r, "until_words": when_words(dt.datetime.fromtimestamp(r["until"], dt.timezone.utc))} for r in carries()])
 
 
 def runner_names() -> list[str]:
@@ -1798,10 +1855,14 @@ def settings_set(request: Request, key: str = Form(...), value: str = Form(""), 
     try:
         settings.change(key, settings.parse(key, value) if value.strip() else None, where)
     except ValueError as e:                        # said on the page itself; the reason never travels in a link
-        resp = settings_view(request, refused=key, why=str(e))
+        if request.headers.get("x-requested-with") == "fetch":
+            return JSONResponse({"detail": f"Not saved: {key} takes {str(e)[:300]}."}, status_code=400)
+        resp = settings_view(request, refused=key, why=str(e), on=where)
         resp.status_code = 400
         return resp
-    return RedirectResponse(f"/settings?saved={key}#setting-{key}", status_code=303)
+    if request.headers.get("x-requested-with") == "fetch":       # what was stored at that level, not what applies here
+        return JSONResponse({"ok": True, "value": str(settings.parse(key, value)) if value.strip() else ""})
+    return RedirectResponse(f"/settings?saved={key}" + (f"&for={where}" if where else "") + f"#setting-{key}", status_code=303)
 
 
 @app.get("/routines", response_class=HTMLResponse)

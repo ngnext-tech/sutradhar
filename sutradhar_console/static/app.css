@@ -313,3 +313,45 @@ body.rail .sheet { position: fixed; left: 4.6rem; right: auto; bottom: 0.6rem; w
   .sheet { position: fixed; left: 0; right: 0; bottom: 0; border-radius: 16px 16px 0 0; padding-bottom: calc(0.6rem + env(safe-area-inset-bottom)); }
 }
 @media (prefers-reduced-motion: no-preference) { .side { transition: transform 0.2s ease, visibility 0.2s; } }
+
+/* ------------------------------------------------------------ settings in sections */
+body.settingspage main { max-width: 64rem; }
+.setwrap { display: grid; grid-template-columns: 13rem 1fr; gap: 1.5rem; align-items: start; }
+.setnav { position: sticky; top: 0.6rem; display: flex; flex-direction: column; gap: 2px; padding-top: 0.4rem; }
+.setnav h1 { margin: 0 0 0.6rem; }
+.setnav a { text-decoration: none; padding: 0.45rem 0.7rem; border-radius: 10px; font-size: 0.93rem; }
+.setnav a:hover { background: var(--hover); }
+.setfind input { margin-bottom: 0.5rem; }
+.setfor { display: flex; justify-content: flex-end; margin: 0.6rem 0 0.2rem; font-size: 0.9rem; color: var(--soft); }
+.setfor select, .setcontrol select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+                                     padding: 0.35rem 0.5rem; min-height: 2.4rem; margin-left: 0.4rem; max-width: 100%; }
+.setsec { scroll-margin-top: 1rem; }
+.setsec h2 { text-transform: none; font-size: 1.3rem; margin: 1.6rem 0 0.3rem; }
+.setsec .lbl { margin-left: 0; }
+.setcard { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.setrow { display: flex; align-items: center; gap: 1rem; padding: 0.75rem 1rem; border-top: 1px solid var(--line); margin: 0; text-decoration: none; }
+.setrow:first-child { border-top: 0; }
+.setrow .help { margin: 0.1rem 0 0; color: var(--soft); font-size: 0.86rem; }
+.setrow .from { margin: 0.15rem 0 0; color: var(--mute); font-size: 0.75rem; }
+.setrow .from code { font-size: 0.72rem; padding: 0 0.25rem; }
+.setlabel { flex: 1; min-width: 0; }
+.setlabel label { font-weight: 600; font-size: 0.95rem; }
+.setcontrol { flex: 0 0 auto; display: flex; align-items: center; gap: 0.4rem; max-width: 50%; }
+.setcontrol input[type=text] { width: 16rem; max-width: 100%; }
+.setcontrol input[type=number] { width: 6.5rem; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.5rem; min-height: 2.4rem; }
+.setcontrol .unit { color: var(--soft); font-size: 0.85rem; }
+.setcontrol .save { min-height: 2.2rem; padding: 0.2rem 0.7rem; font-size: 0.85rem; }
+.setcontrol .saved { color: var(--ok); font-size: 0.82rem; font-weight: 600; }
+.setcontrol .saved.bad { color: var(--accent); }
+.js .setcontrol .save { display: none; }
+.agentrow:hover { background: var(--paper); }
+@media (max-width: 760px) {
+  .setwrap { grid-template-columns: 1fr; gap: 0; }
+  .setnav { position: static; flex-direction: row; flex-wrap: nowrap; overflow-x: auto; gap: 0.3rem; padding-bottom: 0.3rem; }
+  .setnav h1 { display: none; }
+  .setnav .setfind { display: none; }
+  .setnav a { white-space: nowrap; border: 1px solid var(--line); border-radius: 99px; padding: 0.3rem 0.8rem; font-size: 0.86rem; }
+  .setrow { flex-wrap: wrap; }
+  .setcontrol { max-width: 100%; width: 100%; }
+  .setcontrol input[type=text] { width: 100%; }
+}

@@ -394,6 +394,8 @@ def why_not_continued(st: dict, pr, name: str, cwd: str, why: str) -> str:
         return "its last turn left no session to continue"
     if mark and mark != rules_mark(pr):
         return "the agent's profile or standing rules changed since its session started"
+    if getattr(pr, "chief", False) and was and cwd != was:
+        return "the chief works in its own folder"
     if why == "named in the owner's message" and cwd != was:
         return f"the work moved to {cwd}"
     if not was or not session_here(was, sid):
@@ -613,7 +615,9 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
 
     # The work starts in the folder of its subject; the agent's own folder when none is found.
     try:
-        cwd, why = job_folder(job, api, home, me)
+        # The chief works in its own folder whatever a request names: it proposes where the work goes, it does
+        # not move there (docs/CHIEF.md).
+        cwd, why = (home, "") if pr.chief and not p.get("cwd") else job_folder(job, api, home, me)
     except (ApiError, Offline, OSError, ValueError, KeyError) as e:
         log(f"job {jid[:8]} the folder could not be chosen ({e}); it starts in {home}")
         cwd, why = home, ""

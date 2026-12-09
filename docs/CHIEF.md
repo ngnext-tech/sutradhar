@@ -23,6 +23,7 @@ An agent like the others: a profile in `agents/`, with `chief: true` in its head
 - It stands first in the console's sidebar, under "Chief", and cannot be pinned or moved.
 - Its threads keep notes and continue their session like any thread (`docs/THREADS.md`).
 - Only an agent marked as chief may hand work on or write a new agent; the console refuses anyone else.
+- It works in its own folder whatever folder a request names: it proposes where the work goes, it does not move there.
 - One installation has one chief. If several profiles are marked, all of them stand under "Chief".
 
 ## How it works

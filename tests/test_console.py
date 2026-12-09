@@ -2144,7 +2144,16 @@ def test_the_settings_page_shows_every_setting_and_every_agent(site):
         return
     for key in settings.DEFAULTS:
         assert f'id="setting-{key}"' in page.text, key
-    assert '<a href="/talk/helper">helper</a>' in page.text and "not separate programs" in page.text
+    assert 'href="/talk/helper"' in page.text and "not separate programs" in page.text
+    # in sections, each row a plain label with its key in small print and a control that fits it
+    for part in ('id="general"', 'id="machines"', 'id="tools"', 'id="permissions"', 'id="usage"', 'id="changes"'):
+        assert part in page.text, part
+    assert "Jobs a machine works on at once" in page.text and '<select id="v-copy_transcripts"' in page.text
+    assert '<input id="v-poll_seconds" name="value" type="number" step="any" min="0" value=""' in page.text   # not set: empty
+    assert "the default (3.0)" in page.text, "default"
+    assert "not set here</option>" in page.text, "option"
+    other = client.get("/settings?for=runner-t").text                 # a runner's view never shows the server's values as its own
+    assert "not set for runner-t here: its own machine" in other
 
 
 def test_the_owner_changes_a_setting_from_the_settings_page_and_a_runner_gets_its_own(site):
@@ -2170,6 +2179,21 @@ def test_the_owner_changes_a_setting_from_the_settings_page_and_a_runner_gets_it
     assert signed(client, remote["runner-u"], "GET", "/api/sync").json()["settings"]["values"] == {}
     page = client.get("/settings").text
     assert "per_agent" in page and "(not set) &rarr; 3" in page and "for runner-t" in page
+    # one runner's values: shown as that runner has them, saved for it; a change as it is made answers in JSON
+    page = client.get("/settings?for=runner-t").text
+    assert 'value="grok, codex"' in page and "set for runner-t on this page" in page
+    r = client.post("/settings/set", data={"key": "poll_seconds", "value": "5", "where": "runner-t"}, headers={"X-Requested-With": "fetch"})
+    assert r.status_code == 200 and r.json() == {"ok": True, "value": "5.0"}
+    r = client.post("/settings/set", data={"key": "poll_seconds", "value": "soon", "where": "runner-t"}, headers={"X-Requested-With": "fetch"})
+    assert r.status_code == 400 and r.json()["detail"].startswith("Not saved: poll_seconds")
+    client.post("/settings/set", data={"key": "poll_seconds", "value": "", "where": "runner-t"})
+    # two saves at once (two rows changed in quick succession): both are kept
+    import threading as th
+    runs = [th.Thread(target=settings.change, args=(k, v)) for k, v in (("per_agent", 5), ("parallel", 4))]
+    [r.start() for r in runs]; [r.join() for r in runs]
+    kept = json.loads(f.read_text(encoding="utf-8"))
+    assert (kept.get("per_agent"), kept.get("parallel")) == (5, 4)
+    settings.change("per_agent", None); settings.change("parallel", None)
     client.post("/settings/set", data={"key": "per_agent", "value": "", "where": ""})                   # empty: taken out again
     client.post("/settings/set", data={"key": "helper_tool", "value": "", "where": "runner-t"})
     assert "per_agent" not in json.loads(f.read_text(encoding="utf-8")) and settings.get("per_agent") == 2
@@ -2311,6 +2335,15 @@ def test_the_chief_stands_first_hands_work_on_in_a_new_thread_and_writes_a_new_a
         monkeypatch.setattr(runner, "split_message", lambda *a: pytest.fail("the chief's request was split"))
         assert client.post("/talk/boss", data={"text": "Move the site to the new server, then update the docs, then tell me."}).status_code == 303
         runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        # the chief works in its own folder, whatever folder a request names: it proposes, it does not move there
+        where = {}
+        monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda profile, prompt, cwd, env, timeout: (
+            where.update(cwd=cwd) or adapters.Result(True, "Proposal. Go ahead?", 0, "s-10")))
+        named = root / "elsewhere"
+        named.mkdir(exist_ok=True)
+        assert client.post("/talk/boss", data={"text": f"Tidy the folder {named} and propose first."}).status_code == 303
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        assert where["cwd"] and "elsewhere" not in where["cwd"]
         # a writer named like a runner is not one unless it is a runner (a script writer)
         fake = signing.create_writer("runner-fake", with_login=False)
         store.register_writer(store.default_db(), fake.name, fake.key_id, fake.public_bytes, "agent")
@@ -2338,3 +2371,12 @@ def test_the_chief_stands_first_hands_work_on_in_a_new_thread_and_writes_a_new_a
     finally:
         for n in ["boss"] + made:
             (agents / f"{n}.md").unlink(missing_ok=True)
+
+
+
+def test_the_chief_never_continues_a_session_outside_its_own_folder():
+    from types import SimpleNamespace as NS
+    from sutradhar_agent import runner
+    chief = NS(cli="claude", chief=True, title="t", brief="b", rules_text=lambda: "")
+    st = {"session": "s-1", "session_cli": "claude", "session_runner": "runner-t", "session_cwd": "/work/project"}
+    assert runner.why_not_continued(st, chief, "runner-t", "/data", "") == "the chief works in its own folder"

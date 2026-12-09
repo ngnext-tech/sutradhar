@@ -22,7 +22,9 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
+import uuid
 from pathlib import Path
 
 DEFAULTS: dict = {
@@ -217,7 +219,15 @@ def _raw(f: Path) -> dict:
     return data
 
 
+CHANGING = threading.Lock()     # one change at a time in this process: two saves at once must not lose one
+
+
 def change(key: str, value, runner: str = "", who: str = "owner") -> bool:
+    with CHANGING:
+        return _change(key, value, runner, who)
+
+
+def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
     """Set one setting in this machine's file, or take it out when value is None (the value then comes
     from the top of the file or the default). For a runner it goes under "runners". The file as it was
     is kept in settings-backups/ first, the new file replaces the old in one step, and the change is
@@ -256,7 +266,7 @@ def change(key: str, value, runner: str = "", who: str = "owner") -> bool:
         shutil.copy2(f, kept / f"settings.json.{stamp}.{time.time_ns() % 10**9:09d}")      # several in one second: each kept
         for old in sorted(kept.glob("settings.json.*"))[:-KEPT_COPIES]:
             old.unlink()
-    tmp = f.with_name(f".settings.json.{os.getpid()}.tmp")
+    tmp = f.with_name(f".settings.json.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, f)
     _cache["mtime"] = None

@@ -49,6 +49,15 @@ Until 0.9.67 the console was four tabs at the foot of the screen (Waiting, Talk,
 
 Every part opens without the script too: the menu button and the title pill are links to `#side` and `#panel`, which the stylesheet shows. The script adds the backdrop, Escape to close, and the panel's parts as tabs.
 
+## Settings
+
+The Settings page (from the owner's menu) is in sections: General, Machines, Tools, Permissions, Usage and limits, Agents, Updates, Changes made here. A narrow column of sections stands on the left; on a phone the sections are a row of links at the top.
+- Each setting is a row: a plain label, the first sentence of its description (the whole of it on hover), and its key, where its value comes from (the default, `settings.json`, the environment, a runner's own value) and the values other runners have, in small print.
+- The control fits the setting: a number with its unit, a choice, an agent from the list, or text.
+- A change is saved as it is made and says "Saved" in its row; without the script each row has its Save button. A refusal says why in the row.
+- "Showing" picks the machine: the server, or one runner, whose own values are then shown and saved (`docs/SETTINGS.md`).
+- A search box narrows the rows.
+
 ## Pins
 
 The pinned agents are kept in `state/pins.json` in the data folder: a list of names, nothing else.

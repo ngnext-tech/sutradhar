@@ -2,42 +2,91 @@
 {% extends "base.html" %}
 {% set tab = "settings" %}
 {% block title %}Settings · Sutradhar{% endblock %}
+{% block bodyclass %}settingspage{% endblock %}
 {% block main %}
-<p class="crumb"><a href="/activity">Activity</a></p>
-<div class="head"><h1>Settings</h1></div>
-<p class="hint">How this installation is set, as the console on {{ server_name }} reads it, and where you change it. A value saved here goes into <code>{{ file }}</code>; the file as it was is kept in <code>settings-backups</code> beside it. A value for one runner is kept there under <code>runners</code> and copied into that runner's own machine's file when it next syncs, within a few minutes. Leave the box empty and save to take a value out: it then comes from the top of the file, or is the default. Each other machine also has its own file; a value set there by hand stays until the same setting is saved here for that runner.</p>
+<div class="setwrap">
+<nav class="setnav" aria-label="Settings sections">
+  <h1>Settings</h1>
+  <label class="setfind"><span class="vh">Search settings</span><input type="search" id="setfind" placeholder="Search settings"></label>
+  {% for s in sections %}<a href="#{{ s.id }}">{{ s.name }}</a>{% endfor %}
+  <a href="#usage">Usage and limits</a>
+  <a href="#agents">Agents</a>
+  <a href="#updates">Updates</a>
+  <a href="#changes">Changes made here</a>
+</nav>
+<div class="setbody">
+<form class="setfor" method="get" action="/settings">
+  <label>Showing <select name="for" aria-label="Which machine's values" onchange="this.form.submit()">
+    <option value="">{{ server_name }} (the server)</option>
+    {% for r in runners %}<option value="{{ r }}"{{ " selected" if r == on }}>{{ r }}</option>{% endfor %}
+  </select></label>
+  <noscript><button type="submit" class="alt">Show</button></noscript>
+</form>
 {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+<p class="hint">{% if on %}Values for <b>{{ on }}</b>: a value saved here is kept in <code>{{ file }}</code> under <code>runners</code> and copied to that machine at its next sync, within a few minutes.{% else %}Values for this server, as the console here reads them. A value saved here goes into <code>{{ file }}</code>; the file as it was is kept in <code>settings-backups</code> beside it.{% endif %} Saved as you change it. Empty a box and save to take a value out: it then comes from the top of the file, or is the default.</p>
 
-<h2>Agents</h2>
-<p class="hint">An agent is a name, a brief and a set of rules over one of the model tools you already use; agents are not separate programs, and several can be the same tool underneath. Each runs on the machine named here, in its own folder, with its own tool unless you pick another for a message.</p>
-<ol class="log">{% for a in agents %}
-  <li><b><a href="/talk/{{ a.name }}">{{ a.name }}</a></b>{% if a.title %} · {{ a.title }}{% endif %}
-  <p class="pre"><b>Tool:</b> {{ a.cli }}{% if a.model %} · {{ a.model }}{% else %} · its own default model{% endif %}
-<b>Runs on:</b> {{ a.runner or "any runner" }}
-<b>Folder:</b> {{ a.cwd or "the home folder of the runner's user" }}
-<b>Routines:</b> {% if a.routines %}<a href="/routines?agent={{ a.name }}">{{ a.routines }}</a>{% else %}none{% endif %}</p></li>
-{% endfor %}</ol>
+{% for s in sections %}
+<section id="{{ s.id }}" class="setsec">
+  <h2>{{ s.name }}</h2>
+  {% for g, items in s.groups %}{% if g %}<p class="lbl"><span>{{ g }}</span></p>{% endif %}
+  <div class="setcard">
+  {% for r in items %}
+    <form class="setrow" id="setting-{{ r.key }}" method="post" action="/settings/set" data-text="{{ (r.label ~ ' ' ~ r.key ~ ' ' ~ r.what)|lower }}">
+      <input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="where" value="{{ on }}">
+      <div class="setlabel">
+        <label for="v-{{ r.key }}">{{ r.label }}</label>
+        <p class="help" title="{{ r.what }}">{{ r.help }}</p>
+        <p class="from"><code>{{ r.key }}</code> · {% if not on %}in use here: {{ r.value }}, from {% endif %}{{ r.source }}{% for rn, v in r.runners if rn != on %} · {{ rn }}: {{ v }}{% endfor %}</p>
+        {% if r.env and not on %}<p class="help">The environment variable NG_NEXT_SUTRADHAR_{{ r.key|upper }} sets it on this machine and comes first.</p>{% endif %}
+      </div>
+      <div class="setcontrol">
+        {% if r.control == "choice" %}<select id="v-{{ r.key }}" name="value"><option value=""{{ " selected" if r.shown == "" }}>not set here</option>{% if r.shown != "" and r.shown|string not in r.choices %}<option value="{{ r.shown }}" selected>{{ r.shown }} (not one of the choices)</option>{% endif %}{% for c in r.choices %}<option value="{{ c }}"{{ " selected" if c == r.shown|string }}>{{ c }}</option>{% endfor %}</select>
+        {% elif r.control == "agent" %}<select id="v-{{ r.key }}" name="value"><option value=""{{ " selected" if r.shown == "" }}>not set here</option>{% if r.shown and r.shown not in agent_names %}<option value="{{ r.shown }}" selected>{{ r.shown }} (no such agent: nothing is reviewed)</option>{% endif %}{% for a in agent_names %}<option value="{{ a }}"{{ " selected" if a == r.shown }}>{{ a }}</option>{% endfor %}</select>
+        {% elif r.control == "number" %}<input id="v-{{ r.key }}" name="value" type="number" step="any" min="0" value="{{ r.shown }}" placeholder="{{ r.default if on or not r.changed else r.value }}" inputmode="decimal">{% if r.unit %}<span class="unit">{{ r.unit }}</span>{% endif %}
+        {% else %}<input id="v-{{ r.key }}" name="value" type="text" value="{{ r.shown }}" placeholder="{{ r.default }}">{% endif %}
+        <button type="submit" class="alt save">Save</button>
+        <span class="saved" role="status" hidden></span>
+      </div>
+    </form>
+  {% endfor %}
+  </div>
+  {% endfor %}
+</section>
+{% endfor %}
 
-<h2>Settings</h2>
-<ol class="log">{% for s in rows %}
-  <li id="setting-{{ s.key }}"><b><code>{{ s.key }}</code></b> {% if s.changed %}<span class="st st-done">set</span>{% else %}<span class="st st-cancelled">default</span>{% endif %}
-  <p class="pre"><b>Here:</b> {{ s.value }}{% if s.changed %} <span class="hint">(default {{ s.default }})</span>{% endif %}{% for r, v in s.runners %}
-<b>{{ r }}:</b> {{ v }}{% endfor %}
-{{ s.what }}</p>
-  {% if s.env %}<p class="hint">Set on this machine by the environment variable NG_NEXT_SUTRADHAR_{{ s.key|upper }}, which comes first: a value saved here for this server does not change what is used until that variable is removed.</p>{% endif %}
-  <form class="find" method="post" action="/settings/set">
-    <input type="hidden" name="key" value="{{ s.key }}">
-    <input type="text" name="value" value="{{ s.value }}" aria-label="New value of {{ s.key }}">
-    <select name="where" aria-label="Where {{ s.key }} applies"><option value="">here, for {{ server_name }}</option>{% for r in runners %}<option value="{{ r }}">for {{ r }} only</option>{% endfor %}</select>
-    <button type="submit">Save</button>
-  </form></li>
-{% endfor %}</ol>
+<section id="usage" class="setsec">
+  <h2>Usage and limits</h2>
+  <div class="setcard">
+  {% for u in usage %}<div class="setrow"><div class="setlabel"><label>{{ u.cli }}</label>{% if u.used is not none %}<p class="help">{{ u.pct }}% of its {{ u.window }} window on {{ u.runner }}{% if u.resets %}; resets {{ u.resets }}{% endif %}.</p>{% else %}<p class="help">Not reported since the console started.</p>{% endif %}</div>
+    <div class="setcontrol">{% if u.used is not none %}<meter min="0" max="100" value="{{ u.pct }}" high="89" optimum="0">{{ u.pct }}%</meter>{% endif %}</div></div>
+  {% endfor %}
+  </div>
+  {% if held %}<p class="lbl"><span>Waiting for a limit</span></p><div class="setcard">{% for l in held %}<div class="setrow"><p class="help">{{ l.text }}</p></div>{% endfor %}</div>{% endif %}
+  <p class="lbl"><span>Carried on with another tool</span></p>
+  <div class="setcard">{% for r in carries_now %}<div class="setrow"><p class="help">{{ r.cli }}{{ " " ~ r.model if r.model }} is carried on with {{ r.tool }} until about {{ r.until_words }}. Stop it from the line at the top of any page.</p></div>{% else %}<div class="setrow"><p class="help">Nothing. When a tool reaches its limit, the line at the top of the page offers to carry its work on with another.</p></div>{% endfor %}</div>
+</section>
 
-<h2>Changes made here</h2>
-{% if changes %}<ol class="log">{% for c in changes %}
-  <li><code>{{ c.key }}</code>{% if c.runner %} for {{ c.runner }}{% endif %}: {{ c.before if c.before is not none else "(not set)" }} &rarr; {{ c.after if c.after is not none else "(taken out)" }} <span class="hint">by {{ c.who }}, {{ c.at }}</span></li>
-{% endfor %}</ol>{% else %}<p class="hint">None yet.</p>{% endif %}
+<section id="agents" class="setsec">
+  <h2>Agents</h2>
+  <p class="hint">An agent is a name, a brief and a set of rules over one of the model tools you already use; agents are not separate programs, and several can be the same tool underneath. Each runs on the machine named here, in its own folder, with its own tool unless you pick another for a message.</p>
+  <div class="setcard">{% for a in agents %}
+    <a class="setrow agentrow" href="/talk/{{ a.name }}"><div class="setlabel"><label>{{ a.name }}</label><p class="help">{{ a.title }}</p>
+      <p class="from">{{ a.cli }}{% if a.model %} · {{ a.model }}{% else %} · its own default model{% endif %} · {{ (a.runner or "any runner") }} · {{ a.cwd or "the home folder of the runner's user" }}{% if a.routines %} · {{ a.routines }} routine{{ "s" if a.routines > 1 }}{% endif %}</p></div></a>
+  {% endfor %}</div>
+</section>
 
-<h2>More</h2>
-<ul class="plain"><li><a href="/routines">Routines</a>: what runs by itself, for which agent, how often and how.</li></ul>
+<section id="updates" class="setsec">
+  <h2>Updates</h2>
+  <div class="setcard"><div class="setrow"><div class="setlabel"><label>This console</label><p class="help">Sutradhar {{ version }}. Each runner writes its own version at the top of its log when it starts.</p><p class="from"><a href="{{ source_url }}">Source of this copy</a></p></div></div></div>
+</section>
+
+<section id="changes" class="setsec">
+  <h2>Changes made here</h2>
+  {% if changes %}<div class="setcard">{% for c in changes %}
+    <div class="setrow"><p class="help"><code>{{ c.key }}</code>{% if c.runner %} for {{ c.runner }}{% endif %}: {{ c.before if c.before is not none else "(not set)" }} &rarr; {{ c.after if c.after is not none else "(taken out)" }} · by {{ c.who }}, {{ c.at }}</p></div>
+  {% endfor %}</div>{% else %}<p class="hint">None yet.</p>{% endif %}
+  <p class="hint"><a href="/routines">Routines</a>: what runs by itself, for which agent, how often and how.</p>
+</section>
+</div>
+</div>
 {% endblock %}

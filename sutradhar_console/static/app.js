@@ -309,7 +309,7 @@
       if (!whole) { return; }
       var b = say.querySelector("button[type=submit]"); b.disabled = true;
       post(say.getAttribute("action"), { text: whole, tool: say.elements.tool ? say.elements.tool.value : "" })
-        .then(function () { text.value = ""; given.clear(); poll(); })
+        .then(function () { text.value = ""; given.clear(); grow(); poll(); })
         .catch(function (e) { pending.hidden = false; pending.textContent = e.message; })
         .finally(function () { b.disabled = false; });
     });
@@ -323,7 +323,6 @@
     // The box grows with what is typed, up to a part of the screen.
     function grow() { var t = say.elements.text; t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight + 2, innerHeight * 0.4) + "px"; }
     say.elements.text.addEventListener("input", grow);
-    say.addEventListener("submit", function () { setTimeout(grow, 0); });
     // An approval answered in the thread: saved in place, then the card is redrawn from the record.
     // Without a known button nothing is assumed: the form is sent as it is.
     thread.addEventListener("submit", function (ev) {
@@ -399,6 +398,40 @@
       tabs.addEventListener("click", function (ev) { var b = ev.target.closest("[data-pane]"); if (b) { pick(b.dataset.pane); } });
       pick("threads");
     }
+  }
+
+  // Settings: a change is saved as it is made, and says so in its row; the search box narrows the rows.
+  var setChain = Promise.resolve();          // one save at a time on the whole page, in the order made
+  document.querySelectorAll("form.setrow").forEach(function (form) {
+    var out = form.querySelector(".saved"), field = form.elements.value, was = field ? field.value : "";
+    document.body.classList.add("js");
+    function save() {
+      if (!field) { return; }
+      if (field.validity && field.validity.badInput) {           // not a number: never read as "take it out"
+        out.hidden = false; out.classList.add("bad"); out.textContent = "Not a number: nothing was saved."; return;
+      }
+      if (field.value === was) { return; }
+      var sent = field.value; was = sent;
+      out.hidden = false; out.classList.remove("bad"); out.textContent = "Saving";
+      setChain = setChain.then(function () {
+        return post(form.getAttribute("action"), { key: form.elements.key.value, value: sent, where: form.elements.where.value })
+          .then(function (j) {
+            if (field.value !== sent) { out.textContent = "Changed again"; return; }      // that change saves when he leaves the box
+            out.textContent = sent === "" ? "Taken out" : "Saved";
+            if (field.tagName === "INPUT" && j.value !== undefined) { field.value = j.value; was = j.value; }
+          })
+          .catch(function (e) { out.classList.add("bad"); out.textContent = e.message; was = null; });
+      });
+    }
+    form.addEventListener("submit", function (ev) { ev.preventDefault(); save(); });
+    if (field) { field.addEventListener("change", save); }
+  });
+  var setfind = document.getElementById("setfind");
+  if (setfind) {
+    setfind.addEventListener("input", function () {
+      var q = setfind.value.trim().toLowerCase();
+      document.querySelectorAll("form.setrow").forEach(function (r) { r.hidden = q && r.dataset.text.indexOf(q) < 0; });
+    });
   }
 
   var worker = ("serviceWorker" in navigator && window.isSecureContext) ? navigator.serviceWorker.register("/sw.js") : null;
