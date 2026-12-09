@@ -540,7 +540,7 @@ REVIEW_LENSES = (
 )
 REVIEW_FRESH = (
     "You did not write this change and know nothing of how it was made: judge only what is here. The author believes it "
-    "works; your job is to find where it does not. One question only: {question}"
+    "works; your job is to find where it does not. First: {question}"
 )
 FRESH_QUESTIONS = ("does it do what it says, in every case, without breaking what is around it?",
                    "what can a user, an agent or a stranger do with it that they should not be able to?")
@@ -549,6 +549,17 @@ from . import gittree  # noqa: E402
 
 
 REVIEW_MOST_BYTES = 500 * 2**20        # a review's tree, unpacked, is never larger than this
+
+
+def review_lens(rv: dict) -> str:
+    """What the reviewer is asked to look for. A fresh session of the same model gets its own question first, and
+    still the whole list unless the change is small: being fresh never makes a review narrower."""
+    lens = ("Small change: one question only: does it do what it says, without breaking what is around it?"
+            if rv.get("small") else REVIEW_LENSES[0])
+    if rv.get("fresh"):
+        lens = REVIEW_FRESH.format(question=FRESH_QUESTIONS[(int(rv.get("pass") or 1) - 1) % len(FRESH_QUESTIONS)]) + (
+            "" if rv.get("small") else " Then: " + lens)
+    return lens
 
 
 def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: int, fail, finish) -> None:
@@ -601,10 +612,7 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
     if diff.is_file() and diff.parent == archive.parent.parent / diff.parent.name and diff.suffix == ".diff":
         (folder / "changes.diff").write_bytes(diff.read_bytes())
     mistakes = folder / "code" / "docs" / "ops" / "MISTAKES.md"
-    lens = (REVIEW_FRESH.format(question=FRESH_QUESTIONS[(int(rv.get("pass") or 1) - 1) % len(FRESH_QUESTIONS)])
-            if rv.get("fresh") else
-            "Small change: one question only: does it do what it says, without breaking what is around it?" if rv.get("small")
-            else REVIEW_LENSES[0])
+    lens = review_lens(rv)
     before = ("\nThis is the second pass. The first pass found what follows; check that each finding is fixed, and that "
               "the fixes opened nothing new:\n\n" + str(rv["before"])[-6000:] + "\n") if rv.get("before") else ""
     prompt = REVIEW_BRIEF.format(

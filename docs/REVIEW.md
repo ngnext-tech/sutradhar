@@ -21,18 +21,19 @@ An author reviews the paths they thought of. On one day of releases, a second mo
      and the diff the reviewer reads (0.9.77).
    - A change to documents only, or no change at all, is not reviewed, and the ticket says why.
    - Mode changes, links and submodules show in the diff with their old and new values; any of them, or a binary
-     file, makes a full review, never a one-question one.
+     file, makes a full review, never a one-question one, and never "documents only", whatever the path is called.
    - A review starts at an **accepted commit**: one a review already said ship for, or a baseline set in Settings
      (`review_baselines`). The diff from an accepted tree to the head shows everything new, whatever happened between,
-     so nothing can slip in below a base the caller picks. The very first review of an installation, before any ship
-     and with no baseline set, may start anywhere: set a baseline to close that. The ticket line names the range read.
-   - A submodule's own files are not in the review. If a submodule moved to a commit no review accepted, the review
-     cannot say ship.
+     so nothing can slip in below a base the caller picks. Nothing else is accepted: before an installation's first
+     ship, the owner names in `review_baselines` the commit he trusts (the one running, say), and until then every
+     review is refused with that reason. A review that said "fix first" accepts nothing. The ticket line names the range read.
+   - A submodule's own files are not in the review. If a submodule moved to a commit that is not itself accepted
+     (a ship for it where it lives, or a baseline), the review cannot say ship.
    - Run it again after fixing: that is the second pass, and the reviewer is told what the first pass found.
 2. **Choosing the reviewer** (setting `review_with`, default `auto`), in this order:
    1. **another tool** that can run now, and that did no work on the ticket itself (its runs say which tools did; reviews do not count): it has run on this installation in the last 30 days (so it is installed and signed in), is not held for a limit, and has no usage window at 90% or more. The reviewing agent's own tool comes first;
-   2. else **another model of the same tool**, never one that ran the ticket's work, and only when the author's model is known (a change written on Claude Opus is reviewed on Claude Sonnet);
-   3. else **the same model in a fresh session**. It knows nothing of how the change was made and is told the author believes it works. It gets one narrow question per pass: does it do what it says in every case, then what can someone do with it that they should not. Its checklist is the reviewed repository's `docs/ops/MISTAKES.md`.
+   2. else **another model of the same tool**, never one that ran the ticket's work nor the one the caller names (`--author-model`), and only when the author's model is known (a change written on Claude Opus is reviewed on Claude Sonnet). The ticket's own runs say which model wrote it; the caller's word can only add a model to those left out, never replace one;
+   3. else **the same model in a fresh session**. It knows nothing of how the change was made and is told the author believes it works. It is asked one narrow question first in each pass (does it do what it says in every case, then what can someone do with it that they should not), and then, unless the change is small, gets the whole list like any other review. Its checklist is also the reviewed repository's `docs/ops/MISTAKES.md`.
 
    If every choice is at or near its limit, the review waits, says until when, and starts by itself; it never runs an allowance out.
 

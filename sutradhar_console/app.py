@@ -1804,10 +1804,13 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
     """Who reviews a change written with author_cli/author_model: {"cli", "model", "how", "why"}, or
     {"wait": time, "why"} when every allowed choice is at its limit or near it."""
     want = settings.get("review_with")
-    author_model = short_model(author_model) or (worked_models[0] if worked_models and len(worked_models) == 1 else "")
+    # The ticket's own runs say which model wrote it; what the caller says only adds to the models left out.
+    told = short_model(author_model)
+    author_model = worked_models[0] if worked_models and len(worked_models) == 1 else told
     agent = profiles.all_profiles().get(settings.get("code_reviewer"))
     own_cli, own_model = (agent.cli, agent.model) if agent else ("", "")
     author_cli, author_model = (author_cli or "claude").lower(), (author_model or "").lower()
+    worked_models = list(worked_models or ()) + ([told] if told else [])
     if want != "auto":
         cands = [(want, own_model if want == own_cli else "", "tool" if want != author_cli else "fresh")]
     else:
@@ -1895,14 +1898,11 @@ MOST_DIFF_BYTES = 5 * 2**20
 
 
 def accepted_commit(c: psycopg.Connection, sha: str) -> bool:
-    """A commit whose tree has been accepted: a review said ship for it, or the owner set it as a baseline. The first
-    review of all, before any ship and with no baseline set, may start anywhere: it sets where reviews begin."""
-    marks = re.findall(r"[0-9a-f]{40}", str(settings.get("review_baselines")))
-    if sha in marks:
+    """A commit whose tree has been accepted: a review said ship for it, or the owner set it as a baseline. Nothing
+    else is: with no baseline and no ship, no review can start until the owner names the commit he trusts."""
+    if sha in re.findall(r"[0-9a-f]{40}", str(settings.get("review_baselines"))):
         return True
-    if c.execute("select 1 from code_reviews where head = %s and verdict = 'ship'", (sha,)).fetchone():
-        return True
-    return not marks and not c.execute("select 1 from code_reviews where verdict = 'ship' limit 1").fetchone()
+    return bool(c.execute("select 1 from code_reviews where head = %s and verdict = 'ship'", (sha,)).fetchone())
 
 
 def short_model(name: str) -> str:
@@ -2011,8 +2011,10 @@ def api_review_ask(ctx=Depends(signed)):
         if not accepted_commit(c, base[0]):
             raise HTTPException(400, f"a review starts at an accepted commit: one a review said ship for, or one of the "
                                      f"baselines in Settings (review_baselines); {base[0][:12]} is neither, so what lies "
-                                     "between it and what was accepted would not be read")
-        if not changed or all(DOC_FILE.search(p) for p in changed):
+                                     "between it and what was accepted would not be read. Before the first ship, the "
+                                     "owner names in review_baselines the commit he trusts, such as the one running")
+        # A link, a mode, a submodule or a binary file is never "documents", whatever its name.
+        if not changed or (not special and all(DOC_FILE.search(p) for p in changed)):
             line = ("Not reviewed: nothing changed between the two commits." if not changed
                     else "Not reviewed: the change is to documents only.")
             c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, base, why, requested_by) "

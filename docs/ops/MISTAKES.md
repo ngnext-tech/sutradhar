@@ -378,3 +378,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Wrong mental model:** "the expensive part is bound, the rest is details". Every field the decision reads is part of the decision.
 - **Rule:** a gate works out from verified inputs everything it decides on. Nothing it decides on is taken on the caller's word.
 
+
+## 2026-12-09: a gate that let its first use start anywhere
+
+- **Expected:** with every input bound to its commit and worked out by the server, a review covers what ships.
+- **What happened:** to let a new installation start, the first review "may start anywhere" until something said ship. That window was not one review: every review before the first ship could pick its own base, so a reviewer could be shown a one-line change on top of an unread commit that held anything. The same "accepted" answer let a submodule move to any commit. In the same pass: a link named `README.md` counted as documents and skipped the review, because the documents rule read the path before the kind of entry; and a caller's `--author-model` replaced the model the ticket's runs recorded, which could turn a full review into a one-question one.
+- **Wrong mental model:** "a bootstrap case is one moment". An exception written for the first call holds for every call until its end condition, and an agent can keep that condition from arriving.
+- **Rule:** a gate has no start-anywhere case. It starts from a value the owner sets (`review_baselines`), and refuses with that reason until he does. Kinds of entries (links, modes, submodules, binaries) are read before names.

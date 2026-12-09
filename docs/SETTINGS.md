@@ -37,7 +37,7 @@ The file is read again when it changes. The keys in the first table need no rest
 | `review_with` | `auto` | Who reviews a release (`sut review`, `docs/REVIEW.md`): `auto` picks another tool that can run now, else another model of the same tool, else the same model in a fresh session; or `claude`, `codex` or `grok` to fix the choice. There is no "off" | console |
 | `review_small_lines` | `40` | A change smaller than this many lines, outside documents and tests, gets one review pass with one question | console |
 | `code_reviewer` | `code-reviewer` | The agent a review runs under: its machine, its folder and its key. The tool is chosen for each review | console |
-| `review_baselines` | `none` | The commits a review may start from besides those a review already said ship for: where this installation's reviews begin. Full commit ids with commas between them | console |
+| `review_baselines` | `none` | The commits a review may start from besides those a review already said ship for: where this installation's reviews begin. Full commit ids with commas between them. With `none` and no ship yet, every review is refused until one is set | console |
 
 Order in the queue is first in, first out among connected jobs. There is no setting that lets a later job pass an earlier one it is connected to.
 

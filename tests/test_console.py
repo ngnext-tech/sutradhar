@@ -2539,6 +2539,10 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
             for end in ("base", "head"):
                 d[f"{end}_archive"] = up(f"T-0001-{end}.tar.gz", d.pop(f"{end}_tree"))
             return signed(client, remote["helper"], "POST", "/api/reviews", {**d, **more})
+        # before the first ship, nothing is accepted until the owner names a baseline: no review starts anywhere
+        r = ask(h1)
+        assert r.status_code == 400 and "review_baselines the commit he trusts" in r.json()["detail"]
+        settings.change("review_baselines", h0)
         # the files must be the tree of the commit the review names: harmless files under another commit's name are refused
         r = ask(h1, tree_of=h2)
         assert r.status_code == 400 and "not the tree of commit" in r.json()["detail"]
@@ -2588,12 +2592,14 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         assert "Second pass after fixes. Fix first." in page                # no verdict line counts as fix first
         # documents only: not reviewed, and it never clears the fix first before it
         # a review starts at an accepted commit (a baseline, or one a review said ship for): nothing slips in below it
+        # and a commit a review said fix first for accepts nothing (found by the product's own review of 0.9.77)
+        r = ask(h2, base=h1)
+        assert r.status_code == 400 and "would not be read" in r.json()["detail"]
+        # with no baseline and no ship, no commit is accepted: not a base, not a submodule's new commit
+        settings.change("review_baselines", None)
+        with console.S.pool.connection() as c:
+            assert not console.accepted_commit(c, h0) and not console.accepted_commit(c, "ab" * 20)
         settings.change("review_baselines", h0)
-        try:
-            r = ask(h2, base=h1)
-            assert r.status_code == 400 and "would not be read" in r.json()["detail"]
-        finally:
-            settings.change("review_baselines", None)
         # what is not reviewed, on a ticket of its own: documents only; code under docs/ and requirements.txt are code
         tid2 = cli_new = None
         with console.S.pool.connection() as c:
@@ -2606,6 +2612,7 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
                 d[f"{end}_archive"] = up(f"{tid2}-{end}.tar.gz", d.pop(f"{end}_tree"))
             return signed(client, remote["helper"], "POST", "/api/reviews", d)
         (repo / "README.md").write_text("r\nmore\n"); g("commit", "-qam", "docs"); h3 = g("rev-parse", "HEAD")
+        settings.change("review_baselines", f"{h0}, {h2}, {h3}")
         assert ask2(h3, h2).json()["line"] == "Not reviewed: the change is to documents only."
         assert ask2(h3, h3).json()["line"] == "Not reviewed: nothing changed between the two commits."
         assert "nothing changed" in client.get(f"/ticket/{tid2}").text
@@ -2616,6 +2623,18 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where id = %s", (r.json()["id"],))
             c.execute("update code_reviews set state = 'failed' where id = %s", (r.json()["id"],))
+        # a link is never "documents", whatever it is called (found by the product's own review of 0.9.77)
+        if os.name != "nt":
+            hreq = g("rev-parse", "HEAD")
+            settings.change("review_baselines", f"{h0}, {h2}, {h3}, {hreq}")
+            (repo / "README.md").unlink(); os.symlink("../.secrets/credentials.json", repo / "README.md")
+            g("add", "-A"); g("commit", "-qm", "link")
+            r = ask2(g("rev-parse", "HEAD"), hreq)
+            assert "line" not in r.json() and r.json()["small"] is False
+            api.call("POST", "/api/jobs/claim")
+            with console.S.pool.connection() as c:
+                c.execute("update jobs set state = 'cancelled' where id = %s", (r.json()["id"],))
+                c.execute("update code_reviews set state = 'failed' where id = %s", (r.json()["id"],))
         with console.S.pool.connection() as c:
             assert "fix first" in console.review_blocks_closing(c, "T-0001")
             # a ship holds for the commit it reviewed: the closing names it, or it is refused
@@ -2627,6 +2646,7 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         page = client.get("/settings").text
         assert 'id="review"' in page and "Sutradhar picks (another tool if one is free)" in page and "Now, for a change written with Claude" in page
     finally:
+        settings.change("review_baselines", None)
         (agents / "code-reviewer.md").unlink(missing_ok=True)
         console.WINDOWS.clear()
 
@@ -2883,5 +2903,16 @@ def test_the_picker_reads_model_names_as_runs_record_them(site):
     try:
         p = console.choose_reviewer("claude", "", ["claude"], [console.short_model("claude-opus-4-5")])
         assert p.get("model") != "opus" and p.get("how") == "another model of the same tool"
+        # the caller cannot name another model as the author (found by the product's own review of 0.9.77): the
+        # ticket's runs say Opus wrote it, so "sonnet" only adds Sonnet to those left out; with Fable at its limit
+        # too, the fresh session is Opus's, never Sonnet's
+        console.WINDOWS[("runner-t", "claude", "fable", "5-hour")] = {"used": 0.99, "resets_at": time.time() + 3600, "stopped": False}
+        p = console.choose_reviewer("claude", "sonnet", ["claude"], ["opus"])
+        assert (p.get("model"), p.get("how")) == ("opus", "the same model in a fresh session")
     finally:
         console.WINDOWS.clear()
+    # and being fresh never narrows a review: unless the change is small it gets the whole list too
+    from sutradhar_agent import runner
+    full = runner.review_lens({"fresh": True, "small": False, "pass": 1})
+    assert runner.REVIEW_LENSES[0] in full and "First:" in full
+    assert runner.REVIEW_LENSES[0] not in runner.review_lens({"fresh": True, "small": True, "pass": 1})
