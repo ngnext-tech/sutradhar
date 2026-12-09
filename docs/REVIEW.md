@@ -37,8 +37,9 @@ An author reviews the paths they thought of. On one day of releases, a second mo
    - each pass and its findings sit behind that line;
    - the same line and findings are a note in the ticket's log.
 6. **The gate:** an agent cannot set the ticket to done while its last review says "fix first", has not finished, or failed. Once it says "ship", the closing must name the commit that was reviewed: if the code changed since, a new review is asked for. A review of documents only never clears an earlier verdict. The refusal says which. The owner's own closing is never refused.
-7. **Who can report:** only the runner that holds the review's job can report its result, once. The verdict is read from the review's own text by the console. Only `sut review` queues a review, and only with files the console itself keeps.
-8. **Asked again as it starts:** who can do a review is decided again when it starts, from the tool and model that wrote the change, because a tool may have reached its limit while the review waited. Every review reports how full the tool's windows are.
+7. **The tree is the commit:** `sut review` sends `git archive` of the commit, which records the commit's id in the archive's header; the console refuses a tree whose recorded commit is not the one the review names. The author is the tool the caller names (`--author-cli`), else the asking agent's own. A review waiting for a limit holds back no other work (migration 0018), and a review is recorded as a run like any other, so its tool keeps counting as one that runs here.
+8. **Who can report:** only the runner that holds the review's job can report its result, once. The verdict is read from the review's own text by the console. Only `sut review` queues a review, and only with files the console itself keeps.
+9. **Asked again as it starts:** who can do a review is decided again when it starts, from the tool and model that wrote the change, because a tool may have reached its limit while the review waited. Every review reports how full the tool's windows are.
 
 ## Choosing it in Settings
 
@@ -51,6 +52,7 @@ A sentence under the heading says what Sutradhar would pick right now.
 
 ## Limits
 
+- The header that names the commit can be written by hand into any archive: it shows that `sut review` sent the tree, not that nobody forged it.
 - The gate knows the commit that was reviewed, not what is deployed. A closing that names the reviewed commit while something else was deployed is caught only by the deploy checks.
 - A review runs on the server: the agent named by `code_reviewer` must have its runner there.
 - Usage windows are known from what runners reported since the console last started. A tool no run has reported counts as free.

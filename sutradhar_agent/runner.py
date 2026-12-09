@@ -621,12 +621,24 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
                 pass
 
     threading.Thread(target=beat, daemon=True).start()
+    rid = str(uuid.uuid4())
+    try:                                # a review is a run like any other: recorded, with its tool and its outcome
+        api.call("POST", "/api/runs", {"id": rid, "job_id": jid, "ticket": rv.get("ticket"), "agent": pr.name,
+                                       "cli": pr.cli, "model": pr.model, "cwd": str(folder)})
+    except (ApiError, Offline):
+        rid = ""
     try:
         res = run(pr, prompt, str(folder), env, timeout)
     except FileNotFoundError as e:
         res = adapters.Result(False, "", 127, error=str(e))
     finally:
         stop.set()
+    if rid:
+        try:
+            api.call("POST", f"/api/runs/{rid}/end", {"exit_code": res.exit_code, "transcript_path": res.transcript,
+                                                      "summary": f"Review of {rv.get('ticket')}: {res.text[-300:]}"})
+        except (ApiError, Offline):
+            pass
     if res.windows:                     # how full each window is: the next review is chosen from the truth
         try:
             api.call("POST", "/api/limits/windows", {"cli": pr.cli, "model": res.model, "windows": res.windows})

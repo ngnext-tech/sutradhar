@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.75 (`VERSION`; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+0.9.76 (`VERSION`; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 

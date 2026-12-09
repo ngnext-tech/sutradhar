@@ -364,3 +364,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Wrong mental model:** "a program either reads or writes". Some programs do either, depending on their options.
 - **Rule:** a program that can do both is judged by its options: `sed` with no in-place flag and no write or execute command reads (`sed_reads` in `sutradhar_agent/gate.py`).
 
+## 2026-12-09: the review gate shipped with five holes its own first review found
+
+- **Expected:** 0.9.75, reviewed by two models over five passes and by the chief, ships without known holes in its gate.
+- **What happened:** the first review the product ran on itself, minutes after it shipped, said fix first. An import event could set a ticket to done and skip the gate. The tree sent for review was not bound to the commit the review named. A review waiting for a limit blocked work on other tools. The author was taken from the profile, not the tool that did the work. Reviews did not count as runs, so a tool used only for reviews would stop counting as one that runs. Every earlier reviewer had been shown the diff by hand, with my summary of what it did; the product's own review was given only the diff and its checklist.
+- **Wrong mental model:** "the more reviewers, the fewer holes". Reviewers briefed by the author look where the author points.
+- **Rule:** the last review before shipping is briefed by the product, not by the author: the diff, the tree and the checklist, and nothing of what the author thinks it does.
+

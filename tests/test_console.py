@@ -2516,14 +2516,22 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
         import io, tarfile
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-            data = b"print('hi')\n"
-            info = tarfile.TarInfo("app.py"); info.size = len(data); tf.addfile(info, io.BytesIO(data))
+
+        def tree(commit):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": commit}) as tf:
+                data = b"print('hi')\n"
+                info = tarfile.TarInfo("app.py"); info.size = len(data); tf.addfile(info, io.BytesIO(data))
+            return buf.getvalue()
         def up(name, data):
             path = f"/api/files?name={name}"
             return client.request("POST", path, content=data, headers=signing.sign_request(remote["helper"], "POST", path, data)).json()["path"]
-        arc, dif = up("T-0001-tree.tar.gz", buf.getvalue()), up("T-0001-changes.diff", b"+print('hi')\n")
+        arc, dif = up("T-0001-tree.tar.gz", tree("abc1230")), up("T-0001-changes.diff", b"+print('hi')\n")
+        arc2 = up("T-0001-tree2.tar.gz", tree("abc1240"))
+        # the tree must be of the commit the review names
+        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": arc2, "diff": dif,
+                   "head": "abc1230", "base": "abc0000"})
+        assert r.status_code == 400 and "not of abc1230" in r.json()["detail"]
         r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": "/etc/passwd", "diff": dif,
                    "head": "abc1230", "base": "abc000", "lines": 5})
         assert r.status_code == 400                         # a review reads only the files sut review sent
@@ -2553,8 +2561,14 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         r = signed(client, remote["helper"], "POST", "/api/events", Via(client, remote["helper"])._envelope(
             remote["helper"], signing.make_body("helper", "T-0001", "ticket.changed", {"set": {"status": "done", "evidence": ["x"]}})))
         assert r.status_code == 400 and "its last review said fix first" in r.json()["detail"]
+        # nor by an import that rewrites the ticket's fields (found by the product's own review of 0.9.75)
+        with console.S.pool.connection() as c:
+            fields = dict(c.execute("select fields from tickets where id = 'T-0001'").fetchone()["fields"])
+        r = signed(client, remote["helper"], "POST", "/api/events", Via(client, remote["helper"])._envelope(
+            remote["helper"], signing.make_body("helper", "T-0001", "ticket.imported", {"fields": {**fields, "status": "done"}})))
+        assert r.status_code == 400 and "fix first" in r.json()["detail"]
         # the second pass is told the first one's findings; ship lets the agent close it
-        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": str(arc), "diff": str(dif),
+        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": arc2, "diff": dif,
                    "head": "abc1240", "base": "abc000", "lines": 10, "author_cli": "claude"})
         assert r.json()["pass"] == 2 and r.json()["small"]
         monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda profile, prompt, cwd, env, timeout: (
@@ -2664,13 +2678,9 @@ def test_a_review_that_cannot_run_ends_as_failed_and_says_so(site, monkeypatch, 
         dif = up("T-0001-changes.diff", b"diff --git a/app.py b/app.py\n+x\n")
         r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "archive": bad, "diff": dif,
                    "head": "abc1234", "base": "abc0000"})
-        assert r.status_code == 200
+        assert r.status_code == 400                  # not an archive of the commit: refused before anything is queued
         api = Via(client, remote["runner-t"])
-        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
-        page = client.get("/ticket/T-0001").text
-        assert "The review did not finish (the files of the review could not be unpacked" in page
         with console.S.pool.connection() as c:
-            assert "did not finish" in console.review_blocks_closing(c, "T-0001")
             # a review whose job ended without a result (given up by the sweep) does not stand as running
             rid = uuid.uuid4()
             store.enqueue_job(c, "helper", "codereview", agent="code-reviewer", ticket="T-0001", payload={"review": {}}, job_id=rid)
@@ -2678,6 +2688,16 @@ def test_a_review_that_cannot_run_ends_as_failed_and_says_so(site, monkeypatch, 
             c.execute("update jobs set state = 'failed', result = '{\"error\": \"runner stopped answering, 3 attempts\"}' where id = %s", (rid,))
             console.sweep(c, time.time())
             assert c.execute("select state from code_reviews where id = %s", (rid,)).fetchone()["state"] == "failed"
+            assert "did not finish" in console.review_blocks_closing(c, "T-0001")
+            # a review waiting for a limit holds back no other work on its ticket
+            waiting = uuid.uuid4()
+            store.enqueue_job(c, "helper", "codereview", agent="code-reviewer", ticket="T-0001", payload={"review": {}},
+                              job_id=waiting, not_before=__import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+                              + __import__("datetime").timedelta(hours=1))
+            other = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0001", payload={"instruction": "x"})
+        assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(other)
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where id = any(%s)", ([waiting, other],))
         # the sidebar's counts, for an open page
         j = client.get("/side/counts").json()
         assert "waiting" in j and "helper" in j["agents"] and set(j["agents"]["helper"]) == {"waits", "busy", "state"}

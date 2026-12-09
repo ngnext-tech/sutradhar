@@ -1313,11 +1313,13 @@ def api_event(ctx=Depends(signed)):
     except (ValueError, AttributeError, TypeError):
         b, p = {}, {}
     change = p.get("set") if isinstance(p.get("set"), dict) else {}
+    if b.get("kind") == "ticket.imported" and isinstance(p.get("fields"), dict):
+        change = p["fields"]            # an import that rewrites a ticket's fields is judged like a change
     writer, tid = str(b.get("writer", "")), str(b.get("ticket", ""))
     with S.pool.connection() as c:
         # What stands behind "done": an agent's closing is checked by rule before it is stored.
         judged = None
-        if b.get("kind") == "ticket.changed" and change.get("status") == "done" and writer not in ("owner", "import", ""):
+        if b.get("kind") in ("ticket.changed", "ticket.imported") and change.get("status") == "done" and writer not in ("owner", "import", ""):
             cur = c.execute("select fields from tickets where id = %s", (tid,)).fetchone()
             had = list((cur["fields"].get("evidence") or [])) if cur else []
             new = [x for x in (change.get("evidence") or []) if x not in had]
@@ -1856,6 +1858,16 @@ COMMIT = re.compile(r"\b[0-9a-f]{7,40}\b")
 DOCS_PATH = re.compile(r"(^|/)docs/|\.md$|(^|/)LICENSE$|(^|/)CITATION\.cff$|(^|/)tests/", re.I)
 
 
+def archive_commit(path: Path) -> str:
+    """The commit a tree was made from, as `git archive` of a commit records it in the archive's header; "" if none."""
+    import tarfile
+    try:
+        with tarfile.open(path) as tf:
+            return str(tf.pax_headers.get("comment") or "").strip().lower()
+    except (tarfile.TarError, OSError, ValueError):
+        return ""
+
+
 def diff_lines(path: Path) -> int:
     """Lines added and removed in a diff, outside documents and tests: what decides a small change."""
     n, counted = 0, True
@@ -1915,6 +1927,10 @@ def api_review_ask(ctx=Depends(signed)):
                 d[key] = str(files.in_store(str(d.get(key) or "")))
         except ValueError:
             raise HTTPException(400, "the files of a review are the ones sut review sends (kept by the console)")
+        made_from = archive_commit(Path(d["archive"]))
+        if not made_from or not made_from.startswith(str(d["head"]).lower()):
+            raise HTTPException(400, f"the tree sent is of commit {made_from[:12] or 'unknown'}, not of {str(d['head'])[:12]}: "
+                                     "a review is of the commit it names (sut review sends git archive of it)")
         agent = profiles.all_profiles().get(settings.get("code_reviewer"))
         if not agent:
             raise HTTPException(400, f"there is no agent named {settings.get('code_reviewer')!r} for reviews; add one, "
@@ -1925,7 +1941,7 @@ def api_review_ask(ctx=Depends(signed)):
                          "order by created_at desc limit 1", (tid,)).fetchone()
         second = bool(last and last["verdict"] == "fix first")
         asker = profiles.all_profiles().get(who)
-        if asker:                               # the agent that asks wrote the change: its own tool and model
+        if asker and not d.get("author_cli"):   # not said: the agent that asks wrote it, with its own tool and model
             d["author_cli"], d["author_model"] = asker.cli, asker.model
         pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""))
         lines = int(d.get("lines") or 0)

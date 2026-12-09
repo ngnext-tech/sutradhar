@@ -215,7 +215,8 @@ def main() -> int:
     sub.add_parser("agents")
     p = sub.add_parser("review"); p.add_argument("ticket"); p.add_argument("--repo", default=".")
     p.add_argument("--range", required=True, help="BASE..HEAD of the change")
-    p.add_argument("--author-cli", default=os.environ.get("NG_NEXT_SUTRADHAR_AUTHOR_CLI", "claude"))
+    p.add_argument("--author-cli", default=os.environ.get("NG_NEXT_SUTRADHAR_AUTHOR_CLI", ""),
+                   help="the tool that wrote the change; not given: the asking agent's own")
     p.add_argument("--author-model", default=os.environ.get("NG_NEXT_SUTRADHAR_AUTHOR_MODEL", ""))
     p = sub.add_parser("handoff"); p.add_argument("agent"); p.add_argument("text"); p.add_argument("--title", required=True)
     p.add_argument("--notes", default="")
