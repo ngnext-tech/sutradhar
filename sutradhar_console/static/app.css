@@ -355,3 +355,17 @@ body.settingspage main { max-width: 64rem; }
   .setcontrol { max-width: 100%; width: 100%; }
   .setcontrol input[type=text] { width: 100%; }
 }
+
+/* ------------------------------------------------------------ get started */
+.steps { list-style: none; padding: 0; margin: 1rem 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.step { display: flex; gap: 0.8rem; align-items: center; padding: 0.8rem 1rem; border-top: 1px solid var(--line); }
+.step:first-child { border-top: 0; }
+.step > div { flex: 1; min-width: 0; }
+.step .help { margin: 0.15rem 0 0; color: var(--soft); font-size: 0.88rem; }
+.step .tick { flex: 0 0 1.8rem; height: 1.8rem; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+              border: 1px solid var(--line); font-weight: 700; font-size: 0.85rem; color: var(--soft); }
+.step.done .tick { background: var(--ok); border-color: var(--ok); color: var(--paper); }
+.step.done b { color: var(--soft); font-weight: 500; }
+.step .act { flex: 0 0 auto; text-decoration: none; border: 1px solid var(--accent); color: var(--accent); border-radius: 8px; padding: 0.4rem 0.8rem;
+             font-weight: 600; font-size: 0.9rem; }
+@media (max-width: 640px) { .step { flex-wrap: wrap; } .step .act { margin-left: 2.6rem; } }

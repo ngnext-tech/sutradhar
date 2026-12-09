@@ -343,6 +343,7 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
                       "(select count(*) from approvals where state = 'pending') as n").fetchone()["n"]
         held = limits_now(c)
         side = sidebar(c)
+        side["setup_left"] = ctx["left"] if "left" in ctx and "steps" in ctx else steps_left(c, side["agents"])
     carrying = [{**r, "text": f"Work for {tool_words(r['cli'], r.get('model', ''))} is carried on with {r['tool']} until about "
                              f"{when_words(dt.datetime.fromtimestamp(r['until'], dt.timezone.utc))}, by your choice."} for r in carries()]
     return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(),
@@ -457,7 +458,7 @@ def sidebar(c: psycopg.Connection) -> dict:
     up = {r["name"] for r in pins + chief}
     rest = sorted(sorted((r for n, r in rows.items() if n not in up), key=lambda r: r["name"]),
                   key=lambda r: r["last_at"] or never, reverse=True)
-    return {"chief": chief, "pinned": pins, "recent": rest, "rows": rows}
+    return {"chief": chief, "pinned": pins, "recent": rest, "rows": rows, "agents": agents}
 
 
 def usage_now() -> list[dict]:
@@ -544,7 +545,74 @@ def service_worker():
 
 @app.get("/", response_class=HTMLResponse)
 def home(_: str = Depends(owner)):
-    return RedirectResponse("/waiting", status_code=303)
+    # A new installation opens on what is left to set up; one with agents (or agent files, even unreadable), on what
+    # waits for the owner.
+    return RedirectResponse("/welcome" if not profiles.all_profiles() and not profiles.unreadable() else "/waiting",
+                            status_code=303)
+
+
+def setup_steps(c: psycopg.Connection, agents: dict | None = None) -> list[dict]:
+    """What a new installation still needs from its owner, in the order to do it: each step with whether it is
+    done, whether it is needed or only advised, why it matters and where to do it. Read from the installation
+    itself every time, through the same readers the rest of the tool uses."""
+    agents = profiles.all_profiles() if agents is None else agents
+    seen = bool(SEEN) or bool(c.execute("select 1 from jobs where claimed_by is not null limit 1").fetchone())
+    devices = c.execute("select count(*) as n from push_subscriptions").fetchone()["n"]
+    reviewer = settings.get("reviewer_agent")
+    folder = profiles.base_dir() / "agents"
+    return [
+        {"id": "name", "need": True, "done": settings.server() != settings.DEFAULTS["server_name"],
+         "title": "Name the server", "why": "What the console, sut and the agents call the machine that holds the ledger.",
+         "go": "/settings#setting-server_name", "act": "Name it"},
+        {"id": "copy", "need": True, "done": settings.copy_transcripts() != "ask",
+         "title": "Say whether the server's session transcripts are copied",
+         "why": "Until you answer, nothing is copied and search finds nothing from past sessions. Each other machine "
+                "answers in its own settings file, or here under Settings for its runner.",
+         "go": "/settings#setting-copy_transcripts", "act": "Answer"},
+        {"id": "helper", "need": True, "done": bool(settings.helper_tool()),
+         "title": "Choose the tool for Sutradhar's own small jobs",
+         "why": "Splitting a long message into asks and choosing a folder use a model. Until you choose a tool it "
+                "can use, a message goes to its agent whole.",
+         "go": "/settings#setting-helper_tool", "act": "Choose"},
+        {"id": "agent", "need": True, "done": bool(agents), "title": "Add a first agent",
+         "why": f"An agent is a short file on the server, in {folder}: its name, a one-line title, its tool, machine "
+                "and folder, then a few sentences on who it is. The install guide's section 7 shows one. It appears "
+                "here as soon as the file is saved.",
+         "go": "/talk", "act": "See agents"},
+        {"id": "runner", "need": True, "done": seen, "title": "Start a runner",
+         "why": "A runner on each machine takes the work and starts the model tools. None has asked for work yet.",
+         "go": "/activity", "act": "See runners"},
+        {"id": "chief", "need": False, "done": any(pr.chief for pr in agents.values()), "title": "Add the chief",
+         "why": "Advised. One agent marked chief: true stands first, takes any request, says where it belongs and asks "
+                "before it starts.",
+         "go": "/talk", "act": "See agents"},
+        {"id": "reviewer", "need": False, "done": reviewer in agents, "title": "Name the agent that reads what goes out",
+         "why": "Advised. Mail, posts and other work for other people are read by a second agent first. "
+                + (f"The agent {reviewer} does this." if reviewer in agents else
+                   f"The setting names {reviewer}, which is not an agent here, so nothing is reviewed."),
+         "go": "/settings#setting-reviewer_agent", "act": "Choose"},
+        {"id": "push", "need": False, "done": devices > 0, "title": "Turn on notifications on your phone",
+         "why": "Advised. Approvals, limits and answers reach you as notifications. A browser offers them only over "
+                "https; the button is on the Activity page.",
+         "go": "/activity#push", "act": "Turn on"},
+    ]
+
+
+def steps_left(c: psycopg.Connection, agents: dict | None = None) -> int:
+    """The needed steps not yet done, for the sidebar. A failure here never takes a page down."""
+    try:
+        return sum(1 for s in setup_steps(c, agents) if s["need"] and not s["done"])
+    except (psycopg.Error, OSError, ValueError) as e:
+        print(f"setup steps could not be read: {e}", flush=True)
+        return 0
+
+
+@app.get("/welcome", response_class=HTMLResponse)
+def welcome(request: Request, _: str = Depends(owner)):
+    with S.pool.connection() as c:
+        steps = setup_steps(c)
+    return page(request, "welcome.html", steps=steps, left=sum(1 for s in steps if s["need"] and not s["done"]),
+                advised=sum(1 for s in steps if not s["need"] and not s["done"]))
 
 
 @app.get("/waiting", response_class=HTMLResponse)

@@ -1,0 +1,17 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "welcome" %}
+{% block title %}Get started · Sutradhar{% endblock %}
+{% block main %}
+<div class="head"><h1>Get started</h1><p class="count">{% if left %}<b>{{ left }}</b> needed step{{ "s" if left > 1 }} left{% else %}The needed steps are done{% endif %}{% if advised %}; {{ advised }} advised{% endif %}</p></div>
+<p class="hint">What this installation still needs from you, read from it each time you open this page. Each step says why it matters and where to do it. The sidebar shows it while a needed step is open; the advised ones are up to you.</p>
+<ol class="steps">
+{% for s in steps %}
+  <li class="step{{ ' done' if s.done }}" id="step-{{ s.id }}">
+    <span class="tick" aria-hidden="true">{{ "✓" if s.done else loop.index }}</span>
+    <div><b>{{ s.title }}</b>{% if s.done %} <span class="st st-done">done</span>{% elif not s.need %} <span class="st st-cancelled">advised</span>{% endif %}<p class="help">{{ s.why }}</p></div>
+    {% if not s.done %}<a class="act" href="{{ s.go }}">{{ s.act }}</a>{% endif %}
+  </li>
+{% endfor %}
+</ol>
+{% endblock %}

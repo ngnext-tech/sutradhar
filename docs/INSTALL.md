@@ -184,6 +184,8 @@ The console's own answer is at `/api/health` on its address: `{"ok": true, "vers
 
 A session lasts 90 days. After 8 failed attempts in five minutes, sign-in waits five minutes. Once an `access` block is in `settings.json` (section 9), the password sign-in is off unless that block holds `"password_login": true`.
 
+After the first sign-in, the console's "Get started" page (`/welcome`; a new installation with no agent opens on it) lists what is still to do, each step with why it matters and a link to where it is done: Needed: the server's name, the answer about copying transcripts, the tool for Sutradhar's own small jobs, a first agent, a runner taking work. Advised: the chief, the agent that reads what goes out, notifications on a phone. It is read from the installation each time; its sidebar row stands while a needed step is open.
+
 ## 7. Writers, agents and their keys
 
 Every write is signed. A writer is a name (lower case letters, digits, hyphens), a kind (`owner`, `agent` or `script`) and one or more Ed25519 keys. See `docs/DATABASE.md`.

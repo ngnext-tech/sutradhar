@@ -49,6 +49,10 @@ Until 0.9.67 the console was four tabs at the foot of the screen (Waiting, Talk,
 
 Every part opens without the script too: the menu button and the title pill are links to `#side` and `#panel`, which the stylesheet shows. The script adds the backdrop, Escape to close, and the panel's parts as tabs.
 
+## Get started
+
+A page for a new installation (`/welcome`, `setup_steps` in `sutradhar_console/app.py`): what is still to do, in order, each step with why it matters and a link to where it is done. Needed: naming the server, answering whether the server's transcripts are copied, choosing a tool for Sutradhar's own small jobs, a first agent, a runner taking work. Advised: the chief, the agent that reads what goes out, notifications on a device. Each is judged by the same readers the tool itself uses, so an answer it does not take leaves the step open. It is read from the installation each time; a sidebar row with the number of needed steps left stands under "Waiting on you" while any is open, and a failure reading them never takes a page down. A new installation with no agent file opens on it.
+
 ## Settings
 
 The Settings page (from the owner's menu) is in sections: General, Machines, Tools, Permissions, Usage and limits, Agents, Updates, Changes made here. A narrow column of sections stands on the left; on a phone the sections are a row of links at the top.

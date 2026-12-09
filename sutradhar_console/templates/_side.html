@@ -7,6 +7,7 @@
   <a class="icon closer" href="#" data-close aria-label="Close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></a>
 </div>
 <a class="row waitrow{{ ' on' if tab == 'waiting' }}" href="/waiting" title="Waiting on you"><span class="glyph"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 13h4l2 3h4l2-3h4"/><path d="M5 13l2-7h10l2 7v6H5z"/></svg></span><span class="nm">Waiting on you</span>{% if waiting_count %}<b class="n">{{ waiting_count }}</b>{% endif %}</a>
+{% if side.setup_left %}<a class="row{{ ' on' if tab == 'welcome' }}" href="/welcome" title="Get started"><span class="glyph"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12l4 4 10-10"/></svg></span><span class="nm">Get started</span><b class="n">{{ side.setup_left }}</b></a>{% endif %}
 {% if side.chief %}<p class="lbl"><span>Chief</span></p>
 {% for a in side.chief %}{% include "_siderow.html" %}{% endfor %}{% endif %}
 <p class="lbl"><span>Agents</span><a href="/talk">all</a></p>

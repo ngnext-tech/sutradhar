@@ -2440,3 +2440,42 @@ def test_a_held_job_does_not_hold_back_connected_work_and_out_of_credits_is_said
     assert any("is out of credits: its account needs a refill" in m["body"] for m in said)
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where id = any(%s)", ([first, second],))
+
+
+def test_get_started_says_what_a_new_installation_still_needs(site, monkeypatch):
+    client, console, _, root = site
+    client.post("/login", data={"password": "a long password"})
+    page = client.get("/welcome")
+    assert page.status_code == 200
+    for step in ("Name the server", "transcripts are copied", "small jobs", "first agent", "Add the chief",
+                 "reads what goes out", "Start a runner", "notifications"):
+        assert step in page.text, step
+    # the fixture has an agent, and runners have taken work: those are done; the questions are open
+    assert 'class="step done" id="step-agent"' in page.text and 'class="step" id="step-copy"' in page.text
+    assert 'href="/welcome"' in client.get("/waiting").text and "Get started" in client.get("/waiting").text
+    with console.S.pool.connection() as c:
+        left = sum(1 for s in console.setup_steps(c) if s["need"] and not s["done"])
+    assert f"<b>{left}</b> needed step" in page.text and "advised" in page.text
+    # an answer the tool does not take is not an answer: the step stays open
+    from sutradhar_agent import settings
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_HELPER_TOOL", raising=False)     # the environment comes first; another test set it
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_COPY_TRANSCRIPTS", raising=False)
+    settings.change("copy_transcripts", None)
+    f = root / "data" / "settings.json"
+    import json as js
+    data = js.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
+    f.write_text(js.dumps({**data, "helper_tool": "bogus"}), encoding="utf-8")
+    settings._cache["mtime"] = None                       # written by hand within the same second: read it again
+    with console.S.pool.connection() as c:
+        steps = {s["id"]: s for s in console.setup_steps(c)}
+    assert not steps["copy"]["done"], settings.copy_transcripts()
+    assert not steps["helper"]["done"], (settings.helper_tools(), settings.get("helper_tool"), f.read_text())
+    f.write_text(js.dumps(data), encoding="utf-8")
+    settings._cache["mtime"] = None
+    # a failure reading the steps never takes a page down
+    console_steps = console.setup_steps
+    console.setup_steps = lambda *a: (_ for _ in ()).throw(OSError("disk"))
+    try:
+        assert client.get("/waiting").status_code == 200
+    finally:
+        console.setup_steps = console_steps
