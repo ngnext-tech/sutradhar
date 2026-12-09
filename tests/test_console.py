@@ -2983,6 +2983,7 @@ def test_the_picker_reads_model_names_as_runs_record_them(site):
         p = console.choose_reviewer("claude", "sonnet", ["claude"], ["opus"])
         assert (p.get("model"), p.get("how")) == ("opus", "the same model in a fresh session")
         # an unknown author model is never "another model": any of them may have written it
+        console.WINDOWS.pop(("runner-t", "claude", "fable", "5-hour"))
         p = console.choose_reviewer("claude", "", ["claude"], [])
         assert p.get("how") == "the same model in a fresh session"
     finally:

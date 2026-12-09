@@ -400,3 +400,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **What happened:** the gate read only the newest review, and a ship from any base cleared it. The first fix, binding a fix first to the hash-linked commits a later ship covered, made an ordinary amend or squash impossible to clear, and took six review passes of edge cases before the simpler rule showed itself.
 - **Wrong mental model:** "the rejected commit must be proven to be inside the ship". What matters is that the ship read everything since the same base, and that the closing names the commit it read.
 - **Rule:** a later ship from the same base answers a fix first; the closing names the shipped commit. Prefer the rule that states what must be read over the one that tracks how commits relate.
+
+## 2026-12-10: a commit chained after a grep went in with a failing test
+
+- **Expected:** a commit is made only after the suite passes.
+- **What happened:** the command ran the suite, filtered its output through `grep`, and chained the commit with `&&`. `grep` found the failure line, so it exited 0, and the commit with a failing test went in and was sent for review.
+- **Wrong mental model:** "`&&` after the test step waits for the tests to pass". It waits for the last command in the pipe, here the filter.
+- **Rule:** run the suite as its own step and read its result before committing; never chain a commit after a filtered test run.
