@@ -42,7 +42,7 @@ Ask these together, offer the default, and repeat the answers back before you st
 
 | Question | Default |
 |---|---|
-| Is this machine the server: Linux with systemd, always on, and you have `sudo` on it? | It must be. If not, stop: a second machine is added after a server exists (`docs/INSTALL.md`, section 8) |
+| Is this machine the server: Linux with systemd, always on, and you have `sudo` on it? | It must be. On a Windows PC, the server is Ubuntu inside WSL: tell the owner, and work there (`docs/INSTALL.md`, "On Windows: the server in WSL"). Otherwise stop: a second machine is added after a server exists (`docs/INSTALL.md`, section 8) |
 | Which user will own the files and run the services? | The user you are running as |
 | Where does the console listen? | `127.0.0.1`, port `8747`: reachable from this machine only. Another address only if another machine or a phone must reach it directly on a private network |
 | Which time zone for schedules and reminders? (The nightly dump is separate: it follows the machine's own clock) | `UTC` |

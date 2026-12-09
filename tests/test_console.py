@@ -2953,3 +2953,18 @@ def test_the_picker_reads_model_names_as_runs_record_them(site):
     full = runner.review_lens({"fresh": True, "small": False, "pass": 1})
     assert runner.REVIEW_LENSES[0] in full and "First:" in full
     assert runner.REVIEW_LENSES[0] not in runner.review_lens({"fresh": True, "small": True, "pass": 1})
+
+
+def test_every_way_in_checks_a_setting_and_every_review_checks_the_documents(site):
+    """settings.change() checks a value as the Settings page does: a short commit id in review_baselines would match
+    no commit and stop every review. And the review brief asks for the documents a change touches (0.9.78)."""
+    from sutradhar_agent import runner, settings
+    with pytest.raises(ValueError):
+        settings.change("review_baselines", "6e008d5a0098")
+    full = "ab" * 20
+    try:
+        settings.change("review_baselines", full)
+        assert settings.get("review_baselines") == full
+    finally:
+        settings.change("review_baselines", None)
+    assert "is a finding" in runner.REVIEW_BRIEF and "document" in runner.REVIEW_BRIEF

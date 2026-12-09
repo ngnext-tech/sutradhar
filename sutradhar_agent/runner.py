@@ -527,6 +527,9 @@ The change is in this folder: `changes.diff` is the diff, `code/` is the whole t
 changed path as it was before (a file not there was added). A binary file is shown in the diff by its size only:
 compare its two versions, and say fix first for one whose change you cannot judge.{mistakes}
 {lens}
+Documents are part of the change: name every document in `code/` that describes what this change touches (the README,
+the install guide, the set-up prompt, the document of the part), and say whether each is still true and whole after it.
+A document that now says something false, or a behaviour a stranger needs that no document states, is a finding.
 Answer as a numbered list, most serious first. For each finding: the file and line, what is wrong, and the concrete
 case that goes wrong (an input, a click, a sequence). A finding with no concrete case is not a finding. Say "no findings"
 when you find none; do not pad the list with style preferences.

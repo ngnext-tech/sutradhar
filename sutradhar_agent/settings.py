@@ -263,6 +263,8 @@ def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
         raise ValueError("no data folder: NG_NEXT_SUTRADHAR_DATA is not set")
     if key not in DEFAULTS:
         raise ValueError(f"there is no setting {key!r}")
+    if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+        value = parse(key, str(value))      # every way in checks the value as the Settings page does
     try:
         data = _raw(f)
     except ValueError as e:

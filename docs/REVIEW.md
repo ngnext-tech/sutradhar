@@ -49,6 +49,7 @@ An author reviews the paths they thought of. On one day of releases, a second mo
    - The reviewer is told never to delete anything and to try things only in a folder of its own inside the review's folder, so a review does not stop to ask the owner.
    - It is read-only by the tool's own means: Codex in its read-only sandbox, Claude in plan mode. Grok has none, so it is told not to change files.
    - A change smaller than `review_small_lines` (40 lines outside documents and tests) gets one question.
+   - Every review also checks the documents (0.9.78): the reviewer names each document that describes what the change touches and says whether it is still true and whole. A false document, or a behaviour a stranger needs that no document states, is a finding, so it stops a ship like a bug.
 4. **The verdict** is the review's last line, `verdict: ship` or `verdict: fix first`, read by rule. A review that ends without one counts as "fix first".
 5. **On the ticket:**
    - one line at the top of its page names how the review was done, for example "Reviewed by codex gpt-6-astra (another tool). Second pass after fixes. Ship. 2 runs, 1,300,000 tokens.";

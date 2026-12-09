@@ -1,6 +1,6 @@
 # Installing and running Sutradhar
 
-This guide is for someone who has never seen a running installation, and for the agent that installs it for them: `SETUP-PROMPT.md` at the top of the repository tells an agent the order, what to ask its owner and how to check each step. The guide covers one always-on Linux machine ("the server") and, optionally, one more machine ("the second machine"). Every command, path, service name and flag below comes from the files in this repository. Where a file is the better source, the text says "see" and names it.
+This guide is for someone who has never seen a running installation, and for the agent that installs it for them: `SETUP-PROMPT.md` at the top of the repository tells an agent the order, what to ask its owner and how to check each step. The guide covers one always-on Linux machine ("the server") and, optionally, one more machine ("the second machine"). The server can be a Windows PC: Sutradhar's server part runs inside WSL (see "On Windows: the server in WSL" in section 2). On Windows itself run a runner and the standby console. Every command, path, service name and flag below comes from the files in this repository. Where a file is the better source, the text says "see" and names it.
 
 One command says whether an installation is in order, check by check, and what to do about a check that fails:
 
@@ -44,6 +44,18 @@ Notes:
 - No API key belongs in any service environment. The runner removes every variable that starts with `ANTHROPIC_`, `OPENAI_` or `CLAUDE` from the environment of what it starts (`sutradhar_agent/adapters.py`).
 - PostgreSQL keeps its package defaults. Writers connect to `127.0.0.1:5432` with a password. Nothing else needs to reach the database.
 - On a shared server, install packages with `NEEDRESTART_SUSPEND=1` and check the journal for restarts afterwards (`docs/ops/MISTAKES.md`).
+
+### On Windows: the server in WSL
+
+Windows itself cannot be the server: the database needs PostgreSQL's PL/Python and the services are systemd units. A Windows PC can still be the always-on machine, with the server part inside WSL:
+
+1. Install Ubuntu 24.04 in WSL 2 (`wsl --install -d Ubuntu-24.04`) and check that systemd runs in it: `systemctl is-system-running` answers `running` or `degraded`. If it does not, add `[boot]` and `systemd=true` to `/etc/wsl.conf` and run `wsl --shutdown`.
+2. Inside Ubuntu, follow this guide as on any Linux server, from section 3. `SETUP-PROMPT.md` works there unchanged.
+3. A runner and the standby console run on Windows itself, as a second machine (section 8).
+
+What has been shown: from a clean Ubuntu 24.04 in WSL, an agent that knew only this repository installed it from `SETUP-PROMPT.md` twice, and the check command ended at exit 0 both times. What has not: staying up while Windows sleeps, restarts or closes WSL, which stops the server; and other machines reaching a console inside WSL, which by default answers only on the PC itself. Keep the PC awake, and use WSL's mirrored networking or a public name (section 9) for a second machine.
+
+A Mac has not been tried as the server.
 
 ## 3. The layout the scripts expect on the server
 
