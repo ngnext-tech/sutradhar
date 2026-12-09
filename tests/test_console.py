@@ -3003,6 +3003,16 @@ def test_a_fix_first_is_cleared_only_by_a_ship_that_covers_its_commit(site, tmp_
         assert f"fix first for commit {h1[:12]}" in console.review_blocks_closing(c, tid, [f"commit {h0}"])
         add("ship", h2, [h1, h2])                                # a ship whose range holds the flawed commit
         assert console.review_blocks_closing(c, tid, [f"commit {h2}"]) == ""
+        # the order verdicts came in counts, not the order they were asked: a fix first that finishes after a ship of
+        # the same commit stands (found by the product's own review of 0.9.78)
+        c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, covers, created_at, done_at) values "
+                  "(%s, %s, 'done', 'fix first', %s, %s, now() - interval '1 hour', now() + interval '1 hour')",
+                  (uuid.uuid4(), tid, h2, [h1, h2]))
+        assert "fix first" in console.review_blocks_closing(c, tid, [f"commit {h2}"])
+        # and a review still waiting blocks, even one asked before the ship
+        c.execute("update code_reviews set state = 'waiting', done_at = null where ticket_id = %s and verdict = 'fix first' "
+                  "and done_at is not null", (tid,))
+        assert "has not finished" in console.review_blocks_closing(c, tid, [f"commit {h2}"])
     # with review_with fixed to a tool that did the ticket's work, the label is never "another tool"
     console.WINDOWS.clear()
     with console.S.pool.connection() as c:

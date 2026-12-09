@@ -51,9 +51,10 @@ Windows itself cannot be the server: the database needs PostgreSQL's PL/Python a
 
 1. Install Ubuntu 24.04 in WSL 2 (`wsl --install -d Ubuntu-24.04`) and check that systemd runs in it: `systemctl is-system-running` answers `running` or `degraded`. If it does not, add `[boot]` and `systemd=true` to `/etc/wsl.conf` and run `wsl --shutdown`.
 2. Inside Ubuntu, follow this guide as on any Linux server, from section 3. `SETUP-PROMPT.md` works there unchanged.
-3. A runner and the standby console run on Windows itself, as a second machine (section 8).
+3. To run agents with CLIs installed on Windows itself, add a runner there as a second machine (section 8), with the console's address as WSL gives it to Windows (`http://127.0.0.1:8747` through WSL's localhost forwarding, which is on by default; not yet tried with a runner). The runner installed inside Ubuntu by the set-up prompt is enough for CLIs installed there.
+4. Do not install the standby console (section 9) on the same PC. It is for when the server cannot be reached, and on one PC the two go down together. It would also take the same address and port, so a browser or runner on Windows would reach it instead of the console.
 
-What has been shown: from a clean Ubuntu 24.04 in WSL, an agent that knew only this repository installed it from `SETUP-PROMPT.md` twice, and the check command ended at exit 0 both times. What has not: staying up while Windows sleeps, restarts or closes WSL, which stops the server; and other machines reaching a console inside WSL, which by default answers only on the PC itself. Keep the PC awake, and use WSL's mirrored networking or a public name (section 9) for a second machine.
+What has been shown: from a clean Ubuntu 24.04 in WSL, an agent that knew only this repository installed it from `SETUP-PROMPT.md` twice, and the check command ended at exit 0 both times. What has not: staying up while Windows sleeps, restarts or closes WSL, which stops the server; and other devices reaching it. The console answers on the PC itself only. For a phone or another machine on your network, turn on WSL's mirrored networking and also install the console with `--host` set to the PC's address on your private network (section 5): mirrored networking alone does not open `127.0.0.1` to other devices. A public name (section 9) works too. Keep the PC awake.
 
 A Mac has not been tried as the server.
 

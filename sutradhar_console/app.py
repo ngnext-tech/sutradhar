@@ -1880,22 +1880,25 @@ def archive_commit(path: Path) -> str:
 def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None = None) -> str:
     """Why an agent may not close this ticket because of its review; "" if nothing stands in the way. A review of
     documents only never clears an earlier verdict. "Ship" holds for the commit it reviewed: the closing names it."""
+    # Any review still waiting or running blocks, whatever was asked after it; of the finished ones, the one that
+    # finished last stands (found by the product's own review of 0.9.78: a ship asked later but finished first
+    # cleared a fix first that came in after it).
+    if c.execute("select 1 from code_reviews where ticket_id = %s and state in ('waiting', 'running') limit 1", (tid,)).fetchone():
+        return "its review has not finished; close it when the review has said ship"
     r = c.execute("select state, verdict, head from code_reviews where ticket_id = %s and state <> 'not-reviewed' "
-                  "order by created_at desc limit 1", (tid,)).fetchone()
+                  "order by coalesce(done_at, created_at) desc, created_at desc limit 1", (tid,)).fetchone()
     if not r:
         return ""
-    if r["state"] in ("waiting", "running"):
-        return "its review has not finished; close it when the review has said ship"
     if r["state"] == "failed":
         return "its review did not finish; ask for it again (sut review)"
     if r["verdict"] == "fix first":
         return "its last review said fix first; fix, ask for the second pass (sut review), and close it when that says ship"
     # Every commit a review said fix first for must be covered by a later ship: a ship for some other commit does
     # not clear it (found by the product's own review of 0.9.75 to 0.9.77).
-    done = c.execute("select verdict, head, covers, created_at from code_reviews where ticket_id = %s and state = 'done' "
-                     "order by created_at", (tid,)).fetchall()
+    done = c.execute("select verdict, head, covers, coalesce(done_at, created_at) as at from code_reviews "
+                     "where ticket_id = %s and state = 'done' order by at", (tid,)).fetchall()
     for f in (x for x in done if x["verdict"] == "fix first"):
-        if not any(s["verdict"] == "ship" and s["created_at"] > f["created_at"] and (f["head"] == s["head"] or f["head"] in (s["covers"] or []))
+        if not any(s["verdict"] == "ship" and s["at"] > f["at"] and (f["head"] == s["head"] or f["head"] in (s["covers"] or []))
                    for s in done):
             return (f"a review said fix first for commit {f['head'][:12]} and no later ship covers it; ask for a review "
                     "whose range contains that commit (sut review)")
