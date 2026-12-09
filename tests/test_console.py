@@ -2530,25 +2530,27 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
             path = f"/api/files?name={name}"
             return client.request("POST", path, content=data, headers=signing.sign_request(remote["helper"], "POST", path, data)).json()["path"]
 
-        def ask(rev, tree_of=None, **more):
-            d = cli.review_request(NS(repo=str(repo), range=f"{h0}..{rev}", ticket="T-0001", author_cli="claude", author_model="opus"))
+        def ask(rev, base=None, tree_of=None, **more):
+            d = cli.review_request(NS(repo=str(repo), range=f"{base or h0}..{rev}", ticket="T-0001", author_cli="claude",
+                                      author_model="opus"))
             if tree_of:                         # the files of another commit, under this one's name
-                d["tree"] = cli.review_request(NS(repo=str(repo), range=f"{h0}..{tree_of}", ticket="T-0001",
-                                                  author_cli="claude", author_model=""))["tree"]
-            d["archive"], d["diff"] = up("T-0001-tree.tar.gz", d.pop("tree")), up("T-0001-changes.diff", d.pop("diff_bytes"))
+                d["head_tree"] = cli.review_request(NS(repo=str(repo), range=f"{h0}..{tree_of}", ticket="T-0001",
+                                                       author_cli="claude", author_model=""))["head_tree"]
+            for end in ("base", "head"):
+                d[f"{end}_archive"] = up(f"T-0001-{end}.tar.gz", d.pop(f"{end}_tree"))
             return signed(client, remote["helper"], "POST", "/api/reviews", {**d, **more})
         # the files must be the tree of the commit the review names: harmless files under another commit's name are refused
         r = ask(h1, tree_of=h2)
         assert r.status_code == 400 and "not the tree of commit" in r.json()["detail"]
-        r = ask(h1, commit_object="tree 0000\n")
+        r = ask(h1, head_object="tree 0000\n")
         assert r.status_code == 400 and "commit object" in r.json()["detail"]
-        r = ask(h1, archive="/etc/passwd")
+        r = ask(h1, head_archive="/etc/passwd")
         assert r.status_code == 400                         # a review reads only the files sut review sent
         r = ask(h1, head="abc1230")
         assert r.status_code == 400 and "commit" in r.json()["detail"]     # a review is of a named commit
-        r = ask(h1, lines=120)
-        # the size is counted from the diff the console keeps: the caller's 120 lines do not count
-        assert r.status_code == 200 and r.json()["cli"] == "codex" and r.json()["small"]
+        # the change is worked out by the console from the two trees: what the caller says of it does not count
+        r = ask(h1, lines=0, docs_only=True, diff="/etc/passwd")
+        assert r.status_code == 200 and r.json()["cli"] == "codex" and r.json()["small"] and r.json()["lines"] == 1
         seen = {}
         monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda profile, prompt, cwd, env, timeout: (
             seen.update(mode=profile.mode, prompt=prompt, cwd=cwd) or adapters.Result(True, "1. app.py:1 prints. Case: run it.\nverdict: fix first", 0, "")))
@@ -2585,14 +2587,22 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         page = client.get("/ticket/T-0001").text
         assert "Second pass after fixes. Fix first." in page                # no verdict line counts as fix first
         # documents only: not reviewed, and it never clears the fix first before it
-        r = signed(client, remote["helper"], "POST", "/api/reviews", {"ticket": "T-0001", "docs_only": True, "head": "d", "base": "c"})
+        (repo / "README.md").write_text("r\nmore\n"); g("commit", "-qam", "docs"); h3 = g("rev-parse", "HEAD")
+        r = ask(h3, base=h2)
         assert r.json()["line"] == "Not reviewed: the change is to documents only."
+        (repo / "docs").mkdir(); (repo / "docs" / "gen.py").write_text("import os\n"); g("add", "-A"); g("commit", "-qm", "c")
+        r = ask(g("rev-parse", "HEAD"), base=h3)             # code under docs/ is code (found by Grok)
+        assert "line" not in r.json() and r.json()["changed"] == 1
+        api.call("POST", "/api/jobs/claim")                   # that review's job, out of the way
+        with console.S.pool.connection() as c:
+            c.execute("update code_reviews set state = 'done', verdict = 'fix first' where id = %s", (r.json()["id"],))
+            c.execute("update jobs set state = 'cancelled' where id = %s", (r.json()["id"],))
         with console.S.pool.connection() as c:
             assert "fix first" in console.review_blocks_closing(c, "T-0001")
             # a ship holds for the commit it reviewed: the closing names it, or it is refused
             c.execute("update code_reviews set verdict = 'ship' where ticket_id = 'T-0001' and state = 'done'")
             assert "name that commit" in console.review_blocks_closing(c, "T-0001", ["deployed and checked"])
-            assert console.review_blocks_closing(c, "T-0001", [f"commit {h2[:12]} pushed, verified"]) == ""
+            assert console.review_blocks_closing(c, "T-0001", [f"commit {g('rev-parse', 'HEAD')[:12]} pushed, verified"]) == ""
             assert "name that commit" in console.review_blocks_closing(c, "T-0001", ["commit 9999999 pushed"])
         # Settings shows the review section and what auto would pick now
         page = client.get("/settings").text
@@ -2615,10 +2625,10 @@ def test_the_review_reads_the_size_and_the_verdict_and_sed_only_reads(tmp_path):
     g("add", "-A"); g("commit", "-qm", "one")
     (tmp_path / "docs" / "a.md").write_text("a\nb\n"); g("commit", "-qam", "docs")
     d = cli.review_request(NS(repo=str(tmp_path), range="HEAD~1..HEAD", ticket="T-1", author_cli="claude", author_model=""))
-    assert d["docs_only"] and d["lines"] == 0 and "tree" not in d
+    assert set(d) >= {"base", "head", "base_object", "head_object", "base_tree", "head_tree"} and "docs_only" not in d
     (tmp_path / "x.py").write_text("x = 2\ny = 3\n"); g("commit", "-qam", "code")
     d = cli.review_request(NS(repo=str(tmp_path), range="HEAD~1..HEAD", ticket="T-1", author_cli="claude", author_model=""))
-    assert not d["docs_only"] and d["lines"] == 3 and d["tree"][:2] == b"\x1f\x8b"
+    assert d["head_tree"][:2] == b"\x1f\x8b" and "lines" not in d
     # reading a protected rule file with sed -n is a read, not a change (found while planning 0.9.75)
     assert gate.classify("Bash", {"command": "sed -n 15,28p /home/u/sutradhar-data/rules/team.md"}) is None
     assert gate.classify("Bash", {"command": "sed -i s/a/b/ /home/u/sutradhar-data/rules/team.md"})[0] == "protect.rules"

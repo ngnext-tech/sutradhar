@@ -371,3 +371,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Wrong mental model:** "the more reviewers, the fewer holes". Reviewers briefed by the author look where the author points.
 - **Rule:** the last review before shipping is briefed by the product, not by the author: the diff, the tree and the checklist, and nothing of what the author thinks it does.
 
+## 2026-12-09: the review believed the caller about what changed
+
+- **Expected:** a review of a commit reads that commit's change.
+- **What happened:** after the tree was bound to its commit by hash, the diff, the size and "documents only" still came from the caller. A caller could send the real tree with a three-line diff of a comment and get a one-question review of a commit that held a payment bypass, or call a code change documents-only and skip the review. It could also name another author's tool, to get the author's own tool as "another tool". Grok found these on a review that sat parked for an hour on an approval no one answered.
+- **Wrong mental model:** "the expensive part is bound, the rest is details". Every field the decision reads is part of the decision.
+- **Rule:** a gate works out from verified inputs everything it decides on. Nothing it decides on is taken on the caller's word.
+

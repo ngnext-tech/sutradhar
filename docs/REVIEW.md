@@ -15,12 +15,14 @@ An author reviews the paths they thought of. On one day of releases, a second mo
 ## How it works
 
 1. **Asking:** `sut review T-0001 --repo PATH --range BASE..HEAD`.
-   - It measures the change outside documents and tests.
-   - A change to documents only is not reviewed, and the ticket says so.
-   - Otherwise it sends the tree after the change and the diff to the server.
+   - It sends both ends of the change to the server: each commit's object and its committed files. Nothing else it
+     sends is believed: the server works out what changed, whether the change is to documents only (Markdown and
+     text files, LICENSE and the like; code under `docs/` is code), how many lines it is outside documents and tests,
+     and the diff the reviewer reads (0.9.77).
+   - A change to documents only, or no change at all, is not reviewed, and the ticket says so.
    - Run it again after fixing: that is the second pass, and the reviewer is told what the first pass found.
 2. **Choosing the reviewer** (setting `review_with`, default `auto`), in this order:
-   1. **another tool** that can run now: it has run on this installation in the last 30 days (so it is installed and signed in), is not held for a limit, and has no usage window at 90% or more. The reviewing agent's own tool comes first;
+   1. **another tool** that can run now, and that did no work on the ticket itself (its runs say which tools did; reviews do not count): it has run on this installation in the last 30 days (so it is installed and signed in), is not held for a limit, and has no usage window at 90% or more. The reviewing agent's own tool comes first;
    2. else **another model of the same tool** (a change written on Claude Opus is reviewed on Claude Sonnet);
    3. else **the same model in a fresh session**. It knows nothing of how the change was made and is told the author believes it works. It gets one narrow question per pass: does it do what it says in every case, then what can someone do with it that they should not. Its checklist is the reviewed repository's `docs/ops/MISTAKES.md`.
 
@@ -29,6 +31,7 @@ An author reviews the paths they thought of. On one day of releases, a second mo
    The setting may name one tool to fix the choice. It has no "off".
 3. **Running it:**
    - The review runs on the server under the agent named by `code_reviewer`, in a folder of its own.
+   - The reviewer is told never to delete anything and to try things only in a folder of its own inside the review's folder, so a review does not stop to ask the owner.
    - It is read-only by the tool's own means: Codex in its read-only sandbox, Claude in plan mode. Grok has none, so it is told not to change files.
    - A change smaller than `review_small_lines` (40 lines outside documents and tests) gets one question.
 4. **The verdict** is the review's last line, `verdict: ship` or `verdict: fix first`, read by rule. A review that ends without one counts as "fix first".

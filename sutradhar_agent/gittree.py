@@ -63,6 +63,12 @@ def archive_tree(path, gitlinks: dict | None = None) -> str:
     """The id of the tree the files of this tar archive make, as git computes it. `gitlinks`: submodules
     ({path: commit id}), which `git archive` writes as empty folders. Raises Refused for anything git would
     not have written."""
+    return archive_index(path, gitlinks)[0]
+
+
+def archive_index(path, gitlinks: dict | None = None) -> tuple[str, dict]:
+    """The tree's id and its files: {path: (mode, blob id)}, submodules included."""
+    flat: dict = {}
     root: dict = {}
     seen: set = set()
     total = 0
@@ -94,8 +100,10 @@ def archive_tree(path, gitlinks: dict | None = None) -> str:
                 raise Refused(f"a path written twice: {name!r}")
             if m.isfile():
                 node[leaf] = (b"100755" if m.mode & 0o111 else b"100644", _blob(tf.extractfile(m), m.size))
+                flat[name] = node[leaf]
             elif m.issym():                     # hashed as git stores it, wherever it points (leaves_tree says)
                 node[leaf] = (b"120000", _obj("blob", _b(m.linkname)))
+                flat[name] = node[leaf]
             else:
                 raise Refused(f"an entry git does not write (hard link or device): {name!r}")
     for link, sha in (gitlinks or {}).items():
@@ -110,7 +118,8 @@ def archive_tree(path, gitlinks: dict | None = None) -> str:
         if node.get(parts[-1], {}) != {}:      # git archive writes a submodule as an empty folder, or not at all
             raise Refused(f"a submodule over files: {link!r}")
         node[parts[-1]] = (b"160000", bytes.fromhex(sha))
-    return _tree(root).hex()
+        flat[str(link).strip("/")] = node[parts[-1]]
+    return _tree(root).hex(), flat
 
 
 def _tree(node: dict) -> bytes:

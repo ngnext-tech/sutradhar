@@ -185,29 +185,20 @@ def committed_tree(repo: str, head: str) -> tuple[bytes, dict]:
 
 
 def review_request(a) -> dict:
-    """What `sut review` sends: the size of the change outside documents and tests, whether it is documents
-    only, and (when it is not) the tree after it and the diff."""
+    """What `sut review` sends: both ends of the change, each as its commit object and its committed files. The
+    server works out from them what changed, whether it is documents only, and its size: nothing is taken on the
+    caller's word."""
     import subprocess
     base, _, head = a.range.partition("..")
     if not base or not head:
         raise SystemExit("--range is BASE..HEAD")
     git = lambda *x: subprocess.run(["git", "-C", a.repo, *x], capture_output=True, check=True).stdout
-    head = git("rev-parse", head).decode().strip()
-    base = git("rev-parse", base).decode().strip()
-    lines, docs_only = 0, True
-    for row in git("diff", "--numstat", base, head).decode("utf-8", "replace").splitlines():
-        added, removed, path = (row.split("\t") + ["", "", ""])[:3]
-        if DOCS.search(path):
-            continue
-        docs_only = False
-        if not path.startswith("tests/"):
-            lines += (int(added) if added.isdigit() else 0) + (int(removed) if removed.isdigit() else 0)
-    out = {"ticket": a.ticket, "base": base, "head": head, "lines": lines, "docs_only": docs_only,
-           "author_cli": a.author_cli, "author_model": a.author_model}
-    if not docs_only:
-        out["commit_object"] = git("cat-file", "commit", head).decode("utf-8", "surrogateescape")
-        out["tree"], out["gitlinks"] = committed_tree(a.repo, head)
-        out["diff_bytes"] = git("diff", base, head)
+    out = {"ticket": a.ticket, "author_cli": a.author_cli, "author_model": a.author_model}
+    for end, rev in (("base", base), ("head", head)):
+        sha = git("rev-parse", rev).decode().strip()
+        out[end] = sha
+        out[f"{end}_object"] = git("cat-file", "commit", sha).decode("utf-8", "surrogateescape")
+        out[f"{end}_tree"], out[f"{end}_gitlinks"] = committed_tree(a.repo, sha)
     return out
 
 
@@ -440,9 +431,9 @@ def main() -> int:
                       f"{r['failed']:>3} {r['turns']:>5} {r['tokens']:>10,} {r['cost_usd']:>7.2f}")
         elif a.cmd == "review":
             d = review_request(a)
-            if not d["docs_only"]:          # the change goes to the server first; the review runs there
-                d["archive"] = api.call_raw("POST", f"/api/files?name={a.ticket}-tree.tar.gz", d.pop("tree"), timeout=900)["path"]
-                d["diff"] = api.call_raw("POST", f"/api/files?name={a.ticket}-changes.diff", d.pop("diff_bytes"), timeout=300)["path"]
+            for end in ("base", "head"):    # both ends go to the server first; it works out the change, and the review runs there
+                d[f"{end}_archive"] = api.call_raw("POST", f"/api/files?name={a.ticket}-{end}.tar.gz", d.pop(f"{end}_tree"),
+                                                   timeout=900)["path"]
             j = api.call("POST", "/api/reviews", d)
             if j.get("line"):
                 print(j["line"])

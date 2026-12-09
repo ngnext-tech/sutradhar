@@ -563,7 +563,7 @@ def setup_steps(c: psycopg.Connection, agents: dict | None = None) -> list[dict]
     done, whether it is needed or only advised, why it matters and where to do it. Read from the installation
     itself every time, through the same readers the rest of the tool uses."""
     agents = profiles.all_profiles() if agents is None else agents
-    seen = bool(SEEN) or bool(c.execute("select 1 from jobs where claimed_by is not null limit 1").fetchone())
+    seen = bool(SEEN) or bool(c.execute("select 1 from jobs where heartbeat_at > now() - interval '1 day' limit 1").fetchone())
     devices = c.execute("select count(*) as n from push_subscriptions").fetchone()["n"]
     reviewer = settings.get("reviewer_agent")
     folder = profiles.base_dir() / "agents"
@@ -1800,7 +1800,7 @@ def tool_can_run(cli: str, model: str = "", runner: str = "") -> tuple[bool, flo
     return True, None
 
 
-def choose_reviewer(author_cli: str, author_model: str = "") -> dict:
+def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None = None) -> dict:
     """Who reviews a change written with author_cli/author_model: {"cli", "model", "how", "why"}, or
     {"wait": time, "why"} when every allowed choice is at its limit or near it."""
     want = settings.get("review_with")
@@ -1810,7 +1810,7 @@ def choose_reviewer(author_cli: str, author_model: str = "") -> dict:
     if want != "auto":
         cands = [(want, own_model if want == own_cli else "", "tool" if want != author_cli else "fresh")]
     else:
-        others = sorted((t for t in TOOLS_OFFERED if t != author_cli), key=lambda t: t != own_cli)
+        others = sorted((t for t in TOOLS_OFFERED if t != author_cli and t not in (worked or ())), key=lambda t: t != own_cli)
         cands = [(t, own_model if t == own_cli else "", "tool") for t in others]
         cands += [(author_cli, m, "model") for m in MODELS_OFFERED.get(author_cli, ()) if m != author_model]
         cands += [(author_cli, author_model, "fresh")]
@@ -1905,75 +1905,124 @@ def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None
     return ""
 
 
+DOC_FILE = re.compile(r"\.(md|markdown|rst|txt)$|(^|/)(LICENSE|COPYING|NOTICE|CITATION\.cff)$", re.I)
+TEST_PATH = re.compile(r"(^|/)tests?/", re.I)
+MOST_DIFF_BYTES = 5 * 2**20
+
+
+def bound_end(d: dict, end: str) -> tuple[str, Path, dict]:
+    """One end of a change, checked: its commit object hashes to the commit named, and the files sent hash, git's
+    way, to the tree that object names. (commit, archive, {path: (mode, blob)})."""
+    sha = str(d.get(end) or "").lower()
+    obj = str(d.get(f"{end}_object") or "").encode("utf-8", "surrogateescape")
+    tree = gittree.commit_tree(obj)
+    if not re.fullmatch(r"[0-9a-f]{40}", sha) or not obj or gittree.commit_id(obj) != sha or not tree:
+        raise HTTPException(400, f"a review is of two commits: send {end} and its commit object (sut review does)")
+    try:
+        archive = files.in_store(str(d.get(f"{end}_archive") or ""))
+    except ValueError:
+        raise HTTPException(400, "the files of a review are the ones sut review sends (kept by the console)")
+    links = d.get(f"{end}_gitlinks") if isinstance(d.get(f"{end}_gitlinks"), dict) else {}
+    try:
+        got, index = gittree.archive_index(archive, links)
+    except gittree.Refused as e:
+        raise HTTPException(400, f"the files sent for {end} cannot be reviewed: {e}")
+    except (OSError, ValueError, EOFError) as e:
+        raise HTTPException(400, f"the files sent for {end} are not an archive: {str(e)[:120]}")
+    if got != tree:
+        raise HTTPException(400, f"the files sent are not the tree of commit {sha[:12]}: a review is of the commits it names")
+    return sha, archive, index
+
+
+def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes]:
+    """What changed from base to head, worked out here from the two checked trees: the paths, the lines added and
+    removed outside documents and tests, and the diff the reviewer reads."""
+    import difflib
+    import tarfile
+    (_, base_arc, base_ix), (_, head_arc, head_ix) = base, head
+    changed = sorted(p for p in set(base_ix) | set(head_ix) if base_ix.get(p) != head_ix.get(p))
+
+    def text(arc: Path, ix: dict, path: str) -> list[str] | None:
+        if path not in ix or ix[path][0] not in (b"100644", b"100755"):
+            return [] if path not in ix else None
+        with tarfile.open(arc) as tf:
+            data = tf.extractfile(path).read()
+        if b"\0" in data[:8000]:
+            return None                             # binary: counted, not shown
+        return data.decode("utf-8", "replace").splitlines(keepends=True)
+
+    out, lines = [], 0
+    for path in changed:
+        a, b = text(base_arc, base_ix, path), text(head_arc, head_ix, path)
+        if a is None or b is None:
+            out.append(f"Binary or special file changed: {path}\n")
+            n = 1
+        else:
+            hunk = list(difflib.unified_diff(a, b, f"a/{path}", f"b/{path}"))
+            out.extend(hunk)
+            n = sum(1 for x in hunk if x[:1] in "+-" and not x.startswith(("+++", "---")))
+        if not DOC_FILE.search(path) and not TEST_PATH.search(path):
+            lines += n
+        if sum(len(x) for x in out) > MOST_DIFF_BYTES:
+            out.append("\n[The diff is cut here: it is larger than a review shows. Read the files in code/.]\n")
+            lines = max(lines, 10 ** 6)
+            break
+    return changed, lines, "".join(out).encode("utf-8", "replace")
+
+
 @app.post("/api/reviews")
 def api_review_ask(ctx=Depends(signed)):
-    """Ask for a review of a change on a ticket. The files are already on the server (sut attach)."""
+    """Ask for a review of a change on a ticket. Both ends were sent to the server (sut review); the console
+    checks each against its commit and works out the change itself: nothing is taken on the caller's word."""
     who, d = ctx
     tid = str(d.get("ticket") or "")
     with S.pool.connection() as c:
         if not c.execute("select 1 from tickets where id = %s", (tid,)).fetchone():
             raise HTTPException(404, "no such ticket")
-        rid = uuid.uuid4()
-        if d.get("docs_only"):
+    base, head = bound_end(d, "base"), bound_end(d, "head")
+    changed, lines, diff = change_between(base, head)
+    rid = uuid.uuid4()
+    with S.pool.connection() as c:
+        if not changed or all(DOC_FILE.search(p) for p in changed):
+            line = ("Not reviewed: nothing changed between the two commits." if not changed
+                    else "Not reviewed: the change is to documents only.")
             c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, base, requested_by) "
-                      "values (%s, %s, 'not-reviewed', 'not reviewed', %s, %s, %s)",
-                      (rid, tid, str(d.get("head") or "")[:64], str(d.get("base") or "")[:64], who))
-            store.append(c, S.console, tid, "ticket.note", {"text": "Not reviewed: the change is to documents only."})
-            return {"id": str(rid), "line": "Not reviewed: the change is to documents only."}
-        if not re.fullmatch(r"[0-9a-f]{40}", str(d.get("head") or "").lower()):
-            raise HTTPException(400, "a review is of a commit: give head, the commit the change ends at")
-        try:
-            for key in ("archive", "diff"):
-                d[key] = str(files.in_store(str(d.get(key) or "")))
-        except ValueError:
-            raise HTTPException(400, "the files of a review are the ones sut review sends (kept by the console)")
-        obj = str(d.get("commit_object") or "").encode("utf-8", "surrogateescape")
-        tree = gittree.commit_tree(obj)
-        if not obj or gittree.commit_id(obj) != str(d["head"]).lower() or not tree:
-            raise HTTPException(400, "a review is of a commit: send its commit object (sut review does), whose hash is head")
-        try:
-            got = gittree.archive_tree(Path(d["archive"]), d.get("gitlinks") if isinstance(d.get("gitlinks"), dict) else {})
-        except gittree.Refused as e:
-            raise HTTPException(400, f"the files sent cannot be reviewed: {e}")
-        except (OSError, ValueError, EOFError) as e:
-            raise HTTPException(400, f"the files sent are not an archive: {str(e)[:120]}")
-        if got != tree:
-            raise HTTPException(400, f"the files sent are not the tree of commit {str(d['head'])[:12]}: "
-                                     "a review is of the commit it names (sut review sends git archive of it)")
+                      "values (%s, %s, 'not-reviewed', 'not reviewed', %s, %s, %s)", (rid, tid, head[0], base[0], who))
+            store.append(c, S.console, tid, "ticket.note", {"text": line})
+            return {"id": str(rid), "line": line}
         agent = profiles.all_profiles().get(settings.get("code_reviewer"))
         if not agent:
             raise HTTPException(400, f"there is no agent named {settings.get('code_reviewer')!r} for reviews; add one, "
                                      "or name another in Settings (code_reviewer)")
-        lines_counted = diff_lines(Path(d["diff"]))
-        d["lines"] = lines_counted
+        dpath = files.save(f"{tid}-changes.diff", diff or b"(only modes or links changed; see code/)\n")
         last = c.execute("select verdict, findings from code_reviews where ticket_id = %s and state = 'done' "
                          "order by created_at desc limit 1", (tid,)).fetchone()
         second = bool(last and last["verdict"] == "fix first")
         asker = profiles.all_profiles().get(who)
         if asker and not d.get("author_cli"):   # not said: the agent that asks wrote it, with its own tool and model
             d["author_cli"], d["author_model"] = asker.cli, asker.model
-        pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""))
-        lines = int(d.get("lines") or 0)
+        # Whatever the caller says, a tool that did work on this ticket is not "another tool" for its review.
+        worked = sorted({r["cli"] for r in c.execute(       # the ticket's work, not its earlier reviews
+            "select distinct r.cli from runs r left join jobs j on j.id = r.job_id "
+            "where r.ticket_id = %s and coalesce(j.kind, '') <> 'codereview'", (tid,))})
+        pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked)
         small = lines < settings.get("review_small_lines")
-        review = {"ticket": tid, "archive": d["archive"], "diff": d["diff"],
+        review = {"ticket": tid, "archive": str(head[1]), "diff": str(dpath), "worked": worked,
                   "author_cli": str(d.get("author_cli") or ""), "author_model": str(d.get("author_model") or ""),
-                  "head": str(d.get("head") or "")[:64], "base": str(d.get("base") or "")[:64], "lines": lines,
-                  "small": small, "pass": 2 if second else 1,
+                  "head": head[0], "base": base[0], "lines": lines, "small": small, "pass": 2 if second else 1,
                   "before": (last["findings"][-6000:] if second else ""), "id": str(rid)}
         waits = "wait" in pick
         payload = {"review": review, **({} if waits else {"cli": pick["cli"], **({"model": pick["model"]} if pick["model"] else {})})}
-        if waits:
-            payload["review"]["choose_again"] = True
         store.enqueue_job(c, who, "codereview", agent=agent.name, ticket=tid, runner=agent.runner or None, payload=payload,
                           job_id=rid, not_before=dt.datetime.fromtimestamp(pick["wait"], dt.timezone.utc) if waits else None)
         c.execute("insert into code_reviews (id, ticket_id, pass, state, tool, model, how, why, head, base, lines, requested_by) "
                   "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                   (rid, tid, review["pass"], "waiting" if waits else "running", pick.get("cli", ""), pick.get("model", ""),
-                   pick.get("how", ""), pick["why"][:300], review["head"], review["base"], lines, who))
+                   pick.get("how", ""), pick["why"][:300], head[0], base[0], lines, who))
         if waits:
             store.append(c, S.console, tid, "ticket.note", {"text": f"Review waiting for a limit until about "
                          f"{when_words(dt.datetime.fromtimestamp(pick['wait'], dt.timezone.utc))}: {pick['why']}."})
-    return {"id": str(rid), "pass": review["pass"], "small": small,
+    return {"id": str(rid), "pass": review["pass"], "small": small, "lines": lines, "changed": len(changed),
             **({"wait": pick["wait"], "why": pick["why"]} if waits else {"cli": pick["cli"], "model": pick["model"], "how": pick["how"]})}
 
 
@@ -1986,7 +2035,8 @@ def api_review_choose(rid: uuid.UUID, ctx=Depends(signed)):
         if not c.execute("select 1 from jobs where id = %s and kind = 'codereview' and state = 'claimed' and claimed_by = %s",
                          (rid, who)).fetchone():
             raise HTTPException(409, "this runner does not hold that review now")
-    pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""))
+    pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""),
+                           [str(w) for w in d.get("worked") or [] if isinstance(w, str)])
     with S.pool.connection() as c:
         if "wait" not in pick:
             c.execute("update code_reviews set state = 'running', tool = %s, model = %s, how = %s, why = %s "
