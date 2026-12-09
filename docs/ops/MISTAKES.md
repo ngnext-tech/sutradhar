@@ -396,7 +396,7 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 
 ## 2026-12-09: a ship for one commit cleared a fix first for another
 
-- **Expected:** once a review says fix first for a commit, the ticket stays blocked until that commit's problems are shipped fixed.
-- **What happened:** the gate read only the newest review. An agent could review a harmless commit beside the flawed one, get a ship, and close. The console had no way to tell the two commits apart, because it saw only the two ends of each range. Found by the product's own review of 0.9.75 to 0.9.77, the first one to read the whole run at once.
-- **Wrong mental model:** "the newest verdict is the ticket's verdict". A verdict is about a commit; a later verdict about another commit says nothing about it.
-- **Rule:** a gate's verdicts are bound to what they judged, and a later verdict clears an earlier one only when it provably covers the same thing (here, by the hash-linked commits between base and head).
+- **Expected:** once a review says fix first, the ticket stays blocked until a ship shows the problem is gone from what ships.
+- **What happened:** the gate read only the newest review, and a ship from any base cleared it. The first fix, binding a fix first to the hash-linked commits a later ship covered, made an ordinary amend or squash impossible to clear, and took six review passes of edge cases before the simpler rule showed itself.
+- **Wrong mental model:** "the rejected commit must be proven to be inside the ship". What matters is that the ship read everything since the same base, and that the closing names the commit it read.
+- **Rule:** a later ship from the same base answers a fix first; the closing names the shipped commit. Prefer the rule that states what must be read over the one that tracks how commits relate.

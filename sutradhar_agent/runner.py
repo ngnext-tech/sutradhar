@@ -593,7 +593,7 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
         return failed(f"the check before commands is not shown to run for {pick['cli']} on {name}: {unproven}")
     pr = dataclasses.replace(pr, cli=pick["cli"], model=pick["model"], mode="")
     run = adapters.ADAPTERS[pick["cli"]]
-    rv = {**rv, "fresh": pick["how"].startswith("the same model")}
+    rv = {**rv, "fresh": pick["how"].startswith("the same model") or "no runs on record" in pick["how"]}
     archive = Path(str(rv.get("archive") or ""))
     if not archive.is_file():
         return failed(f"the files of the review are not on this machine ({archive}); a review runs on the server")

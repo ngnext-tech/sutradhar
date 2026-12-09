@@ -37,31 +37,6 @@ def commit_tree(commit_object: bytes) -> str:
     return tree if HEX40.fullmatch(tree) else ""
 
 
-def commit_parents(commit_object: bytes) -> list[str]:
-    """The parent commits a commit object names, from its header (the lines before the first blank one)."""
-    out = []
-    for line in commit_object.split(b"\n\n", 1)[0].split(b"\n"):
-        if line.startswith(b"parent "):
-            p = line[7:].decode("ascii", "replace").strip()
-            if HEX40.fullmatch(p):
-                out.append(p)
-    return out
-
-
-def ancestors_shown(head: str, objects: list[bytes]) -> set[str]:
-    """The commits among `objects` proven to be ancestors of `head`, head included: each one's id is the hash of
-    its object, and a path of parent links through them leads to it from head. Anything else sent is dropped."""
-    by_id = {commit_id(o): o for o in objects}
-    seen, todo = set(), [head]
-    while todo:
-        c = todo.pop()
-        if c in seen or c not in by_id:
-            continue
-        seen.add(c)
-        todo.extend(commit_parents(by_id[c]))
-    return seen
-
-
 def leaves_tree(name: str, target: str) -> bool:
     """Whether a link at `name` pointing at `target` reaches outside the tree."""
     if target.startswith("/"):

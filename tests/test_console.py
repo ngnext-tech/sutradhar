@@ -2579,7 +2579,8 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         assert not (pathlib.Path(seen["cwd"]) / "before" / "app.py").exists() and "`before/`" in seen["prompt"]
         assert "verdict: ship" in seen["prompt"] and "concrete" in seen["prompt"]
         page = client.get("/ticket/T-0001").text
-        assert f"Reviewed {h0[:7]}..{h1[:7]} by codex gpt-x (another tool)" in page and "Fix first." in page
+        assert f"Reviewed {h0[:7]}..{h1[:7]} by codex gpt-x (another tool than the one named; no runs on record" in page
+        assert "First:" in seen["prompt"]          # no runs on record: the fresh-session question is asked too and "Fix first." in page
         # a result is taken only from the runner holding the review, once
         assert signed(client, remote["runner-u"], "POST", f"/api/reviews/{job['id']}/result", {"text": "verdict: ship"}).status_code in (403, 409)
         # nobody queues a review job but the console
@@ -2612,7 +2613,7 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
             seen.update(prompt=prompt, cwd=cwd) or adapters.Result(True, "No findings.", 0, "")))     # no verdict line
         runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
         # every earlier finding, whole, in a file of the review's own; the brief points at it
-        assert "earlier-findings.md" in seen["prompt"] and "one question only" in seen["prompt"]
+        assert "earlier-findings.md" in seen["prompt"] and "First:" in seen["prompt"]       # small, and no runs: the fresh question
         assert "app.py:1 prints" in (pathlib.Path(seen["cwd"]) / "earlier-findings.md").read_text()
         page = client.get("/ticket/T-0001").text
         assert "Second pass after fixes. Fix first." in page                # no verdict line counts as fix first
@@ -3004,53 +3005,38 @@ def test_every_way_in_checks_a_setting_and_every_review_checks_the_documents(sit
     assert "is a finding" in runner.REVIEW_BRIEF and "document" in runner.REVIEW_BRIEF
 
 
-def test_a_fix_first_is_cleared_only_by_a_ship_that_covers_its_commit(site, tmp_path):
-    """Found by the product's own review of 0.9.75 to 0.9.77: a fix first for one commit was cleared by a ship for a
-    different, harmless one. sut review now sends the commits between base and head; the console keeps those proven
-    by git's hashes to be ancestors of the head, and a fix first needs a later ship that covers its commit."""
-    import subprocess
-    from types import SimpleNamespace as NS
-    from sutradhar_agent import cli, gittree, settings
+def test_a_fix_first_is_cleared_only_by_a_later_ship_from_the_same_base(site, tmp_path):
+    """A fix first stands until a review from the same base, finished later, says ship: that review read the whole
+    change since the base, whatever survived of the rejected commit included, and the closing must name the commit
+    it read. A ship from another base clears nothing; an amended or squashed commit can still be cleared (found by
+    the product's own reviews of 0.9.75 to 0.9.78)."""
+    from sutradhar_agent import settings
     _, console, _, _ = site
-    repo = tmp_path / "r"
-    repo.mkdir()
-    g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
-    g("init", "-q"); g("config", "user.email", "t@example.org"); g("config", "user.name", "t")
-    (repo / "a.py").write_text("x = 1\n"); g("add", "-A"); g("commit", "-qm", "x"); x = g("rev-parse", "HEAD")
-    (repo / "a.py").write_text("x = 2\n"); g("commit", "-qam", "h1"); h1 = g("rev-parse", "HEAD")
-    (repo / "a.py").write_text("x = 3\n"); g("commit", "-qam", "h2"); h2 = g("rev-parse", "HEAD")
-    g("checkout", "-q", x); (repo / "a.py").write_text("x = 1  # comment\n"); g("commit", "-qam", "h0"); h0 = g("rev-parse", "HEAD")
-    d = cli.review_request(NS(repo=str(repo), range=f"{x}..{h2}", ticket="T", author_cli="claude", author_model=""))
-    objs = [s.encode("utf-8", "surrogateescape") for s in d["chain"]]
-    assert gittree.ancestors_shown(h2, objs) == {h1, h2}
-    side = cli.review_request(NS(repo=str(repo), range=f"{x}..{h0}", ticket="T", author_cli="claude", author_model=""))
-    assert gittree.ancestors_shown(h2, objs + [s.encode("utf-8", "surrogateescape") for s in side["chain"]]) == {h1, h2}
-    assert gittree.ancestors_shown(h0, objs) == set()           # a commit sent but not on the way from the head: dropped
+    x, h1, h2, h0, hb = ("1" * 40, "2" * 40, "3" * 40, "4" * 40, "5" * 40)
     with console.S.pool.connection() as c:
         tid = c.execute("select next_ticket_id() as t").fetchone()["t"]
         store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
-        add = lambda verdict, head, covers, base=x: c.execute(
-            "insert into code_reviews (id, ticket_id, state, verdict, head, base, covers, created_at) values (%s, %s, 'done', %s, %s, "
-            "%s, %s, now() + (select count(*) from code_reviews) * interval '1 second')", (uuid.uuid4(), tid, verdict, head, base, covers))
-        add("fix first", h1, [h1])
-        add("ship", h0, [h0])                                    # a ship for a harmless commit beside it
-        assert f"fix first for commit {h1[:12]}" in console.review_blocks_closing(c, tid, [f"commit {h0}"])
-        # the ticket's line reads the same rule: the uncovered fix first stands, not the unrelated ship
+        add = lambda verdict, head, base=x: c.execute(
+            "insert into code_reviews (id, ticket_id, state, verdict, head, base, created_at) values (%s, %s, 'done', %s, %s, "
+            "%s, now() + (select count(*) from code_reviews) * interval '1 second')", (uuid.uuid4(), tid, verdict, head, base))
+        add("fix first", h1)
+        add("ship", h2, base=hb)                                 # a ship from another base: it did not read h1's change
+        assert f"from {x[:12]} said fix first" in console.review_blocks_closing(c, tid, [f"commit {h2}"])
+        # the ticket's line reads the same rule: the open fix first stands, not the ship from elsewhere
         assert "Fix first." in console.ticket_reviews(c, tid)[1] and [f["head"] for f in console.unresolved(c, tid)] == [h1]
-        add("ship", h2, [h1, h2], base=h1)                       # h1 is an ancestor, but from base h1 its changes were not read
-        assert f"fix first for commit {h1[:12]}" in console.review_blocks_closing(c, tid, [f"commit {h2}"])
-        add("ship", h2, [h1, h2])                                # a ship whose range holds the flawed commit
-        assert console.review_blocks_closing(c, tid, [f"commit {h2}"]) == ""
+        add("ship", h0)                                          # h1 amended or squashed into h0, reviewed from the same base
+        assert console.review_blocks_closing(c, tid, [f"commit {h0}"]) == ""
+        assert "name that commit" in console.review_blocks_closing(c, tid, [f"commit {h1}"])   # what ships is what was read
         # the order verdicts came in counts, not the order they were asked: a fix first that finishes after a ship of
-        # the same commit stands (found by the product's own review of 0.9.78)
-        c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, base, covers, created_at, done_at) values "
-                  "(%s, %s, 'done', 'fix first', %s, %s, %s, now() - interval '1 hour', now() + interval '1 hour')",
-                  (uuid.uuid4(), tid, h2, x, [h1, h2]))
-        assert "fix first" in console.review_blocks_closing(c, tid, [f"commit {h2}"])
+        # the same base stands
+        c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, base, created_at, done_at) values "
+                  "(%s, %s, 'done', 'fix first', %s, %s, now() - interval '1 hour', now() + interval '1 hour')",
+                  (uuid.uuid4(), tid, h0, x))
+        assert "fix first" in console.review_blocks_closing(c, tid, [f"commit {h0}"])
         # and a review still waiting blocks, even one asked before the ship
         c.execute("update code_reviews set state = 'waiting', done_at = null where ticket_id = %s and verdict = 'fix first' "
                   "and done_at is not null", (tid,))
-        assert "has not finished" in console.review_blocks_closing(c, tid, [f"commit {h2}"])
+        assert "has not finished" in console.review_blocks_closing(c, tid, [f"commit {h0}"])
         assert console.ticket_reviews(c, tid)[1].startswith("Review waiting")      # the line shows the review in hand
     # with review_with fixed to a tool that did the ticket's work, the label is never "another tool"
     console.WINDOWS.clear()
@@ -3076,6 +3062,7 @@ def test_a_fix_first_is_cleared_only_by_a_ship_that_covers_its_commit(site, tmp_
         c.execute("update jobs set heartbeat_at = now(), state = 'done' where id = %s", (last_job["id"],))
         step = next(s for s in console.setup_steps(c, {}) if s["id"] == "runner")
         assert not step["done"]                                  # a finished job is no runner at work
+        assert "last took work at" in step["why"] and "None has asked for work yet" not in step["why"]
         c.execute("update jobs set state = 'claimed' where id = %s", (last_job["id"],))
         step = next(s for s in console.setup_steps(c, {}) if s["id"] == "runner")
         c.execute("update jobs set state = %s where id = %s", (last_job["state"], last_job["id"]))

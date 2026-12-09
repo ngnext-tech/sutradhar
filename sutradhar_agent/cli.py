@@ -198,23 +198,7 @@ def review_request(a) -> dict:
         out[end] = sha
         out[f"{end}_object"] = git("cat-file", "commit", sha).decode("utf-8", "surrogateescape")
         out[f"{end}_tree"], out[f"{end}_gitlinks"] = committed_tree(a.repo, sha)
-    # every commit between the two, so the console can tell which commits this review covers
-    revs = git("rev-list", f"{out['base']}..{out['head']}").split()
-    if len(revs) > MOST_COMMITS:
-        raise SystemExit(f"{len(revs)} commits between the two; a review covers at most {MOST_COMMITS}: review in smaller ranges")
-    batch = subprocess.run(["git", "-C", a.repo, "cat-file", "--batch"], input=b"\n".join(revs) + b"\n",
-                           capture_output=True, check=True).stdout if revs else b""
-    chain, at = [], 0
-    while at < len(batch):
-        nl = batch.index(b"\n", at)
-        size = int(batch[at:nl].split()[2])
-        chain.append(batch[nl + 1:nl + 1 + size].decode("utf-8", "surrogateescape"))
-        at = nl + 1 + size + 1
-    out["chain"] = chain
     return out
-
-
-MOST_COMMITS = 5000
 
 
 def main() -> int:

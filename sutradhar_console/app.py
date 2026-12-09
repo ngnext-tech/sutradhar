@@ -623,6 +623,9 @@ def setup_steps(c: psycopg.Connection, agents: dict | None = None) -> list[dict]
     for st in steps:                        # a done step says what is true now, never its "not yet" sentence
         if st["done"]:
             st["why"] = now[st["id"]]
+        elif st["id"] == "runner" and last:  # not at work now, but one has worked: say when, not "none has asked"
+            st["why"] = (f"No runner has asked for work since the console started. One last took work at "
+                         f"{when_words(last)}; start it again if it stopped.")
     return steps
 
 
@@ -1883,19 +1886,31 @@ def archive_commit(path: Path) -> str:
         return ""
 
 
+UNRECORDED = "another tool than the one named; no runs on record, so the author is the caller's word"
+
+
+def unrecorded_label(pick: dict, unrecorded: bool) -> dict:
+    """With no runs on the ticket, who wrote the change is a claim: a review is never labelled "another tool" as a
+    fact, and the runner gives it the fresh-session question as well (found by the product's own review of 0.9.78)."""
+    if unrecorded and pick.get("how") == REVIEW_HOW["tool"]:
+        return {**pick, "how": UNRECORDED}
+    return pick
+
+
 def possible_authors(named: str, asker_cli: str) -> list[str]:
     """With no runs on record: the tool the caller names and the asking agent's own may each have written it."""
     return sorted({t.lower() for t in (named, asker_cli) if t})
 
 
 def unresolved(c: psycopg.Connection, tid: str) -> list[dict]:
-    """The ticket's fix-first reviews that no later ship from the same base covers, oldest first. The one rule the
-    closing gate, the ticket's line and the second pass all read (docs/REVIEW.md)."""
-    done = c.execute("select verdict, head, base, covers, findings, coalesce(done_at, created_at) as at, * from code_reviews "
+    """The ticket's fix-first reviews that no later ship from the same base answers, oldest first. The one rule the
+    closing gate, the ticket's line and the second pass all read (docs/REVIEW.md). A later ship from the same base
+    read the whole change since that base, whatever survived of the rejected commit included; and a closing must
+    name the commit that ship read, so a rejected commit that was set aside is not what ships."""
+    done = c.execute("select verdict, head, base, findings, coalesce(done_at, created_at) as at, * from code_reviews "
                      "where ticket_id = %s and state = 'done' order by at", (tid,)).fetchall()
     return [f for f in done if f["verdict"] == "fix first" and not any(
-        s["verdict"] == "ship" and s["at"] > f["at"] and s["base"] == f["base"]
-        and (f["head"] == s["head"] or f["head"] in (s["covers"] or [])) for s in done)]
+        s["verdict"] == "ship" and s["at"] > f["at"] and s["base"] == f["base"] for s in done)]
 
 
 def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None = None) -> str:
@@ -1919,8 +1934,8 @@ def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None
     # It must also start from the same base: then its diff shows everything since that base, the rejected changes
     # included, whereas a ship from a later base would only prove the commit is an ancestor, not that it was read.
     for f in unresolved(c, tid)[:1]:
-        return (f"a review said fix first for commit {f['head'][:12]} and no later ship from the same base covers it; "
-                "ask for a review from that base whose range contains that commit (sut review)")
+        return (f"a review from {f['base'][:12]} said fix first and no later review from that base has said ship; "
+                "fix, and ask for a review from the same base (sut review)")
     named = {m.lower() for e in (evidence or []) for m in COMMIT.findall(str(e))}
     head = (r["head"] or "").lower()
     if head and not any(head.startswith(n) or n.startswith(head) for n in named):
@@ -2063,11 +2078,6 @@ def api_review_ask(ctx=Depends(signed)):
             raise HTTPException(404, "no such ticket")
     base, head = bound_end(d, "base"), bound_end(d, "head")
     changed, lines, diff, special = change_between(base, head)
-    # The commits this review covers: those proven, by git's hashes, to lie on the way from the head (a fix first is
-    # cleared only by a ship that covers its commit). What cannot be proven is dropped, not believed.
-    chain = d.get("chain") if isinstance(d.get("chain"), list) else []
-    covers = sorted(gittree.ancestors_shown(head[0], [str(x).encode("utf-8", "surrogateescape") for x in chain[:5001]]
-                                            + [str(d.get("head_object") or "").encode("utf-8", "surrogateescape")]))
     rid = uuid.uuid4()
     with S.pool.connection() as c:
         # 1: a ship covers the change it read. After a ticket's first review, a review starts where the ticket's
@@ -2104,16 +2114,18 @@ def api_review_ask(ctx=Depends(signed)):
         worked, worked_models = ticket_work(c, tid)
         if asker and not d.get("author_cli"):
             d["author_cli"], d["author_model"] = asker.cli, asker.model
+        unrecorded = not worked
         if not worked:                  # no runs to go by: the tool named and the asking agent's own may each have written it
             worked = possible_authors(str(d.get("author_cli") or ""), asker.cli if asker else "")
             if not worked:
                 raise HTTPException(400, "who wrote this change is not known: the ticket has no runs, and the caller is "
                                          "not an agent; say which tool wrote it (sut review --author-cli)")
-        pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked, worked_models)
+        pick = unrecorded_label(choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked,
+                                                worked_models), unrecorded)
         small = lines < settings.get("review_small_lines") and not special
         moved = sorted(head[2][p][1].hex() for p in changed if p in head[2] and head[2][p][0] == b"160000")
         review = {"ticket": tid, "archive": str(head[1]), "base_archive": str(base[1]), "changed": changed,
-                  "diff": str(dpath), "worked": worked, "submodules": moved,
+                  "diff": str(dpath), "worked": worked, "unrecorded": unrecorded, "submodules": moved,
                   "author_cli": str(d.get("author_cli") or ""), "author_model": str(d.get("author_model") or ""),
                   "head": head[0], "base": base[0], "lines": lines, "small": small, "pass": 2 if second else 1,
                   "before": (last["findings"][:6000] if second else ""), "before_file": str(epath or ""), "id": str(rid)}
@@ -2121,10 +2133,10 @@ def api_review_ask(ctx=Depends(signed)):
         payload = {"review": review, **({} if waits else {"cli": pick["cli"], **({"model": pick["model"]} if pick["model"] else {})})}
         store.enqueue_job(c, who, "codereview", agent=agent.name, ticket=tid, runner=agent.runner or None, payload=payload,
                           job_id=rid, not_before=dt.datetime.fromtimestamp(pick["wait"], dt.timezone.utc) if waits else None)
-        c.execute("insert into code_reviews (id, ticket_id, pass, state, tool, model, how, why, head, base, lines, requested_by, covers) "
-                  "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        c.execute("insert into code_reviews (id, ticket_id, pass, state, tool, model, how, why, head, base, lines, requested_by) "
+                  "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                   (rid, tid, review["pass"], "waiting" if waits else "running", pick.get("cli", ""), pick.get("model", ""),
-                   pick.get("how", ""), pick["why"][:300], head[0], base[0], lines, who, covers))
+                   pick.get("how", ""), pick["why"][:300], head[0], base[0], lines, who))
         if waits:
             store.append(c, S.console, tid, "ticket.note", {"text": f"Review waiting for a limit until about "
                          f"{when_words(dt.datetime.fromtimestamp(pick['wait'], dt.timezone.utc))}: {pick['why']}."})
@@ -2144,10 +2156,12 @@ def api_review_choose(rid: uuid.UUID, ctx=Depends(signed)):
     with S.pool.connection() as c:
         row = c.execute("select ticket_id from code_reviews where id = %s", (rid,)).fetchone()
         worked, worked_models = ticket_work(c, row["ticket_id"]) if row else ([], [])
+        got = c.execute("select payload->'review' as r from jobs where id = %s", (rid,)).fetchone()
+        kept = (got or {}).get("r") or {}
         if not worked:                  # as decided when it was asked: the possible authors kept with the job
-            got = c.execute("select payload->'review'->'worked' as w from jobs where id = %s", (rid,)).fetchone()
-            worked = [str(t) for t in ((got or {}).get("w") or [])]
-    pick = choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked, worked_models)
+            worked = [str(t) for t in (kept.get("worked") or [])]
+    pick = unrecorded_label(choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked,
+                                            worked_models), bool(kept.get("unrecorded")))
     with S.pool.connection() as c:
         if "wait" not in pick:
             c.execute("update code_reviews set state = 'running', tool = %s, model = %s, how = %s, why = %s "
