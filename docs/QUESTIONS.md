@@ -29,7 +29,7 @@ agent that ships on it has acted on a guess about the answer it never gave. The 
    looking things up to build the answer is fine. A question is not split into tickets.
 3. **The go.** The owner's next message without a "?" is a job like any other. Whether it means go ("go", "proceed",
    a reply that tells the work, "okay, now that it is clear, proceed") is the agent's judgment; if it cannot tell, it
-   asks one short question. A go covers what was proposed or what the reply says, nothing wider.
+   asks one short question. A go covers what was proposed or what the reply says, nothing wider. One exception: a message that only says approved ("approved", "it's approved"), sent while a request of that agent waits for his approval, is not a job: the console answers it with the link to the card, because the step it would approve runs only from the card (`docs/GATE.md`).
 
 ## Limits
 
