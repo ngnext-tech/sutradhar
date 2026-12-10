@@ -390,8 +390,8 @@ def helper_text(tool: str, prompt: str, cwd: str, env: dict, timeout: int) -> st
     """One small call of the chosen CLI for Sutradhar's own work, with the check before commands
     attached as for any run. The answer as text; "" if the call gave none."""
     from . import routing               # the catalog's light (tier 0) model of the tool, at low effort
-    light = routing.pick(tool, 0, can_run=routing.offered_check)
-    model, effort = light["model"], light["effort"]
+    got = routing.light(tool)
+    model, effort = got["model"], got["effort"]
     if tool == "codex":
         with tempfile.TemporaryDirectory() as tmp:
             last = Path(tmp) / "last-message.txt"

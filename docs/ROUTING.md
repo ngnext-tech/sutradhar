@@ -28,9 +28,9 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
    | 2, standard | writing code, a normal review |
    | 3, hard | a change to the check before commands, keys and signing, settings, migrations or the review gate itself; planning (the chief) |
 
-   A change is tier 3 at any size when it touches a hard path (the database layer and signing, migrations, the check before commands, settings, profiles, limits, the review code, the catalog itself), or when, in a file that holds more than that (the console), its changed lines name the gate's own functions or permission checks. A tier 3 review is never the one-question review.
+   A change is tier 3 at any size when it touches a hard path (the database layer and signing, migrations, the check before commands, settings, profiles, limits, the review code, the catalog itself), or when, in a file that holds more than that (the console, the runner), it falls inside one of the gate's own functions or settings (the closing gate, the review picker and brief, the permission checks, the command check, the routing itself), or its changed lines name one. A tier 3 review is never the one-question review.
 
-   Sutradhar's own small jobs (splitting a message, choosing a folder) run on the helper tool's tier 0 model, at low effort.
+   Sutradhar's own small jobs (splitting a message, choosing a folder) run on the helper tool's tier 0 model, at low effort; a tool with no tier 0 model on this machine (Grok today) uses its cheapest.
 
 2. **The cheapest fit inside the tier.** The catalog (`models.json`) lists each tool's models: what they cost per million tokens, the tiers and roles they fit, their efforts, and when they retire. Inside a tier the cheapest model of the tool that fits, that this machine's CLI offers and that can run now does the work.
    - A retired model is never picked.
@@ -48,11 +48,13 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
 
 4. **Speed.** The faster, dearer speed is used only when the owner waits on a message of his, `fast_when` is `live`, and the tool has one. Today that is Grok's fast model. The default is `never`.
 
-5. **The owner overrides it.** The first that applies wins:
-   1. his explicit choice for a message: the tool or model beside Send, or `sut call --tool/--model/--effort`. An effort chosen alone still lets the picker choose the model;
-   2. a routing rule written from his words, in the data folder's `routing-rules.json`. The chief writes these, quoting him. A rule without `owner_words` is not applied. A rule has a scope (an agent, a kind of work, a ticket, until a date) and says what to use;
-   3. his settings, and an agent profile that names its model (and effort);
-   4. the picker.
+5. **The owner overrides it.** The tool, the model and the effort are each taken from the first that gives it:
+   1. his explicit choice for a message: the tool or model beside Send, or `sut call --tool/--model/--effort`;
+   2. a routing rule written from his words, in the data folder's `routing-rules.json`. The chief writes these, quoting him. A rule without `owner_words` is not applied. A rule has a scope (an agent, a kind of work, a ticket, until a date) and says what to use: a tool, a model, an effort, or some of them. A model the rule names for another tool than the one the work runs on is not used. An end date that is not a date is said in the run's reason, and the rule then has no end;
+   3. his settings, and an agent profile that names its model (for its own tool) and effort;
+   4. the picker; a tool named with no model gets the picker's model for that tool, never its bare default.
+
+   So an effort chosen alone keeps the rule's or the picker's model, and a tool chosen for a message is not replaced by a rule.
 
    The run's reason says which applied ("your choice for this message", "by the owner's word: ...", "the model its profile names", "the cheapest ... that can run now").
 

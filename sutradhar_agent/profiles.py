@@ -9,8 +9,9 @@ profile, does the job and ends.
     ---
     name: example
     title: "What this agent is for, one line"
-    cli: claude                 # which adapter runs it: claude | codex
-    model: ""                   # empty means the CLI's own default
+    cli: claude                 # which adapter runs it: claude | codex | grok
+    model: ""                   # empty: the picker chooses by the work (docs/ROUTING.md); a name fixes it
+    effort: ""                  # empty: the picker's, by the work; low | medium | high | xhigh | max fixes it
     mode: ""                    # the CLI's own permission or sandbox mode; empty means its default
     runner: runner-home         # which machine's runner takes its jobs
     cwd: "/path/the/cli/starts/in"

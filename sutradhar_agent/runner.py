@@ -560,36 +560,55 @@ REVIEW_MOST_BYTES = 500 * 2**20        # a review's tree, unpacked, is never lar
 
 
 def route_job(job: dict, pr, p: dict):
-    """The profile to run a job with, and why: the owner's explicit choice in the message; else a routing rule from
-    his words; else the model his profile names, at the tier's effort; else the picker's cheapest fit for the tier."""
+    """The profile to run a job with, and why. Each piece (tool, model, effort) comes from the first that gives it:
+    the owner's explicit choice in the message; a routing rule written from his words; the agent's profile; the
+    picker, by the work (docs/ROUTING.md)."""
     from . import routing
     kind = str(job.get("kind") or "")
     tier, why_tier = routing.tier_for(kind, answer_only=bool(p.get("answer_only")), chief=bool(getattr(pr, "chief", False)))
     raise_by = 1 if int(job.get("attempts") or 1) > 1 else 0
-    who = "your choice for this message" if job.get("created_by") == "owner" else f"{job.get('created_by')}'s choice for this work"
-    said = str(p.get("effort") or "")
-    if p.get("model"):
-        effort = said if said in routing.EFFORTS else routing.effort_for(tier, routing.row_of(pr.cli, pr.model), raise_by=raise_by)
-        return dataclasses.replace(pr, effort=effort), who
-    if said in routing.EFFORTS:         # the effort was chosen; the model is still the picker's (or the profile's)
-        got = routing.pick(pr.cli, tier, fixed_model=pr.model, can_run=routing.offered_check)
-        return dataclasses.replace(pr, model=got["model"], effort=said), f"{who} of effort; {got['why']}"
+    asked_by = "you" if job.get("created_by") == "owner" else str(job.get("created_by") or "the caller")
     rule = routing.owner_rule(str(job.get("agent") or ""), kind, str(job.get("ticket_id") or ""))
-    if rule:
-        use = routing.apply_rule(rule)
-        cli = use["cli"] or pr.cli
-        model = use["model"] if (use["model"] or use["cli"]) else pr.model
-        return dataclasses.replace(pr, cli=cli, model=model, effort=use["effort"] or routing.effort_for(
-            tier, routing.row_of(cli, model), raise_by=raise_by)), use["why"]
-    if pr.effort and pr.model:
-        return pr, "its profile names the model and effort"
-    got = routing.pick(pr.cli, tier, fixed_model=pr.model, raise_by=raise_by, can_run=routing.offered_check)
-    model, why = got["model"], f"{got['why']} ({why_tier})"
-    # The faster speed only when the owner waits on his own message, he allows it, and the tool has one.
-    fast = (routing.row_of(pr.cli, model) or {}).get("fast_model")
-    if fast and settings.get("fast_when") == "live" and kind == "talk" and job.get("created_by") == "owner" and tier <= 2:
-        model, why = fast, why + "; the faster speed, since you are waiting"
-    return dataclasses.replace(pr, model=model, effort=pr.effort or got["effort"]), why
+    use = routing.apply_rule(rule) if rule else {"cli": "", "model": "", "effort": "", "why": ""}
+    whys = []
+    # the tool: the message's (already set on pr by the caller), else the rule's, else the profile's
+    cli = pr.cli
+    if not p.get("cli") and use["cli"] and use["cli"] != pr.cli:
+        cli = use["cli"]
+        whys.append(f"tool {use['why']}")
+    # the model: the message's, else the rule's (for this tool), else the profile's (for its own tool), else the picker's
+    if p.get("model"):
+        model, src = str(p["model"]), f"model chosen by {asked_by}"
+    elif use["model"] and (use["cli"] == cli if use["cli"] else (not p.get("cli") or routing.row_of(cli, use["model"]))):
+        # a rule's model with no tool was written for the agent's own tool: not for one his message switched to
+        model, src = use["model"], f"model {use['why']}"
+    elif pr.model and cli == pr.cli and not p.get("cli"):
+        model, src = pr.model, "the model its profile names"
+    else:
+        got = routing.pick(cli, tier, raise_by=raise_by, can_run=routing.offered_check)
+        model, src = got["model"], got["why"]
+        # the faster speed only when the owner waits on his own message, he allows it, and this machine has it
+        fast = (routing.row_of(cli, model) or {}).get("fast_model")
+        if fast and settings.get("fast_when") == "live" and kind == "talk" and job.get("created_by") == "owner" and tier <= 2 \
+                and routing.offered_check(cli, fast):
+            model, src = fast, src + "; the faster speed, since you are waiting"
+    whys.append(src)
+    # the effort: the message's, else the rule's, else the profile's, else the tier's
+    said = str(p.get("effort") or "")
+    if said in routing.EFFORTS:
+        effort = said
+        whys.append(f"effort chosen by {asked_by}")
+    elif use["effort"] in routing.EFFORTS:
+        effort = use["effort"]
+        whys.append(f"effort {use['why']}")
+    elif pr.effort:
+        effort = pr.effort
+    else:
+        effort = routing.effort_for(tier, routing.row_of(cli, model), raise_by=raise_by)
+    if rule and rule.get("until_unread"):
+        whys.append(f"the rule's end date {rule['until_unread']!r} is not a date, so it has no end")
+    return dataclasses.replace(pr, cli=cli, model=model, effort=effort), "; ".join(whys) + f" ({why_tier})"
+
 
 
 def earlier_brief(pass_no: int) -> str:
@@ -990,7 +1009,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         lim = res.limit or ({"how": "said"} if adapters.limit_minutes(f"{res.error} {res.text}") else None)
         if lim:
             wait = limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(f"{res.error} {res.text}")
-            if limits.out_of_credits(res.error or ""):      # does not pass by itself: wait long, say so
+            if limits.out_of_credits(f"{res.error or ''} {res.text or ''}"):      # does not pass by itself: wait long, say so
                 lim, wait = {**lim, "how": "credits"}, max(wait or 0, limits.CREDITS_WAIT_MINUTES)
             held = api.call("POST", f"/api/jobs/{jid}/hold", {
                 "minutes": wait, "cli": pr.cli, "model": lim.get("model") or res.model, "window": lim.get("window", ""),

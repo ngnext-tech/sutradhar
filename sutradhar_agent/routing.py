@@ -28,9 +28,14 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Paths whose change is hard work whatever its size: the check before commands, keys and signing, settings,
 # migrations and the review gate itself.
 HARD_PATHS = re.compile(r"(^|/)(sutradhar_db/|db/migrations/|sutradhar_agent/(gate|settings|gittree|routing|review|questions|"
-                        r"profiles|limits)\.py|sutradhar_console/(access|decisions)\.py)|(^|/)(pay|payment|billing|secret|keys?)[^/]*$",
+                        r"profiles|limits)\.py|sutradhar_agent/models\.json|sutradhar_console/(access|decisions)\.py)|(^|/)(pay|payment|billing|secret|keys?)[^/]*$",
                         re.I)
-# In a file that holds more than the gate (the console), a change is hard when its changed lines touch these.
+# In a file that holds more than the gate (the console, the runner), a change is hard when it falls inside one of
+# these functions or settings, or when its changed lines name one.
+HARD_NAMES = {"review_blocks_closing", "accepted_commit", "unresolved", "unresolved_anywhere", "choose_reviewer",
+              "tool_can_run", "credits_out", "runner_only", "signed", "owner", "owner_decision", "api_hold", "gate_settings",
+              "prove_gate", "gate_unproven", "route_job", "handle_codereview", "review_lens", "earlier_brief", "REVIEW_BRIEF",
+              "REVIEW_LENSES", "REVIEW_FRESH", "change_between", "bound_end", "possible_authors", "unrecorded_label"}
 HARD_WORDS = re.compile(r"\b(review_blocks_closing|accepted_commit|unresolved|choose_reviewer|tool_can_run|credits_out|"
                         r"runner_only|api_review\w*|owner_decision|gate_settings|prove_gate|sign_request|verify_\w+)\b"
                         r"|Depends\((owner|signed)\)")
@@ -67,9 +72,10 @@ def row_of(cli: str, model: str) -> dict | None:
 
 
 def tier_for(kind: str, *, answer_only: bool = False, lines: int = 0, special: bool = False, paths=(),
-             second_pass: bool = False, chief: bool = False, diff: str = "") -> tuple[int, str]:
-    """The tier of a piece of work, and why, from facts the console holds."""
-    hard = [p for p in paths if HARD_PATHS.search(str(p))]
+             second_pass: bool = False, chief: bool = False, diff: str = "", names=()) -> tuple[int, str]:
+    """The tier of a piece of work, and why, from facts the console holds. `names`: the functions and settings the
+    changed lines fall inside (change_between works them out)."""
+    hard = [p for p in paths if HARD_PATHS.search(str(p))] or [f"the code of {n}" for n in sorted(set(names) & HARD_NAMES)]
     if not hard and diff:
         touched = [m.group(0) for line in diff.splitlines() if line[:1] in "+-" and not line.startswith(("+++", "---"))
                    for m in [HARD_WORDS.search(line)] if m]
@@ -128,7 +134,7 @@ def owner_rule(agent: str, kind: str, ticket: str = "", today: dt.date | None = 
             if until and dt.date.fromisoformat(until) < (today or dt.date.today()):
                 continue
         except ValueError:
-            continue
+            r = {**r, "until_unread": until}       # applied, and the run's reason says its end could not be read
         if any(scope.get(k) and scope.get(k) != v for k, v in (("agent", agent), ("kind", kind), ("ticket", ticket))):
             continue
         return r
@@ -155,8 +161,9 @@ _OFFERED: dict = {"at": 0.0, "models": {}}
 
 
 def offered_here(max_age: float = 3600) -> dict[str, list[str]]:
-    """The models each CLI on this machine offers now, by its own list: Codex's model cache, `grok models`, and
-    Claude's aliases. A CLI whose list cannot be read is left out: the picker then trusts the catalog for it."""
+    """The models each CLI on this machine offers now, by its own list: Codex's model cache and `grok models`.
+    Claude has no such list: its catalog names stand. A CLI whose list cannot be read is left out, and the picker then
+    trusts the catalog for it."""
     import os
     import subprocess
     import time
@@ -188,6 +195,17 @@ def offered_check(cli: str, model: str) -> bool:
     """Whether this machine's CLI offers a model; True when its list is unknown."""
     have = offered_here().get(cli)
     return True if have is None else model in have
+
+
+def light(cli: str) -> dict:
+    """The model for Sutradhar's own small jobs: the tool's tier 0 model, else its cheapest model of any tier, at low
+    effort. {"model": ""} only when the catalog has nothing usable for the tool."""
+    got = pick(cli, 0, can_run=offered_check)
+    if got["model"]:
+        return got
+    rows = sorted((r for r in catalog().get("models", []) if r.get("cli") == cli and r.get("tiers") and usable(r)
+                   and offered_check(cli, r["model"])), key=lambda r: (float(r.get("out") or 0), float(r.get("in") or 0)))
+    return {"model": rows[0]["model"], "effort": "low", "why": "the tool has no light model; its cheapest"} if rows else got
 
 
 def apply_rule(rule: dict) -> dict:

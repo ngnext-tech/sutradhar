@@ -31,7 +31,8 @@ from pathlib import Path
 
 MOST_HELD_MINUTES = 8 * 1440        # a weekly limit can be days away; a job is never held longer than this
 # An account out of credits (a team workspace, prepaid use) does not come back at a reset: someone must add
-# credits. Its jobs are held this long between tries, and the owner is told that it needs a refill.
+# credits. The runner asks for this long; the console holds such a job until the owner presses Try now (at most
+# MOST_HELD_MINUTES) and moves a review to another tool at once (docs/ROUTING.md).
 CREDITS = re.compile(r"out of credits|insufficient credits?|credit balance is too low|no credits? (?:left|remaining)|ask your workspace owner to refill", re.I)
 CREDITS_WAIT_MINUTES = 180
 

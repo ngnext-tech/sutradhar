@@ -9,7 +9,7 @@
   "efforts": ["low", "medium", "high", "xhigh", "max"],
   "tiers": {
     "0": {"words": "light: splitting a message, notes, summaries, re-running checks", "effort": "low"},
-    "1": {"words": "routine: a question answered read-only, document edits, a small review that touches no gate, routines", "effort": "low"},
+    "1": {"words": "routine: a question answered read-only, a small review that touches no gate, routines", "effort": "low"},
     "2": {"words": "standard: writing code, a normal review", "effort": "medium"},
     "3": {"words": "hard: a gate, permissions, keys, money or migrations; a release's last review; planning; a dispute", "effort": "high"}
   },

@@ -2061,7 +2061,17 @@ def plain(x: bytes) -> bool:
         return False
 
 
-def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, bool]:
+def enclosing(lines: list[str], i: int) -> str:
+    """The top-level function, class or setting that line i of a Python file falls inside, or ""."""
+    for k in range(min(i, len(lines) - 1), -1, -1):
+        line = lines[k]
+        if line[:1] not in (" ", "\t", "\n", "") and not line.startswith(("#", ")", "]", "}")):
+            m = re.match(r"(?:async\s+)?(?:def|class)\s+(\w+)|(\w+)\s*[:=]", line)
+            return (m.group(1) or m.group(2)) if m else ""
+    return ""
+
+
+def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, bool, list[str]]:
     """What changed from base to head, worked out here from the two checked trees: the paths, the lines added and
     removed outside documents and tests, the diff the reviewer reads, and whether anything in it is not plain text
     (a mode, a link, a submodule, a binary file), which always gets a full review."""
@@ -2085,7 +2095,7 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
         m = members[id(arc)][path]
         return m.linkname.encode("utf-8", "surrogateescape") if m.issym() else tars[id(arc)].extractfile(m).read()
 
-    out, lines, special = [], 0, False
+    out, lines, special, inside = [], 0, False, set()
     for path in changed:
         a_mode = base_ix[path][0].decode() if path in base_ix else ""
         b_mode = head_ix[path][0].decode() if path in head_ix else ""
@@ -2102,6 +2112,11 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
             ta = (a or b"").decode("utf-8").splitlines(keepends=True)
             tb = (b or b"").decode("utf-8").splitlines(keepends=True)
             hunk = list(difflib.unified_diff(ta, tb, f"a/{path}", f"b/{path}"))
+            if path.endswith(".py"):        # which functions and settings the change falls inside (routing's tier)
+                for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ta, tb, autojunk=False).get_opcodes():
+                    if tag != "equal":
+                        inside.update(n for n in (enclosing(ta, i1), enclosing(tb, j1), enclosing(ta, max(i2 - 1, i1)),
+                                                 enclosing(tb, max(j2 - 1, j1))) if n)
             body = hunk[2:]                     # the two header lines; every later + or - line is a change, whatever follows it
             n = sum(1 for x in body if x[:1] in "+-")
             out.extend(header + hunk)
@@ -2122,7 +2137,7 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
         tf.close()
     kind = lambda p: "added" if p not in base_ix else "deleted" if p not in head_ix else "changed"
     paths = [f"Every path this change touches ({len(changed)}):\n"] + [f"  {kind(p)}: {p}\n" for p in changed] + ["\n"]
-    return changed, lines, "".join(paths + out).encode("utf-8", "replace"), special
+    return changed, lines, "".join(paths + out).encode("utf-8", "replace"), special, sorted(inside)
 
 
 @app.post("/api/reviews")
@@ -2135,7 +2150,7 @@ def api_review_ask(ctx=Depends(signed)):
         if not c.execute("select 1 from tickets where id = %s", (tid,)).fetchone():
             raise HTTPException(404, "no such ticket")
     base, head = bound_end(d, "base"), bound_end(d, "head")
-    changed, lines, diff, special = change_between(base, head)
+    changed, lines, diff, special, touched = change_between(base, head)
     rid = uuid.uuid4()
     with S.pool.connection() as c:
         # 1: a ship covers the change it read. After a ticket's first review, a review starts where the ticket's
@@ -2188,7 +2203,7 @@ def api_review_ask(ctx=Depends(signed)):
             if not worked:
                 raise HTTPException(400, "who wrote this change is not known: the ticket has no runs, and the caller is "
                                          "not an agent; say which tool wrote it (sut review --author-cli)")
-        tier, tier_why = routing.tier_for("codereview", lines=lines, special=special, paths=changed,
+        tier, tier_why = routing.tier_for("codereview", lines=lines, special=special, paths=changed, names=touched,
                                           diff=diff.decode("utf-8", "replace") if isinstance(diff, bytes) else str(diff or ""))
         pick = unrecorded_label(choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked,
                                                 worked_models, tier=tier, raise_by=1 if second else 0), unrecorded)
@@ -2399,7 +2414,7 @@ SETTING_ROWS = {
     "fast_when": ("The faster, dearer speed", "choice", ("never", "live")),
     "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
     "review_with": ("Who reviews a release", "choice", ("auto", "claude", "codex", "grok")),
-    "review_small_lines": ("A change smaller than this gets one question", "number", "lines"),
+    "review_small_lines": ("A change smaller than this gets one question, unless it is a hard change", "number", "lines"),
     "code_reviewer": ("The agent a review runs under", "agent", ""),
 }
 CHOICE_LABELS = {"auto": "Sutradhar picks (another tool if one is free)", "claude": "Claude", "codex": "Codex", "grok": "Grok"}
@@ -2745,13 +2760,13 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
                            "page. ") + "Meanwhile another model or tool can be picked for a message, or its work carried on with another "
                            "tool from that line." + (f" The CLI said: {reason[:160]}" if reason else ""),
                            j["ticket_id"] or "", title=f"{name} out of credits on {who}", tag=f"limit-{who}-{cli}-{model}", urgent=True)
-                return {"ok": True, "minutes": minutes}
+                return {"ok": True, "minutes": 0 if review else 8 * 1440}
             tell_owner(c, j["agent"] or "", f"{name} has reached its {window + ' ' if window else ''}usage limit on {who}: work for it is on hold "
                        f"until about {until}. Held jobs start again by themselves; if you lift the limit sooner, press \"Try now\" on the line "
                        "at the top of any console page. Meanwhile another model or tool can be picked for a message beside its Send button."
                        + (f" The CLI said: {reason[:160]}" if reason else ""), j["ticket_id"] or "",
                        title=f"{name} limit reached on {who}", tag=f"limit-{who}-{cli}-{model}", urgent=True)
-    return {"ok": True, "minutes": minutes}
+    return {"ok": True, "minutes": (0 if review else 8 * 1440) if credits else minutes}
 
 
 @app.post("/api/limits/windows")

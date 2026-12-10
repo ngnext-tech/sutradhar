@@ -62,7 +62,7 @@ def test_the_owners_word_comes_first_and_a_rule_needs_his_words(data):
     job = {"kind": "talk", "agent": "helper", "created_by": "owner", "attempts": 1}
     # 1. his explicit choice in the message
     got, why = runner.route_job(job, dataclasses.replace(pr, model="opus"), {"model": "opus", "effort": "high"})
-    assert (got.model, got.effort, why) == ("opus", "high", "your choice for this message")
+    assert (got.model, got.effort) == ("opus", "high") and "model chosen by you; effort chosen by you" in why
     # 2. a routing rule written from his words; one without them is not applied
     rules = [{"scope": {"agent": "helper"}, "use": {"model": "sonnet", "effort": "low"}},
              {"scope": {"agent": "helper", "until": "2099-01-01"}, "use": {"model": "opus", "effort": "medium"},
@@ -156,4 +156,40 @@ def test_an_effort_chosen_alone_still_lets_the_picker_choose_the_model(data):
     from sutradhar_agent import profiles, runner
     got, why = runner.route_job({"kind": "call", "agent": "a", "created_by": "owner", "attempts": 1},
                                 profiles.Profile(name="a", cli="claude"), {"effort": "high"})
-    assert (got.model, got.effort) == ("sonnet", "high") and "your choice for this message of effort" in why
+    assert (got.model, got.effort) == ("sonnet", "high") and "effort chosen by you" in why and "cheapest" in why
+
+
+def test_an_edit_inside_the_gates_own_function_is_hard(data):
+    from sutradhar_agent import routing
+    from sutradhar_console import app as console
+    src = ["import re\n", "\n", "def review_blocks_closing(c, tid):\n", "    x = 1\n", "    return ''\n", "\n", "TITLE = 'Talk'\n"]
+    assert console.enclosing(src, 3) == "review_blocks_closing" and console.enclosing(src, 6) == "TITLE"
+    assert routing.tier_for("codereview", lines=2, paths=["sutradhar_console/app.py"], names=["review_blocks_closing"])[0] == 3
+    assert routing.tier_for("codereview", lines=2, paths=["sutradhar_console/app.py"], names=["talk_page"])[0] == 1
+
+
+def test_each_piece_comes_from_the_first_that_gives_it(data):
+    from sutradhar_agent import profiles, runner
+    pr = profiles.Profile(name="helper", cli="claude")
+    job = {"kind": "call", "agent": "helper", "created_by": "owner", "attempts": 1}
+    write = lambda rules: (data / "routing-rules.json").write_text(json.dumps(rules), encoding="utf-8")
+    write([{"scope": {"agent": "helper"}, "use": {"model": "opus"}, "owner_words": "keep helper on Opus"}])
+    got, why = runner.route_job(job, pr, {"effort": "low"})                       # an effort alone keeps the rule's model
+    assert (got.cli, got.model, got.effort) == ("claude", "opus", "low") and "keep helper on Opus" in why
+    got, _ = runner.route_job(job, dataclasses.replace(pr, cli="codex"), {"cli": "codex"})   # his tool is not replaced
+    assert (got.cli, got.model) == ("codex", "gpt-6.2-sol")                       # and opus is not a codex model
+    write([{"scope": {"agent": "helper"}, "use": {"cli": "codex"}, "owner_words": "helper on codex"}])
+    got, _ = runner.route_job(job, pr, {})
+    assert (got.cli, got.model) == ("codex", "gpt-6.2-sol")                       # a tool alone gets the picker's model
+    write([{"scope": {"agent": "helper", "until": "next month"}, "use": {"model": "opus"}, "owner_words": "opus for now"}])
+    got, why = runner.route_job(job, pr, {})
+    assert got.model == "opus" and "'next month' is not a date" in why
+
+
+def test_grok_helper_jobs_use_its_cheapest_model_and_fast_needs_the_machine(data, monkeypatch, tmp_path):
+    from sutradhar_agent import adapters, profiles, routing, runner, settings
+    assert routing.light("grok")["model"] == "grok-4.7" and routing.light("claude")["model"] == "haiku"
+    settings.change("fast_when", "live")
+    monkeypatch.setattr(routing, "offered_check", lambda cli, m: m != "grok-4.7-build-fast")
+    job = {"kind": "talk", "agent": "a", "created_by": "owner", "attempts": 1}
+    assert runner.route_job(job, profiles.Profile(name="a", cli="grok"), {})[0].model == "grok-4.7"

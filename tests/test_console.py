@@ -3203,3 +3203,27 @@ def test_a_tool_out_of_credits_is_passed_over_until_a_run_on_it_succeeds(site):
         assert console.tool_can_run("codex") == (True, None) and "codex" not in console.CREDITS_OUT
     finally:
         console.CREDITS_OUT.pop("codex", None)
+
+
+def test_work_held_for_credits_waits_for_the_owner_not_three_hours(site):
+    """T-0205: a job whose tool is out of credits is held until the owner presses Try now (at most eight days), and
+    the runner is told the hold the console kept; Claude's own result text counts as saying so."""
+    client, console, remote, _ = site
+    from sutradhar_agent import limits
+    assert limits.out_of_credits("Credit balance is too low") and limits.out_of_credits("x ERROR: Your workspace is out of credits.")
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "x"})
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert str(job["id"]) == str(jid)
+    try:
+        held = api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": 180, "cli": "codex", "how": "credits", "reason": "out of credits"})
+        assert held["minutes"] == 8 * 1440 and "codex" in console.CREDITS_OUT
+        with console.S.pool.connection() as c:
+            left = c.execute("select extract(epoch from not_before - now()) / 86400 as d from jobs where id = %s", (jid,)).fetchone()["d"]
+        assert left > 7.9
+    finally:
+        console.CREDITS_OUT.pop("codex", None)
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
