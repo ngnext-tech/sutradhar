@@ -419,7 +419,7 @@ def relayed(text: str, me: str) -> list[tuple[str, str]]:
     that exists. The owner still reads the whole answer."""
     known, out = profiles.all_profiles(), []
     for line in text.splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
+        if "```" in line or "~~~" in line:          # a fence anywhere on the line: after a list marker, a quote, ...
             break
         m = RELAY.match(line)
         if m and m.group(1) != me and m.group(1) in known:
@@ -1085,6 +1085,12 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                 api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": env["NG_NEXT_SUTRADHAR_SESSION_ID"], "cli": pr.cli})
             except (ApiError, Offline):
                 pass
+    elif p.get("resume_session") and session_here(cwd, str(p["resume_session"]), pr.cli):
+        # codex and grok: a step the owner approved, carried out in the session of the job stopped on it, as for claude
+        stopped = str(p["resume_session"])
+        env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = stopped, "1"
+        prompt = "\n\n".join([ask] + ([CONVERSATION] if reviews(pr) else []))
+        log(f"job {jid[:8]} carries out an approved step in the {pr.cli} session it was stopped in, {stopped[:8]}")
     elif go_on:
         # codex and grok: the next turn of a thread in its own session, as for claude above
         env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"

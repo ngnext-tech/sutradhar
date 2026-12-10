@@ -966,7 +966,8 @@ def test_the_runner_carries_an_agents_lines_to_another_agent(site, monkeypatch):
                 "~~~\n```\nTO chiefy: a backtick example in a tilde fence\n~~~\n"
                 "```\nTO chiefy: after a fence that never closes\n"
                 "```\ntext\n~~~\nTO chiefy: in an open backtick fence after a tilde line\n"
-                " ````\n```\nTO chiefy: in an indented longer fence\n```\n ````\n<thread-notes>\nDone.")
+                " ````\n```\nTO chiefy: in an indented longer fence\n```\n ````\n<thread-notes>\n"
+                "- ```\n  TO chiefy: in a fence after a list marker\n  ```\nDone.")
         monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: adapters.Result(True, said, 0, ""))
         monkeypatch.setattr(runner, "split_message", lambda *a: False)
         runner.handle(job, api, "runner-t", 60)
@@ -1094,6 +1095,28 @@ def test_the_tool_beside_send_does_not_decide_the_split(site, monkeypatch):
         prof.write_text(was, encoding="utf-8")
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+def test_an_approved_step_of_a_codex_agent_runs_in_the_session_it_was_stopped_in(site, monkeypatch):
+    """The review of 0.9.81 found the stopped session resumed for claude only: a codex or grok agent's approved step
+    started a fresh session, without what the agent knew."""
+    from sutradhar_agent import adapters, runner
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.enqueue_job(c, "owner", "call", agent="helper", front=True, payload={
+            "instruction": "The owner approved this action, which you were stopped on earlier: {}", "approval": str(uuid.uuid4()),
+            "reply_thread": "agent/helper", "resume_session": "c0dec0de-0000-4000-8000-000000000001", "cli": "codex"})
+    seen = []
+    monkeypatch.setattr(runner, "session_here", lambda cwd, sid, cli="claude": sid.startswith("c0dec0de") and cli == "codex")
+    monkeypatch.setattr(runner, "gate_unproven", lambda cli: "")
+    monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda pr, prompt, cwd, env, t: (
+        seen.append((env.get("NG_NEXT_SUTRADHAR_RESUME"), env.get("NG_NEXT_SUTRADHAR_RESUME_SAY"), prompt)),
+        adapters.Result(True, "Done.", 0, ""))[1])
+    runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+    assert seen and seen[0][:2] == ("c0dec0de-0000-4000-8000-000000000001", "1")
+    assert seen[0][2].startswith("The owner approved this action") and "Standing rules" not in seen[0][2]
 
 
 def test_a_continued_turn_is_given_the_notes_of_a_first_turn_again():
