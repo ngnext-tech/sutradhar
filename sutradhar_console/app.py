@@ -1981,7 +1981,7 @@ def unresolved_anywhere(c: psycopg.Connection, base: str = "", head: str = "") -
             return any(s["head"] == f["head"] for s in later)
         # another commit from this base: any later ship from it answers, as on its ticket; and a ticket closed
         # without one (the owner set the change aside) leaves nothing standing for other changes
-        return bool(later) or f["ticket_status"] == "done"
+        return bool(later) or f["ticket_status"] in ("done", "dropped")
     return [f for f in rows if f["verdict"] == "fix first" and (f["base"] == base or f["head"] == head) and not answered(f)]
 
 
@@ -2141,7 +2141,7 @@ def api_review_ask(ctx=Depends(signed)):
                               + (f" (on {f['ticket_id']})" if f.get("ticket_id") and f["ticket_id"] != tid else "")
                               + f" said fix first\n\n{f['findings']}" for f in open_)
         if context:
-            earlier += ("\n\n# For context only: another commit from this base, rejected on a ticket still open\n\n"
+            earlier += ("\n\n# For context only: another commit from this base, rejected on a ticket not yet closed\n\n"
                         "These are not findings on this change. Read them only to see whether this change repeats them.\n\n"
                         + "\n\n".join(f"## {f['ticket_id']}: {f['base'][:12]}..{f['head'][:12]}\n\n{f['findings']}" for f in context))
         last = {"verdict": "fix first", "findings": earlier} if open_ else None

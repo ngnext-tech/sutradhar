@@ -3165,7 +3165,7 @@ def test_a_commit_rejected_on_one_ticket_is_not_accepted_through_another(site):
         z, hz = "b" * 40, "c" * 40
         add(tids[1], "fix first", hz, z, "1. old idea")
         assert [f["head"] for f in console.unresolved_anywhere(c, base=z, head="d" * 40)] == [hz]
-        store.append(c, console.S.owner, tids[1], "ticket.changed", {"set": {"status": "done", "evidence": ["set aside"]}})
+        store.append(c, console.S.owner, tids[1], "ticket.changed", {"set": {"status": "dropped", "evidence": ["set aside"]}})
         assert console.unresolved_anywhere(c, base=z, head="d" * 40) == []
         assert [f["head"] for f in console.unresolved_anywhere(c, base=z, head=hz)] == [hz]   # the commit itself stays rejected
         # on another ticket the same commit is shown the earlier findings, whatever its own history
@@ -3177,3 +3177,7 @@ def test_a_commit_rejected_on_one_ticket_is_not_accepted_through_another(site):
         # a later ship from the base that rejected it answers the fix first, on any ticket
         add(tids[1], "ship", h1, x)
         assert console.unresolved_anywhere(c, base=x, head=h1) == [] and console.accepted_commit(c, h1)
+    # a first pass told of another commit's findings reads them as context, never as fixes to check
+    from sutradhar_agent import runner
+    assert "not to be checked as fixed" in runner.earlier_brief(1) and "check that each finding is fixed" not in runner.earlier_brief(1)
+    assert "check that each finding is fixed" in runner.earlier_brief(2)

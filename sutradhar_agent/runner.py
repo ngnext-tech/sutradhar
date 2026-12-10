@@ -559,6 +559,19 @@ from . import questions  # noqa: E402
 REVIEW_MOST_BYTES = 500 * 2**20        # a review's tree, unpacked, is never larger than this
 
 
+def earlier_brief(pass_no: int) -> str:
+    """What the reviewer is told about earlier-findings.md. A later pass checks that each finding is fixed; a first
+    pass holds only another commit's findings, for context, never to be checked as fixed."""
+    if pass_no > 1:
+        return ("\nThis is a later pass. Earlier reviews said fix first; every finding of theirs that no ship has covered "
+                "is in `earlier-findings.md` in this folder. Read all of it, check that each finding is fixed, and that the "
+                "fixes opened nothing new. A section marked for context only is about another commit: do not check it as "
+                "fixed.\n")
+    return ("\n`earlier-findings.md` in this folder holds findings a review made on another commit from the same base. "
+            "They are not findings on this change and are not to be checked as fixed; read them only to see whether this "
+            "change repeats any of them.\n")
+
+
 def review_lens(rv: dict) -> str:
     """What the reviewer is asked to look for. A fresh session of the same model gets its own question first, and
     still the whole list unless the change is small: being fresh never makes a review narrower."""
@@ -638,9 +651,7 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
         return failed(f"the earlier findings this pass must check are not on this machine ({earlier.name})")
     if rv.get("before_file"):
         (folder / "earlier-findings.md").write_bytes(earlier.read_bytes())
-        before = ("\nThis is a later pass. Earlier reviews said fix first; every finding of theirs that no ship has covered "
-                  "is in `earlier-findings.md` in this folder. Read all of it, check that each finding is fixed, and that "
-                  "the fixes opened nothing new.\n")
+        before = earlier_brief(int(rv.get("pass") or 1))
     else:
         before = ("\nThis is the second pass. The first pass found what follows; check that each finding is fixed, and that "
                   "the fixes opened nothing new:\n\n" + str(rv["before"]) + "\n") if rv.get("before") else ""
