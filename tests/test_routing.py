@@ -159,6 +159,24 @@ def test_a_change_to_the_tools_own_code_is_hard_at_any_size(data):
         assert routing.tier_for("codereview", lines=3, paths=[path])[0] == 1, path
 
 
+def test_his_model_for_a_message_keeps_its_tool(data):
+    """Found by the review of 0.9.81: Opus chosen beside Send, and a rule moving the agent to grok, started grok with
+    `-m opus`. His model keeps its own tool; no tool is started with another tool's model."""
+    import dataclasses
+    from sutradhar_agent import profiles, runner
+    (data / "routing-rules.json").write_text(json.dumps([{"scope": {"agent": "helper", "kind": "talk"}, "use": {"cli": "grok"},
+                                                          "owner_words": "use grok when I talk to helper"}]), encoding="utf-8")
+    try:
+        pr = profiles.Profile(name="helper", cli="claude")
+        job = {"kind": "talk", "agent": "helper", "created_by": "owner", "attempts": 1}
+        got, why = runner.route_job(job, dataclasses.replace(pr, model="opus"), {"model": "opus"})
+        assert (got.cli, got.model) == ("claude", "opus"), (got, why)
+        got, _ = runner.route_job(job, pr, {})
+        assert got.cli == "grok" and got.model != "opus"
+    finally:
+        (data / "routing-rules.json").unlink()
+
+
 def test_a_fast_model_belongs_to_its_own_tool():
     """Found by the review of 0.9.81: a rule naming grok's fast model, with no tool, started claude with that name."""
     from sutradhar_agent import routing

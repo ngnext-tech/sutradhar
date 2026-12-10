@@ -102,11 +102,16 @@ def split_message(job: dict, api: Client, pr, me, thread: str, cwd: str) -> bool
     api.message("owner", thread, intake.listing(asks, ids, leftover), signer=me, message_id=uuid.uuid5(uuid.UUID(jid), "listing"))
     p = job.get("payload") or {}
     chosen = {k: p[k] for k in ("cli", "model", "effort") if p.get(k)}      # his choice beside Send holds for every ask
-    own = profiles.all_profiles().get(pr.name)
-    if "cli" not in chosen and own and pr.cli != own.cli:
-        # a routing rule moved his message to another tool (a rule for talk does not match the asks' kind, call):
-        # every ask stays on the tool his message was routed to
-        chosen["cli"] = pr.cli
+    # A routing rule from his words for his messages (kind talk) does not match the asks (kind call): what it gave the
+    # message, tool, model and effort, goes with every ask where his own choice did not already say
+    from . import routing
+    rule = routing.owner_rule(pr.name, "talk", str(job.get("ticket_id") or ""))
+    use = routing.apply_rule(rule) if rule else {}
+    for k in ("cli", "model", "effort"):
+        if use.get(k) and k not in chosen:
+            chosen[k] = use[k]
+    if chosen.get("model") and "cli" in chosen and routing.belongs_elsewhere(chosen["cli"], chosen["model"]):
+        chosen.pop("model")         # never one tool's model on another
     for n, (a, tid) in enumerate(zip(asks, ids)):
         others = ", ".join(t for t in ids if t != tid)
         api.call("POST", "/api/jobs", {"id": str(uuid.uuid5(uuid.UUID(jid), f"work-{n}")), "agent": pr.name, "kind": "call", "ticket": tid,
@@ -680,11 +685,13 @@ def route_job(job: dict, pr, p: dict):
     whys = []
     # the tool: the message's (already set on pr by the caller), else the rule's, else the profile's
     cli = pr.cli
-    if not p.get("cli") and use["cli"] and use["cli"] != pr.cli:
+    if not p.get("cli") and use["cli"] and use["cli"] != pr.cli and not (
+            p.get("model") and routing.belongs_elsewhere(use["cli"], str(p["model"]))):
+        # (his model chosen for the message is of the agent's tool: his choice wins over the rule's tool)
         cli = use["cli"]
         whys.append(f"tool {use['why']}")
     # the model: the message's, else the rule's (for this tool), else the profile's (for its own tool), else the picker's
-    if p.get("model"):
+    if p.get("model") and not routing.belongs_elsewhere(cli, str(p["model"])):
         model, src = str(p["model"]), f"model chosen by {asked_by}"
     elif use["model"] and not routing.belongs_elsewhere(cli, use["model"]) and (
             use["cli"] == cli if use["cli"] else (not p.get("cli") or routing.row_of(cli, use["model"]))):
