@@ -438,6 +438,16 @@ def relay(api: Client, me, job: dict, said: str) -> None:
             log(f"job {job['id'][:8]} could not carry a line of {me.name}'s answer to {to}: {e}")
 
 
+CONVERSATION = ("## Not a review\n\nThis is a conversation with the owner, not a review of a change: answer what was "
+                "said in your own words, and do not end with a verdict line. The review format in your profile is for "
+                "the reviews you are given with a change to read.")
+
+
+def reviews(pr: profiles.Profile) -> bool:
+    """A reviewer: its profile tells it to end with a verdict line."""
+    return bool(re.search(r"verdict:\s*(ship|fix first)", pr.brief or "", re.I))
+
+
 def approved_step(job: dict) -> bool:
     """A step the owner approved on the console: queued by the console in his name for that approval.
     An agent's own call is never one, whatever its payload says."""
@@ -510,6 +520,8 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
         parts.append(NOTES_RULE)
     if p.get("answer_only"):
         parts.append(questions.NOTE)
+    if reviews(pr):         # a review is only ever a codereview job; this is not one (T-0209)
+        parts.append(CONVERSATION)
     parts.append(f"## The ask, from {job['created_by']}\n\n{ask}")
     return "\n\n".join(x for x in parts if x), ask
 

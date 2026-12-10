@@ -981,6 +981,37 @@ def test_the_runner_carries_an_agents_lines_to_another_agent(site, monkeypatch):
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
 
+def test_a_reviewer_talked_to_is_in_a_conversation_not_a_review(site, monkeypatch):
+    """The owner talked to the code reviewer; every reply ended "verdict: fix first", as its profile
+    says a review must (T-0209 row e)."""
+    from sutradhar_agent import adapters, runner
+    client, console, remote, root = site
+    client.post("/login", data={"password": "a long password"})
+    api = Via(client, remote["runner-t"])
+    prof = root / "data" / "agents" / "helper.md"
+    was = prof.read_text(encoding="utf-8")
+    seen = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
+        seen.append(prompt), adapters.Result(True, "Here is what I think.", 0, ""))[1])
+    monkeypatch.setattr(runner, "split_message", lambda *a: False)
+    try:
+        for brief in ('You review changes.\nEnd with one line: "verdict: ship" or "verdict: fix first".\n', "You help.\n"):
+            prof.write_text(was.replace("You help.\n", brief), encoding="utf-8")
+            with console.S.pool.connection() as c:
+                c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            client.post("/talk/helper", data={"text": "What do you make of the alerts from the small server"},
+                        headers={"X-Requested-With": "fetch"})
+            runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        reviewer, helper = seen
+        assert "This is a conversation with the owner, not a review of a change" in reviewer
+        assert "do not end with a verdict line" in reviewer
+        assert "not a review of a change" not in helper
+    finally:
+        prof.write_text(was, encoding="utf-8")
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_the_second_answer_becomes_the_rule(site):
     client, console, remote, _ = site
     from sutradhar_agent.gate import classify, fingerprint
