@@ -100,10 +100,12 @@ def split_message(job: dict, api: Client, pr, me, thread: str, cwd: str) -> bool
         api.event(tid, "ticket.created", {"fields": fields}, signer=me, event_id=uuid.uuid5(uuid.UUID(jid), f"ask-{n}"))
         ids.append(tid)
     api.message("owner", thread, intake.listing(asks, ids, leftover), signer=me, message_id=uuid.uuid5(uuid.UUID(jid), "listing"))
+    p = job.get("payload") or {}
+    chosen = {k: p[k] for k in ("cli", "model", "effort") if p.get(k)}      # his choice beside Send holds for every ask
     for n, (a, tid) in enumerate(zip(asks, ids)):
         others = ", ".join(t for t in ids if t != tid)
         api.call("POST", "/api/jobs", {"id": str(uuid.uuid5(uuid.UUID(jid), f"work-{n}")), "agent": pr.name, "kind": "call", "ticket": tid,
-                                       "payload": {"for_owner": True, "reply_thread": thread, "from_message": jid,
+                                       "payload": {"for_owner": True, "reply_thread": thread, "from_message": jid, **chosen,
                                                    **({"cwd": a["folder"], "cwd_why": a["folder_why"]} if a["folder"] else {}),
                                                    "instruction": (
                                            f"This is ask {n + 1} of {len(asks)} from one message of the owner's. His words for it: "
@@ -438,6 +440,9 @@ def relay(api: Client, me, job: dict, said: str) -> None:
             log(f"job {job['id'][:8]} could not carry a line of {me.name}'s answer to {to}: {e}")
 
 
+READ_ONLY_NOTE = ("## You work read-only\n\nYour profile runs you read-only, and the tool this message was given to has "
+                  "no read-only mode. Read, look things up and report; do not edit a file, commit, push, deploy, restart, send "
+                  "or change anything in this run. If the work needs a change, say what you would change and stop.")
 CONVERSATION = ("## Not a review\n\nThis is a conversation with the owner, not a review of a change: answer what was "
                 "said in your own words, and do not end with a verdict line. The review format in your profile is for "
                 "the reviews you are given with a change to read.")
@@ -520,6 +525,8 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
         parts.append(NOTES_RULE)
     if p.get("answer_only"):
         parts.append(questions.NOTE)
+    elif p.get("read_only_told"):
+        parts.append(READ_ONLY_NOTE)
     if reviews(pr):         # a review is only ever a codereview job; this is not one (T-0209)
         parts.append(CONVERSATION)
     parts.append(f"## The ask, from {job['created_by']}\n\n{ask}")
@@ -931,6 +938,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         ro = pr.mode in set(questions.READ_ONLY.values())
         pr = dataclasses.replace(pr, cli=asked, model=str(p.get("model") or ""),
                                  mode=questions.READ_ONLY.get(asked, "") if ro else "")
+        if ro and asked not in questions.READ_ONLY:         # no such mode: it is told, as a question is
+            p = job["payload"] = {**p, "read_only_told": True}
         run = adapters.ADAPTERS[asked]
         log(f"job {jid[:8]} is done with {asked} for this once, by the owner's choice")
     if job.get("kind") == "codereview":

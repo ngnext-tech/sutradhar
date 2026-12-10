@@ -1045,15 +1045,23 @@ def test_the_tool_beside_send_does_not_decide_the_split(site, monkeypatch):
     api = Via(client, remote["runner-t"])
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
-    split = []
-    monkeypatch.setattr(runner, "split_message", lambda job, *a: split.append(job["id"]) or True)
     monkeypatch.setattr(runner, "gate_unproven", lambda cli: "")
+    # The real split, with the helper's answer given: each ask keeps the tool chosen beside Send (the review of
+    # 0.9.81 found the pieces ran on the agent's own tool).
+    monkeypatch.setattr(runner, "helper", lambda prompt, cwd, t: (
+        '[{"words": "Please rename the function in the server", "title": "Rename the function", "done_means": "Renamed", '
+        '"lane": "engineering"}, {"words": "add a test for it", "title": "Add a test", "done_means": "Tested", "lane": "engineering"}]'))
+    monkeypatch.setattr(runner, "choose_folder", lambda text, api, jid, home, tf="": (home, ""))
     jid = client.post("/talk/helper", data={"text": "Please rename the function in the server and also add a test for it",
                                             "tool": "codex"}, headers={"X-Requested-With": "fetch"}).json()["id"]
     job = api.call("POST", "/api/jobs/claim")["job"]
     assert job["id"] == jid and job["payload"].get("cli") == "codex"
     runner.handle(job, api, "runner-t", 60)
-    assert split == [jid]
+    with console.S.pool.connection() as c:
+        kids = c.execute("select payload from jobs where payload->>'from_message' = %s", (jid,)).fetchall()
+    assert len(kids) == 2 and all(k["payload"].get("cli") == "codex" for k in kids), kids
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     # An agent that works read-only stays read-only on the tool chosen beside Send (it lost its mode before).
     from sutradhar_agent import adapters
     prof = root / "data" / "agents" / "helper.md"
@@ -1068,6 +1076,14 @@ def test_the_tool_beside_send_does_not_decide_the_split(site, monkeypatch):
                     headers={"X-Requested-With": "fetch"})
         runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
         assert seen == ["read-only"]
+        # Grok has no read-only mode: it is told in its instructions to read only (found by the review of 0.9.81)
+        told = []
+        monkeypatch.setitem(adapters.ADAPTERS, "grok", lambda pr, prompt, cwd, env, t: (
+            told.append((pr.mode, prompt)), adapters.Result(True, "Read it.", 0, ""))[1])
+        client.post("/talk/helper", data={"text": "Rename the function in runner.py", "tool": "grok"},
+                    headers={"X-Requested-With": "fetch"})
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        assert told and told[0][0] == "" and "## You work read-only" in told[0][1]
     finally:
         prof.write_text(was, encoding="utf-8")
     with console.S.pool.connection() as c:
