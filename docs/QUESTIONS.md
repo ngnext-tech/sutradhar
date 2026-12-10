@@ -19,8 +19,8 @@ agent that ships on it has acted on a guess about the answer it never gave. The 
 
 1. **The mark.** When the owner sends a message to an agent, the console looks for a "?" outside fenced code
    blocks, as his rule says ("except code blocks"). If there is one, the job is marked `answer_only`. A block hides
-   its lines only when its fence starts at the very beginning of a line and a matching closing fence, also at the
-   start of a line, follows: such a block is always top-level. A fence inside a list or quote, or an unclosed one,
+   its lines only when its fence starts at the very beginning of a line and the block ends at the first closing fence Markdown
+   accepts (up to three spaces, the same character, at least as long): such a block is always top-level. A fence inside a list or quote, or an unclosed one,
    hides nothing. Inline code hides nothing: a "?" in `ls?` makes a question too. Five review passes found Markdown forms
    that let inline code hide a real question; reading only blocks ends that, and the error left is answering what
    was meant as a command.

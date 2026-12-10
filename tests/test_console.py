@@ -3084,11 +3084,13 @@ def test_a_question_of_the_owners_is_answered_read_only(site, monkeypatch):
     # only a fenced code block hides a "?", as his rule says; inline code hides nothing, and doubt counts as text
     assert not questions.asks("run this\n```\nwhat?\n```\ndeploy") and not questions.asks("~~~~\nwhat?\n~~~~~\nship it")
     assert not questions.asks("```python\nx = a ? b : c\n```\nGo")
+    assert not questions.asks("```\nwhat?\n   ```\nship it")                 # a closing fence may be indented up to three
     for text in ("Run `ls -la?` now", "```guide.md``` Is the guide ready?", "```\nunclosed fence, is it ready?",
                  "- Use a literal backtick: `\n- Use `foo\n  bar` as the example. Is the guide ready? If so, update `guide.md`.",
                  "Use `~~~` for examples. Is the guide ready?",
                  "- Example:\n  ```text\n  sample\n\nIs the guide ready? If so, update `guide.md`.\n\n```",
-                 "  ```\n  what?\n  ```", "Use \\` literally. Is it ready? Update \\`guide.md."):
+                 "  ```\n  what?\n  ```",
+                 "```text\nsample\n  ```\n\nIs the guide ready? If so, update `guide.md`.\n\n```", "Use \\` literally. Is it ready? Update \\`guide.md."):
         assert questions.asks(text), text
     client.post("/login", data={"password": "a long password"})
     api = Via(client, remote["runner-t"])

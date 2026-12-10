@@ -23,7 +23,9 @@ def strip_code(text: str) -> str:
         m = OPEN.match(lines[i])
         if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
             mark = m.group(1)
-            close = re.compile(r"^" + re.escape(mark[0]) + "{" + str(len(mark)) + r",}[ \t]*$")
+            # the block ends at the first closing fence CommonMark accepts: up to three spaces, the same character,
+            # at least as long
+            close = re.compile(r"^ {0,3}" + re.escape(mark[0]) + "{" + str(len(mark)) + r",}[ \t]*$")
             end = next((j for j in range(i + 1, len(lines)) if close.match(lines[j])), None)
             if end is not None:
                 i = end + 1
