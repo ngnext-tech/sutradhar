@@ -14,9 +14,10 @@ OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\n]*)$")
 
 
 def strip_inline(line: str) -> str:
-    """One line without its inline code spans, read the way CommonMark reads them: outside code a backslash escapes
-    the next character (so two cancel out); an unescaped run of backticks opens a span that closes at the next run of
-    exactly the same length on the line, with backslashes literal inside; a run that is never closed is plain text."""
+    """Text without its inline code spans, read the way CommonMark reads them: outside code a backslash escapes the
+    next character (so two cancel out); an unescaped run of backticks opens a span that closes at the next run of
+    exactly the same length, which may be on a later line of the same paragraph but never past a blank line, with
+    backslashes literal inside; a run that is never closed is plain text."""
     out, i, n = [], 0, len(line)
     while i < n:
         ch = line[i]
@@ -34,6 +35,8 @@ def strip_inline(line: str) -> str:
         run = j - i
         k, close = j, -1
         while k < n:
+            if line.startswith("\n", k) and line[k + 1:].lstrip(" \t").startswith("\n"):
+                break                       # a blank line ends the paragraph: no span crosses it
             if line[k] == "`":
                 m = k
                 while m < n and line[m] == "`":
@@ -69,7 +72,7 @@ def strip_code(text: str) -> str:
                 continue
         out.append(lines[i])
         i += 1
-    return "\n".join(strip_inline(x) for x in out)
+    return strip_inline("\n".join(out))
 
 
 READ_ONLY = {"claude": "plan", "codex": "read-only"}
