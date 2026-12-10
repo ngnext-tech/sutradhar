@@ -28,7 +28,7 @@ Sutradhar's own small jobs (splitting a long message into asks, choosing the fol
 
 ## Carrying on with another tool in one tap
 
-Since 0.9.61 the line at the top of the page for a tool at its limit has a button for each other tool ("Carry on with codex", "Carry on with grok"). One tap moves the held jobs of that tool and model to the other tool at once, and new work for it is done with the other tool as it comes, until the limit's reset; the agents stay the same. A review asks the tool carried on with first, at any tier (Grok included, which otherwise reviews only hard changes). A line says that it is so, with a "Stop" button. Nothing is carried on without that tap. The choice is kept in the data folder (`state/carry-on.json`).
+Since 0.9.61 the line at the top of the page for a tool at its limit has a button for each other tool ("Carry on with codex", "Carry on with grok"). One tap moves the held jobs of that tool and model to the other tool at once, and new work for it is done with the other tool as it comes, until the limit's reset; the agents stay the same. A review asks the tool carried on with first, at any tier (Grok included, which otherwise reviews only hard changes), unless that tool wrote the change or worked on its ticket: a review is never done by the tool that wrote what it reads. A line says that it is so, with a "Stop" button. Nothing is carried on without that tap. The choice is kept in the data folder (`state/carry-on.json`).
 
 Sutradhar's own small jobs use the tools in `helper_tool` in the order given ("codex, grok"); the next is used only while the one before cannot answer.
 
