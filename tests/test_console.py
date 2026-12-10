@@ -3080,22 +3080,14 @@ def test_a_question_of_the_owners_is_answered_read_only(site, monkeypatch):
     other (docs/QUESTIONS.md)."""
     client, console, remote, _ = site
     from sutradhar_agent import adapters, questions, runner
-    assert questions.asks("Compact done ?") and questions.asks("go ahead with both?")
-    assert not questions.asks("run `ls?` then\n```\nwhat?\n```\ndeploy") and not questions.asks("go")
-    assert questions.asks("Use `~~~` for examples. Is the guide ready? If so, update it.")   # a fence opens only at a line start
-    assert questions.asks("Use `` ` `` for a backtick. Is the guide ready? If so, update `guide.md`.")   # runs match by length
-    assert not questions.asks("Run ``a?`b`` now") and questions.asks("Is `x ready?")       # an unclosed span hides nothing
-    assert questions.asks("```guide.md``` Is the guide ready? If so, update it.")   # not a fence: backticks in its info
-    assert questions.asks("Use \\` literally. Is the guide ready? If so, update \\`guide.md.")   # escaped: no code
-    assert questions.asks("```\nunclosed fence, is it ready?")                       # an unclosed fence hides nothing
-    assert not questions.asks("~~~~\nwhat?\n~~~~~\nship it")                          # closed by a longer run of ~
-    assert questions.asks("Use `C:\\` as the path. Is the guide ready? If so, update `guide.md`.")   # \ is literal in code
-    assert questions.asks("Use \\\\`x` as an example. Is the guide ready? If so, update `guide.md`.")  # \\ cancel out
-    assert not questions.asks("Run `ls -la?` now") and not questions.asks("Use ``a ` b?`` here")
-    assert questions.asks("Use `foo\nbar` as the example. Is the guide ready? If so, update `guide.md`.")  # a span may cross a line
-    assert questions.asks("Use `foo\n\nIs it ready? `x`")                               # never past a blank line
-    assert questions.asks("- Use a literal backtick: `\n- Is the guide ready? If so, update `guide.md`.")   # list items
-    assert not questions.asks("Run `ls -la?` and `git status?` now")                      # both readings: code
+    assert questions.asks("Compact done ?") and questions.asks("go ahead with both?") and not questions.asks("go")
+    # only a fenced code block hides a "?", as his rule says; inline code hides nothing, and doubt counts as text
+    assert not questions.asks("run this\n```\nwhat?\n```\ndeploy") and not questions.asks("~~~~\nwhat?\n~~~~~\nship it")
+    assert not questions.asks("```python\nx = a ? b : c\n```\nGo")
+    for text in ("Run `ls -la?` now", "```guide.md``` Is the guide ready?", "```\nunclosed fence, is it ready?",
+                 "- Use a literal backtick: `\n- Use `foo\n  bar` as the example. Is the guide ready? If so, update `guide.md`.",
+                 "Use `~~~` for examples. Is the guide ready?", "Use \\` literally. Is it ready? Update \\`guide.md."):
+        assert questions.asks(text), text
     client.post("/login", data={"password": "a long password"})
     api = Via(client, remote["runner-t"])
     with console.S.pool.connection() as c:

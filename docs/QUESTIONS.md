@@ -17,11 +17,12 @@ agent that ships on it has acted on a guess about the answer it never gave. The 
 
 ## How it works
 
-1. **The mark.** When the owner sends a message to an agent, the console looks for a "?" outside fenced code and
-   inline code. If there is one, the job is marked `answer_only`. A "?" inside code does not count; any other does,
-   including one in a link. Doubt counts as text: a fence hides its lines only with a proper opening line and a
-   matching closing line, and an inline span only when an unescaped backtick run is closed by one of the same length.
-   An unclosed fence or span hides nothing, so the worst mistake is answering what was meant as a command.
+1. **The mark.** When the owner sends a message to an agent, the console looks for a "?" outside fenced code
+   blocks, as his rule says ("except code blocks"). If there is one, the job is marked `answer_only`. A block hides
+   its lines only when it opens on a line of its own and a matching closing line follows; an unclosed one hides
+   nothing. Inline code hides nothing: a "?" in `ls?` makes a question too. Five review passes found Markdown forms
+   that let inline code hide a real question; reading only blocks ends that, and the error left is answering what
+   was meant as a command.
 2. **The run.** The runner starts the tool in its own read-only mode where it has one: Claude in plan mode, Codex in
    its read-only sandbox. Grok has none: it is only told. The agent is told to answer and stop, and that reading and
    looking things up to build the answer is fine. A question is not split into tickets.
