@@ -1971,13 +1971,17 @@ def unresolved_anywhere(c: psycopg.Connection, base: str = "", head: str = "") -
     ship from the base answered. A commit rejected on one ticket stays rejected on every other: a review of it is
     given these findings, and it is not an accepted base until a ship of it answers them. Rejection follows the
     commit id, not the change: the same change under a new id is a new commit (docs/REVIEW.md, Limits)."""
-    rows = c.execute("select verdict, head, base, findings, ticket_id, coalesce(done_at, created_at) as at from code_reviews "
-                     "where state = 'done' and (base = %s or head = %s or verdict = 'ship') order by at", (base, head)).fetchall()
+    rows = c.execute("select r.verdict, r.head, r.base, r.findings, r.ticket_id, coalesce(r.done_at, r.created_at) as at, "
+                     "coalesce(t.fields->>'status', '') as ticket_status from code_reviews r left join tickets t on t.id = r.ticket_id "
+                     "where r.state = 'done' and (r.base = %s or r.head = %s or r.verdict = 'ship') order by at",
+                     (base, head)).fetchall()
     def answered(f: dict) -> bool:
         later = [s for s in rows if s["verdict"] == "ship" and s["at"] > f["at"] and s["base"] == f["base"]]
         if f["head"] == head:       # this very commit: only a ship of it answers
             return any(s["head"] == f["head"] for s in later)
-        return bool(later)          # another commit from this base: any later ship from it answers, as on its ticket
+        # another commit from this base: any later ship from it answers, as on its ticket; and a ticket closed
+        # without one (the owner set the change aside) leaves nothing standing for other changes
+        return bool(later) or f["ticket_status"] == "done"
     return [f for f in rows if f["verdict"] == "fix first" and (f["base"] == base or f["head"] == head) and not answered(f)]
 
 
@@ -2130,14 +2134,19 @@ def api_review_ask(ctx=Depends(signed)):
         # All of them, whole, in a file of the review's own: nothing is cut to fit a prompt.
         open_ = unresolved(c, tid)
         seen_heads = {(f["base"], f["head"], f["at"]) for f in open_}
-        open_ = open_ + [f for f in unresolved_anywhere(c, base=base[0], head=head[0])
-                         if (f["base"], f["head"], f["at"]) not in seen_heads]       # the same commit on other tickets
+        elsewhere = [f for f in unresolved_anywhere(c, base=base[0], head=head[0]) if (f["base"], f["head"], f["at"]) not in seen_heads]
+        open_ = open_ + [f for f in elsewhere if f["head"] == head[0]]     # this very commit, rejected on another ticket
+        context = [f for f in elsewhere if f["head"] != head[0]]           # another commit from this base, still in hand
         earlier = "\n\n".join(f"## Review of {f['base'][:12]}..{f['head'][:12]}"
                               + (f" (on {f['ticket_id']})" if f.get("ticket_id") and f["ticket_id"] != tid else "")
                               + f" said fix first\n\n{f['findings']}" for f in open_)
+        if context:
+            earlier += ("\n\n# For context only: another commit from this base, rejected on a ticket still open\n\n"
+                        "These are not findings on this change. Read them only to see whether this change repeats them.\n\n"
+                        + "\n\n".join(f"## {f['ticket_id']}: {f['base'][:12]}..{f['head'][:12]}\n\n{f['findings']}" for f in context))
         last = {"verdict": "fix first", "findings": earlier} if open_ else None
-        second = bool(last)
-        epath = files.save(f"{tid}-earlier-findings.md", earlier.encode("utf-8")) if open_ else None
+        second = bool(open_)
+        epath = files.save(f"{tid}-earlier-findings.md", earlier.encode("utf-8")) if (open_ or context) else None
         asker = profiles.all_profiles().get(who)
         # Whatever the caller says, a tool that did work on this ticket is not "another tool" for its review. With no
         # runs on record, an agent that asks is taken to have written it with its own tool, whatever it names.
@@ -2158,7 +2167,7 @@ def api_review_ask(ctx=Depends(signed)):
                   "diff": str(dpath), "worked": worked, "unrecorded": unrecorded, "submodules": moved,
                   "author_cli": str(d.get("author_cli") or ""), "author_model": str(d.get("author_model") or ""),
                   "head": head[0], "base": base[0], "lines": lines, "small": small, "pass": 2 if second else 1,
-                  "before": (last["findings"][:6000] if second else ""), "before_file": str(epath or ""), "id": str(rid)}
+                  "before": (earlier[:6000] if epath else ""), "before_file": str(epath or ""), "id": str(rid)}
         waits = "wait" in pick
         payload = {"review": review, **({} if waits else {"cli": pick["cli"], **({"model": pick["model"]} if pick["model"] else {})})}
         store.enqueue_job(c, who, "codereview", agent=agent.name, ticket=tid, runner=agent.runner or None, payload=payload,

@@ -3161,6 +3161,13 @@ def test_a_commit_rejected_on_one_ticket_is_not_accepted_through_another(site):
         assert console.unresolved(c, tids[0]) == []              # inside its ticket the fix first is answered
         # an unrelated change from the same base is not burdened with it: the real fix answered it for that base
         assert console.unresolved_anywhere(c, base=x, head="a" * 40) == []
+        # a rejection the owner set aside, closing its ticket with no ship from the base, burdens no other change
+        z, hz = "b" * 40, "c" * 40
+        add(tids[1], "fix first", hz, z, "1. old idea")
+        assert [f["head"] for f in console.unresolved_anywhere(c, base=z, head="d" * 40)] == [hz]
+        store.append(c, console.S.owner, tids[1], "ticket.changed", {"set": {"status": "done", "evidence": ["set aside"]}})
+        assert console.unresolved_anywhere(c, base=z, head="d" * 40) == []
+        assert [f["head"] for f in console.unresolved_anywhere(c, base=z, head=hz)] == [hz]   # the commit itself stays rejected
         # on another ticket the same commit is shown the earlier findings, whatever its own history
         got = console.unresolved_anywhere(c, base=x, head=h1)
         assert [f["ticket_id"] for f in got] == [tids[0]] and "pay nothing" in got[0]["findings"]
