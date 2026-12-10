@@ -28,11 +28,18 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Paths whose change is hard work whatever its size. This tool is itself a gate: its own code at any depth (the
 # console, the runner, the review, the command check, signing, the database layer, session sync, the search loader),
 # its migrations, its model catalog, its scripts and its install and deploy scripts are hard; its pages (templates),
-# styles and browser scripts, documents and tests are judged by size. A change elsewhere (another
+# styles and browser scripts, documents and tests are judged by size. In any repository migrations, `tools/`, `bin/`
+# and `deploy/` are hard: they run with power wherever they live. A change elsewhere (another
 # repository) whose path has keys, secrets, credentials, billing or payments as a word of any of its names
 # (`src/api_keys.go`, `internal/store_secrets.py`, `apikeys.ts`) is hard too.
 HARD_PATHS = re.compile(r"(^|/)(sutradhar_\w+/(.+/)?[^/]+\.(py|json|sh|ps1|cmd|sql)$|db/migrations/|tools/|bin/|deploy/)"
                         r"|(^|[^a-z])(api_?)?(pay|payments?|billing|secrets?|keys?|credentials?)([^a-z]|$)", re.I)
+
+
+def hard_path(path: str) -> bool:
+    """Whether a changed path is hard work. A step from a lower-case letter or digit to a capital is a word break
+    too, so `storeSecrets.py`, `paymentService.go` and `UserCredentials.java` count as `store_secrets.py` does."""
+    return bool(HARD_PATHS.search(path) or HARD_PATHS.search(re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", path)))
 
 
 def catalog() -> dict:
@@ -90,7 +97,7 @@ def row_of(cli: str, model: str) -> dict | None:
 def tier_for(kind: str, *, answer_only: bool = False, lines: int = 0, special: bool = False, paths=(),
              second_pass: bool = False, chief: bool = False) -> tuple[int, str]:
     """The tier of a piece of work, and why, from facts the console holds."""
-    hard = [p for p in paths if HARD_PATHS.search(str(p))]
+    hard = [p for p in paths if hard_path(str(p))]
     if kind == "codereview":
         if hard:
             return 3, f"it changes {hard[0]}"

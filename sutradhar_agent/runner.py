@@ -879,6 +879,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     if job.get("kind") == "codereview":
         return handle_codereview(job, api, name, pr, me, run, timeout, fail, finish)
     # Which model, at which effort, by the work and the owner's word (docs/ROUTING.md).
+    agent_cli = pr.cli                  # the agent's own tool: intake below goes by it, not by a rule for one job
     try:
         pr, routed = route_job(job, pr, p)
     except RefusedRoute as e:
@@ -915,7 +916,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
 
     # A message of the owner's that may hold several asks is split before any work starts, in an agent's
     # first thread, its inbox. A thread he opened himself is one conversation: each message is its next turn.
-    if job.get("kind") == "talk" and not p.get("bound") and not p.get("answer_only") and pr.cli == "claude" \
+    if job.get("kind") == "talk" and not p.get("bound") and not p.get("answer_only") and agent_cli == "claude" \
             and thread.count("/") < 2 and not pr.chief:
         try:
             if split_message(job, api, pr, me, thread, cwd):

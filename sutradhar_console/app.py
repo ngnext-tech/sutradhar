@@ -1821,7 +1821,7 @@ def tool_can_run(cli: str, model: str = "", runner: str = "") -> tuple[bool, flo
         if credits_out(c, cli):
             return False, None              # out of credits until a run succeeds or the owner says it is refilled
         held = c.execute("select min(not_before) as until from jobs where state = 'queued' and not_before > now() "
-                         "and result->>'held_cli' = %s and (%s = '' or coalesce(result->>'held_model', '') in ('', %s))",
+                         "and result->>'held_cli' = %s and (%s = '' or lower(coalesce(result->>'held_model', '')) in ('', lower(%s)))",
                          (cli, model, model)).fetchone()["until"]
     if held:
         return False, held.timestamp()
@@ -1873,8 +1873,9 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
         others = sorted((t for t in TOOLS_OFFERED if t != author_cli and t not in (worked or ())
                          and (t != "grok" or tier >= 3 or t in carried)), key=lambda t: (t not in carried, t != own_cli))
         cands = [(t, m, "tool") for t in others for m in models_of(t)]
+        # Another model only when the writers are known: the author's model, or the models the ticket's runs name.
         cands += [(author_cli, m, "model") for m in fit(author_cli)
-                  if author_model and m != author_model and m not in (worked_models or ())]   # only with a known author model
+                  if (author_model or worked_models) and m != author_model and m not in worked_models]
         # A fresh session: of the author's model when it is known and the catalog allows it; else of any model of
         # that tool that fits and can run now. A tool the catalog knows never gets a bare-default fresh session.
         row = routing.row_of(author_cli, author_model)
@@ -2733,6 +2734,11 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
     if str(d.get("how") or "") == "credits":
         CREDITS_OUT[cli] = time.time()      # first: a carry below must not keep the review picker from knowing
     other = carry_for(cli, model)
+    with S.pool.connection() as c:
+        # A review is not moved by a carry: it is chosen again at once (the tool carried on with is asked first there,
+        # unless it wrote the change or cannot run), so the owner is never told of a reviewer it may not get.
+        if c.execute("select 1 from jobs where id = %s and kind = 'codereview'", (jid,)).fetchone():
+            other = ""
     if other and other != cli:
         with S.pool.connection() as c:
             j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "

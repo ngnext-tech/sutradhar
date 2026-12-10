@@ -2996,6 +2996,41 @@ def test_the_picker_reads_model_names_as_runs_record_them(site):
     assert runner.REVIEW_LENSES[0] not in runner.review_lens({"fresh": True, "small": True, "pass": 1})
 
 
+def test_a_hold_stops_its_model_after_a_restart_and_a_review_is_never_carried(site, monkeypatch, tmp_path):
+    """Found by the product's review of 0.9.80: a limit names "Fable", the catalog "fable"; and a carry rule moved a
+    review to a tool it may not get, telling the owner so."""
+    client, console, remote, root = site
+    api = Via(client, remote["runner-t"])
+    monkeypatch.setattr(console, "carry_file", lambda: tmp_path / "carry-on.json")
+    told = []
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: told.append(a))
+    console.WINDOWS.clear()
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', 'claude', 0)", (uuid.uuid4(),))
+    jid = uuid.uuid4()
+    with console.S.pool.connection() as c:
+        c.execute("insert into jobs (id, kind, agent, runner, payload, created_by) values (%s, 'call', 'helper', 'runner-t', %s, 'owner')",
+                  (jid, console.Jsonb({"instruction": "x"})))
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+    api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": 600, "cli": "claude", "model": "Fable", "window": "weekly"})
+    console.WINDOWS.clear()                                  # as after a restart: only the job remembers the hold
+    assert console.tool_can_run("claude", "fable")[0] is False
+    assert console.tool_can_run("claude", "")[0] is False   # a run on the default may be Fable
+    # a review out of credits under a carry rule is chosen again, not carried; nobody is told "carried on with"
+    (tmp_path / "carry-on.json").write_text(json.dumps([{"cli": "codex", "model": "", "tool": "grok", "until": 9e12}]))
+    rid = uuid.uuid4()
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        c.execute("insert into jobs (id, kind, agent, runner, payload, created_by) values (%s, 'codereview', 'helper', 'runner-t', %s, 'owner')",
+                  (rid, console.Jsonb({"instruction": "review"})))
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(rid)
+    r = api.call("POST", f"/api/jobs/{rid}/hold", {"minutes": 30, "cli": "codex", "how": "credits", "reason": "out of credits"})
+    assert "carried" not in r and r.get("minutes") == 0, r
+    assert not any("being carried on with" in str(a) for a in told), told
+    console.WINDOWS.clear()
+
+
 def test_a_review_never_runs_a_known_tool_bare_and_honours_pins_and_carries(site, monkeypatch):
     """Found by the product's own review of 0.9.80: a fresh review fell back to the CLI's bare default; a pinned
     tool with no model at the tier waited for ever with no reason; a carry rule was told but not followed."""
@@ -3029,6 +3064,10 @@ def test_a_review_never_runs_a_known_tool_bare_and_honours_pins_and_carries(site
     monkeypatch.setattr(console, "carries", lambda: [])
     p = console.choose_reviewer("codex", "", ["codex"], [], tier=1)
     assert p.get("cli") == "claude", p
+    # 2. a ticket written by Sonnet and Opus, only Claude can run: a model that wrote none of it, never a writer
+    monkeypatch.setattr(console, "TOOLS_OFFERED", ("claude",))
+    p = console.choose_reviewer("claude", "", ["claude"], ["opus", "sonnet"], tier=1)
+    assert p.get("model") not in ("opus", "sonnet") and p.get("how") == "another model of the same tool", p
 
 
 def test_every_way_in_checks_a_setting_and_every_review_checks_the_documents(site):
