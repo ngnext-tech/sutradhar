@@ -1080,8 +1080,9 @@ MODELS_OFFERED = {"claude": ("opus", "sonnet", "fable")}
 def choices_for(pr) -> list[tuple[str, str]]:
     """(value, label) of what the owner can pick for one message: the agent's own first."""
     own = pr.cli or "claude"
-    out = [("", f"{own} · {pr.model} (its own)" if pr.model else f"{own} (its own; the model the work calls for)")]
-    out += [(f"{own}:{m}", f"{own} · {m}") for m in MODELS_OFFERED.get(own, ()) if m != (pr.model or "")]
+    mine = routing.own_model(own, pr.model)      # a model of another tool in the profile is not its model
+    out = [("", f"{own} · {mine} (its own)" if mine else f"{own} (its own; the model the work calls for)")]
+    out += [(f"{own}:{m}", f"{own} · {m}") for m in MODELS_OFFERED.get(own, ()) if m != mine]
     out += [(t, t) for t in TOOLS_OFFERED if t != own]
     return out
 
@@ -1777,6 +1778,8 @@ def api_agent_new(ctx=Depends(signed)):
     model, mode = str(d.get("model") or ""), str(d.get("mode") or "")
     if cli not in NEW_AGENT_CLIS or not WORD.fullmatch(model) or not WORD.fullmatch(mode):
         raise HTTPException(400, f"cli is one of {', '.join(NEW_AGENT_CLIS)}; model and mode are single words")
+    if model and routing.belongs_elsewhere(cli, model):
+        raise HTTPException(400, f"{model} is a model of another tool than {cli}: name a model of {cli}, or none")
     runner = str(d.get("runner") or chief.runner)
     if runner not in set(machines().values()):
         raise HTTPException(400, "runner must be one of " + ", ".join(sorted(set(machines().values()))))
@@ -2408,7 +2411,7 @@ def routine_rows(c, only: str = "") -> tuple[list[dict], dict]:
             how, model = "a script only; no model is started", "none"
         else:
             seen = (ran.get(r.name) or {}).get("model") or ""
-            said = (pr.model if pr else "") or ""
+            said = routing.own_model(cli, pr.model) if pr else ""
             model = (f"{cli}, {seen} in its last run" if seen else f"{cli}, {said} by the agent's profile (no run has recorded one yet)" if said
                      else f"{cli}, the model the work calls for (no run has recorded which yet)")
             how = ("a script first; a model is started only when the script finds something" if r.script
@@ -2526,7 +2529,8 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
     count = {}
     for r in good.values():
         count[r.agent] = count.get(r.agent, 0) + 1
-    agents = [{"name": p.name, "title": p.title, "cli": p.cli or "claude", "model": p.model, "runner": p.runner, "cwd": p.cwd,
+    agents = [{"name": p.name, "title": p.title, "cli": p.cli or "claude", "model": p.model,
+               "own_model": routing.own_model(p.cli or "claude", p.model), "runner": p.runner, "cwd": p.cwd,
                "routines": count.get(p.name, 0)} for p in sorted(profiles.all_profiles().values(), key=lambda p: p.name)]
     by_key = {r["key"]: r for r in rows}
     listed = {k for _, _, groups in SETTING_SECTIONS for _, keys in groups for k in keys}
@@ -3201,6 +3205,9 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                     # routing rule must not send the step to another tool's store (found by the review of 0.9.81)
                     # (the runner records it when the job starts; a choice beside Send is on the job's payload too)
                     **({"cli": str(was.get("cli") or p.get("cli"))} if was.get("cli") or p.get("cli") else {}),
+                    # his model and effort chosen for that message, and the rules for his messages if it was one
+                    **{k: p[k] for k in ("model", "effort") if p.get(k)},
+                    **({"route_as": "talk"} if j["kind"] == "talk" else {}),
                     # the same folder as the job it was stopped in: its session lives under that folder
                     **({"cwd": str(was["cwd"]), "cwd_why": "the folder of the job this step was stopped in"} if was.get("cwd") else {})})
     if request.headers.get("x-requested-with") == "fetch":

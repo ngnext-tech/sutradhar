@@ -91,7 +91,7 @@ You are the chief. The owner gives you requests of any size, as he would to a co
    `sut agent-new`.
 ```
 
-Leave `model` empty to let the picker choose, by the work, from the model catalog (`docs/ROUTING.md`); name a model to fix it.
+Leave `model` empty to let the picker choose, by the work, from the model catalog (`docs/ROUTING.md`); name a model of the agent's tool to fix it (a model of another tool is refused, and one already in a profile is passed over).
 
 ## Limits
 

@@ -259,6 +259,12 @@ def belongs_elsewhere(cli: str, model: str) -> bool:
     return bool(rows) and all(r.get("cli") != cli for r in rows)
 
 
+def own_model(cli: str, model: str) -> str:
+    """The model a profile names, if it is one of its own tool's; "" when the catalog lists it for another tool (it is
+    passed over, so nothing may show it as the agent's model)."""
+    return "" if not model or belongs_elsewhere(cli, model) else model
+
+
 def apply_rule(rule: dict) -> dict:
     use = rule.get("use") or {}
     return {k: str(use.get(k) or "") for k in ("cli", "model", "effort")} | {

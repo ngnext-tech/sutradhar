@@ -1,6 +1,6 @@
 # Which model does the work
 
-Status: built in 0.9.80. Code:
+Status: built in 0.9.80; 0.9.81 closed its edges (another tool's model, split messages, approved steps). Code:
 - `sutradhar_agent/routing.py` (the catalog, tiers, `pick`, the owner's rules, what this machine offers);
 - `sutradhar_agent/models.json` (the catalog shipped with the code);
 - `sutradhar_agent/modelwatch.py` and `tools/model-watch.py` (the weekly watch, its local half);
@@ -85,6 +85,6 @@ An installation adds it as a weekly routine with a script; `docs/ROUTINES.md` ha
 - Prices in the catalog are the makers' list prices. On a subscription they say how fast a model uses up a window, not what is paid.
 - Codex's faster tier and Claude's fast mode are not passed from the command line yet: only Grok's fast model is used for speed.
 - The Send form offers a tool or model, not an effort; an effort for one piece of work is given with `sut call --effort`.
-- An agent job's tool is its profile's, and the picker chooses the model and effort within it, unless the owner chose another tool for that message (beside Send, `sut call --tool`, or a carry-on, `docs/SURVIVE.md`) or a routing rule written from his words names another tool (section 5). When such a message is split into asks, every ask keeps his choice and is routed by the rules for his messages, by the same chooser, so an ask runs where the message would have. A model he chose for a message keeps its own tool: a rule naming another tool does not move it, and no tool is ever started with another tool's model: `sut call --model` with another tool's model is refused when it is asked, and one in a profile is passed over for the next source.
+- An agent job's tool is its profile's, and the picker chooses the model and effort within it, unless the owner chose another tool for that message (beside Send, `sut call --tool`, or a carry-on, `docs/SURVIVE.md`) or a routing rule written from his words names another tool (section 5). When such a message is split into asks, every ask keeps his choice and is routed by the rules for his messages, by the same chooser, so an ask runs where the message would have. A model he chose for a message keeps its own tool: a rule naming another tool does not move it, and no tool is ever started with another tool's model: `sut call --model` with another tool's model is refused when it is asked, and one in a profile is passed over for the next source. A step he approved is routed as the message it was stopped in: the same tool, his model and effort for that message, the rules for his messages, then the profile's model.
 - The out-of-credits mark lives in the console's memory. After a restart the first failed run finds it again.
 - What a machine offers is read by the runner. The console reads its own machine's lists for reviews, which run on the server.

@@ -1249,7 +1249,7 @@ def test_an_approved_step_of_a_codex_agent_runs_in_the_session_it_was_stopped_in
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
         return s
     s = stopped_on("rm -rf alert-folder-two/")
-    assert s.get("beside") is True and s.get("cli") == "codex", s
+    assert s.get("beside") is True and s.get("cli") == "codex" and s.get("route_as") == "talk", s
     # The job's run failed after codex had printed its session: the session and the tool are kept, and the step
     # resumes it (before, a failed run kept neither, and a fresh session of the profile's tool ran the step)
     monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda pr, prompt, cwd, env, t: adapters.Result(
@@ -1309,6 +1309,15 @@ def test_a_call_naming_another_tools_model_keeps_the_profiles_model(site, monkey
             store.enqueue_job(c, "owner", "call", agent="helper", payload={"instruction": "Rename it", "model": "grok-4.7"})
         runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
         assert seen == ["opus"]
+        # the same when the call names the agent's own tool (an approved step carries the tool its job ran on)
+        with console.S.pool.connection() as c:
+            store.enqueue_job(c, "owner", "call", agent="helper", payload={"instruction": "Rename it", "cli": "claude"})
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        assert seen == ["opus", "opus"]
+        # a profile naming another tool's model shows no model as its own
+        prof.write_text(was.replace("runner: runner-t\n", "runner: runner-t\nmodel: grok-4.7\n"), encoding="utf-8")
+        from sutradhar_agent import profiles as profiles_mod
+        assert console.choices_for(profiles_mod.all_profiles()["helper"])[0][1] == "claude (its own; the model the work calls for)"
     finally:
         prof.write_text(was, encoding="utf-8")
         with console.S.pool.connection() as c:

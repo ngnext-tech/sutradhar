@@ -672,7 +672,8 @@ def route_job(job: dict, pr, p: dict):
     kind = str(job.get("kind") or "")
     # An ask split from his message (intake, through a runner, marks it) is routed as that message was: his kind of
     # work, his rules, his waiting, his name on the choice. Only a runner's intake can mark it so.
-    split = p.get("route_as") == "talk" and kind == "call" and str(job.get("created_by") or "").startswith("runner-")
+    split = p.get("route_as") == "talk" and kind == "call" and (str(job.get("created_by") or "").startswith("runner-")
+                                                                 or job.get("created_by") == "owner")
     as_kind = "talk" if split else kind
     his = job.get("created_by") == "owner" or split
     tier, why_tier = routing.tier_for(as_kind, answer_only=bool(p.get("answer_only")), chief=bool(getattr(pr, "chief", False)))
@@ -695,7 +696,7 @@ def route_job(job: dict, pr, p: dict):
             use["cli"] == cli if use["cli"] else (not p.get("cli") or routing.row_of(cli, use["model"]))):
         # a rule's model with no tool was written for the agent's own tool: not for one his message switched to
         model, src = use["model"], f"model {use['why']}"
-    elif pr.model and cli == pr.cli and not p.get("cli") and not routing.belongs_elsewhere(cli, pr.model):
+    elif pr.model and cli == pr.cli and not routing.belongs_elsewhere(cli, pr.model):
         model, src = pr.model, "the model its profile names"
     else:
         got = routing.pick(cli, tier, raise_by=raise_by, can_run=routing.offered_check)

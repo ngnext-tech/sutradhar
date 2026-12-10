@@ -72,7 +72,7 @@
   <p class="hint">An agent is a name, a brief and a set of rules over one of the model tools you already use; agents are not separate programs, and several can be the same tool underneath. Each runs on the machine named here, in its own folder, with its own tool unless you pick another for a message.</p>
   <div class="setcard">{% for a in agents %}
     <a class="setrow agentrow" href="/talk/{{ a.name }}"><div class="setlabel"><label>{{ a.name }}</label><p class="help">{{ a.title }}</p>
-      <p class="from">{{ a.cli }}{% if a.model %} · {{ a.model }}{% else %} · the model the work calls for{% endif %} · {{ (a.runner or "any runner") }} · {{ a.cwd or "the home folder of the runner's user" }}{% if a.routines %} · {{ a.routines }} routine{{ "s" if a.routines > 1 }}{% endif %}</p></div></a>
+      <p class="from">{{ a.cli }}{% if a.own_model %} · {{ a.own_model }}{% else %} · the model the work calls for{% endif %} · {{ (a.runner or "any runner") }} · {{ a.cwd or "the home folder of the runner's user" }}{% if a.routines %} · {{ a.routines }} routine{{ "s" if a.routines > 1 }}{% endif %}</p></div></a>
   {% endfor %}</div>
 </section>
 
