@@ -3155,6 +3155,10 @@ def test_a_commit_rejected_on_one_ticket_is_not_accepted_through_another(site):
             "%s, %s, %s, %s, now() + (select count(*) from code_reviews) * interval '1 second')",
             (uuid.uuid4(), tid, verdict, head, base, findings))
         add(tids[0], "fix first", h1, x, "1. pay.py:3 lets anyone pay nothing.")
+        # the real fix h2 ships on the first ticket and closes it: that does not answer h1 on any other ticket
+        h2 = "9" * 40
+        add(tids[0], "ship", h2, x)
+        assert console.unresolved(c, tids[0]) == []              # inside its ticket the fix first is answered
         # on another ticket the same commit is shown the earlier findings, whatever its own history
         got = console.unresolved_anywhere(c, base=x, head=h1)
         assert [f["ticket_id"] for f in got] == [tids[0]] and "pay nothing" in got[0]["findings"]
