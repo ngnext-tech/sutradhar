@@ -942,6 +942,45 @@ def test_a_request_made_in_a_thread_is_answered_there_and_a_bare_approved_is_sho
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
 
+def test_the_runner_carries_an_agents_lines_to_another_agent(site, monkeypatch):
+    """An agent whose tool has no network in its sandbox could not tell the chief anything: `sut` could not reach
+    the console (T-0209 row d). Lines of its answer that begin "TO <agent>:" are carried by the runner."""
+    from sutradhar_agent import adapters, runner
+    client, console, remote, root = site
+    client.post("/login", data={"password": "a long password"})
+    api = Via(client, remote["runner-t"])
+    other = root / "data" / "agents" / "chiefy.md"
+    other.write_text('---\nname: chiefy\ntitle: "Another test agent"\ncli: claude\nrunner: runner-u\n---\nYou lead.\n',
+                     encoding="utf-8")
+    try:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        jid = client.post("/talk/helper", data={"text": "Look at the memory alerts and tell the lead what you found"},
+                          headers={"X-Requested-With": "fetch"}).json()["id"]
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["id"] == jid
+        said = ("I looked.\nTO chiefy: the hourly memory watch on the small server sends the alert; please stop it.\n"
+                "TO nobody: this agent does not exist\nTO helper: not to itself\n```\nTO chiefy: inside a code block\n```\nDone.")
+        monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: adapters.Result(True, said, 0, ""))
+        monkeypatch.setattr(runner, "split_message", lambda *a: False)
+        runner.handle(job, api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            rows = c.execute("select agent, kind, created_by, runner, payload from jobs where agent = 'chiefy' "
+                             "and state = 'queued'").fetchall()
+        assert len(rows) == 1
+        (r,) = rows
+        assert (r["kind"], r["created_by"], r["runner"]) == ("call", "helper", "runner-u")
+        assert r["payload"]["instruction"] == ("helper says: the hourly memory watch on the small server sends the alert; "
+                                               "please stop it.")
+        last = client.get("/talk/helper/messages").json()["messages"][-1]
+        assert last["sender"] == "helper" and "TO chiefy:" in last["body"]          # the owner sees what was sent
+        assert "TO <agent>:" in runner.HOW                                           # every agent is told how
+    finally:
+        other.unlink()
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_the_second_answer_becomes_the_rule(site):
     client, console, remote, _ = site
     from sutradhar_agent.gate import classify, fingerprint
