@@ -3085,6 +3085,10 @@ def test_a_question_of_the_owners_is_answered_read_only(site, monkeypatch):
     assert questions.asks("Use `~~~` for examples. Is the guide ready? If so, update it.")   # a fence opens only at a line start
     assert questions.asks("Use `` ` `` for a backtick. Is the guide ready? If so, update `guide.md`.")   # runs match by length
     assert not questions.asks("Run ``a?`b`` now") and questions.asks("Is `x ready?")       # an unclosed span hides nothing
+    assert questions.asks("```guide.md``` Is the guide ready? If so, update it.")   # not a fence: backticks in its info
+    assert questions.asks("Use \\` literally. Is the guide ready? If so, update \\`guide.md.")   # escaped: no code
+    assert questions.asks("```\nunclosed fence, is it ready?")                       # an unclosed fence hides nothing
+    assert not questions.asks("~~~~\nwhat?\n~~~~~\nship it")                          # closed by a longer run of ~
     client.post("/login", data={"password": "a long password"})
     api = Via(client, remote["runner-t"])
     with console.S.pool.connection() as c:

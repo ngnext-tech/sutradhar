@@ -10,8 +10,30 @@ like any other. Whether a message means go is the agent's judgment, never this m
 """
 import re
 
-FENCE = re.compile(r"(?ms)^[ \t]*(```|~~~).*?(^[ \t]*\1|\Z)")   # a fence opens only at the start of a line
-INLINE = re.compile(r"(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)")   # a span closes on a run of the same length; an unclosed one hides nothing
+OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\n]*)$")
+INLINE = re.compile(r"(?<![\\`])(`+)(?!`)[^\n]*?(?<![`\\])\1(?!`)")
+
+
+def strip_code(text: str) -> str:
+    """The message without its code, read so that doubt counts as text: a fenced block hides its lines only when
+    it opens on a line of its own (a backtick fence's info string has no backtick) and a closing line of the same
+    character, at least as long, follows; an unclosed fence hides nothing. An inline span hides its text only when
+    an unescaped run of backticks is closed by a run of the same length on the same line."""
+    lines, out, i = (text or "").split("\n"), [], 0
+    while i < len(lines):
+        m = OPEN.match(lines[i])
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            mark = m.group(1)
+            close = re.compile(r"^ {0,3}" + re.escape(mark[0]) + "{" + str(len(mark)) + r",}[ \t]*$")
+            end = next((j for j in range(i + 1, len(lines)) if close.match(lines[j])), None)
+            if end is not None:
+                i = end + 1
+                continue
+        out.append(lines[i])
+        i += 1
+    return INLINE.sub(" ", "\n".join(out))
+
+
 READ_ONLY = {"claude": "plan", "codex": "read-only"}
 
 NOTE = ("## This message is a question: answer it, then stop\n\n"
@@ -23,4 +45,4 @@ NOTE = ("## This message is a question: answer it, then stop\n\n"
 
 def asks(text: str) -> bool:
     """Whether a message holds a "?" outside fenced code and inline code."""
-    return "?" in INLINE.sub(" ", FENCE.sub(" ", text or ""))
+    return "?" in strip_code(text)

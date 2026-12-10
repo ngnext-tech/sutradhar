@@ -19,7 +19,9 @@ agent that ships on it has acted on a guess about the answer it never gave. The 
 
 1. **The mark.** When the owner sends a message to an agent, the console looks for a "?" outside fenced code and
    inline code. If there is one, the job is marked `answer_only`. A "?" inside code does not count; any other does,
-   including one in a link, which errs on the side of answering.
+   including one in a link. Doubt counts as text: a fence hides its lines only with a proper opening line and a
+   matching closing line, and an inline span only when an unescaped backtick run is closed by one of the same length.
+   An unclosed fence or span hides nothing, so the worst mistake is answering what was meant as a command.
 2. **The run.** The runner starts the tool in its own read-only mode where it has one: Claude in plan mode, Codex in
    its read-only sandbox. Grok has none: it is only told. The agent is told to answer and stop, and that reading and
    looking things up to build the answer is fine. A question is not split into tickets.
