@@ -25,20 +25,12 @@ from . import profiles, settings
 
 PACKAGE_CATALOG = Path(__file__).with_name("models.json")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# Paths whose change is hard work whatever its size: the check before commands, keys and signing, settings,
-# migrations and the review gate itself.
-HARD_PATHS = re.compile(r"(^|/)(sutradhar_db/|db/migrations/|sutradhar_agent/(gate|settings|gittree|routing|review|questions|"
-                        r"profiles|limits)\.py|sutradhar_agent/models\.json|sutradhar_console/(access|decisions)\.py)|(^|/)(pay|payment|billing|secret|keys?)[^/]*$",
-                        re.I)
-# In a file that holds more than the gate (the console, the runner), a change is hard when it falls inside one of
-# these functions or settings, or when its changed lines name one.
-HARD_NAMES = {"review_blocks_closing", "accepted_commit", "unresolved", "unresolved_anywhere", "choose_reviewer",
-              "tool_can_run", "credits_out", "runner_only", "signed", "owner", "owner_decision", "api_hold", "gate_settings",
-              "prove_gate", "gate_unproven", "route_job", "handle_codereview", "review_lens", "earlier_brief", "REVIEW_BRIEF",
-              "REVIEW_LENSES", "REVIEW_FRESH", "change_between", "bound_end", "possible_authors", "unrecorded_label"}
-HARD_WORDS = re.compile(r"\b(review_blocks_closing|accepted_commit|unresolved|choose_reviewer|tool_can_run|credits_out|"
-                        r"runner_only|api_review\w*|owner_decision|gate_settings|prove_gate|sign_request|verify_\w+)\b"
-                        r"|Depends\((owner|signed)\)")
+# Paths whose change is hard work whatever its size. This tool is itself a gate: its own Python code (the console,
+# the runner, the review, the command check, signing, the database layer), its migrations, its model catalog and its
+# scripts are hard; its pages, styles, documents and tests are judged by size. A change elsewhere (another
+# repository) whose path says keys, secrets or payments is hard too.
+HARD_PATHS = re.compile(r"(^|/)(sutradhar_(agent|console|db)/[^/]+\.(py|json)$|db/migrations/|tools/[^/]+\.py$|bin/)"
+                        r"|(^|/)(pay|payments?|billing|secrets?|keys?)([^/]*$|/)", re.I)
 
 
 def catalog() -> dict:
@@ -72,15 +64,9 @@ def row_of(cli: str, model: str) -> dict | None:
 
 
 def tier_for(kind: str, *, answer_only: bool = False, lines: int = 0, special: bool = False, paths=(),
-             second_pass: bool = False, chief: bool = False, diff: str = "", names=()) -> tuple[int, str]:
-    """The tier of a piece of work, and why, from facts the console holds. `names`: the functions and settings the
-    changed lines fall inside (change_between works them out)."""
-    hard = [p for p in paths if HARD_PATHS.search(str(p))] or [f"the code of {n}" for n in sorted(set(names) & HARD_NAMES)]
-    if not hard and diff:
-        touched = [m.group(0) for line in diff.splitlines() if line[:1] in "+-" and not line.startswith(("+++", "---"))
-                   for m in [HARD_WORDS.search(line)] if m]
-        if touched:
-            hard = [f"code that names {touched[0]}"]
+             second_pass: bool = False, chief: bool = False) -> tuple[int, str]:
+    """The tier of a piece of work, and why, from facts the console holds."""
+    hard = [p for p in paths if HARD_PATHS.search(str(p))]
     if kind == "codereview":
         if hard:
             return 3, f"it changes {hard[0]}"
@@ -206,6 +192,12 @@ def light(cli: str) -> dict:
     rows = sorted((r for r in catalog().get("models", []) if r.get("cli") == cli and r.get("tiers") and usable(r)
                    and offered_check(cli, r["model"])), key=lambda r: (float(r.get("out") or 0), float(r.get("in") or 0)))
     return {"model": rows[0]["model"], "effort": "low", "why": "the tool has no light model; its cheapest"} if rows else got
+
+
+def belongs_elsewhere(cli: str, model: str) -> bool:
+    """Whether the catalog lists a model for another tool and not for this one (a rule naming opus for codex)."""
+    rows = [r for r in catalog().get("models", []) if str(r.get("model", "")).lower() == (model or "").lower()]
+    return bool(rows) and all(r.get("cli") != cli for r in rows)
 
 
 def apply_rule(rule: dict) -> dict:

@@ -559,6 +559,16 @@ from . import questions  # noqa: E402
 REVIEW_MOST_BYTES = 500 * 2**20        # a review's tree, unpacked, is never larger than this
 
 
+def limit_of(res) -> dict | None:
+    """The usage limit a failed run met, as its CLI reported it or as its words say; marked "credits" when the
+    account is out of credits, which does not pass by itself. None when the failure was no limit. One reading for
+    every kind of job, reviews included."""
+    lim = res.limit or ({"how": "said"} if adapters.limit_minutes(f"{res.error} {res.text}") else None)
+    if lim is not None and limits.out_of_credits(f"{res.error or ''} {res.text or ''}"):
+        lim = {**lim, "how": "credits"}
+    return lim
+
+
 def route_job(job: dict, pr, p: dict):
     """The profile to run a job with, and why. Each piece (tool, model, effort) comes from the first that gives it:
     the owner's explicit choice in the message; a routing rule written from his words; the agent's profile; the
@@ -579,7 +589,8 @@ def route_job(job: dict, pr, p: dict):
     # the model: the message's, else the rule's (for this tool), else the profile's (for its own tool), else the picker's
     if p.get("model"):
         model, src = str(p["model"]), f"model chosen by {asked_by}"
-    elif use["model"] and (use["cli"] == cli if use["cli"] else (not p.get("cli") or routing.row_of(cli, use["model"]))):
+    elif use["model"] and not routing.belongs_elsewhere(cli, use["model"]) and (
+            use["cli"] == cli if use["cli"] else (not p.get("cli") or routing.row_of(cli, use["model"]))):
         # a rule's model with no tool was written for the agent's own tool: not for one his message switched to
         model, src = use["model"], f"model {use['why']}"
     elif pr.model and cli == pr.cli and not p.get("cli"):
@@ -750,7 +761,7 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
         except (ApiError, Offline):
             pass
     if not res.ok:
-        lim = res.limit or ({"how": "said"} if adapters.limit_minutes(f"{res.error} {res.text}") else None)
+        lim = limit_of(res)
         if lim:
             api.call("POST", f"/api/jobs/{jid}/hold", {
                 "minutes": limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(f"{res.error} {res.text}"),
@@ -1006,11 +1017,11 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
             pass
     if not res.ok:
         # A usage limit, as the CLI reported it; else as its words say it. Either way not a failure: it waits.
-        lim = res.limit or ({"how": "said"} if adapters.limit_minutes(f"{res.error} {res.text}") else None)
+        lim = limit_of(res)
         if lim:
             wait = limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(f"{res.error} {res.text}")
-            if limits.out_of_credits(f"{res.error or ''} {res.text or ''}"):      # does not pass by itself: wait long, say so
-                lim, wait = {**lim, "how": "credits"}, max(wait or 0, limits.CREDITS_WAIT_MINUTES)
+            if lim.get("how") == "credits":     # does not pass by itself: the console holds it until Try now
+                wait = max(wait or 0, limits.CREDITS_WAIT_MINUTES)
             held = api.call("POST", f"/api/jobs/{jid}/hold", {
                 "minutes": wait, "cli": pr.cli, "model": lim.get("model") or res.model, "window": lim.get("window", ""),
                 "how": lim.get("how", ""), "reason": (lim.get("said") or res.error or res.text).strip()[-200:]})

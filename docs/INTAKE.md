@@ -21,7 +21,7 @@ Binding is done by the console, before any agent reads the message and with no m
 
 ## 2. A run-on message becomes one ticket per ask
 
-When a message is long enough to hold several asks (joined with and, also, then; several sentences), the runner makes one small model call that lists the asks, on the light (tier 0) model of the helper tool from the model catalog, at low effort (`docs/ROUTING.md`). That list is not trusted as it comes:
+When a message is long enough to hold several asks (joined with and, also, then; several sentences), the runner makes one small model call that lists the asks, on the light (tier 0) model of the helper tool from the model catalog, or that tool's cheapest model when it has no light one (Grok today), at low effort (`docs/ROUTING.md`). That list is not trusted as it comes:
 
 - **Each ask must be his own words, found in the message as written.** An ask the model paraphrased or made up is thrown out.
 - **Words that ended up in no ask are shown to him,** not dropped ("Not placed in any ticket: ...").

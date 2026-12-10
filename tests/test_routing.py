@@ -130,15 +130,14 @@ def test_the_model_watch_reports_new_gone_and_retiring_models(data, monkeypatch)
     assert "learn.chatgpt.com/docs/models" in text
 
 
-def test_a_change_to_signing_review_or_the_gate_is_hard_at_any_size(data):
+def test_a_change_to_the_tools_own_code_is_hard_at_any_size(data):
     from sutradhar_agent import routing
-    for path in ("sutradhar_db/signing.py", "sutradhar_agent/review.py", "sutradhar_agent/gate.py", "db/migrations/0020.sql"):
-        assert routing.tier_for("codereview", lines=3, paths=[path])[0] == 3, path
-    # in the console, a change is hard when its changed lines touch the gate's own code
-    diff = "--- a/sutradhar_console/app.py\n+++ b/sutradhar_console/app.py\n-    if r[\"verdict\"] == \"fix first\":\n+    if review_blocks_closing(c, tid):\n"
-    assert routing.tier_for("codereview", lines=2, paths=["sutradhar_console/app.py"], diff=diff)[0] == 3
-    plain = "--- a/sutradhar_console/app.py\n+++ b/sutradhar_console/app.py\n-<h1>Talk</h1>\n+<h1>Talk to an agent</h1>\n"
-    assert routing.tier_for("codereview", lines=2, paths=["sutradhar_console/app.py"], diff=plain)[0] == 1
+    for path in ("sutradhar_db/signing.py", "sutradhar_agent/review.py", "sutradhar_agent/gate.py", "db/migrations/0020.sql",
+                 "sutradhar_console/app.py", "sutradhar_agent/runner.py", "sutradhar_agent/models.json", "tools/model-watch.py"):
+        assert routing.tier_for("codereview", lines=1, paths=[path])[0] == 3, path
+    for path in ("sutradhar_console/templates/talk.html", "sutradhar_console/static/app.css", "docs/ROUTING.md"):
+        assert routing.tier_for("codereview", lines=3, paths=[path])[0] == 1, path
+    assert routing.tier_for("codereview", lines=3, paths=["src/payments/refund.go"])[0] == 3      # another repository too
 
 
 def test_sutradhars_own_small_jobs_use_the_catalogs_light_model(data, monkeypatch, tmp_path):
@@ -159,13 +158,21 @@ def test_an_effort_chosen_alone_still_lets_the_picker_choose_the_model(data):
     assert (got.model, got.effort) == ("sonnet", "high") and "effort chosen by you" in why and "cheapest" in why
 
 
-def test_an_edit_inside_the_gates_own_function_is_hard(data):
-    from sutradhar_agent import routing
-    from sutradhar_console import app as console
-    src = ["import re\n", "\n", "def review_blocks_closing(c, tid):\n", "    x = 1\n", "    return ''\n", "\n", "TITLE = 'Talk'\n"]
-    assert console.enclosing(src, 3) == "review_blocks_closing" and console.enclosing(src, 6) == "TITLE"
-    assert routing.tier_for("codereview", lines=2, paths=["sutradhar_console/app.py"], names=["review_blocks_closing"])[0] == 3
-    assert routing.tier_for("codereview", lines=2, paths=["sutradhar_console/app.py"], names=["talk_page"])[0] == 1
+def test_a_rule_never_puts_one_tools_model_on_another(data):
+    from sutradhar_agent import profiles, runner
+    (data / "routing-rules.json").write_text(json.dumps([{"scope": {"agent": "helper"}, "use": {"cli": "codex", "model": "opus"},
+                                                          "owner_words": "codex, opus"}]), encoding="utf-8")
+    got, _ = runner.route_job({"kind": "call", "agent": "helper", "created_by": "owner", "attempts": 1},
+                              profiles.Profile(name="helper", cli="claude"), {})
+    assert (got.cli, got.model) == ("codex", "gpt-6.2-sol")
+
+
+def test_a_review_that_meets_an_empty_balance_is_held_as_out_of_credits(data):
+    from types import SimpleNamespace as NS
+    from sutradhar_agent import runner
+    said = NS(limit=None, error="", text="ERROR: Your workspace is out of credits. Ask your workspace owner to refill.")
+    assert runner.limit_of(said)["how"] == "credits"
+    assert runner.limit_of(NS(limit=None, error="boom", text="")) is None
 
 
 def test_each_piece_comes_from_the_first_that_gives_it(data):

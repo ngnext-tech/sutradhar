@@ -1062,7 +1062,7 @@ MODELS_OFFERED = {"claude": ("opus", "sonnet", "fable")}
 def choices_for(pr) -> list[tuple[str, str]]:
     """(value, label) of what the owner can pick for one message: the agent's own first."""
     own = pr.cli or "claude"
-    out = [("", f"{own}{' · ' + pr.model if pr.model else ''} (its own)")]
+    out = [("", f"{own} · {pr.model} (its own)" if pr.model else f"{own} (its own; the model the work calls for)")]
     out += [(f"{own}:{m}", f"{own} · {m}") for m in MODELS_OFFERED.get(own, ()) if m != (pr.model or "")]
     out += [(t, t) for t in TOOLS_OFFERED if t != own]
     return out
@@ -2061,17 +2061,7 @@ def plain(x: bytes) -> bool:
         return False
 
 
-def enclosing(lines: list[str], i: int) -> str:
-    """The top-level function, class or setting that line i of a Python file falls inside, or ""."""
-    for k in range(min(i, len(lines) - 1), -1, -1):
-        line = lines[k]
-        if line[:1] not in (" ", "\t", "\n", "") and not line.startswith(("#", ")", "]", "}")):
-            m = re.match(r"(?:async\s+)?(?:def|class)\s+(\w+)|(\w+)\s*[:=]", line)
-            return (m.group(1) or m.group(2)) if m else ""
-    return ""
-
-
-def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, bool, list[str]]:
+def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, bool]:
     """What changed from base to head, worked out here from the two checked trees: the paths, the lines added and
     removed outside documents and tests, the diff the reviewer reads, and whether anything in it is not plain text
     (a mode, a link, a submodule, a binary file), which always gets a full review."""
@@ -2095,7 +2085,7 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
         m = members[id(arc)][path]
         return m.linkname.encode("utf-8", "surrogateescape") if m.issym() else tars[id(arc)].extractfile(m).read()
 
-    out, lines, special, inside = [], 0, False, set()
+    out, lines, special = [], 0, False
     for path in changed:
         a_mode = base_ix[path][0].decode() if path in base_ix else ""
         b_mode = head_ix[path][0].decode() if path in head_ix else ""
@@ -2112,11 +2102,7 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
             ta = (a or b"").decode("utf-8").splitlines(keepends=True)
             tb = (b or b"").decode("utf-8").splitlines(keepends=True)
             hunk = list(difflib.unified_diff(ta, tb, f"a/{path}", f"b/{path}"))
-            if path.endswith(".py"):        # which functions and settings the change falls inside (routing's tier)
-                for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ta, tb, autojunk=False).get_opcodes():
-                    if tag != "equal":
-                        inside.update(n for n in (enclosing(ta, i1), enclosing(tb, j1), enclosing(ta, max(i2 - 1, i1)),
-                                                 enclosing(tb, max(j2 - 1, j1))) if n)
+
             body = hunk[2:]                     # the two header lines; every later + or - line is a change, whatever follows it
             n = sum(1 for x in body if x[:1] in "+-")
             out.extend(header + hunk)
@@ -2137,7 +2123,7 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
         tf.close()
     kind = lambda p: "added" if p not in base_ix else "deleted" if p not in head_ix else "changed"
     paths = [f"Every path this change touches ({len(changed)}):\n"] + [f"  {kind(p)}: {p}\n" for p in changed] + ["\n"]
-    return changed, lines, "".join(paths + out).encode("utf-8", "replace"), special, sorted(inside)
+    return changed, lines, "".join(paths + out).encode("utf-8", "replace"), special
 
 
 @app.post("/api/reviews")
@@ -2150,7 +2136,7 @@ def api_review_ask(ctx=Depends(signed)):
         if not c.execute("select 1 from tickets where id = %s", (tid,)).fetchone():
             raise HTTPException(404, "no such ticket")
     base, head = bound_end(d, "base"), bound_end(d, "head")
-    changed, lines, diff, special, touched = change_between(base, head)
+    changed, lines, diff, special = change_between(base, head)
     rid = uuid.uuid4()
     with S.pool.connection() as c:
         # 1: a ship covers the change it read. After a ticket's first review, a review starts where the ticket's
@@ -2203,8 +2189,7 @@ def api_review_ask(ctx=Depends(signed)):
             if not worked:
                 raise HTTPException(400, "who wrote this change is not known: the ticket has no runs, and the caller is "
                                          "not an agent; say which tool wrote it (sut review --author-cli)")
-        tier, tier_why = routing.tier_for("codereview", lines=lines, special=special, paths=changed, names=touched,
-                                          diff=diff.decode("utf-8", "replace") if isinstance(diff, bytes) else str(diff or ""))
+        tier, tier_why = routing.tier_for("codereview", lines=lines, special=special, paths=changed)
         pick = unrecorded_label(choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked,
                                                 worked_models, tier=tier, raise_by=1 if second else 0), unrecorded)
         small = lines < settings.get("review_small_lines") and not special and tier < 3     # a hard change: the whole list
@@ -2369,7 +2354,7 @@ def routine_rows(c, only: str = "") -> tuple[list[dict], dict]:
             seen = (ran.get(r.name) or {}).get("model") or ""
             said = (pr.model if pr else "") or ""
             model = (f"{cli}, {seen} in its last run" if seen else f"{cli}, {said} by the agent's profile (no run has recorded one yet)" if said
-                     else f"{cli}, its own default (no run has recorded which yet)")
+                     else f"{cli}, the model the work calls for (no run has recorded which yet)")
             how = ("a script first; a model is started only when the script finds something" if r.script
                    else "a model every time it comes due")
         rows.append({"name": r.name, "agent": r.agent, "enabled": r.enabled, "schedule": r.schedule, "when": schedule_words(r.schedule),

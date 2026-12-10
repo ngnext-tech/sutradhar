@@ -2009,7 +2009,7 @@ def test_the_owner_picks_the_tool_for_one_message(site, monkeypatch):
     with console.S.pool.connection() as c:                                # nothing else is in the way of this test's job
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     page = client.get("/talk/helper")
-    assert page.status_code == 200 and '<select name="tool"' in page.text and "claude (its own)" in page.text and ">codex<" in page.text
+    assert page.status_code == 200 and '<select name="tool"' in page.text and "claude (its own; the model the work calls for)" in page.text and ">codex<" in page.text
     assert '<option value="claude:opus">claude · opus</option>' in page.text   # another model of its own tool, for when one is at its limit
     assert client.post("/talk/helper", data={"text": "x", "tool": "abacus"}, headers={"X-Requested-With": "fetch"}).status_code == 400
     mid = client.post("/talk/helper", data={"text": "Count the files here.", "tool": "codex"}, headers={"X-Requested-With": "fetch"}).json()["id"]

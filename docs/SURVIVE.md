@@ -14,7 +14,7 @@ If a run ends because the CLI says the plan's limit was reached, the job is not 
 
 ## An account out of credits is not a window that resets (0.9.72)
 
-Some accounts run on credits (a team workspace, prepaid use): when they run out, nothing comes back at a reset; someone must add credits. The runner tells this from the CLI's words ("out of credits", "ask your workspace owner to refill"), holds the job until the owner presses "Try now" (at most eight days) instead of trying again every half hour, and the owner is told that the account needs a refill and that "Try now" starts the held work once it has one. Since 0.9.80 the picker also passes that tool over until a run on it succeeds or "Try now" is pressed, and a review held for it moves to another tool at once (`docs/ROUTING.md`).
+Some accounts run on credits (a team workspace, prepaid use): when they run out, nothing comes back at a reset; someone must add credits. The runner tells this from the CLI's words ("out of credits", "ask your workspace owner to refill"), holds the job until the owner presses "Try now" (at most eight days) instead of trying again every half hour, and the owner is told that the account needs a refill and that "Try now" starts the held work once it has one. Since 0.9.80 the picker also passes that tool over until a run on it succeeds or "Try now" is pressed, and a review held for it, whether its own run or an earlier one found the empty balance, moves to another tool at once (`docs/ROUTING.md`).
 
 ## A held job does not hold back other work (0.9.72)
 
