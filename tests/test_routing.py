@@ -149,6 +149,14 @@ def test_a_change_to_the_tools_own_code_is_hard_at_any_size(data):
         assert routing.tier_for("codereview", lines=3, paths=[path])[0] == 3, path
     for path in ("src/payload.py", "src/display.go", "src/keyboard.ts", "src/monkeys.py", "src/KeyboardLayout.tsx", "src/payloadParser.py"):
         assert routing.tier_for("codereview", lines=3, paths=[path])[0] == 1, path
+    # found by the review after 0.9.80 shipped: names are split into words, an acronym before a word included,
+    # and a word that only looks sensitive because two words were glued (PayLoad) is not
+    for path in ("src/ISecretStore.java", "src/DBCredentials.go", "src/AWSSecrets.py", "src/getHTTPSSecret.py",
+                 "src/HTTPSCredentials.java", "pkg/JWTKeys.go", "src/IBillingService.java", "src/XMLSecrets.go",
+                 "src/billing2/run.go", "src/DisplayPay.ts"):
+        assert routing.tier_for("codereview", lines=3, paths=[path])[0] == 3, path
+    for path in ("ui/PayLoad.ts", "src/payLoad.ts", "src/HotKey.ts", "src/KeyWords.py", "src/secretary.py", "src/keyring_ui.py"):
+        assert routing.tier_for("codereview", lines=3, paths=[path])[0] == 1, path
 
 
 def test_sutradhars_own_small_jobs_use_the_catalogs_light_model(data, monkeypatch, tmp_path):

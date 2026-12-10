@@ -29,17 +29,38 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # console, the runner, the review, the command check, signing, the database layer, session sync, the search loader),
 # its migrations, its model catalog, its scripts and its install and deploy scripts are hard; its pages (templates),
 # styles and browser scripts, documents and tests are judged by size. In any repository migrations, `tools/`, `bin/`
-# and `deploy/` are hard: they run with power wherever they live. A change elsewhere (another
-# repository) whose path has keys, secrets, credentials, billing or payments as a word of any of its names
-# (`src/api_keys.go`, `internal/store_secrets.py`, `apikeys.ts`) is hard too.
-HARD_PATHS = re.compile(r"(^|/)(sutradhar_\w+/(.+/)?[^/]+\.(py|json|sh|ps1|cmd|sql)$|db/migrations/|tools/|bin/|deploy/)"
-                        r"|(^|[^a-z])(api_?)?(pay|payments?|billing|secrets?|keys?|credentials?)([^a-z]|$)", re.I)
+# and `deploy/` are hard: they run with power wherever they live.
+HARD_PATHS = re.compile(r"(^|/)(sutradhar_\w+/(.+/)?[^/]+\.(py|json|sh|ps1|cmd|sql)$|db/migrations/|tools/|bin/|deploy/)", re.I)
+# A change elsewhere (another repository) whose path has keys, secrets, credentials, billing or payments as a word of
+# any of its names is hard too. A name is split into words as a reader splits it: at every mark that is not a letter
+# or digit, where a capital follows a small letter (`storeSecrets`), where an acronym meets a word (`DBCredentials`,
+# `getHTTPSSecret`), and between letters and digits (`billing2`). Two words that make an ordinary word together
+# (`PayLoad`, `HotKey`) are that word.
+WORDS = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
+SENSITIVE = {"pay", "payment", "payments", "billing", "secret", "secrets", "key", "keys", "credential", "credentials",
+             "apikey", "apikeys"}
+GLUED = {"payload", "payloads", "keyboard", "keyboards", "keyframe", "keyframes", "keypad", "keypads", "keyword",
+         "keywords", "keystroke", "keystrokes", "keynote", "keynotes", "hotkey", "hotkeys"}
+
+
+def name_words(name: str) -> list[str]:
+    """The words of one name, in lower case."""
+    return [w.lower() for w in WORDS.findall(name)]
+
+
+def sensitive_name(path: str) -> bool:
+    """Whether a word of any name in the path is about keys, secrets, credentials, billing or payments."""
+    for name in re.split(r"[^A-Za-z0-9]+", path):
+        words = name_words(name)
+        for i, w in enumerate(words):
+            if w in SENSITIVE and not (i + 1 < len(words) and w + words[i + 1] in GLUED) \
+                    and not (i and words[i - 1] + w in GLUED):
+                return True
+    return False
 
 
 def hard_path(path: str) -> bool:
-    """Whether a changed path is hard work. A step from a lower-case letter or digit to a capital is a word break
-    too, so `storeSecrets.py`, `paymentService.go` and `UserCredentials.java` count as `store_secrets.py` does."""
-    return bool(HARD_PATHS.search(path) or HARD_PATHS.search(re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", path)))
+    return bool(HARD_PATHS.search(path) or sensitive_name(path))
 
 
 def catalog() -> dict:
