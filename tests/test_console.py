@@ -3093,7 +3093,9 @@ def test_a_question_of_the_owners_is_answered_read_only(site, monkeypatch):
                  "  ```\n  what?\n  ```",
                  "```text\nsample\n  ```\n\nIs the guide ready? If so, update `guide.md`.\n\n```", 
                  "```text\r\nsample\r\n  ```\r\n\r\nIs the guide ready? If so, update guide.md.\r\n\r\n```",
-                 "<div>\n```\n</div>\n\nIs the guide ready? If so, update guide.md.\n\n```", "Use \\` literally. Is it ready? Update \\`guide.md."):
+                 "<div>\n```\n</div>\n\nIs the guide ready? If so, update guide.md.\n\n```", 
+                 "<pre>\n\n```\n</pre>\n\nIs the guide ready? If so, update guide.md.\n\n```",
+                 "<!--\n\n~~~~\n-->\n\nIs the guide ready? If so, update guide.md.\n\n~~~~", "Use \\` literally. Is it ready? Update \\`guide.md."):
         assert questions.asks(text), text
     client.post("/login", data={"password": "a long password"})
     api = Via(client, remote["runner-t"])
