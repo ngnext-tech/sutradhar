@@ -997,7 +997,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     run = adapters.ADAPTERS[pr.cli]
     log(f"job {jid[:8]} runs on {pr.cli}{' ' + pr.model if pr.model else ''}{', effort ' + pr.effort if pr.effort else ''}: {routed}")
     try:
-        api.call("POST", f"/api/jobs/{jid}/heartbeat", {"cli": pr.cli, "routing": f"{pr.cli} {pr.model or '(its default)'}, effort "
+        api.call("POST", f"/api/jobs/{jid}/heartbeat", {"cli": pr.cli, "ran_model": pr.model, "ran_effort": pr.effort,
+                                                         "routing": f"{pr.cli} {pr.model or '(its default)'}, effort "
                                                          f"{pr.effort or '(its default)'}: {routed}"[:300]})
     except (ApiError, Offline):
         pass
@@ -1005,9 +1006,10 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         pr = dataclasses.replace(pr, mode=questions.READ_ONLY.get(pr.cli, pr.mode))
         log(f"job {jid[:8]} is a question of the owner's: answer only" + (f", {pr.cli} in {pr.mode} mode"
             if pr.cli in questions.READ_ONLY else f"; {pr.cli} has no read-only mode, so it is told only"))
-    if approved_step(job) and pr.mode in set(questions.READ_ONLY.values()):
-        # He approved this exact step on the console: it runs once in the tool's writing mode, even for an agent
-        # that works read-only; the check still lets only that step through (T-0209).
+    if approved_step(job):
+        # He approved this exact step on the console: it runs once in the tool's writing mode, named on the command line
+        # whatever the agent's own mode (a resumed session given none returns to the one it began in, plan for a
+        # question); the check still lets only that step through (T-0209).
         log(f"job {jid[:8]} is a step the owner approved: {pr.cli} with write access for this run, not {pr.mode}")
         pr = dataclasses.replace(pr, mode=WRITE_MODE.get(pr.cli, ""))
     unproven = gate_unproven(pr.cli)   # no agent work unless the check is shown to be called by this CLI

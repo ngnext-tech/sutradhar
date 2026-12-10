@@ -2754,7 +2754,7 @@ def api_alongside(job: uuid.UUID, ctx=Depends(signed)):
 @app.post("/api/jobs/{jid}/heartbeat")
 def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
     who = runner_only(ctx[0])
-    extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd", "routing")} if isinstance(ctx[1], dict) else {}
+    extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd", "routing", "ran_model", "ran_effort")} if isinstance(ctx[1], dict) else {}
     with S.pool.connection() as c:
         j = c.execute("update jobs set heartbeat_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
                       "where id = %s and claimed_by = %s and state = 'claimed' returning agent", (Jsonb(extra), jid, who)).fetchone()
@@ -3206,8 +3206,9 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                     # routing rule must not send the step to another tool's store (found by the review of 0.9.81)
                     # (the runner records it when the job starts; a choice beside Send is on the job's payload too)
                     **({"cli": str(was.get("cli") or p.get("cli"))} if was.get("cli") or p.get("cli") else {}),
-                    # his model and effort chosen for that message, and the rules for his messages if it was one
-                    **{k: p[k] for k in ("model", "effort") if p.get(k)},
+                    # the model and effort that job ran on (it resumes that session: a question, a routine or a message
+                    # each had its own), else his choice for it; and the rules for his messages if it was one
+                    **{k: str(was.get("ran_" + k) or p.get(k)) for k in ("model", "effort") if was.get("ran_" + k) or p.get(k)},
                     **({"route_as": "talk"} if j["kind"] == "talk" or p.get("route_as") == "talk" else {}),
                     # the same folder as the job it was stopped in: its session lives under that folder
                     **({"cwd": str(was["cwd"]), "cwd_why": "the folder of the job this step was stopped in"} if was.get("cwd") else {})})

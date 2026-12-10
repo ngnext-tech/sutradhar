@@ -1333,6 +1333,28 @@ def test_a_call_naming_another_tools_model_keeps_the_profiles_model(site, monkey
         with console.S.pool.connection() as c:
             step = c.execute("select payload from jobs where payload->>'approval' = %s", (str(aid),)).fetchone()["payload"]
         assert step.get("route_as") == "talk", step
+        # the step resumes on the model and effort its job ran on (a question's, a routine's): recorded when the job ran
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            job = store.enqueue_job(c, "owner", "routine", agent="helper", payload={"instruction": "check"})
+        assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(job)
+        api.call("POST", f"/api/jobs/{job}/heartbeat", {"cli": "claude", "ran_model": "haiku", "ran_effort": "low"})
+        api.call("POST", f"/api/jobs/{job}/finish", {"state": "done", "result": {"chars": 3}})
+        with console.S.pool.connection() as c:
+            aid = uuid.uuid4()
+            c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, first_of_type, "
+                      "needed) values (%s, 'delete.files', %s, 'rm', '{}', 'helper', %s, false, 1)", (aid, "b" * 64, job))
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+        with console.S.pool.connection() as c:
+            step = c.execute("select payload from jobs where payload->>'approval' = %s", (str(aid),)).fetchone()["payload"]
+        assert (step.get("cli"), step.get("model"), step.get("effort")) == ("claude", "haiku", "low"), step
+        # it runs on that model, in claude's writing mode named on the command line, though the agent's own mode is empty
+        modes = []
+        monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
+            modes.append((pr.model, pr.mode)), adapters.Result(True, "Done.", 0, ""))[1])
+        prof.write_text(was, encoding="utf-8")
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        assert modes == [("haiku", "bypassPermissions")], modes
     finally:
         prof.write_text(was, encoding="utf-8")
         with console.S.pool.connection() as c:
