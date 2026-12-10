@@ -3061,6 +3061,7 @@ def api_archive_file(runner: str, tool: str, path: str, offset: int = 0, ctx=Dep
 # ---------------------------------------------------------------- the double-question method
 
 TREATMENTS = ("never ask", "always ask", "ask twice")
+UUID_TEXT = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 STOP = ("Do not try another way to do the same thing. Finish what you can without it, and say in your "
         "final answer that this step is waiting on the owner.")
 
@@ -3099,8 +3100,15 @@ def api_gate_check(ctx=Depends(signed)):
             said = f' The owner said: "{a["answer"]}".' if a["answer"] else ""
             return {"allow": False, "approval": str(a["id"]), "reason":
                     f"BLOCKED by Sutradhar: the owner refused this '{typ}' action.{said} Do not attempt it again."}
-        aid = uuid.uuid4()
         job = d.get("job") or None
+        job = job if job and UUID_TEXT.fullmatch(str(job)) else None
+        # A review reads; it never acts and never asks him. A step it would ask about is refused at once (T-0209).
+        if job and c.execute("select 1 from jobs where id = %s and kind = 'codereview'", (job,)).fetchone():
+            return {"allow": False, "reason":
+                    f"BLOCKED by Sutradhar: this is a '{typ}' action, and a review never asks the owner: a review "
+                    "reads, it does not act. Do not try it another way; say in your review that you could not check it, "
+                    "and what you would have checked."}
+        aid = uuid.uuid4()
         c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, "
                   "first_of_type, needed) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                   (aid, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), who, job, first,

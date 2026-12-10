@@ -1012,6 +1012,30 @@ def test_a_reviewer_talked_to_is_in_a_conversation_not_a_review(site, monkeypatc
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
 
+def test_a_review_never_asks_the_owner(site):
+    """A reviewer's probe commands became requests for the owner's approval, which he was then asked
+    to answer and which failed even when approved (T-0209 row f). A review reads; it never asks him."""
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, _ = site
+    helper = Via(client, remote["helper"])
+    with console.S.pool.connection() as c:
+        review = store.enqueue_job(c, "owner", "codereview", agent="helper", payload={"review": {"ticket": "T-0001"}})
+        talk = store.enqueue_job(c, "owner", "talk", agent="helper", payload={"thread": "agent/helper"})
+        before = c.execute("select count(*) as n from approvals").fetchone()["n"]
+    typ, summary, detail = classify("Bash", {"command": "rm -rf probe-folder/"})
+    ask = {"type": typ, "summary": summary, "detail": detail, "fingerprint": fingerprint(typ, detail)}
+    v = helper.call("POST", "/api/gate/check", {**ask, "job": str(review)})
+    assert v["allow"] is False and "approval" not in v and "a review never asks the owner" in v["reason"]
+    assert "say in your review that you could not check it" in v["reason"]
+    with console.S.pool.connection() as c:
+        assert c.execute("select count(*) as n from approvals").fetchone()["n"] == before
+    assert "approval" in helper.call("POST", "/api/gate/check", {**ask, "job": str(talk)})      # other work still asks
+    assert "approval" in helper.call("POST", "/api/gate/check", {**ask, "job": "not-a-job-id"})
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        c.execute("update approvals set state = 'withdrawn', decided_at = now() where state = 'pending'")
+
+
 def test_the_second_answer_becomes_the_rule(site):
     client, console, remote, _ = site
     from sutradhar_agent.gate import classify, fingerprint
