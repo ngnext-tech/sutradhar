@@ -30,6 +30,9 @@
   function linked(label, target) {
     var path = target.replace(/:\d+(?::\d+)?$/, ""), a;
     if (FILE.test(path)) { a = fileLink(path, label); a.title = target; return a; }
+    if (/^\/(talk|waiting|ticket)(\/|\?|#|$)/.test(target)) {          // a page of the console itself
+      a = document.createElement("a"); a.href = target; a.append(label); return a;
+    }
     if (/^https?:\/\//i.test(target)) {
       a = document.createElement("a"); a.href = target; a.rel = "noopener noreferrer"; a.target = "_blank"; a.append(label); return a;
     }

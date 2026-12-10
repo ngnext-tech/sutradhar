@@ -36,6 +36,22 @@ FILLER = re.compile(r"\b(and|also|then|plus|please|pls|kindly|so|ok|okay|now|too
                     r"another thing|hi|hey|hello|thanks|thank you|the|a|an|to|it|that|this)\b", re.I)
 
 
+BARE_APPROVAL = re.compile(r"(?:(?:it'?s|it is|yes|ok|okay|ya|sure|fine)[,.!]?\s+)?(?:approved?|i approve(?: it)?)"
+                           r"(?:\s+(?:it|that|this|now|please))?[.!]*", re.I)
+
+
+def is_bare_approval(text: str) -> bool:
+    """Only "approved" in a few words: an answer to a request for approval, which is given on its card."""
+    return bool(BARE_APPROVAL.fullmatch(" ".join(text.split())))
+
+
+def card_text(links: list[str]) -> str:
+    """The console's answer to a bare "approved" while requests wait: where to answer them."""
+    cards = "; ".join(f"[request {n}]({u})" for n, u in enumerate(links, 1)) if len(links) > 1 else f"[the request]({links[0]})"
+    return ("An approval is given on the request's card, so that it is recorded and signed in your name: "
+            f"{cards}. Nothing was started from this message.")
+
+
 def is_short_reply(text: str) -> bool:
     """A few words that only make sense against something already asked."""
     t = " ".join(text.split())

@@ -894,6 +894,54 @@ def test_an_approved_step_of_a_read_only_agent_runs_with_write_access_once(site,
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
 
+def test_a_request_made_in_a_thread_is_answered_there_and_a_bare_approved_is_shown_the_card(site):
+    """The owner was in a thread he had opened with an agent; its request for approval stood only in the
+    agent's first thread, and his "It's approved", typed as a message, was taken as new work (T-0209 row c)."""
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        c.execute("update approvals set state = 'withdrawn', decided_at = now() where state = 'pending'")
+    t = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
+    jid = client.post(f"/talk/helper?t={t}", data={"text": "Stop the hourly memory watch on the small server please"},
+                      headers={"X-Requested-With": "fetch"}).json()["id"]
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == jid
+    typ, summary, detail = classify("Bash", {"command": "rm -rf the-watch-folder/"})
+    v = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                 "fingerprint": fingerprint(typ, detail), "job": jid})
+    aid = v["approval"]
+    # The agent is told where the card is, so its "waiting for your approval" line carries the link.
+    assert f"[the request](/talk/helper?t={t}#approval-{aid})" in v["reason"]
+    # The card stands in the thread the request came from, with a way back to that thread.
+    page = client.get(f"/talk/helper?t={t}").text
+    assert f'id="approval-{aid}"' in page and f'name="back" value="/talk/helper?t={t}"' in page
+    polled = client.get(f"/talk/helper/messages?t={t}").json()["approvals"]
+    assert [a["id"] for a in polled] == [aid]
+    r = client.post(f"/approval/{aid}", data={"action": "refuse", "text": "", "treat": "", "back": f"/talk/helper?t={t}"})
+    assert r.headers["location"] == f"/talk/helper?t={t}"
+    # A bare "approved" typed while a request waits starts no work: the console answers with the card.
+    v = helper.call("POST", "/api/gate/check", {"type": typ, "summary": "again", "detail": {**detail, "n": 2},
+                                                 "fingerprint": fingerprint(typ, {**detail, "n": 2}), "job": jid})
+    two = v["approval"]
+    api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {"chars": 5}})
+    for words, where in (("It's approved", f"?t={t}"), ("approved", "")):
+        r = client.post(f"/talk/helper{where}", data={"text": words}, headers={"X-Requested-With": "fetch"}).json()
+        assert r.get("asked") == "card"
+        with console.S.pool.connection() as c:
+            assert c.execute("select count(*) as n from jobs where id = %s", (r["id"],)).fetchone()["n"] == 0
+            said = c.execute("select body from messages where thread = %s order by recorded_at desc limit 1",
+                             (f"agent/helper{'/' + t if where else ''}",)).fetchone()["body"]
+        assert f"(/talk/helper?t={t}#approval-{two})" in said and "Nothing was started" in said
+    # With nothing waiting, "approved" is an ordinary message.
+    client.post(f"/approval/{two}", data={"action": "refuse", "text": "", "treat": ""})
+    r = client.post("/talk/helper", data={"text": "approved"}, headers={"X-Requested-With": "fetch"}).json()
+    assert "asked" not in r
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_the_second_answer_becomes_the_rule(site):
     client, console, remote, _ = site
     from sutradhar_agent.gate import classify, fingerprint

@@ -812,16 +812,34 @@ APPROVAL_ROWS = ("select a.*, coalesce((select treatment from risk_rules r where
                  "'always ask') as treatment from approvals a ")
 
 
-def approvals_of(c: psycopg.Connection, agent: str, since: dt.datetime | None = None) -> list[dict]:
+def approvals_of(c: psycopg.Connection, agent: str, since: dt.datetime | None = None, thread: str = "") -> list[dict]:
     """The approval requests an agent's thread shows, oldest first: every one still open, those
     asked since `since`, and those answered or let through in the last hour (so that a card on
-    an open page learns its outcome). A request withdrawn more than a day ago is left out."""
+    an open page learns its outcome). A request withdrawn more than a day ago is left out.
+    `thread`: a thread he opened, which shows the requests made in it; the agent's first thread shows all."""
     since = since or dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)
+    only = ("and exists (select 1 from jobs j where j.id = a.job_id and coalesce(j.payload->>'thread', "
+            "j.payload->>'reply_thread') = %s) " if thread else "")
     return c.execute(
-        APPROVAL_ROWS + "where a.requested_by = %s and (a.state = 'pending' or a.requested_at >= %s "
+        APPROVAL_ROWS + "where a.requested_by = %s " + only + "and (a.state = 'pending' or a.requested_at >= %s "
         "or a.decided_at >= now() - interval '1 hour' or a.used_at >= now() - interval '1 hour') "
         "and not (a.state = 'withdrawn' and a.decided_at < now() - interval '1 day') "
-        "order by a.requested_at desc limit 30", (agent, since)).fetchall()[::-1]
+        "order by a.requested_at desc limit 30", (agent, *([thread] if thread else []), since)).fetchall()[::-1]
+
+
+def card_page(c: psycopg.Connection, who: str, job: str | None) -> str:
+    """Where a request of `who` stands: the thread its job came from, if he opened that thread; else its first thread."""
+    j = c.execute("select payload from jobs where id = %s", (job,)).fetchone() if job else None
+    p = (j or {}).get("payload") or {}
+    m = THREAD_NAME.fullmatch(str(p.get("thread") or p.get("reply_thread") or ""))
+    return thread_page(f"agent/{who}/{m.group(2)}") if m and m.group(1) == who and m.group(2) else f"/talk/{who}"
+
+
+def card_links(c: psycopg.Connection, agent: str) -> list[str]:
+    """Links to the agent's requests that wait for his answer, oldest first."""
+    rows = c.execute("select id, job_id from approvals where requested_by = %s and state = 'pending' "
+                     "order by requested_at", (agent,)).fetchall()
+    return [f"{card_page(c, agent, r['job_id'])}#approval-{r['id']}" for r in rows]
 
 
 SILENT_AFTER = 180          # seconds without a sign of life from a running job before the line says so
@@ -991,7 +1009,7 @@ def talk(request: Request, agent: str, t: str = "", _: str = Depends(owner)):
         threads = agent_threads(c, agent)
         msgs = thread_messages(c, thread)
         pending = waiting_html(waiting_jobs(c, agent), pr.cwd)
-        cards = approvals_of(c, agent, msgs[0]["recorded_at"] if msgs else None) if not t else []
+        cards = approvals_of(c, agent, msgs[0]["recorded_at"] if msgs else None, thread if t else "")
         panel = agent_panel(c, pr)
     here = next((x for x in threads if x["name"] == thread), {})
     # A request that still waits for him stands at the foot of the thread, where he reads and
@@ -1101,6 +1119,12 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
         if not thread_exists(c, thread):
             raise HTTPException(404, "no such thread")
         store.say(c, S.owner, agent, thread, text, message_id=mid)
+        cards = card_links(c, agent) if intake.is_bare_approval(text) else []
+        if cards:
+            store.say(c, S.console, "owner", thread, intake.card_text(cards))
+            if request.headers.get("x-requested-with") == "fetch":
+                return JSONResponse({"id": str(mid), "asked": "card"})
+            return RedirectResponse(thread_page(thread), status_code=303)
         payload = {"thread": thread, "message": str(mid), **with_tool,
                    **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) else {})}
         # A short reply is bound to what is pending by rule, before any agent reads it.
@@ -1135,7 +1159,7 @@ def talk_poll(agent: str, after: str = "", t: str = "", _: str = Depends(owner))
         msgs = thread_messages(c, thread, after)
         jobs = waiting_jobs(c, agent)
         # An agent's approval requests stand in its first thread.
-        cards = [] if t else approvals_of(c, agent, dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1))
+        cards = approvals_of(c, agent, dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1), thread if t else "")
         threads = agent_threads(c, agent)
         pr = profiles.all_profiles().get(agent)
         panel = agent_panel(c, pr) if pr else None
@@ -1153,7 +1177,7 @@ def talk_poll(agent: str, after: str = "", t: str = "", _: str = Depends(owner))
             # The cards of this agent's approval requests, as the page draws them: a card that
             # is new is added, one whose stamp has changed (answered here or elsewhere) is redrawn.
             "approvals": [{"id": str(a["id"]), "stamp": f"{a['state']}-{a['confirmations']}",
-                           "html": card.render(a=a, back=f"/talk/{agent}")} for a in cards],
+                           "html": card.render(a=a, back=thread_page(thread))} for a in cards],
             # The thread list of the panel and this thread's title, which change once a message is said.
             "title": here.get("title", ""),
             "threads_html": templates.get_template("_threads.html").render(threads=threads, thread=thread, here=here,
@@ -3081,13 +3105,15 @@ def api_gate_check(ctx=Depends(signed)):
                   "first_of_type, needed) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                   (aid, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), who, job, first,
                    2 if treatment == "ask twice" else 1))
+        where = card_page(c, who, job) if who in profiles.all_profiles() else ""
     # The push opens the request where it is asked: in the thread of the agent that asked, if it has one.
-    S.push.notify("Approval needed", f"{who} wants to: {typ}",
-                  f"/talk/{who}#approval-{aid}" if who in profiles.all_profiles() else "/waiting",
+    S.push.notify("Approval needed", f"{who} wants to: {typ}", f"{where}#approval-{aid}" if where else "/waiting",
                   tag=f"approval-{aid}", urgent=True)
+    link = (f" When you say that this step waits for his approval, give him the link to it, written exactly so: "
+            f"[the request]({where}#approval-{aid}). He approves there, not by a message.") if where else ""
     return {"allow": False, "approval": str(aid), "reason":
             f"BLOCKED by Sutradhar: this is a '{typ}' action, which needs the owner's own word ({treatment}). "
-            "The owner has been asked on the console. " + STOP}
+            "The owner has been asked on the console." + link + " " + STOP}
 
 
 @app.post("/approval/{aid}")
@@ -3096,7 +3122,7 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
     """The owner's answer to one request, from "Waiting on me" or from the card in the agent's
     thread: the same record, so the two places cannot disagree."""
     text = text.strip()
-    back = back if re.fullmatch(r"/talk/[A-Za-z0-9_.-]+", back) else "/waiting"
+    back = back if re.fullmatch(r"/talk/[A-Za-z0-9_.-]+(\?t=[0-9a-f]{8})?", back) else "/waiting"
     with S.pool.connection() as c:
         a = c.execute("select * from approvals where id = %s for update", (aid,)).fetchone()
         if not a or a["state"] != "pending":
