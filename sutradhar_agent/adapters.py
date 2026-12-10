@@ -391,6 +391,8 @@ def helper_text(tool: str, prompt: str, cwd: str, env: dict, timeout: int) -> st
     attached as for any run. The answer as text; "" if the call gave none."""
     from . import routing               # the catalog's light (tier 0) model of the tool, at low effort
     got = routing.light(tool)
+    if got.get("refuse"):
+        return ""                       # no model may do it: the message goes to its agent whole
     model, effort = got["model"], got["effort"]
     if tool == "codex":
         with tempfile.TemporaryDirectory() as tmp:

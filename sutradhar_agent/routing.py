@@ -53,10 +53,32 @@ def retired(row: dict, today: dt.date | None = None) -> bool:
         return False
 
 
+def never_list() -> set[str]:
+    return {x.strip().lower() for x in str(settings.get("model_never") or "").split(",") if x.strip() and x.strip() != "none"}
+
+
 def usable(row: dict, today: dt.date | None = None) -> bool:
     """A model the picker may choose: not retired, not marked never, not on the owner's never list."""
-    never = {x.strip().lower() for x in str(settings.get("model_never") or "").split(",") if x.strip() and x.strip() != "none"}
-    return not retired(row, today) and not row.get("never") and str(row.get("model", "")).lower() not in never
+    return not retired(row, today) and not row.get("never") and str(row.get("model", "")).lower() not in never_list()
+
+
+def catalog_knows(cli: str) -> bool:
+    """Whether the catalog lists any model of a tool: then a run of it never falls back to the tool's bare default."""
+    return any(r.get("cli") == cli for r in catalog().get("models", []))
+
+
+def tier_walk(tier: int) -> list[int]:
+    """The tier first, then upward, then downward: where to look when a tier has no model."""
+    return [tier, *range(tier + 1, 4), *range(tier - 1, -1, -1)]
+
+
+def fit_models(cli: str, tier: int, role: str = "", can_run=lambda cli, model: True, today: dt.date | None = None) -> list[str]:
+    """The catalog models of a tool for a tier, cheapest first, then those of the stronger tiers, that can run. Never a
+    lighter tier: a review is not done by a weaker model than its tier asks for."""
+    out: list[str] = []
+    for t in range(tier, 4):
+        out += [r["model"] for r in candidates(cli, t, role, today) if r["model"] not in out and can_run(cli, r["model"])]
+    return out
 
 
 def row_of(cli: str, model: str) -> dict | None:
@@ -137,12 +159,15 @@ def pick(cli: str, tier: int, *, role: str = "", fixed_model: str = "", raise_by
         row = row_of(cli, fixed_model)
         return {"model": fixed_model, "effort": effort_for(tier, row, raise_by=raise_by),
                 "why": f"tier {tier}; the model its profile names"}
-    for t in [tier, *range(tier + 1, 4), *range(tier - 1, -1, -1)]:      # the tier, then upward, then downward
+    for t in tier_walk(tier):
         for row in candidates(cli, t, role, today):
             if can_run(cli, row["model"]):
                 near = "" if t == tier else f" (it has none for tier {tier}; tier {t}'s)"
                 return {"model": row["model"], "effort": effort_for(tier, row, raise_by=raise_by),
                         "why": f"tier {tier}; the cheapest {cli} model for it that can run now{near}"}
+    if catalog_knows(cli):              # every model it lists is excluded or absent here: refuse, never the bare default
+        return {"model": "", "effort": "", "refuse": True,
+                "why": f"every {cli} model the catalog lists is retired, marked never, on your never list or not offered here"}
     return {"model": "", "effort": effort_for(tier, None, raise_by=raise_by), "why": f"tier {tier}; the tool's own default"}
 
 
@@ -190,7 +215,7 @@ def light(cli: str) -> dict:
     """The model for Sutradhar's own small jobs: the tool's tier 0 model, else its cheapest model of any tier, at low
     effort. {"model": ""} only when the catalog has nothing usable for the tool."""
     got = pick(cli, 0, can_run=offered_check)
-    if got["model"]:
+    if got["model"] or got.get("refuse"):
         return got
     rows = sorted((r for r in catalog().get("models", []) if r.get("cli") == cli and r.get("tiers") and usable(r)
                    and offered_check(cli, r["model"])), key=lambda r: (float(r.get("out") or 0), float(r.get("in") or 0)))

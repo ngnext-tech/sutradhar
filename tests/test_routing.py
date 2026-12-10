@@ -210,3 +210,22 @@ def test_a_tool_with_no_model_for_the_tier_gets_its_nearest_not_its_bare_default
     got, why = runner.route_job({"kind": "routine", "agent": "g", "created_by": "owner", "attempts": 1},
                                 profiles.Profile(name="g", cli="grok"), {})
     assert got.model == "grok-4.7" and "it has none for tier 1" in why
+
+
+def test_a_tool_whose_every_model_is_excluded_is_refused_not_run_bare(data):
+    from sutradhar_agent import profiles, routing, runner, settings
+    assert routing.fit_models("grok", 1) == ["grok-4.7"]                 # no tier 1 model: the next stronger tier's
+    assert "haiku" not in routing.fit_models("claude", 2)                   # never a lighter tier for a review
+    assert routing.fit_models("claude", 1, can_run=lambda c, m: m != "sonnet")[0] == "opus"
+    settings.change("model_never", "grok-4.7")
+    with pytest.raises(runner.RefusedRoute):
+        runner.route_job({"kind": "call", "agent": "g", "created_by": "owner", "attempts": 1}, profiles.Profile(name="g", cli="grok"), {})
+    assert routing.light("grok").get("refuse") and routing.fit_models("grok", 2) == []
+
+
+def test_the_fast_model_respects_the_never_list(data, monkeypatch):
+    from sutradhar_agent import profiles, runner, settings
+    settings.change("fast_when", "live")
+    settings.change("model_never", "grok-4.7-build-fast")
+    job = {"kind": "talk", "agent": "a", "created_by": "owner", "attempts": 1}
+    assert runner.route_job(job, profiles.Profile(name="a", cli="grok"), {})[0].model == "grok-4.7"

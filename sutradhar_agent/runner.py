@@ -559,6 +559,10 @@ from . import questions  # noqa: E402
 REVIEW_MOST_BYTES = 500 * 2**20        # a review's tree, unpacked, is never larger than this
 
 
+class RefusedRoute(Exception):
+    """No model may do this work: every one the catalog lists for its tool is excluded."""
+
+
 def limit_of(res) -> dict | None:
     """The usage limit a failed run met, as its CLI reported it or as its words say; marked "credits" when the
     account is out of credits, which does not pass by itself. None when the failure was no limit. One reading for
@@ -597,11 +601,13 @@ def route_job(job: dict, pr, p: dict):
         model, src = pr.model, "the model its profile names"
     else:
         got = routing.pick(cli, tier, raise_by=raise_by, can_run=routing.offered_check)
+        if got.get("refuse"):
+            raise RefusedRoute(got["why"])
         model, src = got["model"], got["why"]
         # the faster speed only when the owner waits on his own message, he allows it, and this machine has it
         fast = (routing.row_of(cli, model) or {}).get("fast_model")
         if fast and settings.get("fast_when") == "live" and kind == "talk" and job.get("created_by") == "owner" and tier <= 2 \
-                and routing.offered_check(cli, fast):
+                and routing.offered_check(cli, fast) and fast.lower() not in routing.never_list():
             model, src = fast, src + "; the faster speed, since you are waiting"
     whys.append(src)
     # the effort: the message's, else the rule's, else the profile's, else the tier's
@@ -873,7 +879,10 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     if job.get("kind") == "codereview":
         return handle_codereview(job, api, name, pr, me, run, timeout, fail, finish)
     # Which model, at which effort, by the work and the owner's word (docs/ROUTING.md).
-    pr, routed = route_job(job, pr, p)
+    try:
+        pr, routed = route_job(job, pr, p)
+    except RefusedRoute as e:
+        return fail(f"no model may do this work: {e}. Name a model for it, or change the never list in Settings")
     if pr.cli not in adapters.ADAPTERS:
         return fail(f"the owner's routing rule names the tool {pr.cli!r}, and this runner has no adapter of that name")
     run = adapters.ADAPTERS[pr.cli]

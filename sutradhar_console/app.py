@@ -1845,10 +1845,13 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
     own_cli, own_model = (agent.cli, agent.model) if agent else ("", "")
     author_cli, author_model = (author_cli or "claude").lower(), (author_model or "").lower()
     worked_models = list(worked_models or ()) + ([told] if told else [])
-    fit = lambda t: [r["model"] for r in routing.candidates(t, tier, "review") if routing.offered_check(t, r["model"])]
+    fit = lambda t: routing.fit_models(t, tier, "review", routing.offered_check)
     # The reviewing agent's own model goes first when the catalog lets it do this tier's work; otherwise the catalog
     # decides (a model marked never, retired, or not fit for the tier is not used because a profile names it).
-    models_of = lambda t: (sorted(fit(t), key=lambda m: m != own_model) if t == own_cli else fit(t)) or [""]
+    # A tool the catalog knows but whose every model is excluded is passed over; only a tool it does not know at all
+    # runs on its own default.
+    models_of = lambda t: (sorted(fit(t), key=lambda m: m != own_model) if t == own_cli else fit(t)) or \
+        ([] if routing.catalog_knows(t) else [""])
     if want != "auto":
         how = "tool" if want != author_cli and want not in (worked or ()) else "fresh"
         cands = [(want, m, how) for m in models_of(want)]
@@ -2717,6 +2720,13 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
                           "not_before = now(), payload = (payload - 'model') || jsonb_build_object('cli', %s::text), "
                           "result = coalesce(result, '{}'::jsonb) || %s where id = %s and claimed_by = %s and state = 'claimed' returning id",
                           (other, Jsonb({"carried_from": f"{cli} {model}".strip(), "carried_reason": reason[:200]}), jid, who)).fetchone()
+            if j and str(d.get("how") or "") == "credits":
+                tell_owner(c, "", f"{tool_words(cli, model)} on {who} is out of credits: its account needs a refill, which does not "
+                           f"happen by itself. Its work is being carried on with {other}, as you chose; once credits are added, press "
+                           "\"Try now\" so it is used again." + (f" The CLI said: {reason[:160]}" if reason else ""),
+                           title=f"{tool_words(cli, model)} out of credits on {who}", tag=f"limit-{who}-{cli}-{model}", urgent=True)
+                c.execute("update code_reviews set state = 'waiting', why = %s where id = %s and state in ('running', 'waiting')",
+                          (f"{cli} out of credits; carried on with {other}"[:300], jid))
         return {"ok": bool(j), "minutes": 0, "carried": other} if j else {"ok": False}
     credits = str(d.get("how") or "") == "credits"
     if credits:

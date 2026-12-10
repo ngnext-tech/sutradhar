@@ -33,6 +33,8 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
    Sutradhar's own small jobs (splitting a message, choosing a folder) run on the helper tool's tier 0 model, at low effort; a tool with no tier 0 model on this machine (Grok today) uses its cheapest model of any tier.
 
 2. **The cheapest fit inside the tier.** The catalog (`models.json`) lists each tool's models: what they cost per million tokens, the tiers and roles they fit, their efforts, and when they retire. Inside a tier the cheapest model of the tool that fits, that this machine's CLI offers and that can run now does the work.
+   - When a tier has no model on this machine, the nearest tier that has one is used (stronger first); a review only ever moves to a stronger tier.
+   - A tool the catalog knows is never run on its bare default: if every model it lists is excluded, the work is refused with the reason (name a model, or change the never list), and a review passes that tool over.
    - A retired model is never picked.
    - Nor is one the catalog marks `never`, or one on the owner's `model_never` list.
    - For a review, the other tool's cheapest fit, with the reviewing agent's own model first when it fits the tier (a model marked never or retired is not used because a profile names it); Grok reviews only hard changes, as a second opinion.
@@ -46,7 +48,7 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
      - Codex: `-c model_reasoning_effort=`;
      - Grok: `--reasoning-effort`.
 
-4. **Speed.** The faster, dearer speed is used only when the owner waits on a message of his, `fast_when` is `live`, and the tool has one. Today that is Grok's fast model. The default is `never`.
+4. **Speed.** The faster, dearer speed is used only when the owner waits on a message of his, `fast_when` is `live`, and the tool has one. Today that is Grok's fast model, unless it is on the never list. The default is `never`.
 
 5. **The owner overrides it.** The tool, the model and the effort are each taken from the first that gives it:
    1. his explicit choice for a message: the tool or model beside Send, or `sut call --tool/--model/--effort`;
@@ -62,6 +64,7 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
    - It is passed over until a run on it succeeds, or the owner presses Try now. Credits never come back by themselves.
    - Work held for it waits for Try now (at most eight days), not a retry every few hours. The same reading decides it for every kind of job: a review that meets an empty balance moves to another tool at once.
    - A review's line says the tool is out of credits, not that it has not run lately.
+   - When the owner carries that tool's work on with another, he is still told its account needs a refill.
    - A review held for it moves to another tool at once, and its line says waiting.
 
 7. **What the machine offers.** Each runner reads its CLIs' own model lists (Codex's model cache, `grok models`) and logs them at start. The picker uses only models the machine has. Claude's CLI has no model list: for it, and for a CLI whose list cannot be read, the catalog's word is taken, and a new Claude model is found by the watch's reading of the maker's pages.
