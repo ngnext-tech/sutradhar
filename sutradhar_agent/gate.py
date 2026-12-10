@@ -520,6 +520,9 @@ def offline_verdict(typ: str) -> dict:
     """The server cannot be asked. A type the owner has set to never ask still runs;
     everything else waits."""
     from . import local, settings
+    if os.environ.get("NG_NEXT_SUTRADHAR_REVIEW") == "1":       # a review never acts, whatever a rule says
+        return {"allow": False, "reason": f"BLOCKED by Sutradhar: this is a '{typ}' action, and a review never acts. "
+                                          "Say in your review that you could not check it."}
     f = local.working_copy() / "gate-rules.json"
     rules = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
     treatment = rules.get(typ) or rules.get(typ.split(".")[0])

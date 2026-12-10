@@ -3094,7 +3094,16 @@ def api_gate_check(ctx=Depends(signed)):
     typ, fp = str(d.get("type", ""))[:60], str(d.get("fingerprint", ""))[:64]
     if not typ or not fp:
         raise HTTPException(400, "type and fingerprint are required")
+    job = d.get("job") or None
+    job = job if job and UUID_TEXT.fullmatch(str(job)) else None
     with S.pool.connection() as c:
+        # A review reads; it never acts and never asks him. Any step the check classifies is refused at once, before
+        # any rule or approval could let it through: a "never ask" rule and an approval given for another run are not
+        # for a review (T-0209; found by the reviews of 0.9.81).
+        if job and c.execute("select 1 from jobs where id = %s and kind = 'codereview'", (job,)).fetchone():
+            return {"allow": False, "reason":
+                    f"BLOCKED by Sutradhar: this is a '{typ}' action, and a review never acts: a review reads. Do not "
+                    "try it another way; say in your review that you could not check it, and what you would have checked."}
         treatment, first = rule_for(c, typ)
         a = c.execute("select * from approvals where requested_by = %s and fingerprint = %s "
                       "order by requested_at desc limit 1 for update", (who, fp)).fetchone()
@@ -3112,14 +3121,6 @@ def api_gate_check(ctx=Depends(signed)):
             said = f' The owner said: "{a["answer"]}".' if a["answer"] else ""
             return {"allow": False, "approval": str(a["id"]), "reason":
                     f"BLOCKED by Sutradhar: the owner refused this '{typ}' action.{said} Do not attempt it again."}
-        job = d.get("job") or None
-        job = job if job and UUID_TEXT.fullmatch(str(job)) else None
-        # A review reads; it never acts and never asks him. A step it would ask about is refused at once (T-0209).
-        if job and c.execute("select 1 from jobs where id = %s and kind = 'codereview'", (job,)).fetchone():
-            return {"allow": False, "reason":
-                    f"BLOCKED by Sutradhar: this is a '{typ}' action, and a review never asks the owner: a review "
-                    "reads, it does not act. Do not try it another way; say in your review that you could not check it, "
-                    "and what you would have checked."}
         aid = uuid.uuid4()
         c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, "
                   "first_of_type, needed) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",

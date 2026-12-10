@@ -819,6 +819,7 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
     pr = dataclasses.replace(pr, mode={"codex": "read-only", "claude": "plan"}.get(pr.cli, ""))
     env = adapters.child_env({"NG_NEXT_SUTRADHAR_WRITER": pr.name, "NG_NEXT_SUTRADHAR_URL": api.url,
                               "NG_NEXT_SUTRADHAR_PYTHON": sys.executable, "NG_NEXT_SUTRADHAR_JOB": jid,
+                              "NG_NEXT_SUTRADHAR_REVIEW": "1",      # the check refuses every step, even offline
                               "PYTHONPATH": str(REPO), "PATH": str(REPO / "bin") + os.pathsep + os.environ.get("PATH", "")})
     log(f"job {jid[:8]} reviews {rv.get('ticket')} (pass {rv.get('pass')}) with {pr.cli}{' ' + pr.model if pr.model else ''} in {folder}")
     stop = threading.Event()
