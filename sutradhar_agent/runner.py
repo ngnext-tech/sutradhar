@@ -468,6 +468,19 @@ def again(ask: str, p: dict, pr: profiles.Profile) -> str:
 WRITE_MODE = {"claude": "bypassPermissions"}
 
 
+def moved_to(pr: profiles.Profile, to: str, job: dict) -> tuple[profiles.Profile, dict]:
+    """The profile on another tool, for a choice beside Send or a routing rule: one place for both (the review of 0.9.81
+    found the rule's switch kept the old mode). An agent that works read-only stays read-only, in the new tool's own
+    read-only mode; on a tool with none it is told, as a question is (not for a step the owner approved). Any other
+    mode belongs to the old tool and is dropped. Returns the profile and the job's payload."""
+    p = job.get("payload") or {}
+    ro = pr.mode in set(questions.READ_ONLY.values())
+    pr = dataclasses.replace(pr, cli=to, mode=questions.READ_ONLY.get(to, "") if ro else "")
+    if ro and to not in questions.READ_ONLY and not approved_step(job):
+        p = job["payload"] = {**p, "read_only_told": True}
+    return pr, p
+
+
 def approved_step(job: dict) -> bool:
     """A step the owner approved on the console: queued by the console in his name for that approval.
     An agent's own call is never one, whatever its payload says."""
@@ -949,23 +962,23 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     if asked and asked != pr.cli:
         if asked not in adapters.ADAPTERS:
             return fail(f"this work was asked for with the tool {asked!r}, and this runner has no adapter of that name")
-        # An agent that works read-only stays read-only on the other tool: its own read-only mode, where it has one.
-        ro = pr.mode in set(questions.READ_ONLY.values())
-        pr = dataclasses.replace(pr, cli=asked, model=str(p.get("model") or ""),
-                                 mode=questions.READ_ONLY.get(asked, "") if ro else "")
-        if ro and asked not in questions.READ_ONLY and not approved_step(job):   # no such mode: told, as a question is
-            p = job["payload"] = {**p, "read_only_told": True}
+        pr, p = moved_to(pr, asked, job)
+        pr = dataclasses.replace(pr, model=str(p.get("model") or ""))
         run = adapters.ADAPTERS[asked]
         log(f"job {jid[:8]} is done with {asked} for this once, by the owner's choice")
     if job.get("kind") == "codereview":
         return handle_codereview(job, api, name, pr, me, run, timeout, fail, finish)
     # Which model, at which effort, by the work and the owner's word (docs/ROUTING.md).
     try:
+        before_route = pr.cli
         pr, routed = route_job(job, pr, p)
     except RefusedRoute as e:
         return fail(f"no model may do this work: {e}. Name a model for it, or change the never list in Settings")
     if pr.cli not in adapters.ADAPTERS:
         return fail(f"the owner's routing rule names the tool {pr.cli!r}, and this runner has no adapter of that name")
+    if pr.cli != before_route:          # a routing rule moved it: the mode follows, as for a choice beside Send
+        moved, p = moved_to(dataclasses.replace(pr, cli=before_route), pr.cli, job)
+        pr = dataclasses.replace(pr, mode=moved.mode)
     run = adapters.ADAPTERS[pr.cli]
     log(f"job {jid[:8]} runs on {pr.cli}{' ' + pr.model if pr.model else ''}{', effort ' + pr.effort if pr.effort else ''}: {routed}")
     try:

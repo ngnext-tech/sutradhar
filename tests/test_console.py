@@ -1189,6 +1189,39 @@ def test_an_approved_step_of_a_codex_agent_runs_in_the_session_it_was_stopped_in
     assert s.get("cli") == "codex" and s.get("resume_session") == "c0dec0de-0000-4000-8000-000000000003", s
 
 
+def test_a_routing_rule_that_moves_a_read_only_agent_keeps_it_read_only(site, monkeypatch):
+    """The review of 0.9.81 found that a routing rule's move to another tool kept the old tool's mode: Grok could edit,
+    and Codex was given `plan`, which it does not have."""
+    from sutradhar_agent import adapters, runner
+    client, console, remote, root = site
+    client.post("/login", data={"password": "a long password"})
+    api = Via(client, remote["runner-t"])
+    prof, rules = root / "data" / "agents" / "helper.md", root / "data" / "routing-rules.json"
+    was = prof.read_text(encoding="utf-8")
+    prof.write_text(was.replace("runner: runner-t\n", "runner: runner-t\nmode: plan\n"), encoding="utf-8")
+    seen = []
+    for tool in ("grok", "codex"):
+        monkeypatch.setitem(adapters.ADAPTERS, tool, lambda pr, prompt, cwd, env, t: (
+            seen.append((pr.cli, pr.mode, prompt)), adapters.Result(True, "Looked.", 0, ""))[1])
+    monkeypatch.setattr(runner, "gate_unproven", lambda cli: "")
+    try:
+        for tool in ("grok", "codex"):
+            rules.write_text(json.dumps([{"scope": {"agent": "helper"}, "use": {"cli": tool},
+                                          "owner_words": f"use {tool} for helper"}]), encoding="utf-8")
+            with console.S.pool.connection() as c:
+                c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            client.post("/talk/helper", data={"text": "Rename the function in runner.py"}, headers={"X-Requested-With": "fetch"})
+            runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        (g_cli, g_mode, g_prompt), (c_cli, c_mode, _) = seen
+        assert (g_cli, g_mode) == ("grok", "") and "## You work read-only" in g_prompt
+        assert (c_cli, c_mode) == ("codex", "read-only")
+    finally:
+        prof.write_text(was, encoding="utf-8")
+        rules.unlink(missing_ok=True)
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_a_continued_turn_is_given_the_notes_of_a_first_turn_again():
     """The review of 0.9.81 found the read-only note and the conversation note given on a thread's first turn only:
     a continued turn was told only what he said now, so a reviewer's second reply ended with a verdict again and a
