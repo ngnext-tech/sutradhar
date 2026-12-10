@@ -140,12 +140,14 @@ def grok_unhook(f: Path) -> None:
         pass
 
 
-def grok_argv(cwd: str, prompt_file: str, model: str = "", turns: int = 0, resume: str = "") -> list[str]:
+def grok_argv(cwd: str, prompt_file: str, model: str = "", turns: int = 0, resume: str = "", effort: str = "") -> list[str]:
     """How Sutradhar starts the grok CLI: headless, its own approvals off (the check before commands
     stands in front of it, as for the other CLIs), the working folder trusted so that hooks load."""
     argv = [find("grok"), "--prompt-file", prompt_file, "--output-format", "json", "--always-approve", "--trust", "--cwd", cwd]
     if model:
         argv += ["-m", model]
+    if effort:
+        argv += ["--reasoning-effort", effort]
     if turns:
         argv += ["--max-turns", str(turns)]
     if resume:
@@ -166,13 +168,13 @@ def _grok_json(out: str) -> dict:
 
 
 def _grok_call(prompt: str, cwd: str, env: dict, timeout: int, model: str = "", turns: int = 0,
-               resume: str = "") -> tuple[int, dict, str]:
+               resume: str = "", effort: str = "") -> tuple[int, dict, str]:
     hook = grok_hook(cwd, env)
     try:
         with tempfile.TemporaryDirectory() as tmp:
             pf = Path(tmp) / "prompt.txt"
             pf.write_text(prompt, encoding="utf-8")
-            code, out, err = run_process(grok_argv(cwd, str(pf), model, turns, resume), "", cwd, env, timeout)
+            code, out, err = run_process(grok_argv(cwd, str(pf), model, turns, resume, effort), "", cwd, env, timeout)
     finally:
         grok_unhook(hook)
     return code, _grok_json(out), (err or "") + ("" if out.lstrip().startswith("{") else out or "")
@@ -180,7 +182,8 @@ def _grok_call(prompt: str, cwd: str, env: dict, timeout: int, model: str = "", 
 
 def run_grok(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
     resume = env.get("NG_NEXT_SUTRADHAR_RESUME", "") if env.get("NG_NEXT_SUTRADHAR_RESUME_SAY") else ""
-    code, d, err = _grok_call(prompt, cwd, env, timeout, profile.model, int(env.get("NG_NEXT_SUTRADHAR_MAX_TURNS") or 0), resume)
+    code, d, err = _grok_call(prompt, cwd, env, timeout, profile.model, int(env.get("NG_NEXT_SUTRADHAR_MAX_TURNS") or 0), resume,
+                              getattr(profile, "effort", "") or "")
     text = str(d.get("text") or "").strip()
     said = " ".join(x for x in (str(d.get("error") or ""), err.strip()) if x)
     u = d.get("usage") if isinstance(d.get("usage"), dict) else {}
@@ -327,6 +330,8 @@ def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Resul
         prompt = CARRY_ON
     if profile.model:
         argv += ["--model", profile.model]
+    if getattr(profile, "effort", ""):
+        argv += ["--effort", profile.effort]
     if profile.mode:
         argv += ["--permission-mode", profile.mode]
     if env.get("NG_NEXT_SUTRADHAR_MAX_TURNS"):
@@ -365,6 +370,8 @@ def run_codex(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result
         argv = codex_resume_argv(profile.mode, resume, str(last)) if resume else codex_argv(profile.mode, cwd, str(last))
         if profile.model:
             argv[3 if resume else 2:3 if resume else 2] = ["-m", profile.model]
+        if getattr(profile, "effort", ""):
+            argv[3 if resume else 2:3 if resume else 2] = ["-c", f"model_reasoning_effort={json.dumps(profile.effort)}"]
         code, out, err = run_process(argv, prompt, cwd, env, timeout)
         text = last.read_text(encoding="utf-8").strip() if last.is_file() else ""
     named = CODEX_SESSION.search((err or "") + "\n" + (out or ""))

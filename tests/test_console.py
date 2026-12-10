@@ -7,6 +7,7 @@ import base64
 import json
 import time
 import os
+os.environ["NG_NEXT_SUTRADHAR_OFFERED"] = "none"     # the picker reads the catalog, not this machine's CLIs
 import uuid
 import pathlib
 import secrets
@@ -2028,7 +2029,7 @@ def test_the_owner_picks_the_tool_for_one_message(site, monkeypatch):
     with console.S.pool.connection() as c:
         assert "runner-t is working on your message “Count the files here.”, with codex" in console.waiting_line(console.waiting_jobs(c, "helper"))
     runner.handle(job, api, "runner-t", 60)
-    assert seen == [("helper", "codex", "", True)]                        # the same agent, the other tool, the tool's own model
+    assert seen == [("helper", "codex", "gpt-6.2-sol", True)]             # the same agent, the other tool, the picker's model for it
     with console.S.pool.connection() as c:
         done = c.execute("select state from jobs where id = %s", (mid,)).fetchone()["state"]
         said = c.execute("select sender, body from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
@@ -2501,7 +2502,7 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
             c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', %s, 0)", (uuid.uuid4(), cli))
     try:
         # the three steps of auto
-        assert console.choose_reviewer("claude", "opus") == {"cli": "codex", "model": "gpt-x", "how": "another tool", "why": ""}
+        assert console.choose_reviewer("claude", "opus") == {"cli": "codex", "model": "gpt-x", "how": "another tool", "why": "", "effort": "medium"}
         console.WINDOWS[("runner-t", "codex", "", "5-hour")] = {"used": 0.95, "resets_at": time.time() + 3600, "stopped": False}
         console.WINDOWS[("runner-t", "grok", "", "5-hour")] = {"used": 0.91, "resets_at": time.time() + 7200, "stopped": False}
         p = console.choose_reviewer("claude", "opus")
@@ -3181,3 +3182,23 @@ def test_a_commit_rejected_on_one_ticket_is_not_accepted_through_another(site):
     from sutradhar_agent import runner
     assert "not to be checked as fixed" in runner.earlier_brief(1) and "check that each finding is fixed" not in runner.earlier_brief(1)
     assert "check that each finding is fixed" in runner.earlier_brief(2)
+
+
+def test_a_tool_out_of_credits_is_passed_over_until_a_run_on_it_succeeds(site):
+    """T-0205: a tool whose account ran out of credits was retried every half hour, since credits never come back by
+    themselves. It is now passed over until a run on it succeeds or the owner says it is refilled."""
+    _, console, _, _ = site
+    import time as _t
+    with console.S.pool.connection() as c:
+        c.execute("insert into runs (id, runner, cli, exit_code, started_at) values (%s, 'runner-t', 'codex', 0, now() - interval '1 hour')",
+                  (uuid.uuid4(),))
+    console.WINDOWS.clear()
+    console.CREDITS_OUT["codex"] = _t.time()
+    try:
+        assert console.tool_can_run("codex") == (False, None)
+        with console.S.pool.connection() as c:              # a later run on it succeeded: it has credits again
+            c.execute("insert into runs (id, runner, cli, exit_code, started_at) values (%s, 'runner-t', 'codex', 0, now() + interval '1 second')",
+                      (uuid.uuid4(),))
+        assert console.tool_can_run("codex") == (True, None) and "codex" not in console.CREDITS_OUT
+    finally:
+        console.CREDITS_OUT.pop("codex", None)

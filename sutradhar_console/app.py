@@ -34,6 +34,7 @@ from psycopg_pool import ConnectionPool
 
 from sutradhar_agent import profiles
 from sutradhar_agent import questions
+from sutradhar_agent import routing
 from sutradhar_db import export, signing, store
 
 from sutradhar_agent import about, intake, limits, settings
@@ -1793,14 +1794,32 @@ def api_agent_new(ctx=Depends(signed)):
 REVIEW_HOW = {"tool": "another tool", "model": "another model of the same tool", "fresh": "the same model in a fresh session"}
 
 
+CREDITS_OUT: dict[str, float] = {}     # tool -> when its account was found out of credits (T-0205)
+
+
+def credits_out(c: psycopg.Connection, cli: str) -> bool:
+    """A tool whose account ran out of credits stays out until a run on it succeeds, or the owner says it is
+    refilled ("Try now"): credits never come back by themselves, so a retry every half hour only fails again."""
+    since = CREDITS_OUT.get(cli)
+    if not since:
+        return False
+    if c.execute("select 1 from runs where cli = %s and exit_code = 0 and started_at > to_timestamp(%s) limit 1",
+                 (cli, since)).fetchone():
+        CREDITS_OUT.pop(cli, None)
+        return False
+    return True
+
+
 def tool_can_run(cli: str, model: str = "", runner: str = "") -> tuple[bool, float | None]:
-    """Whether a tool can take a review now: not held for a limit, and no window of it at 90% or more.
-    With it, when it frees up (a time, or None when not known)."""
+    """Whether a tool can take a review now: not held for a limit, not out of credits, and no window of it at 90%
+    or more. With it, when it frees up (a time, or None when not known)."""
     now = time.time()
     with S.pool.connection() as c:
         if not c.execute("select 1 from runs where cli = %s and exit_code = 0 and started_at > now() - interval '30 days' "
                          "and (%s = '' or runner = %s) limit 1", (cli, runner, runner)).fetchone():
             return False, None              # never ran here lately: not installed, not signed in, or not used
+        if credits_out(c, cli):
+            return False, None              # out of credits until a run succeeds or the owner says it is refilled
         held = c.execute("select min(not_before) as until from jobs where state = 'queued' and not_before > now() "
                          "and result->>'held_cli' = %s and (coalesce(result->>'held_model', '') in ('', %s))",
                          (cli, model)).fetchone()["until"]
@@ -1813,9 +1832,11 @@ def tool_can_run(cli: str, model: str = "", runner: str = "") -> tuple[bool, flo
     return True, None
 
 
-def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None = None, worked_models: list | None = None) -> dict:
-    """Who reviews a change written with author_cli/author_model: {"cli", "model", "how", "why"}, or
-    {"wait": time, "why"} when every allowed choice is at its limit or near it."""
+def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None = None, worked_models: list | None = None,
+                    tier: int = 2, raise_by: int = 0) -> dict:
+    """Who reviews a change written with author_cli/author_model: {"cli", "model", "effort", "how", "why"}, or
+    {"wait": time, "why"} when every allowed choice is at its limit or near it. Inside each step the cheapest catalog
+    model that fits the review's tier (docs/ROUTING.md); grok only as a second opinion on a hard change."""
     want = settings.get("review_with")
     # The ticket's own runs say which model wrote it; what the caller says only adds to the models left out.
     told = short_model(author_model)
@@ -1824,22 +1845,27 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
     own_cli, own_model = (agent.cli, agent.model) if agent else ("", "")
     author_cli, author_model = (author_cli or "claude").lower(), (author_model or "").lower()
     worked_models = list(worked_models or ()) + ([told] if told else [])
+    fit = lambda t: [r["model"] for r in routing.candidates(t, tier, "review") if routing.offered_check(t, r["model"])]
+    models_of = lambda t: ([own_model] if t == own_cli and own_model else fit(t)) or [""]
     if want != "auto":
-        cands = [(want, own_model if want == own_cli else "", "tool" if want != author_cli and want not in (worked or ()) else "fresh")]
+        how = "tool" if want != author_cli and want not in (worked or ()) else "fresh"
+        cands = [(want, m, how) for m in models_of(want)]
     else:
-        others = sorted((t for t in TOOLS_OFFERED if t != author_cli and t not in (worked or ())), key=lambda t: t != own_cli)
-        cands = [(t, own_model if t == own_cli else "", "tool") for t in others]
-        cands += [(author_cli, m, "model") for m in MODELS_OFFERED.get(author_cli, ())
+        others = sorted((t for t in TOOLS_OFFERED if t != author_cli and t not in (worked or ())
+                         and (t != "grok" or tier >= 3)), key=lambda t: t != own_cli)
+        cands = [(t, m, "tool") for t in others for m in models_of(t)]
+        cands += [(author_cli, m, "model") for m in fit(author_cli)
                   if author_model and m != author_model and m not in (worked_models or ())]   # only with a known author model
         # A fresh session: of the author's model when it is known; else of any model of that tool that can run now.
         cands += ([(author_cli, author_model, "fresh")] if author_model else
-                  [(author_cli, m, "fresh") for m in MODELS_OFFERED.get(author_cli, ())] + [(author_cli, "", "fresh")])
+                  [(author_cli, m, "fresh") for m in fit(author_cli)] + [(author_cli, "", "fresh")])
     frees, passed = [], []
     for cli, model, how in cands:
         ok, free = tool_can_run(cli, model, agent.runner if agent else "")
         if ok:
             why = "; ".join(passed)
-            return {"cli": cli, "model": model, "how": REVIEW_HOW[how], "why": why}
+            return {"cli": cli, "model": model, "how": REVIEW_HOW[how], "why": why,
+                    "effort": routing.effort_for(tier, routing.row_of(cli, model), raise_by=raise_by)}
         passed.append(f"{tool_words(cli, model)} " + (f"at or near its limit until {when_words(dt.datetime.fromtimestamp(free, dt.timezone.utc))}"
                                                      if free else "not run here lately"))
         if free:
@@ -2159,12 +2185,14 @@ def api_review_ask(ctx=Depends(signed)):
             if not worked:
                 raise HTTPException(400, "who wrote this change is not known: the ticket has no runs, and the caller is "
                                          "not an agent; say which tool wrote it (sut review --author-cli)")
+        tier, tier_why = routing.tier_for("codereview", lines=lines, special=special, paths=changed)
         pick = unrecorded_label(choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked,
-                                                worked_models), unrecorded)
+                                                worked_models, tier=tier, raise_by=1 if second else 0), unrecorded)
         small = lines < settings.get("review_small_lines") and not special
         moved = sorted(head[2][p][1].hex() for p in changed if p in head[2] and head[2][p][0] == b"160000")
         review = {"ticket": tid, "archive": str(head[1]), "base_archive": str(base[1]), "changed": changed,
                   "diff": str(dpath), "worked": worked, "unrecorded": unrecorded, "submodules": moved,
+                  "tier": tier, "tier_why": tier_why,
                   "author_cli": str(d.get("author_cli") or ""), "author_model": str(d.get("author_model") or ""),
                   "head": head[0], "base": base[0], "lines": lines, "small": small, "pass": 2 if second else 1,
                   "before": (earlier[:6000] if epath else ""), "before_file": str(epath or ""), "id": str(rid)}
@@ -2200,7 +2228,8 @@ def api_review_choose(rid: uuid.UUID, ctx=Depends(signed)):
         if not worked:                  # as decided when it was asked: the possible authors kept with the job
             worked = [str(t) for t in (kept.get("worked") or [])]
     pick = unrecorded_label(choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked,
-                                            worked_models), bool(kept.get("unrecorded")))
+                                            worked_models, tier=int(kept.get("tier") or 2),
+                                            raise_by=1 if int(kept.get("pass") or 1) > 1 else 0), bool(kept.get("unrecorded")))
     with S.pool.connection() as c:
         if "wait" not in pick:
             c.execute("update code_reviews set state = 'running', tool = %s, model = %s, how = %s, why = %s "
@@ -2362,6 +2391,8 @@ SETTING_ROWS = {
     "blocked_sites": ("Sites nothing a runner starts may open", "text", ""),
     "refuse_browser_name": ("Refuse a fetch that gives a browser's name as its own", "choice", ("yes", "no")),
     "questions_answer_first": ("A message of yours with a question mark is answered, not acted on", "choice", ("yes", "no")),
+    "model_never": ("Models never to use", "text", ""),
+    "fast_when": ("The faster, dearer speed", "choice", ("never", "live")),
     "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
     "review_with": ("Who reviews a release", "choice", ("auto", "claude", "codex", "grok")),
     "review_small_lines": ("A change smaller than this gets one question", "number", "lines"),
@@ -2374,7 +2405,8 @@ SETTING_SECTIONS = (
                               ("When something hangs", ("job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds")),
                               ("Checking for work", ("poll_seconds",)))),
     ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),
-                        ("Your questions", ("questions_answer_first",)))),
+                        ("Your questions", ("questions_answer_first",)),
+                        ("Which model does the work (docs/ROUTING.md)", ("model_never", "fast_when")))),
     ("permissions", "Permissions", (("What runners may reach", ("blocked_sites", "refuse_browser_name")),
                                     ("Session transcripts", ("copy_transcripts",)))),
     ("review", "Review", (("A release is read by a second model before it ships", ("review_with", "review_small_lines", "code_reviewer")),)),
@@ -2649,7 +2681,7 @@ def api_alongside(job: uuid.UUID, ctx=Depends(signed)):
 @app.post("/api/jobs/{jid}/heartbeat")
 def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
     who = runner_only(ctx[0])
-    extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd")} if isinstance(ctx[1], dict) else {}
+    extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd", "routing")} if isinstance(ctx[1], dict) else {}
     with S.pool.connection() as c:
         j = c.execute("update jobs set heartbeat_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
                       "where id = %s and claimed_by = %s and state = 'claimed' returning agent", (Jsonb(extra), jid, who)).fetchone()
@@ -2680,12 +2712,21 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
                           "result = coalesce(result, '{}'::jsonb) || %s where id = %s and claimed_by = %s and state = 'claimed' returning id",
                           (other, Jsonb({"carried_from": f"{cli} {model}".strip(), "carried_reason": reason[:200]}), jid, who)).fetchone()
         return {"ok": bool(j), "minutes": 0, "carried": other} if j else {"ok": False}
+    credits = str(d.get("how") or "") == "credits"
+    if credits:
+        CREDITS_OUT[cli] = time.time()
     with S.pool.connection() as c:
+        # A review held because its tool is out of credits is asked again at once: it moves to another tool.
+        review = bool(c.execute("select 1 from jobs where id = %s and kind = 'codereview'", (jid,)).fetchone())
+        if review:
+            c.execute("update code_reviews set state = 'waiting', why = %s where id = %s and state in ('running', 'waiting')",
+                      (f"{cli} held: {reason}"[:300], jid))
         j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
                       "not_before = now() + make_interval(mins => %s), "
                       "result = coalesce(result, '{}'::jsonb) || %s where id = %s and claimed_by = %s and state = 'claimed' "
                       "returning agent, ticket_id, not_before",
-                      (minutes, Jsonb({"held": reason, "held_cli": cli, "held_by": who, "held_model": model, "held_window": window,
+                      (0 if (credits and review) else minutes,
+                       Jsonb({"held": reason, "held_cli": cli, "held_by": who, "held_model": model, "held_window": window,
                                        "held_how": str(d.get("how") or "")[:10]}), jid, who)).fetchone()
         if not j:
             return {"ok": False}
@@ -2760,6 +2801,7 @@ def limits_carry(request: Request, cli: str = Form(...), model: str = Form(""), 
 def limits_release(request: Request, runner: str = Form(...), cli: str = Form(...), model: str = Form(""), _: str = Depends(owner)):
     """The owner says a limit is over sooner (he bought credits, or reset it): the held jobs of that
     tool on that runner may start now. If it is not over, the first of them is held again."""
+    CREDITS_OUT.pop(cli, None)              # he says it is refilled: try it again
     with S.pool.connection() as c:
         n = c.execute("update jobs set not_before = now() where state = 'queued' and not_before > now() and result->>'held_by' = %s "
                       "and result->>'held_cli' = %s and coalesce(result->>'held_model', '') = %s", (runner, cli, model)).rowcount

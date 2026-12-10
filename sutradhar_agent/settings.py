@@ -70,6 +70,8 @@ DEFAULTS: dict = {
     # The commits a review may start from besides those a review already said ship for: where an installation's
     # reviews begin ("none" or commit ids with commas between them). docs/REVIEW.md.
     "review_baselines": "none",
+    "model_never": "none",              # models the picker never chooses, with commas between them (docs/ROUTING.md)
+    "fast_when": "never",               # "never", or "live": the faster speed when the owner waits on a message
 }
 
 COPY_ANSWERS = ("all", "none")
@@ -199,6 +201,17 @@ def parse(key: str, text: str):
     if key in ("refuse_browser_name", "questions_answer_first"):
         if word not in ("yes", "no"):
             raise ValueError("yes or no")
+        return word
+    if key == "model_never":
+        if word == "none":
+            return word
+        names = [n.strip() for n in word.replace(";", ",").split(",") if n.strip()]
+        if not names or any(not re.fullmatch(r"[a-z0-9][a-z0-9.\-]{0,40}", n) for n in names):
+            raise ValueError("model names with commas between them, such as gpt-6-astra, or none")
+        return ", ".join(dict.fromkeys(names))
+    if key == "fast_when":
+        if word not in ("never", "live"):
+            raise ValueError("never or live")
         return word
     if key == "review_with":
         if word not in REVIEW_WITH:

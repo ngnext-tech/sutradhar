@@ -1,0 +1,80 @@
+# Which model does the work
+
+Status: built in 0.9.80. Code:
+- `sutradhar_agent/routing.py` (the catalog, tiers, `pick`, the owner's rules, what this machine offers);
+- `sutradhar_agent/models.json` (the catalog shipped with the code);
+- `sutradhar_agent/modelwatch.py` (the weekly watch, its local half);
+- `sutradhar_agent/runner.py` (`route_job`);
+- `sutradhar_console/app.py` (`choose_reviewer`, `tool_can_run`, `credits_out`);
+- `sutradhar_agent/adapters.py` (effort to each CLI).
+
+Settings: `model_never`, `fast_when` (`docs/SETTINGS.md`); an agent profile may name `model` and `effort`.
+
+Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_credits_is_passed_over_until_a_run_on_it_succeeds`.
+
+## Why
+
+- **A fixed model per agent overpays.** Every piece of work ran on the model its agent named, small or large. A three-line review and a security gate were read by the same, dearest model, at the tool's default effort.
+- **The makers change their models every few weeks.** New models appear, old ones retire, and prices move. A model named in code is soon the wrong one.
+
+## How it works
+
+1. **A tier from the work.** The console and the runner give each piece of work a tier, from facts they hold:
+
+   | Tier | Work |
+   |---|---|
+   | 0, light | splitting a message, notes, summaries, re-running checks |
+   | 1, routine | a question answered read-only, document edits, a review of a small change that touches no gate, routines |
+   | 2, standard | writing code, a normal review |
+   | 3, hard | a change to the check before commands, keys and signing, settings, migrations or the review gate itself; planning (the chief) |
+
+   A change to one of the hard paths is tier 3 at any size.
+
+2. **The cheapest fit inside the tier.** The catalog (`models.json`) lists each tool's models: what they cost per million tokens, the tiers and roles they fit, their efforts, and when they retire. Inside a tier the cheapest model of the tool that fits, that this machine's CLI offers and that can run now does the work.
+   - A retired model is never picked.
+   - Nor is one the catalog marks `never`, or one on the owner's `model_never` list.
+   - For a review, the other tool's cheapest fit; Grok reviews only hard changes, as a second opinion.
+
+3. **Effort.**
+   - Each tier sets an effort: low, low, medium, high.
+   - It rises one step for a retried job or a second pass of a review, at most to `high`, or to `xhigh` on tier 3.
+   - `max` is used only when the owner names it.
+   - Each CLI is given its effort in its own words:
+     - Claude: `--effort`;
+     - Codex: `-c model_reasoning_effort=`;
+     - Grok: `--reasoning-effort`.
+
+4. **Speed.** The faster, dearer speed is used only when the owner waits on a message of his, `fast_when` is `live`, and the tool has one. Today that is Grok's fast model. The default is `never`.
+
+5. **The owner overrides it.** The first that applies wins:
+   1. his explicit choice for a message: the tool, model or effort beside Send, or `sut call --tool/--model/--effort`;
+   2. a routing rule written from his words, in the data folder's `routing-rules.json`. The chief writes these, quoting him. A rule without `owner_words` is not applied. A rule has a scope (an agent, a kind of work, a ticket, until a date) and says what to use;
+   3. his settings, and an agent profile that names its model (and effort);
+   4. the picker.
+
+   The run's reason says which applied ("your choice for this message", "by the owner's word: ...", "the model its profile names", "the cheapest ... that can run now").
+
+6. **A tool out of credits** (T-0205):
+   - It is passed over until a run on it succeeds, or the owner presses Try now. Credits never come back by themselves.
+   - A review held for it moves to another tool at once, and its line says waiting.
+
+7. **What the machine offers.** Each runner reads its CLIs' own model lists (Codex's model cache, `grok models`, Claude's aliases) and logs them at start. The picker uses only models the machine has. A CLI whose list cannot be read is taken at the catalog's word.
+
+## Staying current: the weekly model watch
+
+`python -m sutradhar_agent.modelwatch` reports, with no model and changing nothing:
+- each CLI's version here, and the latest where the CLI or its package can say so;
+- models a CLI offers that the catalog does not know;
+- catalog models the machine no longer offers;
+- models retiring within 30 days, with their named replacement;
+- how old the catalog's check is.
+
+An installation runs it as a weekly routine with a script (`docs/ROUTINES.md`). The routine's agent reads the makers' pages listed in the catalog's `sources`, and proposes the catalog's changes as one ticket for the owner, each line with its source. An installation's own `models.json` in its data folder takes the place of the shipped one once the owner accepts a change. Nothing in it changes without his word. A CLI update is proposed the same way. After an update the check before commands proves itself again for that CLI version.
+
+## Limits
+
+- Prices in the catalog are the makers' list prices. On a subscription they say how fast a model uses up a window, not what is paid.
+- Codex's faster tier and Claude's fast mode are not passed from the command line yet: only Grok's fast model is used for speed.
+- An agent job's tool is its profile's: the picker chooses the model and effort within it. Only reviews move between tools.
+- The out-of-credits mark lives in the console's memory. After a restart the first failed run finds it again.
+- What a machine offers is read by the runner. The console reads its own machine's lists for reviews, which run on the server.

@@ -1,0 +1,130 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Which model, at which effort, does a piece of work (docs/ROUTING.md)."""
+import dataclasses
+import datetime as dt
+import json
+import os
+
+import pytest
+
+os.environ["NG_NEXT_SUTRADHAR_OFFERED"] = "none"
+
+
+@pytest.fixture
+def data(tmp_path, monkeypatch):
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    from sutradhar_agent import settings
+    settings._cache.update(file=None, mtime=None, data={})
+    return tmp_path
+
+
+def test_the_work_decides_the_tier_and_the_cheapest_fit_runs_it(data):
+    from sutradhar_agent import routing
+    assert routing.tier_for("codereview", lines=12)[0] == 1
+    assert routing.tier_for("codereview", lines=300)[0] == 2
+    assert routing.tier_for("codereview", lines=3, paths=["sutradhar_agent/gate.py"])[0] == 3      # a gate: hard at any size
+    assert routing.tier_for("codereview", lines=3, paths=["db/migrations/0020_x.sql"])[0] == 3
+    assert routing.tier_for("talk", answer_only=True)[0] == 1 and routing.tier_for("talk")[0] == 2
+    assert routing.tier_for("routine")[0] == 1 and routing.tier_for("call", chief=True)[0] == 3
+    # cheapest first inside a tier, by the catalog
+    assert routing.pick("claude", 0)["model"] == "haiku" and routing.pick("claude", 2)["model"] == "sonnet"
+    assert routing.pick("codex", 1)["model"] == "gpt-6.1-terra" and routing.pick("codex", 3)["model"] == "gpt-6.2-astra"
+    # a model that cannot run here is passed over for the next
+    assert routing.pick("claude", 2, can_run=lambda c, m: m != "sonnet")["model"] == "opus"
+
+
+def test_retired_never_and_the_owners_never_list_are_not_picked(data):
+    from sutradhar_agent import routing, settings
+    codex = lambda tier: [r["model"] for r in routing.candidates("codex", tier, "", dt.date(2027, 1, 1))]
+    assert "gpt-6-astra" not in sum((codex(t) for t in range(4)), [])           # marked never: the dearest of all
+    assert "gpt-5.6-sol" not in sum((codex(t) for t in range(4)), [])           # retired on 23 Dec 2026
+    settings.change("model_never", "sonnet")
+    assert routing.pick("claude", 2)["model"] == "opus"
+    with pytest.raises(ValueError):
+        settings.change("model_never", "not a model!")
+
+
+def test_effort_follows_the_tier_and_rises_only_on_evidence(data):
+    from sutradhar_agent import routing
+    sonnet, grok = routing.row_of("claude", "sonnet"), routing.row_of("grok", "grok-4.7")
+    assert routing.effort_for(0, sonnet) == "low" and routing.effort_for(2, sonnet) == "medium"
+    assert routing.effort_for(2, sonnet, raise_by=1) == "high"
+    assert routing.effort_for(1, sonnet, raise_by=5) == "high"                  # capped at high below tier 3
+    assert routing.effort_for(3, sonnet, raise_by=5) == "xhigh"                 # never max unless the owner names it
+    assert routing.effort_for(3, grok, raise_by=9) == "xhigh"
+
+
+def test_the_owners_word_comes_first_and_a_rule_needs_his_words(data):
+    from sutradhar_agent import profiles, routing, runner
+    pr = profiles.Profile(name="helper", cli="claude")
+    job = {"kind": "talk", "agent": "helper", "created_by": "owner", "attempts": 1}
+    # 1. his explicit choice in the message
+    got, why = runner.route_job(job, dataclasses.replace(pr, model="opus"), {"model": "opus", "effort": "high"})
+    assert (got.model, got.effort, why) == ("opus", "high", "your choice for this message")
+    # 2. a routing rule written from his words; one without them is not applied
+    rules = [{"scope": {"agent": "helper"}, "use": {"model": "sonnet", "effort": "low"}},
+             {"scope": {"agent": "helper", "until": "2099-01-01"}, "use": {"model": "opus", "effort": "medium"},
+              "owner_words": "keep helper on Opus this month"}]
+    (data / "routing-rules.json").write_text(json.dumps(rules), encoding="utf-8")
+    got, why = runner.route_job(job, pr, {})
+    assert (got.model, got.effort) == ("opus", "medium") and "keep helper on Opus" in why
+    (data / "routing-rules.json").unlink()
+    # 3. a model his profile names stands, at the tier's effort
+    got, why = runner.route_job(job, dataclasses.replace(pr, model="fable"), {})
+    assert (got.model, got.effort) == ("fable", "medium") and "profile names" in why
+    # 4. otherwise the picker
+    got, why = runner.route_job(job, pr, {})
+    assert (got.model, got.effort) == ("sonnet", "medium") and "cheapest" in why
+    # a retry is harder than it looked: one step more effort
+    got, _ = runner.route_job({**job, "attempts": 2}, pr, {})
+    assert got.effort == "high"
+
+
+def test_the_faster_speed_only_when_he_waits_and_allows_it(data):
+    from sutradhar_agent import profiles, runner, settings
+    pr = profiles.Profile(name="helper", cli="grok")
+    job = {"kind": "talk", "agent": "helper", "created_by": "owner", "attempts": 1}
+    assert runner.route_job(job, pr, {})[0].model == "grok-4.7"
+    settings.change("fast_when", "live")
+    assert runner.route_job(job, pr, {})[0].model == "grok-4.7-build-fast"
+    assert runner.route_job({**job, "kind": "routine"}, pr, {})[0].model != "grok-4.7-build-fast"
+
+
+def test_each_tool_is_given_its_effort_in_its_own_words(data, monkeypatch, tmp_path):
+    from sutradhar_agent import adapters, profiles
+    seen = []
+    monkeypatch.setattr(adapters, "run_process", lambda argv, prompt, cwd, env, timeout: seen.append(argv) or (1, "", "x"))
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    for cli in ("claude", "codex", "grok"):
+        pr = profiles.Profile(name="a", cli=cli, model="m", effort="high")
+        try:
+            adapters.ADAPTERS[cli](pr, "hi", str(tmp_path), {}, 5)
+        except Exception:
+            pass
+    claude, codex, grok = seen[0], seen[1], seen[2]
+    assert claude[claude.index("--effort") + 1] == "high"
+    assert 'model_reasoning_effort="high"' in codex
+    assert grok[grok.index("--reasoning-effort") + 1] == "high"
+
+
+def test_a_profile_may_name_its_effort(data):
+    from sutradhar_agent import profiles
+    (data / "agents").mkdir()
+    (data / "agents" / "a.md").write_text('---\nname: a\ncli: codex\nmodel: "gpt-6.2-sol"\neffort: "low"\n---\nHi.\n', encoding="utf-8")
+    assert (profiles.all_profiles()["a"].model, profiles.all_profiles()["a"].effort) == ("gpt-6.2-sol", "low")
+
+
+def test_the_model_watch_reports_new_gone_and_retiring_models(data, monkeypatch):
+    from sutradhar_agent import modelwatch, routing
+    monkeypatch.setattr(routing, "offered_here", lambda max_age=0: {"codex": ["gpt-6.2-sol", "gpt-7-nova", "gpt-6.2-astra-fast"],
+                                                                     "grok": ["grok-4.7"]})
+    monkeypatch.setattr(modelwatch, "versions", lambda: {"codex": {"here": "0.165.0", "latest": "0.175.0"}})
+    r = modelwatch.report(dt.date(2026, 12, 10))
+    assert r["new"] == {"codex": ["gpt-7-nova"]}                         # a fast variant is not a new model
+    assert "gpt-6.1-terra" in r["gone"]["codex"]                          # the catalog has it; this machine does not
+    assert {s["model"] for s in r["retiring"]} == {"gpt-5.6-sol", "gpt-5.6-terra"}
+    text = modelwatch.words(r)
+    assert "latest 0.175.0: an update waits for the owner's word" in text and "gpt-7-nova" in text
+    assert "learn.chatgpt.com/docs/models" in text

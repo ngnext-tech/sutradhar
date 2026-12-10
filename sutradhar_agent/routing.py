@@ -1,0 +1,186 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Which model, at which effort and speed, does a piece of work (docs/ROUTING.md).
+
+The work gets a tier from what it is: light, routine, standard or hard. Inside the tier the cheapest model of the
+catalog that fits it, and that the machine can run now, does it, at the tier's effort. The owner overrides this, and
+the first that applies wins:
+
+1. an explicit choice in his message (the tool, model or effort beside Send, or `sut call --tool/--model/--effort`);
+2. a routing rule written from his words (`routing-rules.json` in the data folder; the chief writes them, quoting him);
+3. Settings, and an agent profile that names its model (his own configuration);
+4. the picker's defaults, from the catalog (`models.json`).
+
+No model is written into code: the catalog says which exist, what they cost and when they retire.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+from pathlib import Path
+
+from . import profiles, settings
+
+PACKAGE_CATALOG = Path(__file__).with_name("models.json")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# Paths whose change is hard work whatever its size: the check before commands, keys and signing, settings,
+# migrations and the review gate itself.
+HARD_PATHS = re.compile(r"(^|/)(sutradhar_agent/(gate|signing|settings|gittree|routing)\.py|db/migrations/|"
+                        r"sutradhar_console/(access|decisions)\.py)|(^|/)(pay|payment|billing|secret|keys?)[^/]*$", re.I)
+
+
+def catalog() -> dict:
+    """The installation's own catalog if it keeps one, else the one shipped with the code."""
+    own = profiles.data_dir() / "models.json"
+    for p in (own, PACKAGE_CATALOG):
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return {"models": [], "tiers": {}}
+
+
+def retired(row: dict, today: dt.date | None = None) -> bool:
+    when = str(row.get("retires") or "")
+    try:
+        return bool(when) and dt.date.fromisoformat(when) <= (today or dt.date.today())
+    except ValueError:
+        return False
+
+
+def usable(row: dict, today: dt.date | None = None) -> bool:
+    """A model the picker may choose: not retired, not marked never, not on the owner's never list."""
+    never = {x.strip().lower() for x in str(settings.get("model_never") or "").split(",") if x.strip() and x.strip() != "none"}
+    return not retired(row, today) and not row.get("never") and str(row.get("model", "")).lower() not in never
+
+
+def row_of(cli: str, model: str) -> dict | None:
+    m = (model or "").lower()
+    return next((r for r in catalog().get("models", []) if r.get("cli") == cli and str(r.get("model", "")).lower() == m), None)
+
+
+def tier_for(kind: str, *, answer_only: bool = False, lines: int = 0, special: bool = False, paths=(),
+             second_pass: bool = False, chief: bool = False) -> tuple[int, str]:
+    """The tier of a piece of work, and why, from facts the console holds."""
+    hard = [p for p in paths if HARD_PATHS.search(str(p))]
+    if kind == "codereview":
+        if hard:
+            return 3, f"it changes {hard[0]}"
+        if lines < int(settings.get("review_small_lines")) and not special:
+            return 1, f"a small change ({lines} lines) that touches no gate"
+        return 2, f"a change of {lines} lines"
+    if kind == "intake":
+        return 0, "Sutradhar's own small job"
+    if answer_only:
+        return 1, "a question, answered read-only"
+    if kind == "routine":
+        return 1, "a routine"
+    if chief:
+        return 3, "the chief plans"
+    return 2, "work on a ticket or a message"
+
+
+def effort_for(tier: int, row: dict | None, *, raise_by: int = 0) -> str:
+    """The tier's effort, raised a step for each sign the work is harder than it looked, within what the model offers."""
+    base = str((catalog().get("tiers", {}).get(str(tier)) or {}).get("effort") or "medium")
+    i = min(EFFORTS.index(base) + max(0, raise_by), EFFORTS.index("xhigh" if tier >= 3 else "high"))
+    offered = (row or {}).get("efforts") or list(EFFORTS)
+    while i > 0 and EFFORTS[i] not in offered:
+        i -= 1
+    return EFFORTS[i]
+
+
+def candidates(cli: str, tier: int, role: str = "", today: dt.date | None = None) -> list[dict]:
+    """The catalog's models of one tool that fit a tier (and role), cheapest first."""
+    rows = [r for r in catalog().get("models", []) if r.get("cli") == cli and tier in (r.get("tiers") or []) and usable(r, today)]
+    if role:
+        fit = [r for r in rows if role in (r.get("roles") or [])]
+        rows = fit or rows
+    return sorted(rows, key=lambda r: (float(r.get("out") or 0), float(r.get("in") or 0)))
+
+
+def owner_rule(agent: str, kind: str, ticket: str = "", today: dt.date | None = None) -> dict | None:
+    """The first routing rule written from the owner's words that covers this work, or None. A rule without his
+    quoted words is not applied: the chief may write a rule only from what he said."""
+    path = profiles.data_dir() / "routing-rules.json"
+    try:
+        rules = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for r in rules if isinstance(rules, list) else []:
+        scope, use = r.get("scope") or {}, r.get("use") or {}
+        if not str(r.get("owner_words") or "").strip() or not use:
+            continue
+        until = str(scope.get("until") or "")
+        try:
+            if until and dt.date.fromisoformat(until) < (today or dt.date.today()):
+                continue
+        except ValueError:
+            continue
+        if any(scope.get(k) and scope.get(k) != v for k, v in (("agent", agent), ("kind", kind), ("ticket", ticket))):
+            continue
+        return r
+    return None
+
+
+def pick(cli: str, tier: int, *, role: str = "", fixed_model: str = "", raise_by: int = 0,
+         can_run=lambda cli, model: True, today: dt.date | None = None) -> dict:
+    """Model, effort and the reason, for work on one tool. A model the agent's profile names (the owner's own
+    choice) stands, with the tier's effort; otherwise the cheapest catalog model of the tier that can run now.
+    {"model": "" } means the tool's own default, when the catalog has nothing for it."""
+    if fixed_model:
+        row = row_of(cli, fixed_model)
+        return {"model": fixed_model, "effort": effort_for(tier, row, raise_by=raise_by),
+                "why": f"tier {tier}; the model its profile names"}
+    for row in candidates(cli, tier, role, today):
+        if can_run(cli, row["model"]):
+            return {"model": row["model"], "effort": effort_for(tier, row, raise_by=raise_by),
+                    "why": f"tier {tier}; the cheapest {cli} model for it that can run now"}
+    return {"model": "", "effort": effort_for(tier, None, raise_by=raise_by), "why": f"tier {tier}; the tool's own default"}
+
+
+_OFFERED: dict = {"at": 0.0, "models": {}}
+
+
+def offered_here(max_age: float = 3600) -> dict[str, list[str]]:
+    """The models each CLI on this machine offers now, by its own list: Codex's model cache, `grok models`, and
+    Claude's aliases. A CLI whose list cannot be read is left out: the picker then trusts the catalog for it."""
+    import os
+    import subprocess
+    import time
+    if os.environ.get("NG_NEXT_SUTRADHAR_OFFERED") == "none":     # tests: the catalog alone, not this machine's CLIs
+        return {}
+    if _OFFERED["models"] and time.time() - _OFFERED["at"] < max_age:
+        return _OFFERED["models"]
+    out: dict[str, list[str]] = {}
+    try:
+        d = json.loads((Path.home() / ".codex" / "models_cache.json").read_text(encoding="utf-8"))
+        out["codex"] = [m["slug"] for m in d.get("models", []) if m.get("slug") and m.get("visibility") != "hide"]
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    for exe in ("grok", str(Path.home() / ".grok" / "bin" / "grok")):
+        try:
+            text = subprocess.run([exe, "models"], capture_output=True, text=True, timeout=60).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        names = re.findall(r"^\s*[*-]\s+([a-z0-9][a-z0-9.\-]+)", text, re.M)
+        if names:
+            out["grok"] = names
+            break
+    out["claude"] = [r["model"] for r in catalog().get("models", []) if r.get("cli") == "claude"]
+    _OFFERED.update(at=time.time(), models=out)
+    return out
+
+
+def offered_check(cli: str, model: str) -> bool:
+    """Whether this machine's CLI offers a model; True when its list is unknown."""
+    have = offered_here().get(cli)
+    return True if have is None else model in have
+
+
+def apply_rule(rule: dict) -> dict:
+    use = rule.get("use") or {}
+    return {k: str(use.get(k) or "") for k in ("cli", "model", "effort")} | {
+        "why": f"by the owner's word: \"{str(rule.get('owner_words'))[:120]}\""}

@@ -422,3 +422,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Wrong mental model:** "a ticket is the unit of review". A verdict is about commits; the ticket is only where it is filed.
 - **Rule:** look verdicts up by what they judged (base and commit), across every ticket; the ticket only carries the line.
 - **Then, in the same release:** the first cross-ticket fix cleared by base alone, so a shipped fix of another commit released the rejected one; the second cleared only by the same commit, so a rejected commit set aside burdened every later review from its base. A rejection of a commit is answered by a ship of that commit; a rejection seen only through the base is answered by any later ship from it. The third attempt found that a rejection the owner sets aside (done or dropped, with no ship) must end too, and that another commit's findings are context for a first pass, never a second pass to check: the console and the runner's brief now say so alike.
+
+## 2026-12-10: the reviews ran on the dearest model there is, because a profile named it
+
+- **Expected:** a review costs about what its change deserves.
+- **What happened:** the reviewing agent's profile named a model by its reputation ("the most capable"), and every review ran on it, three-line changes included, at the tool's default effort. It was the previous generation of that maker's top model, dearer than its successor and about a hundred times the cheapest model fit for small work. Another tool's reviews used about eight times the tokens of the others because its default effort is high. Nobody chose this: it was a profile line and two defaults.
+- **Wrong mental model:** "pick the best model once". The best model for a piece of work depends on the work, and the makers' lineups change every few weeks.
+- **Rule:** no model is named in code. Work gets a tier from what it is; the catalog, with its sources and check date, says which models fit and what they cost; a weekly watch proposes the catalog's changes to the owner (`docs/ROUTING.md`).

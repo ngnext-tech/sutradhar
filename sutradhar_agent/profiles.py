@@ -53,6 +53,7 @@ class Profile:
     title: str = ""
     cli: str = "claude"
     model: str = ""
+    effort: str = ""                    # low, medium, high, xhigh or max; empty: the picker's, by the work (docs/ROUTING.md)
     mode: str = ""
     chief: bool = False
     runner: str = ""
@@ -99,7 +100,7 @@ def load(path: Path) -> Profile:
     name = d.get("name", "")
     if name != path.stem or not NAME.match(name):
         raise ValueError(f"{path.name}: name must equal the file name, lower case")
-    known = {k: d[k] for k in ("title", "cli", "model", "mode", "runner", "cwd", "rules", "lanes") if k in d}
+    known = {k: d[k] for k in ("title", "cli", "model", "effort", "mode", "runner", "cwd", "rules", "lanes") if k in d}
     if "chief" in d:
         known["chief"] = d["chief"] in (True, "true", "yes")
     return Profile(name=name, brief=m.group(2).strip(), **known)

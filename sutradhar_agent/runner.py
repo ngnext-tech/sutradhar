@@ -559,6 +559,36 @@ from . import questions  # noqa: E402
 REVIEW_MOST_BYTES = 500 * 2**20        # a review's tree, unpacked, is never larger than this
 
 
+def route_job(job: dict, pr, p: dict):
+    """The profile to run a job with, and why: the owner's explicit choice in the message; else a routing rule from
+    his words; else the model his profile names, at the tier's effort; else the picker's cheapest fit for the tier."""
+    from . import routing
+    kind = str(job.get("kind") or "")
+    tier, why_tier = routing.tier_for(kind, answer_only=bool(p.get("answer_only")), chief=bool(getattr(pr, "chief", False)))
+    raise_by = 1 if int(job.get("attempts") or 1) > 1 else 0
+    if p.get("model") or p.get("effort"):
+        said = str(p.get("effort") or "")
+        effort = said if said in routing.EFFORTS else routing.effort_for(tier, routing.row_of(pr.cli, pr.model), raise_by=raise_by)
+        who = "your choice for this message" if job.get("created_by") == "owner" else f"{job.get('created_by')}'s choice for this work"
+        return dataclasses.replace(pr, effort=effort), who
+    rule = routing.owner_rule(str(job.get("agent") or ""), kind, str(job.get("ticket_id") or ""))
+    if rule:
+        use = routing.apply_rule(rule)
+        cli = use["cli"] or pr.cli
+        model = use["model"] if (use["model"] or use["cli"]) else pr.model
+        return dataclasses.replace(pr, cli=cli, model=model, effort=use["effort"] or routing.effort_for(
+            tier, routing.row_of(cli, model), raise_by=raise_by)), use["why"]
+    if pr.effort and pr.model:
+        return pr, "its profile names the model and effort"
+    got = routing.pick(pr.cli, tier, fixed_model=pr.model, raise_by=raise_by, can_run=routing.offered_check)
+    model, why = got["model"], f"{got['why']} ({why_tier})"
+    # The faster speed only when the owner waits on his own message, he allows it, and the tool has one.
+    fast = (routing.row_of(pr.cli, model) or {}).get("fast_model")
+    if fast and settings.get("fast_when") == "live" and kind == "talk" and job.get("created_by") == "owner" and tier <= 2:
+        model, why = fast, why + "; the faster speed, since you are waiting"
+    return dataclasses.replace(pr, model=model, effort=pr.effort or got["effort"]), why
+
+
 def earlier_brief(pass_no: int) -> str:
     """What the reviewer is told about earlier-findings.md. A later pass checks that each finding is fixed; a first
     pass holds only another commit's findings, for context, never to be checked as fixed."""
@@ -607,7 +637,7 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
     unproven = gate_unproven(pick["cli"])      # as for any agent work: the check must be shown to run for this tool
     if unproven:
         return failed(f"the check before commands is not shown to run for {pick['cli']} on {name}: {unproven}")
-    pr = dataclasses.replace(pr, cli=pick["cli"], model=pick["model"], mode="")
+    pr = dataclasses.replace(pr, cli=pick["cli"], model=pick["model"], effort=str(pick.get("effort") or ""), mode="")
     run = adapters.ADAPTERS[pick["cli"]]
     rv = {**rv, "fresh": pick["how"].startswith("the same model") or "no runs on record" in pick["how"]}
     archive = Path(str(rv.get("archive") or ""))
@@ -809,6 +839,17 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         log(f"job {jid[:8]} is done with {asked} for this once, by the owner's choice")
     if job.get("kind") == "codereview":
         return handle_codereview(job, api, name, pr, me, run, timeout, fail, finish)
+    # Which model, at which effort, by the work and the owner's word (docs/ROUTING.md).
+    pr, routed = route_job(job, pr, p)
+    if pr.cli not in adapters.ADAPTERS:
+        return fail(f"the owner's routing rule names the tool {pr.cli!r}, and this runner has no adapter of that name")
+    run = adapters.ADAPTERS[pr.cli]
+    log(f"job {jid[:8]} runs on {pr.cli}{' ' + pr.model if pr.model else ''}{', effort ' + pr.effort if pr.effort else ''}: {routed}")
+    try:
+        api.call("POST", f"/api/jobs/{jid}/heartbeat", {"routing": f"{pr.cli} {pr.model or '(its default)'}, effort "
+                                                         f"{pr.effort or '(its default)'}: {routed}"[:300]})
+    except (ApiError, Offline):
+        pass
     if p.get("answer_only"):            # his message is a question: the tool's own read-only mode where it has one
         pr = dataclasses.replace(pr, mode=questions.READ_ONLY.get(pr.cli, pr.mode))
         log(f"job {jid[:8]} is a question of the owner's: answer only" + (f", {pr.cli} in {pr.mode} mode"
@@ -1038,6 +1079,11 @@ def main() -> int:
         os.environ["NG_NEXT_SUTRADHAR_PROFILE_DIR"] = str(local.working_copy())
     api = Client(a.name)
     log(f"{about.line()}: {a.name}")
+    try:                                # what this machine's CLIs offer, for the picker (docs/ROUTING.md)
+        from . import routing
+        log("models offered here: " + "; ".join(f"{k}: {', '.join(v)}" for k, v in sorted(routing.offered_here().items())))
+    except Exception as e:              # never stops a runner
+        log(f"models offered here: could not be read ({e})")
     if a.working_copy and not a.once:
         threading.Thread(target=local.run_forever, daemon=True,
                          args=(Client(a.name), Path(a.snapshots) if a.snapshots else None, log)).start()

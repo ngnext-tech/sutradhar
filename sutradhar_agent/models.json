@@ -1,0 +1,48 @@
+{
+  "checked": "2026-12-10",
+  "note": "Public facts from each maker's own pages, kept current by the weekly model watch (docs/ROUTING.md). An installation's own copy in its data folder (models.json) takes the place of this one. Prices are US dollars per million tokens; Codex credits are converted at 25 credits to the dollar, as the makers' own figures for gpt-6.2-sol give.",
+  "sources": {
+    "claude": ["https://platform.claude.com/docs/en/about-claude/models/overview", "https://platform.claude.com/docs/en/about-claude/pricing"],
+    "codex": ["https://learn.chatgpt.com/docs/models", "https://learn.chatgpt.com/codex/pricing"],
+    "grok": ["https://docs.grok.com/docs/models", "https://docs.grok.com/docs/pricing"]
+  },
+  "efforts": ["low", "medium", "high", "xhigh", "max"],
+  "tiers": {
+    "0": {"words": "light: splitting a message, notes, summaries, re-running checks", "effort": "low"},
+    "1": {"words": "routine: a question answered read-only, document edits, a small review that touches no gate, routines", "effort": "low"},
+    "2": {"words": "standard: writing code, a normal review", "effort": "medium"},
+    "3": {"words": "hard: a gate, permissions, keys, money or migrations; a release's last review; planning; a dispute", "effort": "high"}
+  },
+  "models": [
+    {"cli": "claude", "model": "haiku", "name": "Claude Haiku 5.5", "in": 0.10, "out": 0.50, "tiers": [0], "roles": ["light"],
+     "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "medium", "retires": "2027-10-07"},
+    {"cli": "claude", "model": "sonnet", "name": "Claude Sonnet 5.5", "in": 2, "out": 10, "tiers": [1, 2], "roles": ["light", "review", "code", "visual"],
+     "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "high", "retires": "2027-09-28"},
+    {"cli": "claude", "model": "opus", "name": "Claude Opus 5.5", "in": 4, "out": 20, "tiers": [2, 3], "roles": ["review", "code", "plan"],
+     "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "medium", "retires": "2027-09-22"},
+    {"cli": "claude", "model": "fable", "name": "Claude Fable 5.2", "in": 8, "out": 40, "tiers": [3], "roles": ["review", "code", "plan"],
+     "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "high", "retires": "2027-11-09"},
+
+    {"cli": "codex", "model": "gpt-6-luna", "name": "GPT-6 Luna", "in": 0.10, "out": 0.50, "tiers": [0], "roles": ["light"],
+     "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "high"},
+    {"cli": "codex", "model": "gpt-6.1-terra", "name": "GPT-6.1 Terra", "in": 1, "out": 5, "tiers": [1], "roles": ["light", "visual", "review"],
+     "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "low"},
+    {"cli": "codex", "model": "gpt-6.2-sol", "name": "GPT-6.2 Sol", "in": 2, "out": 10, "tiers": [1, 2], "roles": ["review", "code"],
+     "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "medium"},
+    {"cli": "codex", "model": "gpt-6.1-sol", "name": "GPT-6.1 Sol", "in": 2, "out": 10, "tiers": [1, 2], "roles": ["review", "code"],
+     "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "medium"},
+    {"cli": "codex", "model": "gpt-6.2-astra", "name": "GPT-6.2 Astra", "in": 8, "out": 40, "tiers": [3], "roles": ["review", "code", "plan"],
+     "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "low"},
+    {"cli": "codex", "model": "gpt-6-astra", "name": "GPT-6 Astra (previous generation)", "in": 10, "out": 50, "tiers": [], "roles": [],
+     "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "low", "never": "the dearest model of all; gpt-6.2-astra does its work for less"},
+    {"cli": "codex", "model": "gpt-6-sol", "name": "GPT-6 Sol (legacy)", "in": 2, "out": 10, "tiers": [], "roles": []},
+    {"cli": "codex", "model": "gpt-5.6-luna", "name": "GPT-5.6 Luna (legacy)", "in": 0.10, "out": 0.50, "tiers": [], "roles": []},
+    {"cli": "codex", "model": "gpt-5.6-sol", "name": "GPT-5.6 Sol", "in": 2, "out": 10, "tiers": [], "roles": [], "retires": "2026-12-23", "replaced_by": "gpt-6.2-sol"},
+    {"cli": "codex", "model": "gpt-5.6-terra", "name": "GPT-5.6 Terra", "in": 1, "out": 5, "tiers": [], "roles": [], "retires": "2026-12-23", "replaced_by": "gpt-6.1-terra"},
+
+    {"cli": "grok", "model": "grok-4.7", "name": "Grok 4.7", "in": 2, "out": 6, "tiers": [2, 3], "roles": ["code", "second"],
+     "efforts": ["low", "medium", "high", "xhigh"], "default_effort": "high", "fast_model": "grok-4.7-build-fast"},
+    {"cli": "grok", "model": "grok-4.6", "name": "Grok 4.6", "in": 2, "out": 6, "tiers": [], "roles": []},
+    {"cli": "grok", "model": "grok-4.5", "name": "Grok 4.5", "in": 2, "out": 6, "tiers": [], "roles": []}
+  ]
+}
