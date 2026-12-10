@@ -18,10 +18,15 @@ def strip_code(text: str) -> str:
     its lines only when it opens at the very start of a line (so it is top-level, never inside a list or quote) (a backtick fence's info string has no backtick) and a closing
     line of the same character, at least as long, follows. An unclosed fence hides nothing, and inline code hides
     nothing: a "?" in `ls?` makes a question too. Doubt counts as text."""
-    lines, out, i = (text or "").split("\n"), [], 0
+    lines, out, i = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"), [], 0
     while i < len(lines):
         m = OPEN.match(lines[i])
-        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+        para = []                           # the paragraph before the fence: HTML there may hold the fence as text
+        for prev in reversed(lines[:i]):
+            if not prev.strip():
+                break
+            para.append(prev)
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)) and not any(x.lstrip().startswith("<") for x in para):
             mark = m.group(1)
             # the block ends at the first closing fence CommonMark accepts: up to three spaces, the same character,
             # at least as long
