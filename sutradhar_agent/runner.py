@@ -566,11 +566,14 @@ def route_job(job: dict, pr, p: dict):
     kind = str(job.get("kind") or "")
     tier, why_tier = routing.tier_for(kind, answer_only=bool(p.get("answer_only")), chief=bool(getattr(pr, "chief", False)))
     raise_by = 1 if int(job.get("attempts") or 1) > 1 else 0
-    if p.get("model") or p.get("effort"):
-        said = str(p.get("effort") or "")
+    who = "your choice for this message" if job.get("created_by") == "owner" else f"{job.get('created_by')}'s choice for this work"
+    said = str(p.get("effort") or "")
+    if p.get("model"):
         effort = said if said in routing.EFFORTS else routing.effort_for(tier, routing.row_of(pr.cli, pr.model), raise_by=raise_by)
-        who = "your choice for this message" if job.get("created_by") == "owner" else f"{job.get('created_by')}'s choice for this work"
         return dataclasses.replace(pr, effort=effort), who
+    if said in routing.EFFORTS:         # the effort was chosen; the model is still the picker's (or the profile's)
+        got = routing.pick(pr.cli, tier, fixed_model=pr.model, can_run=routing.offered_check)
+        return dataclasses.replace(pr, model=got["model"], effort=said), f"{who} of effort; {got['why']}"
     rule = routing.owner_rule(str(job.get("agent") or ""), kind, str(job.get("ticket_id") or ""))
     if rule:
         use = routing.apply_rule(rule)

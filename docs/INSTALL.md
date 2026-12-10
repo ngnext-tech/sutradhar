@@ -213,7 +213,7 @@ Run these from `~/sutradhar/app` with the venv's Python: `python` in this guide'
 
 To add a named agent:
 
-1. Write `~/sutradhar-data/agents/<name>.md` on the server. The fields are `name` (equal to the file name), `title`, `cli` (`claude` or `codex`), `model`, `mode`, `runner` (the name of the runner that takes its jobs, `runner-home` for the server's unless you named it otherwise), `cwd`, `rules`, `lanes`, then the brief: a few sentences on who the agent is and how it works, given to the model on every call. See the header of `sutradhar_agent/profiles.py`.
+1. Write `~/sutradhar-data/agents/<name>.md` on the server. The fields are `name` (equal to the file name), `title`, `cli` (`claude`, `codex` or `grok`), `model` and `effort` (leave both empty for the picker to choose by the work, `docs/ROUTING.md`), `mode`, `runner` (the name of the runner that takes its jobs, `runner-home` for the server's unless you named it otherwise), `cwd`, `rules`, `lanes`, then the brief: a few sentences on who the agent is and how it works, given to the model on every call. See the header of `sutradhar_agent/profiles.py`.
 2. Register a writer of the same name with `--kind agent`. On the server this also makes the agent's key there, so an agent whose runner is the server's needs nothing more.
 3. For an agent that a runner on another machine will run, give it a key on that machine as well (`key-new` there, `writer-add ... --pubkey` on the server). Without one the job fails with "agent NAME has no signing key on RUNNER".
 

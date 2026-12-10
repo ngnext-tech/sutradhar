@@ -128,3 +128,32 @@ def test_the_model_watch_reports_new_gone_and_retiring_models(data, monkeypatch)
     text = modelwatch.words(r)
     assert "latest 0.175.0: an update waits for the owner's word" in text and "gpt-7-nova" in text
     assert "learn.chatgpt.com/docs/models" in text
+
+
+def test_a_change_to_signing_review_or_the_gate_is_hard_at_any_size(data):
+    from sutradhar_agent import routing
+    for path in ("sutradhar_db/signing.py", "sutradhar_agent/review.py", "sutradhar_agent/gate.py", "db/migrations/0020.sql"):
+        assert routing.tier_for("codereview", lines=3, paths=[path])[0] == 3, path
+    # in the console, a change is hard when its changed lines touch the gate's own code
+    diff = "--- a/sutradhar_console/app.py\n+++ b/sutradhar_console/app.py\n-    if r[\"verdict\"] == \"fix first\":\n+    if review_blocks_closing(c, tid):\n"
+    assert routing.tier_for("codereview", lines=2, paths=["sutradhar_console/app.py"], diff=diff)[0] == 3
+    plain = "--- a/sutradhar_console/app.py\n+++ b/sutradhar_console/app.py\n-<h1>Talk</h1>\n+<h1>Talk to an agent</h1>\n"
+    assert routing.tier_for("codereview", lines=2, paths=["sutradhar_console/app.py"], diff=plain)[0] == 1
+
+
+def test_sutradhars_own_small_jobs_use_the_catalogs_light_model(data, monkeypatch, tmp_path):
+    from sutradhar_agent import adapters
+    seen = []
+    monkeypatch.setattr(adapters, "run_process", lambda argv, prompt, cwd, env, timeout: seen.append(argv) or (0, "{}", ""))
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    adapters.helper_text("claude", "split this", str(tmp_path), {}, 5)
+    adapters.helper_text("codex", "split this", str(tmp_path), {}, 5)
+    assert seen[0][seen[0].index("--model") + 1] == "haiku" and seen[0][seen[0].index("--effort") + 1] == "low"
+    assert seen[1][seen[1].index("-m") + 1] == "gpt-6-luna" and 'model_reasoning_effort="low"' in seen[1]
+
+
+def test_an_effort_chosen_alone_still_lets_the_picker_choose_the_model(data):
+    from sutradhar_agent import profiles, runner
+    got, why = runner.route_job({"kind": "call", "agent": "a", "created_by": "owner", "attempts": 1},
+                                profiles.Profile(name="a", cli="claude"), {"effort": "high"})
+    assert (got.model, got.effort) == ("sonnet", "high") and "your choice for this message of effort" in why

@@ -46,3 +46,23 @@ A routine may name a script. The script runs first, on the agent's machine, with
     sut usage [--days 7]
 
 Per routine or kind of job and per agent: runs, how many started a model, how many ended silently at the script, failures, turns, tokens, and the cost figure the CLI itself reports (on a flat plan that figure is an estimate, not a bill). Read from what each CLI printed at the end of its run. Runs before 0.9.20 carry no figures.
+
+## The weekly model watch (0.9.80)
+
+An installation keeps its model catalog current with this routine (`docs/ROUTING.md`). Save it as `routines/model-watch.md` in the data folder, with the agent of the owner's choosing. Its script, `tools/model-watch.py`, comes with the tool:
+
+```
+---
+name: model-watch
+agent: <an agent on the server>
+schedule: "0 8 * * 1"
+enabled: true
+script: model-watch.py
+---
+The model watch above is this machine's side. Now read each makers' page it lists, and compare the models, prices and
+retirement dates there with the catalog (`models.json` in the data folder, else the one shipped with the code). Open
+one ticket for the owner with the changes you propose to the catalog, each line with the page it comes from, and the
+CLI updates that wait. Change nothing yourself. If nothing differs, answer NOTHING.
+```
+
+The script prints its report every time, so the agent runs once a week. Nothing in the catalog changes, and no CLI is updated, without the owner's word.

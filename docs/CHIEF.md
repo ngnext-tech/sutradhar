@@ -91,7 +91,7 @@ You are the chief. The owner gives you requests of any size, as he would to a co
    `sut agent-new`.
 ```
 
-Leave `model` empty to run on the CLI's default model of the moment.
+Leave `model` empty to let the picker choose, by the work, from the model catalog (`docs/ROUTING.md`); name a model to fix it.
 
 ## Limits
 

@@ -2492,7 +2492,7 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
     from sutradhar_agent import adapters, runner, settings
     client.post("/login", data={"password": "a long password"})
     agents = root / "data" / "agents"
-    (agents / "code-reviewer.md").write_text('---\nname: code-reviewer\ntitle: "Reviews code"\ncli: codex\nmodel: "gpt-x"\n'
+    (agents / "code-reviewer.md").write_text('---\nname: code-reviewer\ntitle: "Reviews code"\ncli: codex\nmodel: "gpt-6-astra"\n'
                                              f'runner: runner-t\ncwd: "{tmp_path.as_posix()}"\n---\nYou review.\n', encoding="utf-8")
     w = signing.create_writer("code-reviewer", with_login=False)
     store.register_writer(store.default_db(), w.name, w.key_id, w.public_bytes, "agent")
@@ -2502,7 +2502,8 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
             c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', %s, 0)", (uuid.uuid4(), cli))
     try:
         # the three steps of auto
-        assert console.choose_reviewer("claude", "opus") == {"cli": "codex", "model": "gpt-x", "how": "another tool", "why": "", "effort": "medium"}
+        # the reviewer's profile names the dearest model there is, marked never: the catalog's fit does the review instead
+        assert console.choose_reviewer("claude", "opus") == {"cli": "codex", "model": "gpt-6.2-sol", "how": "another tool", "why": "", "effort": "medium"}
         console.WINDOWS[("runner-t", "codex", "", "5-hour")] = {"used": 0.95, "resets_at": time.time() + 3600, "stopped": False}
         console.WINDOWS[("runner-t", "grok", "", "5-hour")] = {"used": 0.91, "resets_at": time.time() + 7200, "stopped": False}
         p = console.choose_reviewer("claude", "opus")
@@ -2581,7 +2582,7 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         assert not (pathlib.Path(seen["cwd"]) / "before" / "app.py").exists() and "`before/`" in seen["prompt"]
         assert "verdict: ship" in seen["prompt"] and "concrete" in seen["prompt"]
         page = client.get("/ticket/T-0001").text
-        assert f"Reviewed {h0[:7]}..{h1[:7]} by codex gpt-x (another tool than the one named; no runs on record" in page
+        assert f"Reviewed {h0[:7]}..{h1[:7]} by codex gpt-6.1-terra (another tool than the one named; no runs on record" in page
         assert "First:" in seen["prompt"]          # no runs on record: the fresh-session question is asked too and "Fix first." in page
         # a result is taken only from the runner holding the review, once
         assert signed(client, remote["runner-u"], "POST", f"/api/reviews/{job['id']}/result", {"text": "verdict: ship"}).status_code in (403, 409)

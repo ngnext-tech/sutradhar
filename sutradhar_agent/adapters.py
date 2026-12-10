@@ -389,15 +389,20 @@ ADAPTERS = {"claude": run_claude, "codex": run_codex, "grok": run_grok}
 def helper_text(tool: str, prompt: str, cwd: str, env: dict, timeout: int) -> str:
     """One small call of the chosen CLI for Sutradhar's own work, with the check before commands
     attached as for any run. The answer as text; "" if the call gave none."""
+    from . import routing               # the catalog's light (tier 0) model of the tool, at low effort
+    light = routing.pick(tool, 0, can_run=routing.offered_check)
+    model, effort = light["model"], light["effort"]
     if tool == "codex":
         with tempfile.TemporaryDirectory() as tmp:
             last = Path(tmp) / "last-message.txt"
-            run_process(codex_argv("", cwd, str(last)), prompt, cwd, env, timeout)
+            argv = codex_argv("", cwd, str(last))
+            argv[2:2] = (["-m", model] if model else []) + ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
+            run_process(argv, prompt, cwd, env, timeout)
             return last.read_text(encoding="utf-8").strip() if last.is_file() else ""
     if tool == "grok":
-        code, d, _ = _grok_call(prompt, cwd, env, timeout, turns=2)
+        code, d, _ = _grok_call(prompt, cwd, env, timeout, model=model, turns=2, effort=effort)
         return str(d.get("text") or "").strip() if code == 0 else ""
-    argv = [find("claude"), "-p", "--output-format", "json", "--model", "haiku", "--max-turns", "2",
-            "--settings", json.dumps(gate_settings())]
+    argv = [find("claude"), "-p", "--output-format", "json", *(["--model", model] if model else []), "--effort", effort,
+            "--max-turns", "2", "--settings", json.dumps(gate_settings())]
     code, out, err = run_process(argv, prompt, cwd, env, timeout)
     return str((parse_claude_json(out) or {}).get("result") or "")

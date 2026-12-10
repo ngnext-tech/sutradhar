@@ -14,7 +14,7 @@ If a run ends because the CLI says the plan's limit was reached, the job is not 
 
 ## An account out of credits is not a window that resets (0.9.72)
 
-Some accounts run on credits (a team workspace, prepaid use): when they run out, nothing comes back at a reset; someone must add credits. The runner tells this from the CLI's words ("out of credits", "ask your workspace owner to refill"), holds the job for three hours between tries instead of half an hour, and the owner is told that the account needs a refill and that "Try now" starts the held work once it has one.
+Some accounts run on credits (a team workspace, prepaid use): when they run out, nothing comes back at a reset; someone must add credits. The runner tells this from the CLI's words ("out of credits", "ask your workspace owner to refill"), holds the job until the owner presses "Try now" (at most eight days) instead of trying again every half hour, and the owner is told that the account needs a refill and that "Try now" starts the held work once it has one. Since 0.9.80 the picker also passes that tool over until a run on it succeeds or "Try now" is pressed, and a review held for it moves to another tool at once (`docs/ROUTING.md`).
 
 ## A held job does not hold back other work (0.9.72)
 
@@ -22,7 +22,7 @@ Connected jobs wait for each other (below). A job held for a limit used to count
 
 ## Another tool for one piece of work
 
-Since 0.9.58 the owner can have one message, or one call, done with another model CLI than the agent's own: the "with" choice beside the Send button of an agent's thread, or `sut call AGENT "..." --tool codex`. The agent stays the same: its name, its rules, and what it is told of the thread so far. Only the CLI that does that piece of work changes, with that CLI's own default model, and only if the runner has an adapter for it and the check before commands is proven for it on that machine; otherwise the job fails and says why. Nothing is switched by itself: a tool that has reached its limit is waited for unless the owner picks another for a message. A session of one CLI is not carried on by another; the other tool starts from the thread's last messages.
+Since 0.9.58 the owner can have one message, or one call, done with another model CLI than the agent's own: the "with" choice beside the Send button of an agent's thread, or `sut call AGENT "..." --tool codex`. The agent stays the same: its name, its rules, and what it is told of the thread so far. Only the CLI that does that piece of work changes, with the model the picker chooses for it by the work (`docs/ROUTING.md`), and only if the runner has an adapter for it and the check before commands is proven for it on that machine; otherwise the job fails and says why. Nothing is switched by itself: a tool that has reached its limit is waited for unless the owner picks another for a message. A session of one CLI is not carried on by another; the other tool starts from the thread's last messages.
 
 Sutradhar's own small jobs (splitting a long message into asks, choosing the folder work starts in) are done with the CLI the owner named in `helper_tool` (`docs/SETTINGS.md`). Until one is named they are not done and a message goes to the agent whole.
 

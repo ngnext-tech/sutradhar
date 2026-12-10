@@ -1846,7 +1846,9 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
     author_cli, author_model = (author_cli or "claude").lower(), (author_model or "").lower()
     worked_models = list(worked_models or ()) + ([told] if told else [])
     fit = lambda t: [r["model"] for r in routing.candidates(t, tier, "review") if routing.offered_check(t, r["model"])]
-    models_of = lambda t: ([own_model] if t == own_cli and own_model else fit(t)) or [""]
+    # The reviewing agent's own model goes first when the catalog lets it do this tier's work; otherwise the catalog
+    # decides (a model marked never, retired, or not fit for the tier is not used because a profile names it).
+    models_of = lambda t: (sorted(fit(t), key=lambda m: m != own_model) if t == own_cli else fit(t)) or [""]
     if want != "auto":
         how = "tool" if want != author_cli and want not in (worked or ()) else "fresh"
         cands = [(want, m, how) for m in models_of(want)]
@@ -1867,7 +1869,8 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
             return {"cli": cli, "model": model, "how": REVIEW_HOW[how], "why": why,
                     "effort": routing.effort_for(tier, routing.row_of(cli, model), raise_by=raise_by)}
         passed.append(f"{tool_words(cli, model)} " + (f"at or near its limit until {when_words(dt.datetime.fromtimestamp(free, dt.timezone.utc))}"
-                                                     if free else "not run here lately"))
+                                                     if free else "out of credits until a run succeeds or you press Try now"
+                                                     if cli in CREDITS_OUT else "not run here lately"))
         if free:
             frees.append(free)
     until = min(frees) if frees else time.time() + 1800
@@ -2185,10 +2188,11 @@ def api_review_ask(ctx=Depends(signed)):
             if not worked:
                 raise HTTPException(400, "who wrote this change is not known: the ticket has no runs, and the caller is "
                                          "not an agent; say which tool wrote it (sut review --author-cli)")
-        tier, tier_why = routing.tier_for("codereview", lines=lines, special=special, paths=changed)
+        tier, tier_why = routing.tier_for("codereview", lines=lines, special=special, paths=changed,
+                                          diff=diff.decode("utf-8", "replace") if isinstance(diff, bytes) else str(diff or ""))
         pick = unrecorded_label(choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked,
                                                 worked_models, tier=tier, raise_by=1 if second else 0), unrecorded)
-        small = lines < settings.get("review_small_lines") and not special
+        small = lines < settings.get("review_small_lines") and not special and tier < 3     # a hard change: the whole list
         moved = sorted(head[2][p][1].hex() for p in changed if p in head[2] and head[2][p][0] == b"160000")
         review = {"ticket": tid, "archive": str(head[1]), "base_archive": str(base[1]), "changed": changed,
                   "diff": str(dpath), "worked": worked, "unrecorded": unrecorded, "submodules": moved,
@@ -2725,7 +2729,7 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
                       "not_before = now() + make_interval(mins => %s), "
                       "result = coalesce(result, '{}'::jsonb) || %s where id = %s and claimed_by = %s and state = 'claimed' "
                       "returning agent, ticket_id, not_before",
-                      (0 if (credits and review) else minutes,
+                      (0 if (credits and review) else 8 * 1440 if credits else minutes,
                        Jsonb({"held": reason, "held_cli": cli, "held_by": who, "held_model": model, "held_window": window,
                                        "held_how": str(d.get("how") or "")[:10]}), jid, who)).fetchone()
         if not j:
@@ -2736,9 +2740,10 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
             name = tool_words(cli, model)
             if str(d.get("how") or "") == "credits":
                 tell_owner(c, j["agent"] or "", f"{name} on {who} is out of credits: its account needs a refill, which does not happen "
-                           f"by itself. Work for it is held and tried again at about {until}; once credits are added, press \"Try now\" "
-                           "on the line at the top of any console page. Meanwhile another model or tool can be picked for a message, "
-                           "or its work carried on with another tool from that line." + (f" The CLI said: {reason[:160]}" if reason else ""),
+                           "by itself. " + ("This review moves to another tool now. " if review else
+                           "Work for it is held until credits are added: then press \"Try now\" on the line at the top of any console "
+                           "page. ") + "Meanwhile another model or tool can be picked for a message, or its work carried on with another "
+                           "tool from that line." + (f" The CLI said: {reason[:160]}" if reason else ""),
                            j["ticket_id"] or "", title=f"{name} out of credits on {who}", tag=f"limit-{who}-{cli}-{model}", urgent=True)
                 return {"ok": True, "minutes": minutes}
             tell_owner(c, j["agent"] or "", f"{name} has reached its {window + ' ' if window else ''}usage limit on {who}: work for it is on hold "

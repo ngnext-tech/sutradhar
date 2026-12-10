@@ -27,8 +27,13 @@ PACKAGE_CATALOG = Path(__file__).with_name("models.json")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Paths whose change is hard work whatever its size: the check before commands, keys and signing, settings,
 # migrations and the review gate itself.
-HARD_PATHS = re.compile(r"(^|/)(sutradhar_agent/(gate|signing|settings|gittree|routing)\.py|db/migrations/|"
-                        r"sutradhar_console/(access|decisions)\.py)|(^|/)(pay|payment|billing|secret|keys?)[^/]*$", re.I)
+HARD_PATHS = re.compile(r"(^|/)(sutradhar_db/|db/migrations/|sutradhar_agent/(gate|settings|gittree|routing|review|questions|"
+                        r"profiles|limits)\.py|sutradhar_console/(access|decisions)\.py)|(^|/)(pay|payment|billing|secret|keys?)[^/]*$",
+                        re.I)
+# In a file that holds more than the gate (the console), a change is hard when its changed lines touch these.
+HARD_WORDS = re.compile(r"\b(review_blocks_closing|accepted_commit|unresolved|choose_reviewer|tool_can_run|credits_out|"
+                        r"runner_only|api_review\w*|owner_decision|gate_settings|prove_gate|sign_request|verify_\w+)\b"
+                        r"|Depends\((owner|signed)\)")
 
 
 def catalog() -> dict:
@@ -62,9 +67,14 @@ def row_of(cli: str, model: str) -> dict | None:
 
 
 def tier_for(kind: str, *, answer_only: bool = False, lines: int = 0, special: bool = False, paths=(),
-             second_pass: bool = False, chief: bool = False) -> tuple[int, str]:
+             second_pass: bool = False, chief: bool = False, diff: str = "") -> tuple[int, str]:
     """The tier of a piece of work, and why, from facts the console holds."""
     hard = [p for p in paths if HARD_PATHS.search(str(p))]
+    if not hard and diff:
+        touched = [m.group(0) for line in diff.splitlines() if line[:1] in "+-" and not line.startswith(("+++", "---"))
+                   for m in [HARD_WORDS.search(line)] if m]
+        if touched:
+            hard = [f"code that names {touched[0]}"]
     if kind == "codereview":
         if hard:
             return 3, f"it changes {hard[0]}"
