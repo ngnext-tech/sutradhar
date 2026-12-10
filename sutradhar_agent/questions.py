@@ -11,14 +11,52 @@ like any other. Whether a message means go is the agent's judgment, never this m
 import re
 
 OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\n]*)$")
-INLINE = re.compile(r"(?<![\\`])(`+)(?!`)[^\n]*?(?<![`\\])\1(?!`)")
+
+
+def strip_inline(line: str) -> str:
+    """One line without its inline code spans, read the way CommonMark reads them: outside code a backslash escapes
+    the next character (so two cancel out); an unescaped run of backticks opens a span that closes at the next run of
+    exactly the same length on the line, with backslashes literal inside; a run that is never closed is plain text."""
+    out, i, n = [], 0, len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(line[i:i + 2])
+            i += 2
+            continue
+        if ch != "`":
+            out.append(ch)
+            i += 1
+            continue
+        j = i
+        while j < n and line[j] == "`":
+            j += 1
+        run = j - i
+        k, close = j, -1
+        while k < n:
+            if line[k] == "`":
+                m = k
+                while m < n and line[m] == "`":
+                    m += 1
+                if m - k == run:
+                    close = m
+                    break
+                k = m
+            else:
+                k += 1
+        if close < 0:
+            out.append(line[i:j])
+            i = j
+        else:
+            out.append(" ")
+            i = close
+    return "".join(out)
 
 
 def strip_code(text: str) -> str:
     """The message without its code, read so that doubt counts as text: a fenced block hides its lines only when
     it opens on a line of its own (a backtick fence's info string has no backtick) and a closing line of the same
-    character, at least as long, follows; an unclosed fence hides nothing. An inline span hides its text only when
-    an unescaped run of backticks is closed by a run of the same length on the same line."""
+    character, at least as long, follows; an unclosed fence hides nothing. Inline spans as strip_inline reads them."""
     lines, out, i = (text or "").split("\n"), [], 0
     while i < len(lines):
         m = OPEN.match(lines[i])
@@ -31,7 +69,7 @@ def strip_code(text: str) -> str:
                 continue
         out.append(lines[i])
         i += 1
-    return INLINE.sub(" ", "\n".join(out))
+    return "\n".join(strip_inline(x) for x in out)
 
 
 READ_ONLY = {"claude": "plan", "codex": "read-only"}

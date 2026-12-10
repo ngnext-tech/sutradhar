@@ -3089,6 +3089,9 @@ def test_a_question_of_the_owners_is_answered_read_only(site, monkeypatch):
     assert questions.asks("Use \\` literally. Is the guide ready? If so, update \\`guide.md.")   # escaped: no code
     assert questions.asks("```\nunclosed fence, is it ready?")                       # an unclosed fence hides nothing
     assert not questions.asks("~~~~\nwhat?\n~~~~~\nship it")                          # closed by a longer run of ~
+    assert questions.asks("Use `C:\\` as the path. Is the guide ready? If so, update `guide.md`.")   # \ is literal in code
+    assert questions.asks("Use \\\\`x` as an example. Is the guide ready? If so, update `guide.md`.")  # \\ cancel out
+    assert not questions.asks("Run `ls -la?` now") and not questions.asks("Use ``a ` b?`` here")
     client.post("/login", data={"password": "a long password"})
     api = Via(client, remote["runner-t"])
     with console.S.pool.connection() as c:
