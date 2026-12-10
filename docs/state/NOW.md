@@ -56,7 +56,7 @@ Each part's document has its own "Limits" section. The ones a contributor should
 | Queue | Carrying on after a cut-off works for `claude` only. A plan's limit is recognised from the CLI's wording. Two jobs on one machine share its files. Two messages in one chat thread wait for each other | `docs/SURVIVE.md` |
 | Intake | The split uses a model and can miss a boundary. Lookup matches words, not meaning. Splitting runs for `claude` agents only. The folder choice is a judgement | `docs/INTAKE.md` |
 | Proof | "Answers" is not "is right". A file's existence is checked, not its content | `docs/PROOF.md` |
-| Routines | A minute that passes while the console is down is skipped. No console page lists routines | `docs/ROUTINES.md` |
+| Routines | A minute that passes while the console is down is skipped. The Routines page lists them; it does not edit them | `docs/ROUTINES.md` |
 | Copying transcripts | All sessions of the supported CLIs for a user, or none; nothing in between. No command removes what was copied | `docs/SETTINGS.md`, `docs/INSTALL.md` |
 | Search | Words and phrases only, no search by meaning. A reader change that changes keys needs a reload and `verify` | `docs/SEARCH.md` |
 | Sessions | Cannot be listed or closed from the console. None on a machine without a runner | `docs/SESSIONS.md` |

@@ -672,11 +672,14 @@ def route_job(job: dict, pr, p: dict):
     kind = str(job.get("kind") or "")
     # An ask split from his message (intake, through a runner, marks it) is routed as that message was: his kind of
     # work, his rules, his waiting, his name on the choice. Only a runner's intake can mark it so.
-    split = p.get("route_as") == "talk" and kind == "call" and (str(job.get("created_by") or "").startswith("runner-")
-                                                                 or job.get("created_by") == "owner")
-    as_kind = "talk" if split else kind
-    his = job.get("created_by") == "owner" or split
-    tier, why_tier = routing.tier_for(as_kind, answer_only=bool(p.get("answer_only")), chief=bool(getattr(pr, "chief", False)))
+    # (and a step he approved, queued in his name, is routed as the job it was stopped in: its kind and, for a
+    # question, a question's tier; the model that job ran on, when recorded, comes on the payload)
+    split = p.get("route_as") in ("talk", "routine", "call") and kind == "call" and (
+        str(job.get("created_by") or "").startswith("runner-") or job.get("created_by") == "owner")
+    as_kind = str(p["route_as"]) if split else kind
+    his = job.get("created_by") == "owner" or (split and as_kind == "talk")
+    tier, why_tier = routing.tier_for(as_kind, answer_only=bool(p.get("answer_only") or (split and p.get("was_question"))),
+                                      chief=bool(getattr(pr, "chief", False)))
     raise_by = 1 if int(job.get("attempts") or 1) > 1 else 0
     asked_by = "you" if his else str(job.get("created_by") or "the caller")
     rule = routing.owner_rule(str(job.get("agent") or ""), as_kind, str(job.get("ticket_id") or ""))
@@ -1139,7 +1142,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         stop.set()
     if res.session_id:      # kept on the job whatever the outcome: a step approved later is carried out in it
         try:
-            api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": res.session_id, "cli": pr.cli})
+            api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": res.session_id, "cli": pr.cli,
+                                                             "ran_model": pr.model, "ran_effort": pr.effort})
         except (ApiError, Offline):
             pass
 
@@ -1188,6 +1192,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                     message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
     relay(api, me, job, said)
     finish({"session_id": res.session_id, "chars": len(res.text), "model": True, "cli": pr.cli,
+            "ran_model": pr.model, "ran_effort": pr.effort,
             "script": bool(found), **({"usage": res.usage} if res.usage else {})})
     log(f"job {jid[:8]} done, {len(res.text)} characters"
         + (f", {res.usage.get('turns', '?')} turns" if res.usage else ""))

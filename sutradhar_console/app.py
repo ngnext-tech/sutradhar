@@ -2412,6 +2412,7 @@ def routine_rows(c, only: str = "") -> tuple[list[dict], dict]:
             how, model = "a script only; no model is started", "none"
         else:
             seen = (ran.get(r.name) or {}).get("model") or ""
+            cli = ((ran.get(r.name) or {}).get("cli") or cli) if seen else cli     # the tool that ran that model
             said = routing.own_model(cli, pr.model) if pr else ""
             model = (f"{cli}, {seen} in its last run" if seen else f"{cli}, {said} by the agent's profile (no run has recorded one yet)" if said
                      else f"{cli}, the model the work calls for (no run has recorded which yet)")
@@ -3209,7 +3210,9 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                     # the model and effort that job ran on (it resumes that session: a question, a routine or a message
                     # each had its own), else his choice for it; and the rules for his messages if it was one
                     **{k: str(was.get("ran_" + k) or p.get(k)) for k in ("model", "effort") if was.get("ran_" + k) or p.get(k)},
-                    **({"route_as": "talk"} if j["kind"] == "talk" or p.get("route_as") == "talk" else {}),
+                    # routed as the job it was stopped in (if its model was not recorded, the same kind and tier pick it)
+                    "route_as": str(p.get("route_as") or j["kind"]) if j["kind"] in ("talk", "routine", "call") else "call",
+                    **({"was_question": True} if p.get("answer_only") or p.get("was_question") else {}),
                     # the same folder as the job it was stopped in: its session lives under that folder
                     **({"cwd": str(was["cwd"]), "cwd_why": "the folder of the job this step was stopped in"} if was.get("cwd") else {})})
     if request.headers.get("x-requested-with") == "fetch":

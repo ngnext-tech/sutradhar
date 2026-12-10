@@ -1355,6 +1355,16 @@ def test_a_call_naming_another_tools_model_keeps_the_profiles_model(site, monkey
         prof.write_text(was, encoding="utf-8")
         runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
         assert modes == [("haiku", "bypassPermissions")], modes
+        # the run's model is on the finished job even when no heartbeat landed
+        with console.S.pool.connection() as c:
+            r = c.execute("select result from jobs where payload->>'approval' = %s", (str(aid),)).fetchone()["result"]
+        assert (r.get("ran_model"), r.get("ran_effort")) == ("haiku", "low"), r
+        # with nothing recorded, a question's step is routed as a question: not the dearer tier of a call
+        from sutradhar_agent import profiles as profiles_mod
+        pr0 = profiles_mod.all_profiles()["helper"]
+        _, why = runner.route_job({"kind": "call", "agent": "helper", "created_by": "owner", "attempts": 1}, pr0,
+                                  {"route_as": "talk", "was_question": True, "approval": "x"})
+        assert "a question" in why, why
     finally:
         prof.write_text(was, encoding="utf-8")
         with console.S.pool.connection() as c:

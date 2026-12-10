@@ -14,7 +14,7 @@ A routine is work a named agent does on a schedule. It is one file in the privat
 ## Limits today
 
 - A runner does a set number of jobs at once (the setting `parallel`, `docs/SETTINGS.md`). A long routine holds one of those places until it ends (at most the runner's job limit, the setting `job_timeout_seconds`); two runs of the same routine wait for each other (`docs/SURVIVE.md`).
-- No page in the console lists routines yet.
+- The Routines page lists each routine, its schedule and the model of its last run; it does not edit them yet.
 - A routine carried over from an earlier system with its old instruction wants rewriting. Text written to instruct another system is not an instruction here (`docs/ops/MISTAKES.md`, 2026-12-04).
 
 ## Scripts decide when (0.9.20, 2026-12-04)
