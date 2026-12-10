@@ -2704,7 +2704,8 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         assert "wait" in p and p["wait"] <= time.time() + 601                 # every choice near its limit: wait, never run out
         console.WINDOWS.clear()
         settings.change("review_with", "claude")
-        assert console.choose_reviewer("claude", "opus")["how"] == "the same model in a fresh session"
+        p = console.choose_reviewer("claude", "opus")         # pinned to the writer's tool: a model that did not write it
+        assert p["how"] == "another model of the same tool" and p["model"] != "opus", p
         settings.change("review_with", None)
         # a review asked for, done read-only, its verdict on the ticket
         with console.S.pool.connection() as c:
@@ -3259,6 +3260,12 @@ def test_a_review_never_runs_a_known_tool_bare_and_honours_pins_and_carries(site
     monkeypatch.setattr(console, "TOOLS_OFFERED", ("claude",))
     p = console.choose_reviewer("claude", "", ["claude"], ["opus", "sonnet"], tier=1)
     assert p.get("model") not in ("opus", "sonnet") and p.get("how") == "another model of the same tool", p
+    # the same with review_with pinned to Claude (found after 0.9.80 shipped): the pin path kept the writers too
+    monkeypatch.setattr(settings, "get", lambda k, _g=settings.get: "claude" if k == "review_with" else _g(k))
+    p = console.choose_reviewer("claude", "", ["claude"], ["opus", "sonnet"], tier=1)
+    assert p.get("model") not in ("opus", "sonnet") and p.get("how") == "another model of the same tool", p
+    p = console.choose_reviewer("codex", "", ["codex"], [], tier=1)             # another tool: any model of it
+    assert p.get("cli") == "claude" and p.get("how") != "the same model in a fresh session", p
 
 
 def test_every_way_in_checks_a_setting_and_every_review_checks_the_documents(site):

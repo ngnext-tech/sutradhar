@@ -1878,8 +1878,14 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
         ([] if routing.catalog_knows(t) else [""])
     below = ""
     if want != "auto":
-        how = "tool" if want != author_cli and want not in (worked or ()) else "fresh"
-        cands = [(want, m, how) for m in models_of(want)]
+        # The pinned tool wrote some of it: a model that wrote none of it first, as in auto; a writer's model only in a
+        # fresh session after those. Writers unknown: every model is a fresh session of the same tool.
+        writers = set(worked_models) | ({author_model} if author_model else set())
+        same = want == author_cli or want in (worked or ())
+        cands = [(want, m, "tool" if not same else "model" if writers and m and m not in writers else "fresh")
+                 for m in models_of(want)]
+        cands.sort(key=lambda c: c[2] == "fresh")
+        how = "tool" if not same else "fresh"
         if not cands:
             # The owner pinned this tool. With no model of it at the tier or above here, its strongest weaker model
             # does the review rather than none, and the review says so.
