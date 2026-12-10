@@ -17,7 +17,7 @@ An author reviews the paths they thought of. On one day of releases, a second mo
 1. **Asking:** `sut review T-0001 --repo PATH --range BASE..HEAD`.
    - It sends both ends of the change to the server: each commit's object and its committed files. Nothing else it
      sends is believed: the server works out what changed, whether the change is to documents only (Markdown and
-     reStructuredText files, LICENSE and the like; `.txt`, such as `requirements.txt`, and code under `docs/` are code), how many lines it is outside documents and tests,
+     reStructuredText files, LICENSE and the like; `.txt`, such as `requirements.txt`, and code under `docs/` are code), how many lines it is outside documents (tests count: deleting an assertion is a change like any other),
      and the diff the reviewer reads (0.9.77).
    - A change to documents only, or no change at all, is not reviewed, and the ticket says why.
    - Mode changes, links and submodules show in the diff with their old and new values; any of them, or a binary
@@ -48,7 +48,7 @@ An author reviews the paths they thought of. On one day of releases, a second mo
    - The review runs on the server under the agent named by `code_reviewer`, in a folder of its own.
    - The reviewer is told never to delete anything and to try things only in a folder of its own inside the review's folder, so a review does not stop to ask the owner.
    - It is read-only by the tool's own means: Codex in its read-only sandbox, Claude in plan mode. Grok has none, so it is told not to change files.
-   - A change smaller than `review_small_lines` (40 lines outside documents and tests) gets one question, unless it is a hard change (`docs/ROUTING.md`), which always gets the whole list.
+   - A change smaller than `review_small_lines` (40 lines outside documents; tests count) gets one question, unless it is a hard change (`docs/ROUTING.md`), which always gets the whole list.
    - Every review also checks the documents (0.9.78): the reviewer names each document that describes what the change touches and says whether it is still true and whole. A false document, or a behaviour a stranger needs that no document states, is a finding, so it stops a ship like a bug.
 4. **The verdict** is the review's last line, `verdict: ship` or `verdict: fix first`, read by rule. A review that ends without one counts as "fix first".
 5. **On the ticket:**
