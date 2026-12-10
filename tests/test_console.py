@@ -882,7 +882,7 @@ def test_an_approved_step_of_a_read_only_agent_runs_with_write_access_once(site,
         monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
             seen.append(pr.mode), adapters.Result(True, "Stopped it.", 0, ""))[1])
         runner.handle(job, api, "runner-t", 60)
-        assert seen == [""]                                   # not plan: the approved step can write
+        assert seen == ["bypassPermissions"]                  # not plan, and named: a resumed session would go back to plan
         # Only the console's step in the owner's name gets this; an agent's own call never does.
         assert runner.approved_step(job) and not runner.approved_step({**job, "created_by": "helper"})
         assert not runner.approved_step({**job, "kind": "talk"})
@@ -960,7 +960,8 @@ def test_the_runner_carries_an_agents_lines_to_another_agent(site, monkeypatch):
         job = api.call("POST", "/api/jobs/claim")["job"]
         assert job["id"] == jid
         said = ("I looked.\nTO chiefy: the hourly memory watch on the small server sends the alert; please stop it.\n"
-                "TO nobody: this agent does not exist\nTO helper: not to itself\n```\nTO chiefy: inside a code block\n```\nDone.")
+                "TO nobody: this agent does not exist\nTO helper: not to itself\n```\nTO chiefy: inside a code block\n```\n"
+                "~~~\nTO chiefy: inside a tilde block\n~~~\n    TO chiefy: an indented code block\nDone.")
         monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: adapters.Result(True, said, 0, ""))
         monkeypatch.setattr(runner, "split_message", lambda *a: False)
         runner.handle(job, api, "runner-t", 60)

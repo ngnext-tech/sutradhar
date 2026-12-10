@@ -2119,7 +2119,7 @@ def plain(x: bytes) -> bool:
 
 def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, bool]:
     """What changed from base to head, worked out here from the two checked trees: the paths, the lines added and
-    removed outside documents and tests, the diff the reviewer reads, and whether anything in it is not plain text
+    removed outside documents (tests count), the diff the reviewer reads, and whether anything in it is not plain text
     (a mode, a link, a submodule, a binary file), which always gets a full review."""
     import difflib
     import tarfile

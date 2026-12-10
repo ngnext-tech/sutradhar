@@ -408,7 +408,7 @@ def why_not_continued(st: dict, pr, name: str, cwd: str, why: str) -> str:
     return ""
 
 
-RELAY = re.compile(r"^\s*TO\s+([A-Za-z0-9_.-]+)\s*:\s*(\S.*)$")
+RELAY = re.compile(r"^ {0,3}TO\s+([A-Za-z0-9_.-]+)\s*:\s*(\S.*)$")      # four spaces or a tab in: a code block
 RELAY_MAX = 3       # lines carried from one answer
 
 
@@ -417,7 +417,7 @@ def relayed(text: str, me: str) -> list[tuple[str, str]]:
     block, not to itself, only to an agent that exists."""
     known, out, fenced = profiles.all_profiles(), [], False
     for line in text.splitlines():
-        if line.strip().startswith("```"):
+        if line.strip().startswith(("```", "~~~")):
             fenced = not fenced
             continue
         m = None if fenced else RELAY.match(line)
@@ -460,6 +460,11 @@ def again(ask: str, p: dict, pr: profiles.Profile) -> str:
     return "\n\n".join([ask, NOTES_AGAIN] + ([questions.NOTE] if p.get("answer_only") else
                                              [READ_ONLY_NOTE] if p.get("read_only_told") else [])
                          + ([CONVERSATION] if reviews(pr) else []))
+
+
+# The writing mode named for an approved step. Named, not left empty: a resumed claude session with no mode given
+# goes back to the mode it was started in (plan). codex with no mode runs without its sandbox already.
+WRITE_MODE = {"claude": "bypassPermissions"}
 
 
 def approved_step(job: dict) -> bool:
@@ -975,7 +980,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         # He approved this exact step on the console: it runs once in the tool's writing mode, even for an agent
         # that works read-only; the check still lets only that step through (T-0209).
         log(f"job {jid[:8]} is a step the owner approved: {pr.cli} with write access for this run, not {pr.mode}")
-        pr = dataclasses.replace(pr, mode="")
+        pr = dataclasses.replace(pr, mode=WRITE_MODE.get(pr.cli, ""))
     unproven = gate_unproven(pr.cli)   # no agent work unless the check is shown to be called by this CLI
     if unproven:
         return fail(unproven)
@@ -1057,7 +1062,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
             # A step the owner approved: carried out in the session of the job that was stopped
             # on it, so the agent has what it knew then. It is given only his approval to read.
             env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = stopped, "1"
-            prompt = ask
+            prompt = "\n\n".join([ask] + ([CONVERSATION] if reviews(pr) else []))
             log(f"job {jid[:8]} carries out an approved step in the session it was stopped in, {stopped[:8]}")
             try:
                 api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": stopped, "cli": pr.cli})

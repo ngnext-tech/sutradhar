@@ -30,6 +30,13 @@ def test_what_counts_as_a_short_reply():
         assert not intake.is_short_reply(t), t
 
 
+def test_a_bare_approval_is_read_with_a_phones_apostrophe():
+    for t in ("approved", "It's approved", "It\u2019s approved", "yes, approved!", "ok approved it"):
+        assert intake.is_bare_approval(t), t
+    for t in ("approved the plan, now deploy it", "not approved", "is it approved"):
+        assert not intake.is_bare_approval(t), t
+
+
 def test_a_split_is_trusted_only_where_it_is_his_own_words():
     msg = "Post the launch article on LinkedIn today, also check why Bing is not showing us well and put that in my todo"
     assert intake.needs_split(msg) and not intake.needs_split("yes") and not intake.needs_split("fix the contact form on the site")

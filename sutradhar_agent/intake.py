@@ -42,7 +42,8 @@ BARE_APPROVAL = re.compile(r"(?:(?:it'?s|it is|yes|ok|okay|ya|sure|fine)[,.!]?\s
 
 def is_bare_approval(text: str) -> bool:
     """Only "approved" in a few words: an answer to a request for approval, which is given on its card."""
-    return bool(BARE_APPROVAL.fullmatch(" ".join(text.split())))
+    plain = " ".join(text.split()).replace("\u2019", "'").replace("\u2018", "'")      # a phone's curly apostrophe
+    return bool(BARE_APPROVAL.fullmatch(plain))
 
 
 def card_text(links: list[str]) -> str:
