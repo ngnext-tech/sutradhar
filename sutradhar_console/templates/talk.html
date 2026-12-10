@@ -8,7 +8,7 @@
 {% set l = last.get(thread_of(a.name)) %}
 <a class="agent" href="/talk/{{ a.name }}">
   <b>{{ a.name }}</b><span>{{ a.title }}</span>
-  <small>{{ a.cli }}{% if a.model %} · {{ a.model }}{% endif %}{% if a.runner %} · {{ a.runner }}{% endif %}</small>
+  <small>{{ a.cli }}{% if own_model(a) %} · {{ own_model(a) }}{% endif %}{% if a.runner %} · {{ a.runner }}{% endif %}</small>
   {% if l %}<em>{{ l.sender }}: {{ l.body[:110] }}</em>{% endif %}
 </a>
 {% else %}

@@ -412,6 +412,7 @@ def ago(at: dt.datetime | None, now: dt.datetime | None = None) -> str:
 
 
 templates.env.globals["ago"] = ago
+templates.env.globals["own_model"] = lambda a: routing.own_model(a.cli or "claude", a.model)   # never another tool's
 
 
 def runner_state(runner: str, now: float | None = None) -> str:
@@ -1699,8 +1700,8 @@ def chief_only(who: str):
 @app.get("/api/agents")
 def api_agents(ctx=Depends(signed)):
     """Every agent and what it is for: whom work can be handed to."""
-    return {"agents": [{"name": pr.name, "title": pr.title, "cli": pr.cli, "model": pr.model, "runner": pr.runner,
-                        "cwd": pr.cwd, "lanes": pr.lanes, "chief": pr.chief} for pr in profiles.all_profiles().values()]}
+    return {"agents": [{"name": pr.name, "title": pr.title, "cli": pr.cli, "model": routing.own_model(pr.cli, pr.model),
+                        "runner": pr.runner, "cwd": pr.cwd, "lanes": pr.lanes, "chief": pr.chief} for pr in profiles.all_profiles().values()]}
 
 
 @app.post("/api/threads/handoff")
@@ -3207,7 +3208,7 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                     **({"cli": str(was.get("cli") or p.get("cli"))} if was.get("cli") or p.get("cli") else {}),
                     # his model and effort chosen for that message, and the rules for his messages if it was one
                     **{k: p[k] for k in ("model", "effort") if p.get(k)},
-                    **({"route_as": "talk"} if j["kind"] == "talk" else {}),
+                    **({"route_as": "talk"} if j["kind"] == "talk" or p.get("route_as") == "talk" else {}),
                     # the same folder as the job it was stopped in: its session lives under that folder
                     **({"cwd": str(was["cwd"]), "cwd_why": "the folder of the job this step was stopped in"} if was.get("cwd") else {})})
     if request.headers.get("x-requested-with") == "fetch":

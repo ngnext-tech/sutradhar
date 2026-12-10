@@ -1318,6 +1318,21 @@ def test_a_call_naming_another_tools_model_keeps_the_profiles_model(site, monkey
         prof.write_text(was.replace("runner: runner-t\n", "runner: runner-t\nmodel: grok-4.7\n"), encoding="utf-8")
         from sutradhar_agent import profiles as profiles_mod
         assert console.choices_for(profiles_mod.all_profiles()["helper"])[0][1] == "claude (its own; the model the work calls for)"
+        client.post("/login", data={"password": "a long password"})
+        assert "grok-4.7" not in client.get("/talk").text and "grok-4.7" not in client.get("/talk/helper").text
+        helper_row = next(a for a in Via(client, remote["helper"]).call("GET", "/api/agents")["agents"] if a["name"] == "helper")
+        assert helper_row["model"] == ""
+        # an approved step of an ask split from his message is routed as his message too
+        with console.S.pool.connection() as c:
+            job = store.enqueue_job(c, "runner-t", "call", agent="helper", payload={"instruction": "an ask", "route_as": "talk"})
+            c.execute("update jobs set state = 'done' where id = %s", (job,))
+            aid = uuid.uuid4()
+            c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, first_of_type, "
+                      "needed) values (%s, 'delete.files', %s, 'rm', '{}', 'helper', %s, false, 1)", (aid, "a" * 64, job))
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+        with console.S.pool.connection() as c:
+            step = c.execute("select payload from jobs where payload->>'approval' = %s", (str(aid),)).fetchone()["payload"]
+        assert step.get("route_as") == "talk", step
     finally:
         prof.write_text(was, encoding="utf-8")
         with console.S.pool.connection() as c:
