@@ -1100,6 +1100,7 @@ def test_the_tool_beside_send_does_not_decide_the_split(site, monkeypatch):
         kids = c.execute("select payload from jobs where payload->>'from_message' = %s", (jid,)).fetchall()
     assert len(kids) == 2 and all(k["payload"].get("cli") == "codex" for k in kids), kids
     # A routing rule for his messages (kind talk) moved it to grok: the asks (kind call) stay on grok too
+    from sutradhar_agent import profiles as profiles_mod
     rules = root / "data" / "routing-rules.json"
     rules.write_text(json.dumps([{"scope": {"agent": "helper", "kind": "talk"}, "use": {"cli": "grok"},
                                   "owner_words": "use grok when I talk to helper"}]), encoding="utf-8")
@@ -1111,7 +1112,10 @@ def test_the_tool_beside_send_does_not_decide_the_split(site, monkeypatch):
         runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
         with console.S.pool.connection() as c:
             kids = c.execute("select payload from jobs where payload->>'from_message' = %s", (jid2,)).fetchall()
-        assert len(kids) == 2 and all(k["payload"].get("cli") == "grok" for k in kids), kids
+        assert len(kids) == 2 and all(k["payload"].get("route_as") == "talk" for k in kids), kids
+        got, _ = runner.route_job({"kind": "call", "agent": "helper", "created_by": "runner-t", "attempts": 1},
+                                  profiles_mod.all_profiles()["helper"], kids[0]["payload"])
+        assert got.cli == "grok", got
         # the rule's model and effort go with the asks too
         rules.write_text(json.dumps([{"scope": {"agent": "helper", "kind": "talk"}, "use": {"model": "opus", "effort": "high"},
                                       "owner_words": "when I talk to helper use opus at high"}]), encoding="utf-8")
@@ -1122,8 +1126,20 @@ def test_the_tool_beside_send_does_not_decide_the_split(site, monkeypatch):
         runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
         with console.S.pool.connection() as c:
             kids = c.execute("select payload from jobs where payload->>'from_message' = %s", (jid3,)).fetchall()
-        assert len(kids) == 2 and all((k["payload"].get("model"), k["payload"].get("effort")) == ("opus", "high")
-                                      for k in kids), kids
+        assert len(kids) == 2 and all(k["payload"].get("route_as") == "talk" for k in kids), kids
+        # each ask is routed as the message was: by the rule for his messages, and his model beside Send keeps its tool
+        for k in kids:
+            got, _ = runner.route_job({"kind": "call", "agent": "helper", "created_by": "runner-t", "attempts": 1},
+                                      profiles_mod.all_profiles()["helper"], k["payload"])
+            assert (got.cli, got.model, got.effort) == ("claude", "opus", "high"), got
+        rules.write_text(json.dumps([{"scope": {"agent": "helper", "kind": "talk"}, "use": {"cli": "grok"},
+                                      "owner_words": "use grok when I talk to helper"}]), encoding="utf-8")
+        got, _ = runner.route_job({"kind": "call", "agent": "helper", "created_by": "runner-t", "attempts": 1},
+                                  profiles_mod.all_profiles()["helper"], {"route_as": "talk", "model": "opus"})
+        assert (got.cli, got.model) == ("claude", "opus"), got
+        got, _ = runner.route_job({"kind": "call", "agent": "helper", "created_by": "runner-t", "attempts": 1},
+                                  profiles_mod.all_profiles()["helper"], {"route_as": "talk"})
+        assert got.cli == "grok", got
     finally:
         rules.unlink(missing_ok=True)
     with console.S.pool.connection() as c:

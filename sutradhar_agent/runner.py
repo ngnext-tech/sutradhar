@@ -102,16 +102,9 @@ def split_message(job: dict, api: Client, pr, me, thread: str, cwd: str) -> bool
     api.message("owner", thread, intake.listing(asks, ids, leftover), signer=me, message_id=uuid.uuid5(uuid.UUID(jid), "listing"))
     p = job.get("payload") or {}
     chosen = {k: p[k] for k in ("cli", "model", "effort") if p.get(k)}      # his choice beside Send holds for every ask
-    # A routing rule from his words for his messages (kind talk) does not match the asks (kind call): what it gave the
-    # message, tool, model and effort, goes with every ask where his own choice did not already say
-    from . import routing
-    rule = routing.owner_rule(pr.name, "talk", str(job.get("ticket_id") or ""))
-    use = routing.apply_rule(rule) if rule else {}
-    for k in ("cli", "model", "effort"):
-        if use.get(k) and k not in chosen:
-            chosen[k] = use[k]
-    if chosen.get("model") and "cli" in chosen and routing.belongs_elsewhere(chosen["cli"], chosen["model"]):
-        chosen.pop("model")         # never one tool's model on another
+    # Every ask is routed as his message was: his choice above, and the owner's rules read for his messages (kind
+    # talk), not for calls, by the same chooser in the same order (copying a rule's result here disagreed with it).
+    chosen["route_as"] = "talk"
     for n, (a, tid) in enumerate(zip(asks, ids)):
         others = ", ".join(t for t in ids if t != tid)
         api.call("POST", "/api/jobs", {"id": str(uuid.uuid5(uuid.UUID(jid), f"work-{n}")), "agent": pr.name, "kind": "call", "ticket": tid,
@@ -680,7 +673,10 @@ def route_job(job: dict, pr, p: dict):
     tier, why_tier = routing.tier_for(kind, answer_only=bool(p.get("answer_only")), chief=bool(getattr(pr, "chief", False)))
     raise_by = 1 if int(job.get("attempts") or 1) > 1 else 0
     asked_by = "you" if job.get("created_by") == "owner" else str(job.get("created_by") or "the caller")
-    rule = routing.owner_rule(str(job.get("agent") or ""), kind, str(job.get("ticket_id") or ""))
+    # an ask split from his message is routed by the rules for his messages (intake sets it; it only chooses which of
+    # his own rules apply, so it gives nobody more than his rules do)
+    as_kind = "talk" if p.get("route_as") == "talk" and kind == "call" else kind
+    rule = routing.owner_rule(str(job.get("agent") or ""), as_kind, str(job.get("ticket_id") or ""))
     use = routing.apply_rule(rule) if rule else {"cli": "", "model": "", "effort": "", "why": ""}
     whys = []
     # the tool: the message's (already set on pr by the caller), else the rule's, else the profile's
