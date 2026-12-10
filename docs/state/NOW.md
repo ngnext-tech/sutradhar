@@ -16,10 +16,10 @@ The state of a particular installation (what runs where, since when, what waits 
 | Console | Agents down the side (pinned, then by activity; each with its machine's state and what waits on the owner), the thread in the middle, the agent's panel (threads, activity, files, machine); a drawer and full-screen panel on a phone; installable on a phone | `docs/CONSOLE.md`, `docs/ARCHITECTURE.md` |
 | Review | `sut review` has a second model read a change (another tool, else another model, else a fresh session), read-only; the verdict on the ticket; an agent cannot close it on fix first | `docs/REVIEW.md` |
 | Chief | An agent marked `chief: true` stands first, confirms a request before starting, hands agreed work to another agent in a new thread (`sut handoff`), writes new agents on the owner's yes (`sut agent-new`) | `docs/CHIEF.md` |
-| Threads | Each agent has threads; a thread keeps notes the agent writes and continues its `claude` session from one message to the next, and starts from the notes elsewhere, saying so | `docs/THREADS.md` |
+| Threads | Each agent has threads; a thread keeps notes the agent writes and continues its session from one message to the next (`claude`, `codex` and `grok`), and starts from the notes when it cannot, saying so | `docs/THREADS.md` |
 | Installing | By the owner's own agent, from `SETUP-PROMPT.md`: it asks, runs the steps of the guide and checks each one. One command says pass or fail per check (`python -m sutradhar_agent.doctor`). The console listens on its own machine only unless the owner chooses a wider address | `SETUP-PROMPT.md`, `docs/INSTALL.md` |
 | Sign-in | A password set with a one-time code, or Cloudflare Access verified by the console itself | `docs/INSTALL.md`, `sutradhar_console/access.py` |
-| Runners | One per machine; they take jobs and start the official `claude` or `codex` CLI | `docs/SURVIVE.md` |
+| Runners | One per machine; they take jobs and start the official `claude`, `codex` or `grok` CLI | `docs/SURVIVE.md` |
 | Queue | A job waits only for a job it is connected to; a cut-off run carries on; a plan's limit is a wait | `docs/SURVIVE.md` |
 | Intake | Short replies bound by rule; a run-on message split into one ticket per ask; work starts in the folder of its subject | `docs/INTAKE.md` |
 | Check before commands | Deleting, paying, posting and changing production need the owner's own word | `docs/GATE.md` |

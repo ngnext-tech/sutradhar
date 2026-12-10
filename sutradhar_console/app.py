@@ -2635,6 +2635,9 @@ def api_enqueue(ctx=Depends(signed)):
         raise HTTPException(400, "work is handed on only by the chief, with sut handoff")
     if d.get("kind") == "codereview" or "review" in payload:
         raise HTTPException(400, "a review is asked for with sut review")
+    reserved = sorted({"approval", "resume_session", "beside"} & set(payload))
+    if reserved:            # only the console queues these, for a step the owner approved (docs/GATE.md)
+        raise HTTPException(400, f"{', '.join(reserved)} is set only by the console, for a step the owner approved")
     if d.get("kind") == "session":
         # A session opens on the machine the owner names, whatever machine the agent's
         # one-shot runs go to.
@@ -3188,6 +3191,9 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                                    "unchanged (it will pass the check once), then report what happened.",
                     "reply_thread": p.get("thread") or p.get("reply_thread") or f"agent/{j['agent']}",
                     "approval": str(aid), **how,
+                    # the tool the stopped job ran on: its session is that tool's, and a choice beside Send or a
+                    # routing rule must not send the step to another tool's store (found by the review of 0.9.81)
+                    **({"cli": str(was["cli"])} if was.get("cli") and session else {}),
                     # the same folder as the job it was stopped in: its session lives under that folder
                     **({"cwd": str(was["cwd"]), "cwd_why": "the folder of the job this step was stopped in"} if was.get("cwd") else {})})
     if request.headers.get("x-requested-with") == "fetch":

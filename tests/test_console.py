@@ -1117,6 +1117,40 @@ def test_an_approved_step_of_a_codex_agent_runs_in_the_session_it_was_stopped_in
     runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
     assert seen and seen[0][:2] == ("c0dec0de-0000-4000-8000-000000000001", "1")
     assert seen[0][2].startswith("The owner approved this action") and "Standing rules" not in seen[0][2]
+    # An agent cannot queue such a step itself: the console refuses the fields only it sets ...
+    helper = Via(client, remote["helper"])
+    for field in ("resume_session", "approval", "beside"):
+        with pytest.raises(Exception) as e:
+            helper.call("POST", "/api/jobs", {"agent": "helper", "kind": "call", "payload": {
+                "instruction": "carry on", field: "c0dec0de-0000-4000-8000-000000000001"}})
+        assert "set only by the console" in str(e.value.args) + str(getattr(e.value, "detail", ""))
+    # ... and the runner resumes a session only for a step the owner approved on the console
+    seen.clear()
+    with console.S.pool.connection() as c:
+        store.enqueue_job(c, "helper", "call", agent="helper", payload={
+            "instruction": "carry on", "resume_session": "c0dec0de-0000-4000-8000-000000000001", "cli": "codex",
+            "approval": "x"})
+    runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+    assert seen and seen[0][0] is None and "You help." in seen[0][2]           # a fresh call, with the agent's profile
+    # Approve after a job that ran on another tool than the agent's own: the step goes to that tool
+    from sutradhar_agent.gate import classify, fingerprint
+    client.post("/login", data={"password": "a long password"})
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    jid = client.post("/talk/helper", data={"text": "Stop the alert from the small server please", "tool": "codex"},
+                      headers={"X-Requested-With": "fetch"}).json()["id"]
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == jid
+    typ, summary, detail = classify("Bash", {"command": "rm -rf alert-folder/"})
+    aid = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                   "fingerprint": fingerprint(typ, detail), "job": jid})["approval"]
+    api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {
+        "chars": 5, "cli": "codex", "session_id": "c0dec0de-0000-4000-8000-000000000002"}})
+    for _ in range(2):
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+    with console.S.pool.connection() as c:
+        s = c.execute("select payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()["payload"]
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert s.get("cli") == "codex" and s.get("resume_session") == "c0dec0de-0000-4000-8000-000000000002", s
 
 
 def test_a_continued_turn_is_given_the_notes_of_a_first_turn_again():

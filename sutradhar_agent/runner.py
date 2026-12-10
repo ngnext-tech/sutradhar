@@ -1059,7 +1059,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         if before.get("interrupted") and session_here(cwd, old):
             env["NG_NEXT_SUTRADHAR_RESUME"] = old
             log(f"job {jid[:8]} was interrupted; carrying on in its session {old[:8]}")
-        elif session_here(cwd, stopped):
+        elif stopped and approved_step(job) and session_here(cwd, stopped):
             # A step the owner approved: carried out in the session of the job that was stopped
             # on it, so the agent has what it knew then. It is given only his approval to read.
             env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = stopped, "1"
@@ -1085,7 +1085,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                 api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": env["NG_NEXT_SUTRADHAR_SESSION_ID"], "cli": pr.cli})
             except (ApiError, Offline):
                 pass
-    elif p.get("resume_session") and session_here(cwd, str(p["resume_session"]), pr.cli):
+    elif p.get("resume_session") and approved_step(job) and session_here(cwd, str(p["resume_session"]), pr.cli):
         # codex and grok: a step the owner approved, carried out in the session of the job stopped on it, as for claude
         stopped = str(p["resume_session"])
         env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = stopped, "1"
