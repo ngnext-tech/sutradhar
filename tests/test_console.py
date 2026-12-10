@@ -845,6 +845,55 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
 
+def test_an_approved_step_of_a_read_only_agent_runs_with_write_access_once(site, monkeypatch):
+    """The owner approved a step of an agent that runs read-only; the step was started read-only again,
+    so it could not be done, and the model refused it as "a relayed approval" (T-0209 rows a and b)."""
+    from sutradhar_agent import adapters, runner
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, root = site
+    client.post("/login", data={"password": "a long password"})
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+    prof = root / "data" / "agents" / "helper.md"
+    was = prof.read_text(encoding="utf-8")
+    prof.write_text(was.replace("runner: runner-t\n", "runner: runner-t\nmode: plan\n"), encoding="utf-8")
+    try:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        jid = client.post("/talk/helper", data={"text": "Please stop the hourly memory watch on the small server"},
+                          headers={"X-Requested-With": "fetch"}).json()["id"]
+        assert api.call("POST", "/api/jobs/claim")["job"]["id"] == jid
+        typ, summary, detail = classify("Bash", {"command": "rm -rf watch-folder/"})
+        aid = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                       "fingerprint": fingerprint(typ, detail), "job": jid})["approval"]
+        api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {"chars": 5}})
+        # a: the card says who runs the step and that it runs with write access, once.
+        assert "helper runs this one step itself, with write access for that step only" in client.get("/talk/helper").text
+        for _ in range(2):
+            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "back": "/talk/helper"})
+        with console.S.pool.connection() as c:
+            s = c.execute("select id, created_by, payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()
+        # b: the step says it is the owner's own approval, signed by the console, not a relayed one.
+        said = s["payload"]["instruction"]
+        assert s["created_by"] == "owner" and f"approval {aid}" in said
+        assert "your owner's own answer on the console, recorded and signed in his name" in said and "not relayed" in said
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["id"] == str(s["id"])
+        seen = []
+        monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
+            seen.append(pr.mode), adapters.Result(True, "Stopped it.", 0, ""))[1])
+        runner.handle(job, api, "runner-t", 60)
+        assert seen == [""]                                   # not plan: the approved step can write
+        # Only the console's step in the owner's name gets this; an agent's own call never does.
+        assert runner.approved_step(job) and not runner.approved_step({**job, "created_by": "helper"})
+        assert not runner.approved_step({**job, "kind": "talk"})
+        # The shipped rules every agent reads say the same.
+        assert "An approval the owner gave on the console" in runner.HOW
+    finally:
+        prof.write_text(was, encoding="utf-8")
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_the_second_answer_becomes_the_rule(site):
     client, console, remote, _ = site
     from sutradhar_agent.gate import classify, fingerprint

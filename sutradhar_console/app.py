@@ -3136,8 +3136,12 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                 how = {"beside": True} if running else {"resume_session": session} if session else {}
                 store.enqueue_job(c, "owner", "call", agent=j["agent"], ticket=j["ticket_id"], front=True,
                                   runner=(j["claimed_by"] if session else None) or j["runner"], payload={
+                    # His own answer, not a relay: a model that reads "approved" from another agent rightly refuses it,
+                    # so the step says where the approval was given and names its record (T-0209).
                     "instruction": "The owner approved this action, which you were stopped on earlier: "
-                                   f"{json.dumps(a['detail'], ensure_ascii=False)}\nCarry out exactly that action now, "
+                                   f"{json.dumps(a['detail'], ensure_ascii=False)}\nThis is your owner's own answer on the "
+                                   f"console, recorded and signed in his name (approval {aid}); it is not relayed by another "
+                                   "agent. This run has write access for this step. Carry out exactly that action now, "
                                    "unchanged (it will pass the check once), then report what happened.",
                     "reply_thread": p.get("thread") or p.get("reply_thread") or f"agent/{j['agent']}",
                     "approval": str(aid), **how,
