@@ -430,6 +430,13 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Wrong mental model:** "pick the best model once". The best model for a piece of work depends on the work, and the makers' lineups change every few weeks.
 - **Rule:** no model is named in code. Work gets a tier from what it is; the catalog, with its sources and check date, says which models fit and what they cost; a weekly watch proposes the catalog's changes to the owner (`docs/ROUTING.md`).
 
+## 2026-12-10: an approval that could not be carried out
+
+- Expected: the owner could get a change done through Sutradhar from the console alone: ask an agent, approve its step, see it done.
+- Happened: he asked a read-only reviewer to stop an alert. It asked for his approval; the card offered Approve; the approved step was started read-only again, and the model refused it as "a relayed approval". His "It's approved", typed in the chat, became new work in another thread; the agent's sandbox had no network, so it could not pass the ask to the agent that could act; every reply ended "verdict: fix first"; and probes of other reviews reached him as requests that failed when approved.
+- Wrong model: each part was tested on its own path (the gate, the card, the queued step), and never the whole path from his message to the change, through an agent whose mode, tool and profile differ from the test agent's.
+- Rule: an owner's flow is tested end to end through the least capable agent that can be in it (read-only, no network, a reviewer's profile). Whatever he is offered to press must be able to do what it says, or not be offered.
+
 ## 2026-12-10: a rule kept in one branch of a chooser, and a keyword matched only at the start of a name
 
 - Expected: "a tool the catalog knows is never run on its bare default" and "a path that says keys or secrets is hard" held everywhere once written into the picker.

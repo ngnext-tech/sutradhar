@@ -30,6 +30,12 @@ A short reply ("yes", "2") is bound to a pending ticket only in the agent's firs
 
 This is how a person carries work from one assistant to another with a state file: the notes are the thread's memory, and a session is a faster way to the same place.
 
+## An agent that cannot reach the console
+
+A tool whose sandbox has no network cannot run `sut`, so it cannot call another agent. A line of an agent's final answer that begins `TO <agent>: ` is delivered by the runner as a call to that agent, signed by the agent that wrote it, as `sut call` would be (`relay` in `sutradhar_agent/runner.py`): at most three lines from one answer, never to itself, never to an agent that does not exist, never from inside a code block. The owner sees the whole answer, those lines included.
+
+An agent whose profile tells it to end with a verdict line (a reviewer) is told, in any run that is not a review, that it is in a conversation and ends without one.
+
 ## Limits
 
 - A `codex` or `grok` session is looked for where that CLI keeps it (`~/.codex/sessions/<day>/rollout-...-<id>.jsonl`, `~/.grok/sessions/<folder>/<id>/`). If a CLI moves its store, its threads start from the notes until the code follows. `codex exec resume` takes no folder: the session goes on in the folder it began in.
