@@ -2996,6 +2996,41 @@ def test_the_picker_reads_model_names_as_runs_record_them(site):
     assert runner.REVIEW_LENSES[0] not in runner.review_lens({"fresh": True, "small": True, "pass": 1})
 
 
+def test_a_review_never_runs_a_known_tool_bare_and_honours_pins_and_carries(site, monkeypatch):
+    """Found by the product's own review of 0.9.80: a fresh review fell back to the CLI's bare default; a pinned
+    tool with no model at the tier waited for ever with no reason; a carry rule was told but not followed."""
+    from sutradhar_agent import routing, settings
+    _, console, _, _ = site
+    monkeypatch.setattr(console, "tool_can_run", lambda cli, model, runner="": (True, None))
+    # 1. every Claude model excluded and the author model unknown: Claude is never run bare
+    monkeypatch.setattr(routing, "never_list", lambda: {"haiku", "sonnet", "opus", "fable"})
+    monkeypatch.setattr(console, "TOOLS_OFFERED", ("claude",))
+    p = console.choose_reviewer("claude", "", ["claude"], [], tier=1)
+    assert "wait" in p and not p.get("cli"), p
+    # nor on an author model the never list refuses
+    p = console.choose_reviewer("claude", "sonnet", ["claude"], ["sonnet"], tier=1)
+    assert "wait" in p, p
+    monkeypatch.setattr(routing, "never_list", lambda: set())
+    # 3. review_with pins a tool with no model at the tier here: its strongest weaker model, and the review says so
+    monkeypatch.setattr(settings, "get", lambda k, _g=settings.get: "codex" if k == "review_with" else _g(k))
+    monkeypatch.setattr(routing, "offered_check", lambda cli, model: model == "gpt-6.2-sol")
+    p = console.choose_reviewer("claude", "", [], [], tier=3)
+    assert (p.get("cli"), p.get("model")) == ("codex", "gpt-6.2-sol") and "weaker" in p["why"], p
+    monkeypatch.setattr(routing, "offered_check", lambda cli, model: False)
+    p = console.choose_reviewer("claude", "", [], [], tier=3)
+    assert "wait" in p and "review_with is codex" in p["why"], p
+    monkeypatch.setattr(routing, "offered_check", lambda cli, model: True)
+    monkeypatch.setattr(settings, "get", lambda k, _g=settings.get: "auto" if k == "review_with" else _g(k))
+    # 4. Codex carried on with Grok: Grok reviews a small change first, though it reviews only hard ones otherwise
+    monkeypatch.setattr(console, "TOOLS_OFFERED", ("claude", "codex", "grok"))
+    monkeypatch.setattr(console, "carries", lambda: [{"cli": "codex", "model": "", "tool": "grok", "until": 9e12}])
+    p = console.choose_reviewer("codex", "", ["codex"], [], tier=1)
+    assert p.get("cli") == "grok", p
+    monkeypatch.setattr(console, "carries", lambda: [])
+    p = console.choose_reviewer("codex", "", ["codex"], [], tier=1)
+    assert p.get("cli") == "claude", p
+
+
 def test_every_way_in_checks_a_setting_and_every_review_checks_the_documents(site):
     """settings.change() checks a value as the Settings page does: a short commit id in review_baselines would match
     no commit and stop every review. And the review brief asks for the documents a change touches (0.9.78)."""

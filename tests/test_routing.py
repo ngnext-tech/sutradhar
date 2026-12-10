@@ -140,6 +140,12 @@ def test_a_change_to_the_tools_own_code_is_hard_at_any_size(data):
                  "docs/ROUTING.md"):
         assert routing.tier_for("codereview", lines=3, paths=[path])[0] == 1, path
     assert routing.tier_for("codereview", lines=3, paths=["src/payments/refund.go"])[0] == 3      # another repository too
+    # found by the product's review of 0.9.80: the word anywhere in a name, not only at its start
+    for path in ("src/api_keys.go", "internal/store_secrets.py", "web/apikeys.ts", "lib/billing-v2/run.rb",
+                 "Credentials.java", "cfg/SECRETS"):
+        assert routing.tier_for("codereview", lines=3, paths=[path])[0] == 3, path
+    for path in ("src/payload.py", "src/display.go", "src/keyboard.ts", "src/monkeys.py"):
+        assert routing.tier_for("codereview", lines=3, paths=[path])[0] == 1, path
 
 
 def test_sutradhars_own_small_jobs_use_the_catalogs_light_model(data, monkeypatch, tmp_path):

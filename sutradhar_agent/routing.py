@@ -29,9 +29,10 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # console, the runner, the review, the command check, signing, the database layer, session sync, the search loader),
 # its migrations, its model catalog, its scripts and its install and deploy scripts are hard; its pages (templates),
 # styles and browser scripts, documents and tests are judged by size. A change elsewhere (another
-# repository) whose path says keys, secrets or payments is hard too.
+# repository) whose path has keys, secrets, credentials, billing or payments as a word of any of its names
+# (`src/api_keys.go`, `internal/store_secrets.py`, `apikeys.ts`) is hard too.
 HARD_PATHS = re.compile(r"(^|/)(sutradhar_\w+/(.+/)?[^/]+\.(py|json|sh|ps1|cmd|sql)$|db/migrations/|tools/|bin/|deploy/)"
-                        r"|(^|/)(pay|payments?|billing|secrets?|keys?)([^/]*$|/)", re.I)
+                        r"|(^|[^a-z])(api_?)?(pay|payments?|billing|secrets?|keys?|credentials?)([^a-z]|$)", re.I)
 
 
 def catalog() -> dict:

@@ -28,16 +28,16 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
    | 2, standard | writing code, a normal review |
    | 3, hard | a change to the check before commands, keys and signing, settings, migrations or the review gate itself; planning (the chief) |
 
-   A change is tier 3 at any size when it touches a hard path: this tool's own code at any depth (the console, the runner, the review, the command check, signing, the database layer, session sync, the search loader), its migrations, its model catalog, its scripts and its install and deploy scripts. This tool is itself a gate, so any change to its code is read in full by a strong model; its pages (templates), styles and browser scripts, documents and tests are judged by size. In another repository a path that says keys, secrets, billing or payments is hard. A tier 3 review is never the one-question review.
+   A change is tier 3 at any size when it touches a hard path: this tool's own code at any depth (the console, the runner, the review, the command check, signing, the database layer, session sync, the search loader), its migrations, its model catalog, its scripts and its install and deploy scripts. This tool is itself a gate, so any change to its code is read in full by a strong model; its pages (templates), styles and browser scripts, documents and tests are judged by size. In another repository a path with keys, secrets, credentials, billing or payments as a word of any of its names (`src/payments/`, `src/api_keys.go`, `internal/store_secrets.py`) is hard. A tier 3 review is never the one-question review.
 
    Sutradhar's own small jobs (splitting a message, choosing a folder) run on the helper tool's tier 0 model, at low effort; a tool with no tier 0 model on this machine (Grok today) uses its cheapest model of any tier.
 
 2. **The cheapest fit inside the tier.** The catalog (`models.json`) lists each tool's models: what they cost per million tokens, the tiers and roles they fit, their efforts, and when they retire. Inside a tier the cheapest model of the tool that fits, that this machine's CLI offers and that can run now does the work.
    - When a tier has no model on this machine, the nearest tier that has one is used (stronger first); a review only ever moves to a stronger tier.
-   - A tool the catalog knows is never run on its bare default: if every model it lists is excluded, the work is refused with the reason (name a model, or change the never list), and a review passes that tool over.
+   - A tool the catalog knows is never run on its bare default: if every model it lists is excluded, the work is refused with the reason (name a model, or change the never list), and a review passes that tool over; a fresh review session too is only ever on a model the catalog allows.
    - A retired model is never picked.
    - Nor is one the catalog marks `never`, or one on the owner's `model_never` list.
-   - For a review, the other tool's cheapest fit, with the reviewing agent's own model first when it fits the tier (a model marked never or retired is not used because a profile names it); Grok reviews only hard changes, as a second opinion.
+   - For a review, the other tool's cheapest fit, with the reviewing agent's own model first when it fits the tier (a model marked never or retired is not used because a profile names it); Grok reviews only hard changes, as a second opinion, unless the owner is carrying another tool on with it (`docs/SURVIVE.md`): a tool carried on with is asked first, at any tier. When `review_with` pins a tool that has no model for the review's tier on this machine, its strongest weaker model reviews and the review says so; with no allowed model of it at all, the review waits and says why.
 
 3. **Effort.**
    - Each tier sets an effort: low, low, medium, high.

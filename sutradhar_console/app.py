@@ -1821,8 +1821,8 @@ def tool_can_run(cli: str, model: str = "", runner: str = "") -> tuple[bool, flo
         if credits_out(c, cli):
             return False, None              # out of credits until a run succeeds or the owner says it is refilled
         held = c.execute("select min(not_before) as until from jobs where state = 'queued' and not_before > now() "
-                         "and result->>'held_cli' = %s and (coalesce(result->>'held_model', '') in ('', %s))",
-                         (cli, model)).fetchone()["until"]
+                         "and result->>'held_cli' = %s and (%s = '' or coalesce(result->>'held_model', '') in ('', %s))",
+                         (cli, model, model)).fetchone()["until"]
     if held:
         return False, held.timestamp()
     full = [w for (r, c_, m, _), w in WINDOWS.items() if c_ == cli and (not model or not m or m.lower() == model.lower())
@@ -1852,23 +1852,41 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
     # runs on its own default.
     models_of = lambda t: (sorted(fit(t), key=lambda m: m != own_model) if t == own_cli else fit(t)) or \
         ([] if routing.catalog_knows(t) else [""])
+    below = ""
     if want != "auto":
         how = "tool" if want != author_cli and want not in (worked or ()) else "fresh"
         cands = [(want, m, how) for m in models_of(want)]
+        if not cands:
+            # The owner pinned this tool. With no model of it at the tier or above here, its strongest weaker model
+            # does the review rather than none, and the review says so.
+            weaker = [r["model"] for t in range(tier - 1, -1, -1) for r in routing.candidates(want, t, "review")
+                      if routing.offered_check(want, r["model"])]
+            cands = [(want, m, how) for m in dict.fromkeys(weaker)]
+            below = f"review_with is {want}, which has no model for this tier here; a weaker one reviews"
+            if not cands:
+                return {"wait": time.time() + 1800,
+                        "why": f"review_with is {want} and no model of it that the catalog allows is offered here; "
+                               "set review_with to auto or change model_never"}
     else:
+        # A tool the owner chose to carry another one on with (docs/SURVIVE.md) is asked first, at any tier.
+        carried = {str(r.get("tool")) for r in carries() if r.get("tool") and r.get("tool") != r.get("cli")}
         others = sorted((t for t in TOOLS_OFFERED if t != author_cli and t not in (worked or ())
-                         and (t != "grok" or tier >= 3)), key=lambda t: t != own_cli)
+                         and (t != "grok" or tier >= 3 or t in carried)), key=lambda t: (t not in carried, t != own_cli))
         cands = [(t, m, "tool") for t in others for m in models_of(t)]
         cands += [(author_cli, m, "model") for m in fit(author_cli)
                   if author_model and m != author_model and m not in (worked_models or ())]   # only with a known author model
-        # A fresh session: of the author's model when it is known; else of any model of that tool that can run now.
-        cands += ([(author_cli, author_model, "fresh")] if author_model else
-                  [(author_cli, m, "fresh") for m in fit(author_cli)] + [(author_cli, "", "fresh")])
+        # A fresh session: of the author's model when it is known and the catalog allows it; else of any model of
+        # that tool that fits and can run now. A tool the catalog knows never gets a bare-default fresh session.
+        row = routing.row_of(author_cli, author_model)
+        own_ok = author_model and (routing.usable(row) if row else not routing.catalog_knows(author_cli))
+        cands += ([(author_cli, author_model, "fresh")] if own_ok else
+                  [(author_cli, m, "fresh") for m in fit(author_cli)]
+                  + ([] if routing.catalog_knows(author_cli) else [(author_cli, "", "fresh")]))
     frees, passed = [], []
     for cli, model, how in cands:
         ok, free = tool_can_run(cli, model, agent.runner if agent else "")
         if ok:
-            why = "; ".join(passed)
+            why = "; ".join(([below] if below else []) + passed)
             return {"cli": cli, "model": model, "how": REVIEW_HOW[how], "why": why,
                     "effort": routing.effort_for(tier, routing.row_of(cli, model), raise_by=raise_by)}
         passed.append(f"{tool_words(cli, model)} " + (f"at or near its limit until {when_words(dt.datetime.fromtimestamp(free, dt.timezone.utc))}"
@@ -1889,7 +1907,8 @@ def review_line(r: dict, runs: int, tokens: int) -> str:
     if r["state"] in ("waiting", "running"):
         return (f"Review {'waiting for a limit' if r['state'] == 'waiting' else 'running'}: "
                 f"{tool_words(r['tool'], r['model']) if r['tool'] else 'reviewer to be picked'}"
-                + (f" ({r['how']})" if r["how"] else "") + ".")
+                + (f" ({r['how']})" if r["how"] else "")
+                + (f"; {r['why']}" if r["state"] == "waiting" and r["why"] else "") + ".")
     return (f"Reviewed {r['base'][:7]}..{r['head'][:7]} by {tool_words(r['tool'], r['model'])} ({r['how']}"
             + (f"; {r['why']}" if r["why"] else "") + "). "
             + ("Second pass after fixes. " if r["pass"] > 1 else "")
