@@ -1151,6 +1151,31 @@ def test_an_approved_step_of_a_codex_agent_runs_in_the_session_it_was_stopped_in
         s = c.execute("select payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()["payload"]
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert s.get("cli") == "codex" and s.get("resume_session") == "c0dec0de-0000-4000-8000-000000000002", s
+    # Approved while that job still runs: the step runs beside it on the same tool (it went to the profile's before)
+    def stopped_on(cmd, finish=None):
+        jid = client.post("/talk/helper", data={"text": "Stop the alert from the small server please", "tool": "codex"},
+                          headers={"X-Requested-With": "fetch"}).json()["id"]
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["id"] == jid
+        typ, summary, detail = classify("Bash", {"command": cmd})
+        aid = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                       "fingerprint": fingerprint(typ, detail), "job": jid})["approval"]
+        if finish:
+            finish(job)
+        for _ in range(2):
+            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+        with console.S.pool.connection() as c:
+            s = c.execute("select payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()["payload"]
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        return s
+    s = stopped_on("rm -rf alert-folder-two/")
+    assert s.get("beside") is True and s.get("cli") == "codex", s
+    # The job's run failed after codex had printed its session: the session and the tool are kept, and the step
+    # resumes it (before, a failed run kept neither, and a fresh session of the profile's tool ran the step)
+    monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda pr, prompt, cwd, env, t: adapters.Result(
+        False, "", -9, "c0dec0de-0000-4000-8000-000000000003", error="timed out"))
+    s = stopped_on("rm -rf alert-folder-three/", lambda job: runner.handle(job, api, "runner-t", 60))
+    assert s.get("cli") == "codex" and s.get("resume_session") == "c0dec0de-0000-4000-8000-000000000003", s
 
 
 def test_a_continued_turn_is_given_the_notes_of_a_first_turn_again():

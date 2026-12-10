@@ -6,7 +6,9 @@
 A message of the owner's with a "?" outside fenced code blocks is a question (inline code does not hide one). The console marks the job
 it makes answer-only; the runner starts the tool in its own read-only mode where it has one (Claude in plan mode,
 Codex in its read-only sandbox) and tells the agent to answer and stop. His next message that means go is a job
-like any other. Whether a message means go is the agent's judgment, never this module's.
+like any other, but for one: a message that only says approved, while a request of that agent waits for his approval,
+is answered by the console with the card, where the step is approved (docs/GATE.md). Whether any other message means
+go is the agent's judgment, never this module's.
 """
 import re
 

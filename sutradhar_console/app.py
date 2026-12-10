@@ -3193,7 +3193,8 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                     "approval": str(aid), **how,
                     # the tool the stopped job ran on: its session is that tool's, and a choice beside Send or a
                     # routing rule must not send the step to another tool's store (found by the review of 0.9.81)
-                    **({"cli": str(was["cli"])} if was.get("cli") and session else {}),
+                    # (the runner records it when the job starts; a choice beside Send is on the job's payload too)
+                    **({"cli": str(was.get("cli") or p.get("cli"))} if was.get("cli") or p.get("cli") else {}),
                     # the same folder as the job it was stopped in: its session lives under that folder
                     **({"cwd": str(was["cwd"]), "cwd_why": "the folder of the job this step was stopped in"} if was.get("cwd") else {})})
     if request.headers.get("x-requested-with") == "fetch":

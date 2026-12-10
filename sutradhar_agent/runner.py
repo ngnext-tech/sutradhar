@@ -969,7 +969,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     run = adapters.ADAPTERS[pr.cli]
     log(f"job {jid[:8]} runs on {pr.cli}{' ' + pr.model if pr.model else ''}{', effort ' + pr.effort if pr.effort else ''}: {routed}")
     try:
-        api.call("POST", f"/api/jobs/{jid}/heartbeat", {"routing": f"{pr.cli} {pr.model or '(its default)'}, effort "
+        api.call("POST", f"/api/jobs/{jid}/heartbeat", {"cli": pr.cli, "routing": f"{pr.cli} {pr.model or '(its default)'}, effort "
                                                          f"{pr.effort or '(its default)'}: {routed}"[:300]})
     except (ApiError, Offline):
         pass
@@ -1107,6 +1107,11 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         res = adapters.Result(False, "", 127, error=str(e))
     finally:
         stop.set()
+    if res.session_id:      # kept on the job whatever the outcome: a step approved later is carried out in it
+        try:
+            api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": res.session_id, "cli": pr.cli})
+        except (ApiError, Offline):
+            pass
 
     api.call("POST", f"/api/runs/{rid}/end", {"exit_code": res.exit_code, "transcript_path": res.transcript,
                                               "summary": f"Asked: {ask[:300]}\nAnswered: {res.text[:1500]}",
