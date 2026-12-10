@@ -3086,7 +3086,9 @@ def test_a_question_of_the_owners_is_answered_read_only(site, monkeypatch):
     assert not questions.asks("```python\nx = a ? b : c\n```\nGo")
     for text in ("Run `ls -la?` now", "```guide.md``` Is the guide ready?", "```\nunclosed fence, is it ready?",
                  "- Use a literal backtick: `\n- Use `foo\n  bar` as the example. Is the guide ready? If so, update `guide.md`.",
-                 "Use `~~~` for examples. Is the guide ready?", "Use \\` literally. Is it ready? Update \\`guide.md."):
+                 "Use `~~~` for examples. Is the guide ready?",
+                 "- Example:\n  ```text\n  sample\n\nIs the guide ready? If so, update `guide.md`.\n\n```",
+                 "  ```\n  what?\n  ```", "Use \\` literally. Is it ready? Update \\`guide.md."):
         assert questions.asks(text), text
     client.post("/login", data={"password": "a long password"})
     api = Via(client, remote["runner-t"])

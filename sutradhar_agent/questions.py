@@ -10,12 +10,12 @@ like any other. Whether a message means go is the agent's judgment, never this m
 """
 import re
 
-OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\n]*)$")
+OPEN = re.compile(r"^(`{3,}|~{3,})([^\n]*)$")      # at the very start of a line: a top-level block
 
 
 def strip_code(text: str) -> str:
     """The message without its fenced code blocks, as the owner's rule says ("except code blocks"): a block hides
-    its lines only when it opens on a line of its own (a backtick fence's info string has no backtick) and a closing
+    its lines only when it opens at the very start of a line (so it is top-level, never inside a list or quote) (a backtick fence's info string has no backtick) and a closing
     line of the same character, at least as long, follows. An unclosed fence hides nothing, and inline code hides
     nothing: a "?" in `ls?` makes a question too. Doubt counts as text."""
     lines, out, i = (text or "").split("\n"), [], 0
@@ -23,7 +23,7 @@ def strip_code(text: str) -> str:
         m = OPEN.match(lines[i])
         if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
             mark = m.group(1)
-            close = re.compile(r"^ {0,3}" + re.escape(mark[0]) + "{" + str(len(mark)) + r",}[ \t]*$")
+            close = re.compile(r"^" + re.escape(mark[0]) + "{" + str(len(mark)) + r",}[ \t]*$")
             end = next((j for j in range(i + 1, len(lines)) if close.match(lines[j])), None)
             if end is not None:
                 i = end + 1
