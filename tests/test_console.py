@@ -883,6 +883,17 @@ def test_an_approved_step_of_a_read_only_agent_runs_with_write_access_once(site,
             seen.append(pr.mode), adapters.Result(True, "Stopped it.", 0, ""))[1])
         runner.handle(job, api, "runner-t", 60)
         assert seen == ["bypassPermissions"]                  # not plan, and named: a resumed session would go back to plan
+        # The same on a tool with no read-only mode: the step is never told to read only (found by the review of 0.9.81)
+        told = []
+        monkeypatch.setitem(adapters.ADAPTERS, "grok", lambda pr, prompt, cwd, env, t: (
+            told.append(prompt), adapters.Result(True, "Stopped it.", 0, ""))[1])
+        monkeypatch.setattr(runner, "gate_unproven", lambda cli: "")
+        with console.S.pool.connection() as c:
+            store.enqueue_job(c, "owner", "call", agent="helper", front=True, payload={
+                "instruction": "The owner approved this action, which you were stopped on earlier: {}",
+                "approval": str(uuid.uuid4()), "reply_thread": "agent/helper", "cli": "grok"})
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        assert told and "## You work read-only" not in told[0]
         # Only the console's step in the owner's name gets this; an agent's own call never does.
         assert runner.approved_step(job) and not runner.approved_step({**job, "created_by": "helper"})
         assert not runner.approved_step({**job, "kind": "talk"})

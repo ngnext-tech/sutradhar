@@ -953,7 +953,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         ro = pr.mode in set(questions.READ_ONLY.values())
         pr = dataclasses.replace(pr, cli=asked, model=str(p.get("model") or ""),
                                  mode=questions.READ_ONLY.get(asked, "") if ro else "")
-        if ro and asked not in questions.READ_ONLY:         # no such mode: it is told, as a question is
+        if ro and asked not in questions.READ_ONLY and not approved_step(job):   # no such mode: told, as a question is
             p = job["payload"] = {**p, "read_only_told": True}
         run = adapters.ADAPTERS[asked]
         log(f"job {jid[:8]} is done with {asked} for this once, by the owner's choice")
