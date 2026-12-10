@@ -414,9 +414,11 @@ RELAY_MAX = 3       # lines carried from one answer
 
 def relayed(text: str, me: str) -> list[tuple[str, str]]:
     """The lines of an answer that are meant for another agent: (agent, what to tell it). Not in a code
-    block, not to itself, only to an agent that exists."""
+    block, not to itself, only to an agent that exists. Code blocks are taken out as the question rule reads them
+    (a fence closes only on the same character, at least as long); then any fence line left, closed or not, hides
+    what follows it: in doubt a line is not carried (the owner still reads the whole answer)."""
     known, out, fenced = profiles.all_profiles(), [], False
-    for line in text.splitlines():
+    for line in questions.strip_code(text).splitlines():
         if line.strip().startswith(("```", "~~~")):
             fenced = not fenced
             continue

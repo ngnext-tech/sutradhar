@@ -63,7 +63,7 @@ DEFAULTS: dict = {
     # Who reviews a release (docs/REVIEW.md): "auto" picks another tool that can run now, else another model
     # of the same tool, else the same model in a fresh session; or one tool by name. There is no "off".
     "review_with": "auto",
-    # A change smaller than this many lines (outside documents and tests) gets one pass with one question.
+    # A change smaller than this many lines (outside documents; tests count) gets one pass with one question.
     "review_small_lines": 40,
     # The agent whose name a review runs under: its runner, its folder, its key. Its tool is chosen per review.
     "code_reviewer": "code-reviewer",
