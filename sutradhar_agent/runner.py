@@ -453,6 +453,15 @@ def reviews(pr: profiles.Profile) -> bool:
     return bool(re.search(r"verdict:\s*(ship|fix first)", pr.brief or "", re.I))
 
 
+def again(ask: str, p: dict, pr: profiles.Profile) -> str:
+    """What a continued turn of a thread is told: what he said now, the notes reminder, and every note a first turn
+    would carry that holds for this turn too (a question, read-only on a tool without the mode, not a review). The
+    session remembers the first turn, but a note given once is not a rule for every later turn."""
+    return "\n\n".join([ask, NOTES_AGAIN] + ([questions.NOTE] if p.get("answer_only") else
+                                             [READ_ONLY_NOTE] if p.get("read_only_told") else [])
+                         + ([CONVERSATION] if reviews(pr) else []))
+
+
 def approved_step(job: dict) -> bool:
     """A step the owner approved on the console: queued by the console in his name for that approval.
     An agent's own call is never one, whatever its payload says."""
@@ -1058,7 +1067,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
             # The next turn of a thread, in the session that holds the whole conversation: it is told only
             # what he said now, and to keep the notes.
             env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
-            prompt = f"{ask}\n\n{NOTES_AGAIN}" + (f"\n\n{questions.NOTE}" if p.get("answer_only") else "")
+            prompt = again(ask, p, pr)
             log(f"job {jid[:8]} continues the session {str(st['session'])[:8]} of {thread}")
             try:
                 api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": str(st["session"]), "cli": pr.cli})
@@ -1073,7 +1082,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     elif go_on:
         # codex and grok: the next turn of a thread in its own session, as for claude above
         env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
-        prompt = f"{ask}\n\n{NOTES_AGAIN}" + (f"\n\n{questions.NOTE}" if p.get("answer_only") else "")
+        prompt = again(ask, p, pr)
         log(f"job {jid[:8]} continues the {pr.cli} session {str(st['session'])[:8]} of {thread}")
     try:
         api.call("POST", f"/api/jobs/{jid}/heartbeat", {"cwd": cwd})

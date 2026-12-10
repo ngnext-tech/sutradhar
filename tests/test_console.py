@@ -1090,6 +1090,24 @@ def test_the_tool_beside_send_does_not_decide_the_split(site, monkeypatch):
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
 
+def test_a_continued_turn_is_given_the_notes_of_a_first_turn_again():
+    """The review of 0.9.81 found the read-only note and the conversation note given on a thread's first turn only:
+    a continued turn was told only what he said now, so a reviewer's second reply ended with a verdict again and a
+    read-only agent's second Grok turn could edit."""
+    import inspect
+    from sutradhar_agent import profiles, questions, runner
+    plain = profiles.Profile(name="a", title="", brief="You help.", cli="grok")
+    reviewer = profiles.Profile(name="b", title="", brief='End with one line: "verdict: ship" or "verdict: fix first".', cli="codex")
+    assert runner.again("Do it", {}, plain) == "Do it\n\n" + runner.NOTES_AGAIN
+    told = runner.again("Rename it", {"read_only_told": True}, plain)
+    assert "## You work read-only" in told and questions.NOTE not in told
+    asked = runner.again("Why?", {"answer_only": True, "read_only_told": True}, reviewer)
+    assert questions.NOTE in asked and "## You work read-only" not in asked and runner.CONVERSATION in asked
+    assert runner.CONVERSATION in runner.again("Look at the gate the same way", {}, reviewer)
+    # both continue branches (claude, and codex or grok) build their prompt with it
+    assert inspect.getsource(runner.handle).count("prompt = again(ask, p, pr)") == 2
+
+
 def test_the_second_answer_becomes_the_rule(site):
     client, console, remote, _ = site
     from sutradhar_agent.gate import classify, fingerprint

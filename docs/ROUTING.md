@@ -58,7 +58,7 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
 
    So an effort chosen alone keeps the rule's or the picker's model, and a tool chosen for a message is not replaced by a rule.
 
-   The run's reason says which applied ("your choice for this message", "by the owner's word: ...", "the model its profile names", "the cheapest ... that can run now").
+   The run's reason says which applied ("model chosen by you", "effort chosen by you", "by the owner's word: ...", "the model its profile names", "the cheapest ... that can run now").
 
 6. **A tool out of credits** (T-0205):
    - It is passed over until a run on it succeeds, or the owner presses Try now. Credits never come back by themselves.
