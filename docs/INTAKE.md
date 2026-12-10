@@ -53,7 +53,7 @@ Asks of one message are placed at the same time. A job queued by another agent o
 - "Pending in this thread" means tickets the agent itself put in his hands. A ticket another writer made waiting is answered on the waiting page.
 - The split uses a model, so it can miss a boundary. What it cannot do is invent an ask or silently drop words: both are checked by rule. He is told to correct the split by number.
 - The lookup matches words, not meaning. It errs towards showing too much.
-- Splitting runs for agents on the claude CLI. A codex agent gets the message whole.
+- Splitting runs for agents on the claude CLI. A codex agent gets the message whole. The tool chosen beside Send for one message does not change this: it is the agent's own tool that counts.
 - Session transcripts are not searched (that is a later step, when use shows the need).
 - The folder is a judgement from past sessions: a subject worked on in two folders, or never before on this machine, can land in the wrong one or in the agent's own. It is shown before or as the work starts, and corrected with the ticket number and the folder.
 - The folder is chosen per machine: a folder that exists only on the other machine is not used.

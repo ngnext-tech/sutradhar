@@ -1036,6 +1036,44 @@ def test_a_review_never_asks_the_owner(site):
         c.execute("update approvals set state = 'withdrawn', decided_at = now() where state = 'pending'")
 
 
+def test_the_tool_beside_send_does_not_decide_the_split(site, monkeypatch):
+    """Choosing another tool beside Send turned intake off for a Claude agent (found by the review after 0.9.80
+    shipped): a message with two asks went whole to Codex, and the second ask was lost."""
+    from sutradhar_agent import runner
+    client, console, remote, root = site
+    client.post("/login", data={"password": "a long password"})
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    split = []
+    monkeypatch.setattr(runner, "split_message", lambda job, *a: split.append(job["id"]) or True)
+    monkeypatch.setattr(runner, "gate_unproven", lambda cli: "")
+    jid = client.post("/talk/helper", data={"text": "Please rename the function in the server and also add a test for it",
+                                            "tool": "codex"}, headers={"X-Requested-With": "fetch"}).json()["id"]
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == jid and job["payload"].get("cli") == "codex"
+    runner.handle(job, api, "runner-t", 60)
+    assert split == [jid]
+    # An agent that works read-only stays read-only on the tool chosen beside Send (it lost its mode before).
+    from sutradhar_agent import adapters
+    prof = root / "data" / "agents" / "helper.md"
+    was = prof.read_text(encoding="utf-8")
+    prof.write_text(was.replace("runner: runner-t\n", "runner: runner-t\nmode: plan\n"), encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(runner, "split_message", lambda *a: False)
+    monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda pr, prompt, cwd, env, t: (
+        seen.append(pr.mode), adapters.Result(True, "Read it.", 0, ""))[1])
+    try:
+        client.post("/talk/helper", data={"text": "Read the server log for me", "tool": "codex"},
+                    headers={"X-Requested-With": "fetch"})
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        assert seen == ["read-only"]
+    finally:
+        prof.write_text(was, encoding="utf-8")
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_the_second_answer_becomes_the_rule(site):
     client, console, remote, _ = site
     from sutradhar_agent.gate import classify, fingerprint

@@ -920,19 +920,22 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     # The owner may pick another tool for one piece of work: the agent, its rules and what it is told
     # stay the same; the CLI that does the work changes. The profile's model belongs to its own tool.
     asked = str(p.get("cli") or "").strip().lower()
+    agent_cli = pr.cli                  # the agent's own tool: intake below goes by it, not by a choice for one job
     if p.get("model") and (not asked or asked == pr.cli):
         pr = dataclasses.replace(pr, model=str(p["model"]))
         log(f"job {jid[:8]} is done with {pr.cli} on the model {pr.model} for this once, by the owner's choice")
     if asked and asked != pr.cli:
         if asked not in adapters.ADAPTERS:
             return fail(f"this work was asked for with the tool {asked!r}, and this runner has no adapter of that name")
-        pr = dataclasses.replace(pr, cli=asked, model=str(p.get("model") or ""), mode="")
+        # An agent that works read-only stays read-only on the other tool: its own read-only mode, where it has one.
+        ro = pr.mode in set(questions.READ_ONLY.values())
+        pr = dataclasses.replace(pr, cli=asked, model=str(p.get("model") or ""),
+                                 mode=questions.READ_ONLY.get(asked, "") if ro else "")
         run = adapters.ADAPTERS[asked]
         log(f"job {jid[:8]} is done with {asked} for this once, by the owner's choice")
     if job.get("kind") == "codereview":
         return handle_codereview(job, api, name, pr, me, run, timeout, fail, finish)
     # Which model, at which effort, by the work and the owner's word (docs/ROUTING.md).
-    agent_cli = pr.cli                  # the agent's own tool: intake below goes by it, not by a rule for one job
     try:
         pr, routed = route_job(job, pr, p)
     except RefusedRoute as e:

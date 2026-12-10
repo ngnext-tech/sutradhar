@@ -1119,6 +1119,9 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
         if not thread_exists(c, thread):
             raise HTTPException(404, "no such thread")
         store.say(c, S.owner, agent, thread, text, message_id=mid)
+    # His message is recorded in a transaction of its own: a message is stamped with its transaction's time, and the
+    # console's answer to it, recorded in the same transaction, had the same time and could stand above it.
+    with S.pool.connection() as c:
         cards = card_links(c, agent) if intake.is_bare_approval(text) else []
         if cards:
             store.say(c, S.console, "owner", thread, intake.card_text(cards))
