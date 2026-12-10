@@ -3136,3 +3136,31 @@ def test_a_question_of_the_owners_is_answered_read_only(site, monkeypatch):
             assert "answer_only" not in c.execute("select payload from jobs where id = %s", (mid,)).fetchone()["payload"]
     finally:
         settings.change("questions_answer_first", None)
+
+
+def test_a_commit_rejected_on_one_ticket_is_not_accepted_through_another(site):
+    """Found by the product's own review of 0.9.75 to 0.9.78: open fix firsts were looked up per ticket, so the same
+    commit reviewed on a new ticket started a first pass without the earlier findings, and a ship there accepted it.
+    They are now looked up by base and commit across every ticket."""
+    _, console, _, _ = site
+    x, h1, y = "6" * 40, "7" * 40, "8" * 40
+    with console.S.pool.connection() as c:
+        tids = []
+        for _ in range(2):
+            tid = c.execute("select next_ticket_id() as t").fetchone()["t"]
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
+            tids.append(tid)
+        add = lambda tid, verdict, head, base, findings="": c.execute(
+            "insert into code_reviews (id, ticket_id, state, verdict, head, base, findings, created_at) values (%s, %s, 'done', "
+            "%s, %s, %s, %s, now() + (select count(*) from code_reviews) * interval '1 second')",
+            (uuid.uuid4(), tid, verdict, head, base, findings))
+        add(tids[0], "fix first", h1, x, "1. pay.py:3 lets anyone pay nothing.")
+        # on another ticket the same commit is shown the earlier findings, whatever its own history
+        got = console.unresolved_anywhere(c, base=x, head=h1)
+        assert [f["ticket_id"] for f in got] == [tids[0]] and "pay nothing" in got[0]["findings"]
+        # a ship of it from another base, on another ticket, does not make it an accepted base
+        add(tids[1], "ship", h1, y)
+        assert not console.accepted_commit(c, h1)
+        # a later ship from the base that rejected it answers the fix first, on any ticket
+        add(tids[1], "ship", h1, x)
+        assert console.unresolved_anywhere(c, base=x, head=h1) == [] and console.accepted_commit(c, h1)

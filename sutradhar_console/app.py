@@ -1955,10 +1955,24 @@ MOST_DIFF_BYTES = 5 * 2**20
 
 def accepted_commit(c: psycopg.Connection, sha: str) -> bool:
     """A commit whose tree has been accepted: a review said ship for it, or the owner set it as a baseline. Nothing
-    else is: with no baseline and no ship, no review can start until the owner names the commit he trusts."""
+    else is: with no baseline and no ship, no review can start until the owner names the commit he trusts. A commit
+    some review on any ticket said fix first for, and that no later ship from the same base answered, is not accepted
+    whatever another ticket's review said (found by the product's own review of 0.9.75 to 0.9.78)."""
     if sha in re.findall(r"[0-9a-f]{40}", str(settings.get("review_baselines"))):
         return True
+    if any(f["head"] == sha for f in unresolved_anywhere(c, head=sha)):
+        return False
     return bool(c.execute("select 1 from code_reviews where head = %s and verdict = 'ship'", (sha,)).fetchone())
+
+
+def unresolved_anywhere(c: psycopg.Connection, base: str = "", head: str = "") -> list[dict]:
+    """Fix-first reviews on any ticket, of this base or of this head, that no later ship from the same base answered,
+    oldest first. A commit rejected on one ticket stays rejected on every other: a review of it is given these
+    findings, and it is not an accepted base until they are answered."""
+    rows = c.execute("select verdict, head, base, findings, ticket_id, coalesce(done_at, created_at) as at from code_reviews "
+                     "where state = 'done' and (base = %s or head = %s or verdict = 'ship') order by at", (base, head)).fetchall()
+    return [f for f in rows if f["verdict"] == "fix first" and (f["base"] == base or f["head"] == head) and not any(
+        s["verdict"] == "ship" and s["at"] > f["at"] and s["base"] == f["base"] for s in rows)]
 
 
 def short_model(name: str) -> str:
@@ -2109,7 +2123,12 @@ def api_review_ask(ctx=Depends(signed)):
         # The second pass is told every fix first no ship has covered yet, whatever finished after it.
         # All of them, whole, in a file of the review's own: nothing is cut to fit a prompt.
         open_ = unresolved(c, tid)
-        earlier = "\n\n".join(f"## Review of {f['base'][:12]}..{f['head'][:12]} said fix first\n\n{f['findings']}" for f in open_)
+        seen_heads = {(f["base"], f["head"], f["at"]) for f in open_}
+        open_ = open_ + [f for f in unresolved_anywhere(c, base=base[0], head=head[0])
+                         if (f["base"], f["head"], f["at"]) not in seen_heads]       # the same commit on other tickets
+        earlier = "\n\n".join(f"## Review of {f['base'][:12]}..{f['head'][:12]}"
+                              + (f" (on {f['ticket_id']})" if f.get("ticket_id") and f["ticket_id"] != tid else "")
+                              + f" said fix first\n\n{f['findings']}" for f in open_)
         last = {"verdict": "fix first", "findings": earlier} if open_ else None
         second = bool(last)
         epath = files.save(f"{tid}-earlier-findings.md", earlier.encode("utf-8")) if open_ else None

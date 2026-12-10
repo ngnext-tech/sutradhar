@@ -414,3 +414,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **What happened:** a model CLI started by a runner loads the user's own settings as well as the ones the runner passes, so the hook saw each agent run's whole brief, which nearly always holds a "?", and would have made every agent run on that machine read-only. Found before any run was affected, when the reviewer pointed out the hook does not read the owner's message in a job.
 - **Wrong mental model:** "settings passed on the command line replace the user's". They are added to them.
 - **Rule:** a hook meant for a person's own sessions checks that it is not inside a job (`NG_NEXT_SUTRADHAR_JOB`) before it acts; a runner's job has its own rules.
+
+## 2026-12-10: a commit rejected on one ticket could be accepted through another
+
+- **Expected:** a commit a review said fix first for is not shipped until its findings are answered.
+- **What happened:** the open fix firsts were looked up per ticket. A new ticket reviewing the same commit started a first pass, without the earlier findings, and a ship there made the rejected commit an accepted base. Found by the product's own review of 0.9.75 to 0.9.78, which read the whole run at once.
+- **Wrong mental model:** "a ticket is the unit of review". A verdict is about commits; the ticket is only where it is filed.
+- **Rule:** look verdicts up by what they judged (base and commit), across every ticket; the ticket only carries the line.
