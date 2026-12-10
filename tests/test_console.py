@@ -1192,6 +1192,11 @@ def test_an_approved_step_of_a_codex_agent_runs_in_the_session_it_was_stopped_in
     runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
     assert seen and seen[0][:2] == ("c0dec0de-0000-4000-8000-000000000001", "1")
     assert seen[0][2].startswith("The owner approved this action") and "Standing rules" not in seen[0][2]
+    # A call naming another tool's model is refused when it is asked, never queued as if it would run on it
+    with pytest.raises(Exception) as e:
+        Via(client, remote["helper"]).call("POST", "/api/jobs", {"agent": "helper", "kind": "call", "payload": {
+            "instruction": "rename it", "model": "grok-4.7"}})
+    assert "is a model of another tool than claude" in str(e.value.args) + str(getattr(e.value, "detail", ""))
     # An agent cannot queue such a step itself: the console refuses the fields only it sets ...
     helper = Via(client, remote["helper"])
     for field in ("resume_session", "approval", "beside"):
@@ -1282,6 +1287,30 @@ def test_a_routing_rule_that_moves_a_read_only_agent_keeps_it_read_only(site, mo
     finally:
         prof.write_text(was, encoding="utf-8")
         rules.unlink(missing_ok=True)
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+def test_a_call_naming_another_tools_model_keeps_the_profiles_model(site, monkeypatch):
+    """The review of 0.9.81 found a call naming another tool's model copied onto the profile, so the profile's own
+    model was lost and the picker's cheapest ran."""
+    from sutradhar_agent import adapters, runner
+    client, console, remote, root = site
+    api = Via(client, remote["runner-t"])
+    prof = root / "data" / "agents" / "helper.md"
+    was = prof.read_text(encoding="utf-8")
+    prof.write_text(was.replace("runner: runner-t\n", "runner: runner-t\nmodel: opus\n"), encoding="utf-8")
+    seen = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
+        seen.append(pr.model), adapters.Result(True, "Done.", 0, ""))[1])
+    try:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            store.enqueue_job(c, "owner", "call", agent="helper", payload={"instruction": "Rename it", "model": "grok-4.7"})
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        assert seen == ["opus"]
+    finally:
+        prof.write_text(was, encoding="utf-8")
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 

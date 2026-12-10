@@ -180,6 +180,9 @@ def test_his_model_for_a_message_keeps_its_tool(data):
             assert got.cli == "claude" and not got.model.startswith("grok"), (got, why)
             got, why = runner.route_job(call, p, {})
             assert got.cli == "claude" and not got.model.startswith("grok"), (got, why)
+        # ... and the profile's own model still stands when a call names another tool's model
+        got, why = runner.route_job(call, dataclasses.replace(pr, model="opus"), {"model": "grok-4.7"})
+        assert (got.cli, got.model) == ("claude", "opus") and "the model its profile names" in why, (got, why)
         # an ask split from his message (marked by a runner's intake) is his: his name on his choice
         ask = {"kind": "call", "agent": "helper", "created_by": "runner-t", "attempts": 1}
         _, why = runner.route_job(ask, dataclasses.replace(pr, model="opus"), {"model": "opus", "route_as": "talk"})

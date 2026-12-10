@@ -2635,6 +2635,11 @@ def api_enqueue(ctx=Depends(signed)):
         raise HTTPException(400, "work is handed on only by the chief, with sut handoff")
     if d.get("kind") == "codereview" or "review" in payload:
         raise HTTPException(400, "a review is asked for with sut review")
+    tool = str(payload.get("cli") or pr.cli).lower()
+    if payload.get("model") and routing.belongs_elsewhere(tool, str(payload["model"])):
+        # refused here, so the caller is never told it was queued on a model that would not run
+        raise HTTPException(400, f"{payload['model']} is a model of another tool than {tool}: name the tool with "
+                                 f"--tool, or a model of {tool}")
     reserved = sorted({"approval", "resume_session", "beside"} & set(payload))
     if reserved:            # only the console queues these, for a step the owner approved (docs/GATE.md)
         raise HTTPException(400, f"{', '.join(reserved)} is set only by the console, for a step the owner approved")

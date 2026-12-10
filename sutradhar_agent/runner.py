@@ -967,7 +967,10 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     # stay the same; the CLI that does the work changes. The profile's model belongs to its own tool.
     asked = str(p.get("cli") or "").strip().lower()
     agent_cli = pr.cli                  # the agent's own tool: intake below goes by it, not by a choice for one job
-    if p.get("model") and (not asked or asked == pr.cli):
+    from . import routing
+    # a model of another tool never replaces the profile's own: the chooser passes it over, and the profile's model
+    # must still be there for it (found by the review of 0.9.81)
+    if p.get("model") and (not asked or asked == pr.cli) and not routing.belongs_elsewhere(pr.cli, str(p["model"])):
         pr = dataclasses.replace(pr, model=str(p["model"]))
         log(f"job {jid[:8]} is done with {pr.cli} on the model {pr.model} for this once, by the owner's choice")
     if asked and asked != pr.cli:
