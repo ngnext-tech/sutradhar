@@ -964,7 +964,9 @@ def test_the_runner_carries_an_agents_lines_to_another_agent(site, monkeypatch):
                 "~~~\nTO chiefy: inside a tilde block\n~~~\n    TO chiefy: an indented code block\n"
                 "````\nUse a fence:\n```\nTO chiefy: an example inside a longer fence\n```\n````\n"
                 "~~~\n```\nTO chiefy: a backtick example in a tilde fence\n~~~\n"
-                "```\nTO chiefy: after a fence that never closes\nDone.")
+                "```\nTO chiefy: after a fence that never closes\n"
+                "```\ntext\n~~~\nTO chiefy: in an open backtick fence after a tilde line\n"
+                " ````\n```\nTO chiefy: in an indented longer fence\n```\n ````\n<thread-notes>\nDone.")
         monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: adapters.Result(True, said, 0, ""))
         monkeypatch.setattr(runner, "split_message", lambda *a: False)
         runner.handle(job, api, "runner-t", 60)
