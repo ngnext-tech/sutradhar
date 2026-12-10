@@ -34,11 +34,12 @@ agent that ships on it has acted on a guess about the answer it never gave. The 
 ## Limits
 
 - The check reads the owner's own messages; it is not a parser of all of Markdown. It leans to answering: a block
-  hides a "?" only when its fence starts a line, the message holds no line that starts with "<", and Markdown's first closing
+  hides a "?" only when its fence starts a line, no line outside the blocks starts with "<", and Markdown's first closing
   fence ends it; inline code hides nothing; line endings are read alike. A message crafted to look like a closed
   block in some other way (inside an HTML block of another kind, a link reference, a raw HTML comment) can still hide
-  a "?". Such cases are this limit, not new holes: they are ticketed. A message with any line that starts with
-  "<" has no code blocks at all for this check, since HTML can hold a fence as text. There is no second check for a
+  a "?". Such cases are this limit, not new holes: they are ticketed. A message with a line outside its blocks that
+  starts with "<" has no code blocks at all for this check, since HTML can hold a fence as text; HTML inside a
+  block is code like the rest of it. There is no second check for a
   Sutradhar job: an owner's own Claude Code session may run a hook of his, but it steps aside inside a job.
 
 - Grok has no read-only mode: for it the rule is only words in the prompt.

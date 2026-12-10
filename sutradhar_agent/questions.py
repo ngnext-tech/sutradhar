@@ -19,8 +19,6 @@ def strip_code(text: str) -> str:
     line of the same character, at least as long, follows. An unclosed fence hides nothing, and inline code hides
     nothing: a "?" in `ls?` makes a question too. Doubt counts as text."""
     lines, out, i = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"), [], 0
-    if any(x.lstrip(" ").startswith("<") for x in lines):
-        return "\n".join(lines)              # HTML anywhere can hold a fence as text: then no block hides anything
     while i < len(lines):
         m = OPEN.match(lines[i])
         para = []                           # the paragraph before the fence: HTML there may hold the fence as text
@@ -39,6 +37,9 @@ def strip_code(text: str) -> str:
                 continue
         out.append(lines[i])
         i += 1
+    # HTML outside the blocks can hold a fence as text: then no block hides anything. HTML inside a block is code.
+    if any(x.lstrip(" ").startswith("<") for x in out):
+        return "\n".join(lines)
     return "\n".join(out)
 
 

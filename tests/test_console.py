@@ -3086,6 +3086,7 @@ def test_a_question_of_the_owners_is_answered_read_only(site, monkeypatch):
     assert not questions.asks("```python\nx = a ? b : c\n```\nGo")
     assert not questions.asks("```\nwhat?\n   ```\nship it")                 # a closing fence may be indented up to three
     assert not questions.asks("```\r\nwhat?\r\n```\r\nship it")                # Windows line endings read the same
+    assert not questions.asks("Ship the console.\n\n```html\n<button>Save?</button>\n```\n\nDo it now.")  # HTML in a block is code
     for text in ("Run `ls -la?` now", "```guide.md``` Is the guide ready?", "```\nunclosed fence, is it ready?",
                  "- Use a literal backtick: `\n- Use `foo\n  bar` as the example. Is the guide ready? If so, update `guide.md`.",
                  "Use `~~~` for examples. Is the guide ready?",
