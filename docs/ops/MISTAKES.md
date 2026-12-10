@@ -407,3 +407,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **What happened:** the command ran the suite, filtered its output through `grep`, and chained the commit with `&&`. `grep` found the failure line, so it exited 0, and the commit with a failing test went in and was sent for review.
 - **Wrong mental model:** "`&&` after the test step waits for the tests to pass". It waits for the last command in the pipe, here the filter.
 - **Rule:** run the suite as its own step and read its result before committing; never chain a commit after a filtered test run.
+
+## 2026-12-10: a hook for the owner's own sessions also loaded into agent runs
+
+- **Expected:** a hook that makes the owner's question turns answer-only acts on his messages only.
+- **What happened:** a model CLI started by a runner loads the user's own settings as well as the ones the runner passes, so the hook saw each agent run's whole brief, which nearly always holds a "?", and would have made every agent run on that machine read-only. Found before any run was affected, when the reviewer pointed out the hook does not read the owner's message in a job.
+- **Wrong mental model:** "settings passed on the command line replace the user's". They are added to them.
+- **Rule:** a hook meant for a person's own sessions checks that it is not inside a job (`NG_NEXT_SUTRADHAR_JOB`) before it acts; a runner's job has its own rules.
