@@ -3159,6 +3159,8 @@ def test_a_commit_rejected_on_one_ticket_is_not_accepted_through_another(site):
         h2 = "9" * 40
         add(tids[0], "ship", h2, x)
         assert console.unresolved(c, tids[0]) == []              # inside its ticket the fix first is answered
+        # an unrelated change from the same base is not burdened with it: the real fix answered it for that base
+        assert console.unresolved_anywhere(c, base=x, head="a" * 40) == []
         # on another ticket the same commit is shown the earlier findings, whatever its own history
         got = console.unresolved_anywhere(c, base=x, head=h1)
         assert [f["ticket_id"] for f in got] == [tids[0]] and "pay nothing" in got[0]["findings"]

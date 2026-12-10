@@ -1966,15 +1966,19 @@ def accepted_commit(c: psycopg.Connection, sha: str) -> bool:
 
 
 def unresolved_anywhere(c: psycopg.Connection, base: str = "", head: str = "") -> list[dict]:
-    """Fix-first reviews on any ticket, of this base or of this head, that no later ship of the same commit from the
-    same base answered, oldest first. Across tickets a ship of some other commit answers nothing: only inside one
-    ticket, where the closing must name the commit the ship read, does a later ship from the same base do. A commit
-    rejected on one ticket stays rejected on every other: a review of it is given these findings, and it is not an
-    accepted base until a ship of it answers them."""
+    """Fix-first reviews on any ticket that bear on a review of base..head, oldest first: those of this very commit
+    that no later ship of it from the same base answered, and those of another commit from this base that no later
+    ship from the base answered. A commit rejected on one ticket stays rejected on every other: a review of it is
+    given these findings, and it is not an accepted base until a ship of it answers them. Rejection follows the
+    commit id, not the change: the same change under a new id is a new commit (docs/REVIEW.md, Limits)."""
     rows = c.execute("select verdict, head, base, findings, ticket_id, coalesce(done_at, created_at) as at from code_reviews "
                      "where state = 'done' and (base = %s or head = %s or verdict = 'ship') order by at", (base, head)).fetchall()
-    return [f for f in rows if f["verdict"] == "fix first" and (f["base"] == base or f["head"] == head) and not any(
-        s["verdict"] == "ship" and s["at"] > f["at"] and s["base"] == f["base"] and s["head"] == f["head"] for s in rows)]
+    def answered(f: dict) -> bool:
+        later = [s for s in rows if s["verdict"] == "ship" and s["at"] > f["at"] and s["base"] == f["base"]]
+        if f["head"] == head:       # this very commit: only a ship of it answers
+            return any(s["head"] == f["head"] for s in later)
+        return bool(later)          # another commit from this base: any later ship from it answers, as on its ticket
+    return [f for f in rows if f["verdict"] == "fix first" and (f["base"] == base or f["head"] == head) and not answered(f)]
 
 
 def short_model(name: str) -> str:
