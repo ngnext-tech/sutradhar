@@ -1099,6 +1099,21 @@ def test_the_tool_beside_send_does_not_decide_the_split(site, monkeypatch):
     with console.S.pool.connection() as c:
         kids = c.execute("select payload from jobs where payload->>'from_message' = %s", (jid,)).fetchall()
     assert len(kids) == 2 and all(k["payload"].get("cli") == "codex" for k in kids), kids
+    # A routing rule for his messages (kind talk) moved it to grok: the asks (kind call) stay on grok too
+    rules = root / "data" / "routing-rules.json"
+    rules.write_text(json.dumps([{"scope": {"agent": "helper", "kind": "talk"}, "use": {"cli": "grok"},
+                                  "owner_words": "use grok when I talk to helper"}]), encoding="utf-8")
+    try:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        jid2 = client.post("/talk/helper", data={"text": "Please rename the function in the server and also add a test for it"},
+                           headers={"X-Requested-With": "fetch"}).json()["id"]
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            kids = c.execute("select payload from jobs where payload->>'from_message' = %s", (jid2,)).fetchall()
+        assert len(kids) == 2 and all(k["payload"].get("cli") == "grok" for k in kids), kids
+    finally:
+        rules.unlink(missing_ok=True)
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     # An agent that works read-only stays read-only on the tool chosen beside Send (it lost its mode before).

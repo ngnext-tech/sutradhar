@@ -253,7 +253,9 @@ def light(cli: str) -> dict:
 
 def belongs_elsewhere(cli: str, model: str) -> bool:
     """Whether the catalog lists a model for another tool and not for this one (a rule naming opus for codex)."""
-    rows = [r for r in catalog().get("models", []) if str(r.get("model", "")).lower() == (model or "").lower()]
+    m = (model or "").lower()
+    # a row's fast model counts as that tool's too (grok's fast model named in a rule with no tool)
+    rows = [r for r in catalog().get("models", []) if m and m in (str(r.get("model", "")).lower(), str(r.get("fast_model") or "").lower())]
     return bool(rows) and all(r.get("cli") != cli for r in rows)
 
 

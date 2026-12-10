@@ -159,6 +159,13 @@ def test_a_change_to_the_tools_own_code_is_hard_at_any_size(data):
         assert routing.tier_for("codereview", lines=3, paths=[path])[0] == 1, path
 
 
+def test_a_fast_model_belongs_to_its_own_tool():
+    """Found by the review of 0.9.81: a rule naming grok's fast model, with no tool, started claude with that name."""
+    from sutradhar_agent import routing
+    fast = next(r["fast_model"] for r in routing.catalog()["models"] if r.get("cli") == "grok" and r.get("fast_model"))
+    assert routing.belongs_elsewhere("claude", fast) and not routing.belongs_elsewhere("grok", fast)
+
+
 def test_sutradhars_own_small_jobs_use_the_catalogs_light_model(data, monkeypatch, tmp_path):
     from sutradhar_agent import adapters
     seen = []

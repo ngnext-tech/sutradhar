@@ -90,7 +90,7 @@ From a case on 5 Dec (`docs/ops/MISTAKES.md`): the owner was in an agent's chat,
 - A shell command that changes a protected file through a relative path, after changing folder, is not recognised. The edit tools are.
 - It covers `claude` runs started by a runner. A session the owner starts by hand is not checked unless the same hook is added to that machine's own CLI settings, which is the owner's choice.
 - The `codex` CLI is under the check since 0.9.18 (see above), with the limits listed there. Without its sandbox the check is the only thing in front of it.
-- If the server cannot be reached, a high-risk action waits, except for types the owner has set to "never ask" (the laptop keeps a copy of the rules).
+- If the server cannot be reached, a high-risk action waits, except for types the owner has set to "never ask" (the laptop keeps a copy of the rules). During a review even those wait: a review never acts.
 - "The model judges whether a new kind of action is high risk" is not mechanised: only the listed types are caught automatically.
 
 ## What is refused without asking

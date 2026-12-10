@@ -19,7 +19,7 @@ Comments and some file names in `deploy/` still use the first installation's own
 |---|---|---|
 | PostgreSQL | the server | The ledger, the messages, the job queue, the search store |
 | Console | the server | A web app on an address and port you choose at install time (`127.0.0.1` and 8747 unless you say otherwise). The owner's pages, and the API that runners and agents call |
-| Runner | each machine | Takes jobs from the console and starts the official `claude` or `codex` CLI. It only dials out |
+| Runner | each machine | Takes jobs from the console and starts the official `claude`, `codex` or `grok` CLI. It only dials out |
 | Session archive | the server | Raw transcript files, sent by each runner whose machine's owner said so (`copy_transcripts`, section 8). Nothing is sent until then |
 | Working copy, outbox, snapshots | the second machine | A copy of the tickets, profiles and rules; writes made while the server is unreachable; nightly dumps |
 
@@ -34,7 +34,7 @@ See `docs/ARCHITECTURE.md` for the decisions behind this.
 | `python3-cryptography` for the system Python | The database's own signature check (`sutradhar.ed25519_verify`) imports it inside PostgreSQL | `db/migrations/0001_core.sql` |
 | Python and a virtual environment on the server | The system package for making one (Debian and Ubuntu: `python3-venv`). Packages: `requirements.txt` (`psycopg[binary,pool]>=3.1`, `cryptography>=41`, `fastapi>=0.115`, `uvicorn>=0.30`, `jinja2>=3.1`, `python-multipart>=0.0.9`). For tests also `requirements-dev.txt` (`pytest>=8`, `httpx>=0.27`) | `requirements.txt`, `requirements-dev.txt` |
 | Python on the second machine | Only `cryptography>=41` for a runner. The standby console adds `fastapi`, `uvicorn`, `jinja2`, `python-multipart` | `deploy/install-laptop.ps1`, `deploy/install-standby.ps1` |
-| The official CLIs | `claude` and/or `codex`, installed and signed in by you, as the user the runner runs as. Sutradhar never installs, updates or signs in a CLI, and never reads a login token | `README.md`, `docs/DESIGN.md` (terms guardrails) |
+| The official CLIs | `claude`, `codex` and/or `grok`, installed and signed in by you, as the user the runner runs as. Sutradhar never installs, updates or signs in a CLI, and never reads a login token | `README.md`, `docs/DESIGN.md` (terms guardrails) |
 | `git` | For the checkout, and for the nightly ticket export | `deploy/nightly.sh` |
 | Optional: `tmux` and `systemd-run` (Linux), Windows Terminal (`wt`) and PowerShell 7 (`pwsh`) (Windows) | Only for full interactive sessions (`sut open`) | `sutradhar_agent/sessions.py`, `docs/SESSIONS.md` |
 | Optional: `cloudflared` and a Cloudflare account with Access | Only for a public name | section 9 |

@@ -102,6 +102,11 @@ def split_message(job: dict, api: Client, pr, me, thread: str, cwd: str) -> bool
     api.message("owner", thread, intake.listing(asks, ids, leftover), signer=me, message_id=uuid.uuid5(uuid.UUID(jid), "listing"))
     p = job.get("payload") or {}
     chosen = {k: p[k] for k in ("cli", "model", "effort") if p.get(k)}      # his choice beside Send holds for every ask
+    own = profiles.all_profiles().get(pr.name)
+    if "cli" not in chosen and own and pr.cli != own.cli:
+        # a routing rule moved his message to another tool (a rule for talk does not match the asks' kind, call):
+        # every ask stays on the tool his message was routed to
+        chosen["cli"] = pr.cli
     for n, (a, tid) in enumerate(zip(asks, ids)):
         others = ", ".join(t for t in ids if t != tid)
         api.call("POST", "/api/jobs", {"id": str(uuid.uuid5(uuid.UUID(jid), f"work-{n}")), "agent": pr.name, "kind": "call", "ticket": tid,
