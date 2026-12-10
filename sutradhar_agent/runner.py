@@ -670,12 +670,14 @@ def route_job(job: dict, pr, p: dict):
     picker, by the work (docs/ROUTING.md)."""
     from . import routing
     kind = str(job.get("kind") or "")
-    tier, why_tier = routing.tier_for(kind, answer_only=bool(p.get("answer_only")), chief=bool(getattr(pr, "chief", False)))
+    # An ask split from his message (intake, through a runner, marks it) is routed as that message was: his kind of
+    # work, his rules, his waiting, his name on the choice. Only a runner's intake can mark it so.
+    split = p.get("route_as") == "talk" and kind == "call" and str(job.get("created_by") or "").startswith("runner-")
+    as_kind = "talk" if split else kind
+    his = job.get("created_by") == "owner" or split
+    tier, why_tier = routing.tier_for(as_kind, answer_only=bool(p.get("answer_only")), chief=bool(getattr(pr, "chief", False)))
     raise_by = 1 if int(job.get("attempts") or 1) > 1 else 0
-    asked_by = "you" if job.get("created_by") == "owner" else str(job.get("created_by") or "the caller")
-    # an ask split from his message is routed by the rules for his messages (intake sets it; it only chooses which of
-    # his own rules apply, so it gives nobody more than his rules do)
-    as_kind = "talk" if p.get("route_as") == "talk" and kind == "call" else kind
+    asked_by = "you" if his else str(job.get("created_by") or "the caller")
     rule = routing.owner_rule(str(job.get("agent") or ""), as_kind, str(job.get("ticket_id") or ""))
     use = routing.apply_rule(rule) if rule else {"cli": "", "model": "", "effort": "", "why": ""}
     whys = []
@@ -693,7 +695,7 @@ def route_job(job: dict, pr, p: dict):
             use["cli"] == cli if use["cli"] else (not p.get("cli") or routing.row_of(cli, use["model"]))):
         # a rule's model with no tool was written for the agent's own tool: not for one his message switched to
         model, src = use["model"], f"model {use['why']}"
-    elif pr.model and cli == pr.cli and not p.get("cli"):
+    elif pr.model and cli == pr.cli and not p.get("cli") and not routing.belongs_elsewhere(cli, pr.model):
         model, src = pr.model, "the model its profile names"
     else:
         got = routing.pick(cli, tier, raise_by=raise_by, can_run=routing.offered_check)
@@ -702,7 +704,7 @@ def route_job(job: dict, pr, p: dict):
         model, src = got["model"], got["why"]
         # the faster speed only when the owner waits on his own message, he allows it, and this machine has it
         fast = (routing.row_of(cli, model) or {}).get("fast_model")
-        if fast and settings.get("fast_when") == "live" and kind == "talk" and job.get("created_by") == "owner" and tier <= 2 \
+        if fast and settings.get("fast_when") == "live" and as_kind == "talk" and his and tier <= 2 \
                 and routing.offered_check(cli, fast) and fast.lower() not in routing.never_list():
             model, src = fast, src + "; the faster speed, since you are waiting"
     whys.append(src)

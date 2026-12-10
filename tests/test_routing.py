@@ -173,6 +173,20 @@ def test_his_model_for_a_message_keeps_its_tool(data):
         assert (got.cli, got.model) == ("claude", "opus"), (got, why)
         got, _ = runner.route_job(job, pr, {})
         assert got.cli == "grok" and got.model != "opus"
+        # a model of another tool given with sut call --model, or written in a profile, is not started either
+        call = {"kind": "call", "agent": "helper", "created_by": "chief", "attempts": 1}
+        for p in (dataclasses.replace(pr, model="grok-4.7"), dataclasses.replace(pr, model="grok-4.7-build-fast")):
+            got, why = runner.route_job(call, p, {"model": p.model})
+            assert got.cli == "claude" and not got.model.startswith("grok"), (got, why)
+            got, why = runner.route_job(call, p, {})
+            assert got.cli == "claude" and not got.model.startswith("grok"), (got, why)
+        # an ask split from his message (marked by a runner's intake) is his: his name on his choice
+        ask = {"kind": "call", "agent": "helper", "created_by": "runner-t", "attempts": 1}
+        _, why = runner.route_job(ask, dataclasses.replace(pr, model="opus"), {"model": "opus", "route_as": "talk"})
+        assert "model chosen by you" in why
+        _, why = runner.route_job({**ask, "created_by": "chief"}, dataclasses.replace(pr, model="opus"),
+                                  {"model": "opus", "route_as": "talk"})
+        assert "model chosen by chief" in why          # an agent cannot mark its own call as his
     finally:
         (data / "routing-rules.json").unlink()
 
