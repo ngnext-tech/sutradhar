@@ -2708,6 +2708,8 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
     minutes = max(5, min(int(d.get("minutes") or 30), 8 * 1440))
     reason, cli = " ".join(str(d.get("reason", "")).split())[:300], str(d.get("cli", ""))[:20]
     model, window = str(d.get("model") or "")[:40], str(d.get("window") or "")[:20]
+    if str(d.get("how") or "") == "credits":
+        CREDITS_OUT[cli] = time.time()      # first: a carry below must not keep the review picker from knowing
     other = carry_for(cli, model)
     if other and other != cli:
         with S.pool.connection() as c:

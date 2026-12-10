@@ -225,7 +225,7 @@ def main() -> int:
     p.add_argument("--status", default="open"); p.add_argument("--waiting-on", default="")
     p.add_argument("--source", default=""); p.add_argument("--due", default=""); p.add_argument("--urgent", action="store_true")
     p = sub.add_parser("call"); p.add_argument("agent"); p.add_argument("instruction"); p.add_argument("--ticket", default="")
-    p.add_argument("--tool", default="", help="the model CLI to do this once, if not the agent's own (claude, codex)")
+    p.add_argument("--tool", default="", help="the model CLI to do this once, if not the agent's own (claude, codex, grok)")
     p.add_argument("--model", default="", help="the model to do this once with, if not the agent's own (for claude: opus, sonnet, fable)")
     p.add_argument("--effort", default="", choices=("", "low", "medium", "high", "xhigh", "max"),
                    help="the effort to do this once with; else the picker's, by the work (docs/ROUTING.md)")

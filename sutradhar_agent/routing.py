@@ -25,11 +25,12 @@ from . import profiles, settings
 
 PACKAGE_CATALOG = Path(__file__).with_name("models.json")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# Paths whose change is hard work whatever its size. This tool is itself a gate: its own Python code (the console,
-# the runner, the review, the command check, signing, the database layer), its migrations, its model catalog and its
-# scripts are hard; its pages, styles, documents and tests are judged by size. A change elsewhere (another
+# Paths whose change is hard work whatever its size. This tool is itself a gate: its own code at any depth (the
+# console, the runner, the review, the command check, signing, the database layer, session sync, the search loader),
+# its migrations, its model catalog, its scripts and its install and deploy scripts are hard; its pages (templates),
+# styles and browser scripts, documents and tests are judged by size. A change elsewhere (another
 # repository) whose path says keys, secrets or payments is hard too.
-HARD_PATHS = re.compile(r"(^|/)(sutradhar_(agent|console|db)/[^/]+\.(py|json)$|db/migrations/|tools/[^/]+\.py$|bin/)"
+HARD_PATHS = re.compile(r"(^|/)(sutradhar_\w+/(.+/)?[^/]+\.(py|json|sh|ps1|cmd|sql)$|db/migrations/|tools/|bin/|deploy/)"
                         r"|(^|/)(pay|payments?|billing|secrets?|keys?)([^/]*$|/)", re.I)
 
 
@@ -136,10 +137,12 @@ def pick(cli: str, tier: int, *, role: str = "", fixed_model: str = "", raise_by
         row = row_of(cli, fixed_model)
         return {"model": fixed_model, "effort": effort_for(tier, row, raise_by=raise_by),
                 "why": f"tier {tier}; the model its profile names"}
-    for row in candidates(cli, tier, role, today):
-        if can_run(cli, row["model"]):
-            return {"model": row["model"], "effort": effort_for(tier, row, raise_by=raise_by),
-                    "why": f"tier {tier}; the cheapest {cli} model for it that can run now"}
+    for t in [tier, *range(tier + 1, 4), *range(tier - 1, -1, -1)]:      # the tier, then upward, then downward
+        for row in candidates(cli, t, role, today):
+            if can_run(cli, row["model"]):
+                near = "" if t == tier else f" (it has none for tier {tier}; tier {t}'s)"
+                return {"model": row["model"], "effort": effort_for(tier, row, raise_by=raise_by),
+                        "why": f"tier {tier}; the cheapest {cli} model for it that can run now{near}"}
     return {"model": "", "effort": effort_for(tier, None, raise_by=raise_by), "why": f"tier {tier}; the tool's own default"}
 
 

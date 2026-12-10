@@ -133,9 +133,11 @@ def test_the_model_watch_reports_new_gone_and_retiring_models(data, monkeypatch)
 def test_a_change_to_the_tools_own_code_is_hard_at_any_size(data):
     from sutradhar_agent import routing
     for path in ("sutradhar_db/signing.py", "sutradhar_agent/review.py", "sutradhar_agent/gate.py", "db/migrations/0020.sql",
-                 "sutradhar_console/app.py", "sutradhar_agent/runner.py", "sutradhar_agent/models.json", "tools/model-watch.py"):
+                 "sutradhar_console/app.py", "sutradhar_agent/runner.py", "sutradhar_agent/models.json", "tools/model-watch.py",
+                 "sutradhar_agent/threads/grok.py", "sutradhar_memory/load.py", "deploy/install-console.sh"):
         assert routing.tier_for("codereview", lines=1, paths=[path])[0] == 3, path
-    for path in ("sutradhar_console/templates/talk.html", "sutradhar_console/static/app.css", "docs/ROUTING.md"):
+    for path in ("sutradhar_console/templates/talk.html", "sutradhar_console/static/app.css", "sutradhar_console/static/app.js",
+                 "docs/ROUTING.md"):
         assert routing.tier_for("codereview", lines=3, paths=[path])[0] == 1, path
     assert routing.tier_for("codereview", lines=3, paths=["src/payments/refund.go"])[0] == 3      # another repository too
 
@@ -200,3 +202,11 @@ def test_grok_helper_jobs_use_its_cheapest_model_and_fast_needs_the_machine(data
     monkeypatch.setattr(routing, "offered_check", lambda cli, m: m != "grok-4.7-build-fast")
     job = {"kind": "talk", "agent": "a", "created_by": "owner", "attempts": 1}
     assert runner.route_job(job, profiles.Profile(name="a", cli="grok"), {})[0].model == "grok-4.7"
+
+
+
+def test_a_tool_with_no_model_for_the_tier_gets_its_nearest_not_its_bare_default(data):
+    from sutradhar_agent import profiles, runner
+    got, why = runner.route_job({"kind": "routine", "agent": "g", "created_by": "owner", "attempts": 1},
+                                profiles.Profile(name="g", cli="grok"), {})
+    assert got.model == "grok-4.7" and "it has none for tier 1" in why
