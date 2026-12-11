@@ -5,6 +5,8 @@
 rights, and they build and remove their own database and writers."""
 import base64
 import json
+import datetime as dt
+import re
 import time
 import os
 os.environ["NG_NEXT_SUTRADHAR_OFFERED"] = "none"     # the picker reads the catalog, not this machine's CLIs
@@ -2888,34 +2890,70 @@ def test_an_agents_number_in_the_sidebar_is_explained_on_its_page(site):
 
 
 def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(site):
-    """Review 304babfd of 0.9.83: a broken settings file printed its path mid-sentence in the row the script answers;
-    a length in seconds for a setting kept in minutes was refused without naming minutes; a tap on a switch's name set
-    it to Yes; a machine's override taken out read "from None to nothing"; the waiting card hid under the header bar;
-    the page promised to ask before leaving and did not."""
+    """Reviews 304babfd and d67b8816 of 0.9.83: a broken settings file printed its path mid-sentence, then stopped
+    every page through the sign-in check, then (once that was guarded) ran everything on the defaults without a word,
+    still stopped pages with an old thread or a notice, and gave the password sign-in back after a restart. A length
+    in seconds for a setting kept in minutes was refused without naming minutes; a tap on a switch's name set it to
+    Yes; a switch written "off" showed neither; an override taken out read "from None to nothing"; the waiting card hid
+    under the header bar and had no height limit; the page promised to ask before leaving and did not."""
     client, console, remote, root = site
     from sutradhar_agent import settings
-    if client.get("/settings").status_code != 200:
-        return
+    from sutradhar_console import access, routines
+    client.post("/login", data={"password": "a long password"})            # signed in whatever ran before
+    assert client.get("/settings").status_code == 200
     f = root / "data" / "settings.json"
     kept = f.read_text(encoding="utf-8") if f.is_file() else "{}"
     fetch = {"X-Requested-With": "fetch"}
+
+    def restart():                                                         # what a new process starts from
+        settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
+
     try:
-        f.write_text('{"per_agent": 2,}', encoding="utf-8")                   # a stray comma from a hand edit
-        settings._cache["mtime"] = None
-        assert client.get("/settings").status_code == 200                     # the console itself keeps working
-        assert client.get("/settings", headers={"cf-ray": "x"}).status_code == 403   # and Cloudflare's way stays shut
-        for headers in (fetch, {}):
-            r = client.post("/settings/set", data={"key": "per_agent", "value": "3", "where": ""}, headers=headers)
-            said = r.json()["detail"] if headers else r.text[r.text.index('class="notice'):][:600]
-            assert r.status_code == 400 and "settings file cannot be used as it is" in said, said
-            assert str(f) not in said and "takes " not in said.split("settings file")[0], said
+        held = json.loads(kept)
+        held.update({"code_reviewer": "careful-one", "timezone": "Asia/Kolkata", "questions_answer_first": "off",
+                     "access": {"hostname": "c.example.org", "team": "t.example.org", "aud": "a1", "email": "o@example.org",
+                                "password_login": True}})
+        f.write_text(json.dumps(held), encoding="utf-8")
+        restart()
+        page = client.get("/settings").text                                # a switch written "off" shows No
+        row = page[page.index('id="setting-questions_answer_first"'):][:3000]
+        assert re.search(r'value="no" checked', row) and not re.search(r'value="yes" checked', row), row[-900:]
+        assert settings.get("code_reviewer") == "careful-one" and access.settings()["hostname"] == "c.example.org"
+        f.write_text(json.dumps(held)[:-1] + ',}', encoding="utf-8")          # a stray comma from a hand edit
+        for fresh in (False, True):                                        # in a running console, and after a restart
+            if fresh:
+                restart()
+            settings._cache["mtime"] = None
+            assert settings.unreadable() and settings.get("code_reviewer") == "careful-one", "never the defaults"
+            conf = access.settings()
+            assert conf and conf["hostname"] == "c.example.org" and conf["password_login"] is True, conf
+            assert str(routines.zone()) == "Asia/Kolkata"
+            old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)
+            assert console.ago(old) and console.when_words(old)            # an old thread, a notice: no failure
+            for path in ("/settings", "/routines", "/talk/helper", "/activity"):
+                r = client.get(path)
+                assert r.status_code == 200 and "The settings file cannot be read as it is" in r.text, (path, r.status_code)
+            assert client.get("/settings", headers={"cf-ray": "x"}).status_code == 403   # Cloudflare's way stays shut
+            for headers in (fetch, {}):
+                r = client.post("/settings/set", data={"key": "per_agent", "value": "3", "where": ""}, headers=headers)
+                said = r.json()["detail"] if headers else r.text[r.text.index('class="notice'):][:600]
+                assert r.status_code == 400 and "settings file cannot be read or written as it is" in said, said
+                assert str(f) not in said and "takes " not in said.split("settings file")[0], said
         f.write_text('{"runners": {"runner-t": 5}}', encoding="utf-8")        # a machine's entry that is not an object
         settings._cache["mtime"] = None
         r = client.post("/settings/set", data={"key": "parallel", "value": "2", "where": "runner-t"}, headers=fetch)
-        assert r.status_code == 400 and "cannot be used as it is" in r.json()["detail"] and str(f) not in r.json()["detail"]
+        assert r.status_code == 400 and "cannot be read or written" in r.json()["detail"] and str(f) not in r.json()["detail"]
+        if os.name != "nt" and os.geteuid() != 0:                          # the service may not read it at all
+            f.write_text(kept, encoding="utf-8"); os.chmod(f, 0)
+            settings._cache["mtime"] = None
+            r = client.post("/settings/set", data={"key": "per_agent", "value": "3", "where": ""}, headers=fetch)
+            assert r.status_code == 400 and "cannot be read or written" in r.json()["detail"], r.text
+            assert client.get("/settings").status_code == 200
     finally:
+        os.chmod(f, 0o600)
         f.write_text(kept, encoding="utf-8")
-        settings._cache["mtime"] = None
+        restart()
+    assert not settings.unreadable()
     r = client.post("/settings/set", data={"key": "stale_job_minutes", "value": "90 seconds", "where": ""}, headers=fetch)
     assert r.status_code == 400 and "whole minutes: 90 seconds is 1.5 minutes" in r.json()["detail"], r.json()
     assert client.post("/settings/set", data={"key": "stale_job_minutes", "value": "120 seconds", "where": ""},
@@ -2931,14 +2969,19 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
     page = client.get("/settings").text
     assert "from Copy none to nothing set here (that machine&#39;s own file, else the default, decides)." in page
     assert "from None to nothing" not in page
-    css = (pathlib.Path(console.__file__).parent / "static" / "app.css").read_text(encoding="utf-8")
-    js = (pathlib.Path(console.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    static = pathlib.Path(console.__file__).parent
+    css = (static / "static" / "app.css").read_text(encoding="utf-8")
+    js = (static / "static" / "app.js").read_text(encoding="utf-8")
     sticky = css[css.index(".waitwrap {"):].split("}")[0]
     assert "top: var(--barh" in sticky and "var(--paper)" in sticky and "--bg" not in sticky   # below the bar, its own colour
     assert int(sticky.split("z-index:")[1].split(";")[0]) < 6 and '"--barh"' in js          # under the bar, never behind it
+    assert "max-height" in sticky and "overflow-y: auto" in sticky        # many items never cover the thread
+    assert "scroll-margin-top" in css and '"--cardh"' in js               # a link from the card lands below it
     assert "beforeunload" in js and "unsaved.some" in js                   # the ask CONSOLE.md promises
     limit = css[css.index(".limit { display"):].split("}")[0]
     assert "flex-wrap: wrap" in limit and "nowrap" not in css[css.index(".limit .lt {"):].split("}")[0]
+    base = (static / "templates" / "base.html").read_text(encoding="utf-8")
+    assert '"more " if warnings | length < notices' in base                # "3 more" only when something stands above
 
 
 def test_the_frame_lists_agents_pinned_first_then_by_activity_and_the_panel_shows_one(site):

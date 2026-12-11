@@ -77,7 +77,8 @@ DEFAULTS: dict = {
 COPY_ANSWERS = ("all", "none")
 HELPER_TOOLS = ("claude", "codex", "grok")
 
-_cache: dict = {"file": None, "mtime": None, "data": {}}
+_cache: dict = {"file": None, "mtime": None, "data": {}, "good": None, "error": ""}
+LAST_READABLE = "last-readable.json"     # in settings-backups/: what a restart uses while the file is broken
 
 
 def _file() -> Path | None:
@@ -86,21 +87,59 @@ def _file() -> Path | None:
 
 
 def load() -> dict:
-    """The file's content, or {} when there is none or it cannot be read."""
+    """The whole file, every block of it: the one read every reader of settings.json goes through.
+
+    A file that cannot be read as it is (a hand edit left a stray comma, or its owner or mode changed) is never
+    read as empty: an empty file means every default, and a default may open what the owner closed (a reviewer,
+    a blocked site, the password sign-in). What was last read stands instead, from memory, or after a restart
+    from the copy kept in settings-backups/, and unreadable() says why, for the console to show on every page."""
     f = _file()
     try:
         mtime = f.stat().st_mtime if f else None
     except OSError:
         mtime = None
     if f is None or mtime is None:
+        _cache.update(file=str(f) if f else None, mtime=None, data={}, error="")
         return {}
     if _cache["file"] != str(f) or _cache["mtime"] != mtime:
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        _cache.update(file=str(f), mtime=mtime, data=data if isinstance(data, dict) else {})
+            if not isinstance(data, dict):
+                raise ValueError("it does not hold an object")
+        except (OSError, ValueError) as e:
+            good = _cache["good"] if _cache["file"] == str(f) else None
+            if good is None:
+                try:
+                    good = json.loads((f.parent / "settings-backups" / LAST_READABLE).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    good = None
+            _cache.update(file=str(f), mtime=mtime, data=good if isinstance(good, dict) else {},
+                          error=f"{f} cannot be read as it is ({str(e)[:200]})")
+            return _cache["data"]
+        _cache.update(file=str(f), mtime=mtime, data=data, good=data, error="")
+        _keep_readable(f, data)
     return _cache["data"]
+
+
+def unreadable() -> str:
+    """Why the settings file cannot be read, or "" when it can. While it cannot, load() gives what it last held."""
+    load()
+    return _cache["error"]
+
+
+def _keep_readable(f: Path, data: dict) -> None:
+    """A copy of the file as last read, for a restart while the file is broken. Written only when it differs."""
+    kept = f.parent / "settings-backups" / LAST_READABLE
+    try:
+        if kept.is_file() and json.loads(kept.read_text(encoding="utf-8")) == data:
+            return
+        kept.parent.mkdir(exist_ok=True)
+        tmp = kept.with_name(f".{LAST_READABLE}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, kept)
+    except (OSError, ValueError):
+        pass                    # a copy that cannot be kept costs only the restart case; reading goes on
 
 
 def get(key: str, runner: str = ""):
@@ -257,7 +296,10 @@ def _raw(f: Path) -> dict:
     """The file as it is on disk now. A file that cannot be read is never written over."""
     if not f.is_file():
         return {}
-    data = json.loads(f.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except OSError as e:                        # its owner or mode changed: refused like a broken file, never a 500
+        raise ValueError(f"the service may not read it: {e.strerror or e}") from None
     if not isinstance(data, dict):
         raise ValueError("settings.json does not hold an object")
     return data
@@ -308,13 +350,20 @@ def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     if f.is_file():
         kept = f.parent / "settings-backups"
-        kept.mkdir(exist_ok=True)
+        try:
+            kept.mkdir(exist_ok=True)
+        except OSError as e:
+            raise ValueError(f"{kept} cannot be made ({e.strerror or e}); the file is not written over") from None
         shutil.copy2(f, kept / f"settings.json.{stamp}.{time.time_ns() % 10**9:09d}")      # several in one second: each kept
         for old in sorted(kept.glob("settings.json.*"))[:-KEPT_COPIES]:
             old.unlink()
     tmp = f.with_name(f".settings.json.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, f)
+    try:
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, f)
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        raise ValueError(f"{f} cannot be written ({e.strerror or e}); it is not written over") from None
     _cache["mtime"] = None
     log = f.parent / "settings-backups" / "changes.jsonl"
     log.parent.mkdir(exist_ok=True)

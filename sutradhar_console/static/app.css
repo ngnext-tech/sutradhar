@@ -402,7 +402,9 @@ details.notices > summary { cursor: pointer; padding: .35rem .75rem; font-size: 
 .waitcard { display: flex; flex-wrap: wrap; gap: .35rem .9rem; align-items: baseline; margin: .5rem 1rem; padding: .5rem .75rem;
   border: 1px solid var(--line, #ccc); border-radius: 8px; font-size: .9rem; }
 .waitcard a { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.waitwrap { position: sticky; top: var(--barh, calc(3.5rem + env(safe-area-inset-top))); z-index: 5; background: var(--paper); }
+.waitwrap { position: sticky; top: var(--barh, calc(3.5rem + env(safe-area-inset-top))); z-index: 5; background: var(--paper);
+  max-height: min(9.5rem, 30vh); overflow-y: auto; overscroll-behavior: contain; }
+.thread > li { scroll-margin-top: calc(var(--barh, 3.5rem) + var(--cardh, 0px) + .5rem); }
 .waitwrap:empty { display: none; }
 /* 5: on a narrow screen a notice wraps, so its count and time are read */
 @media (max-width: 600px) { .limit .lt { white-space: normal; overflow: visible; text-overflow: clip; } }

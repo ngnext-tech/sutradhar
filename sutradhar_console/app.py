@@ -358,6 +358,7 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
                              f"{when_words(dt.datetime.fromtimestamp(r['until'], dt.timezone.utc))}, by your choice."} for r in carries()]
     return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(),
                                                       "limits": held, "warnings": warnings_now(), "carrying": carrying,
+                                                      "settings_broken": settings.unreadable(),
                                                       "tools_offered": TOOLS_OFFERED, "side": side, "usage": usage_now(), **ctx})
 
 
@@ -2582,8 +2583,8 @@ def refusal(key: str, why: str) -> str:
     if why.startswith("Undo did nothing"):
         return why[:300]
     if "not written over" in why:
-        return ("Not saved: the settings file cannot be used as it is (a hand edit may have broken it), so it was not "
-                "written over. Details on the server: the file named under any row's Details.")
+        return ("Not saved: the settings file cannot be read or written as it is (a hand edit, or a change of its owner, "
+                "may have broken it), so it was not written over. Details on the server: the file named under any row's Details.")
     return f"Not saved: “{label_of(key)}” takes {why[:300]}."
 
 
@@ -2647,6 +2648,7 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
                      "unit_sizes": ",".join(f"{n}:{s}" for n, s in TIME_UNITS.get(extra if isinstance(extra, str) else "", ())),
                      "default_num": in_units(key, default)[0] if not on else "", "default_unit": in_units(key, default)[1],
                      "switch": isinstance(extra, tuple) and set(extra) == {"yes", "no"},
+                     "is_yes": str(shown if (shown != "" or on) else value).strip().lower() not in ("no", "false", "0", "off"),
                      "dur": value_words(key, shown) if shown != "" else "", "dur_default": value_words(key, default),
                      "in_file": key in data, "env": env, "source": source, "label": label, "control": control,
                      "choices": extra if isinstance(extra, tuple) else (), "unit": extra if isinstance(extra, str) else "",

@@ -39,6 +39,8 @@ Until 0.9.67 the console was four tabs at the foot of the screen (Waiting, Talk,
   - pin or unpin.
   - The thread list and the title follow a new message without a reload.
 
+An agent's number in the sidebar counts the tickets it put in his hands and its requests for approval; a "Waiting on you" card stays in view at the top of its thread, just below the header bar however far the thread is scrolled (with many items it scrolls within a few lines of its own, never over the thread), each item a link, and a link from it lands below the bar and the card, and follows the page as it changes, so the number is explained where he lands; its panel's Activity lists them too (0.9.83).
+
 ## Sizes
 
 | Width | Sidebar | Panel |
@@ -55,7 +57,6 @@ A page for a new installation (`/welcome`, `setup_steps` in `sutradhar_console/a
 
 ## Settings
 
-An agent's number in the sidebar counts the tickets it put in his hands and its requests for approval; a "Waiting on you" card stays in view at the top of its thread, just below the header bar however far the thread is scrolled, each item a link, and follows the page as it changes, so the number is explained where he lands; its panel's Activity lists them too (0.9.83).
 
 The Settings page (from the owner's menu) is in sections: General, Machines, Tools, Permissions, Review, Usage and limits, Notifications, Updates, Changes. A narrow column of sections stands on the left, under the title, the search box and the machine switch; on a phone the sections are a row of links at the top. The agents' list left the page in 0.9.83 (the sidebar has them).
 - Each setting is a row in his words: a plain label and the first sentence of its description (the whole of it on hover). Its value is said against the default: nothing when it is the default, "Changed from 30 minutes" with Reset when it is not, "set for laptop: 3" when a machine has its own value (whether that runner takes it depends on how it was started, which the runner's view says), and on a runner's view, which offers only the settings a runner reads for itself, when the page holds no value for it, that its own machine's settings file decides, else the default, and what the server's own file says, which a runner on the server uses (and that a runner started with --parallel uses that number instead). A value for a runner on another machine reaches it only if that runner keeps a working copy. The key, the file, where the value comes from and the environment variable are behind Details. No key, path or runner name shows before Details is opened, and a length of time shows in minutes or hours whenever it is a whole number of them (a test reads the drawn page, the values in its boxes included). A setting the page has no section for stands under Other.

@@ -32,9 +32,8 @@ class Offline(Exception):
 def console_url() -> str:
     url = os.environ.get("NG_NEXT_SUTRADHAR_URL", "")
     if not url and os.environ.get("NG_NEXT_SUTRADHAR_DATA"):
-        f = Path(os.environ["NG_NEXT_SUTRADHAR_DATA"]) / "settings.json"
-        if f.is_file():
-            url = json.loads(f.read_text(encoding="utf-8")).get("console_url", "")
+        from . import settings                 # the one guarded read: a broken file keeps the address it last had
+        url = str(settings.load().get("console_url") or "")
     if not url:
         from . import settings
         url = settings.installed_console_url()         # on the server itself: where its own console listens

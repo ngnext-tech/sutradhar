@@ -36,27 +36,19 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from sutradhar_agent import profiles
+from sutradhar_agent import settings as settings_file
 
 _lock = threading.Lock()
 _keys: dict = {"at": 0.0, "team": "", "by_kid": {}}
-_last_read: dict = {}        # block -> its last readable content, kept while a hand edit leaves the file broken
 
 
 def settings(block: str = "access") -> dict | None:
     """The four values, or None when sign-in through Access is not set up. The standby
     console on the laptop has its own name and its own block, `access_standby`."""
-    f = profiles.data_dir() / "settings.json"
-    if not f.is_file():
-        return None
-    try:
-        whole = json.loads(f.read_text(encoding="utf-8"))
-        a = (whole.get(block) if isinstance(whole, dict) else None) or {}
-        _last_read[block] = a
-    except (OSError, ValueError):
-        # A file broken by a hand edit must not stop the console, nor open a door the owner closed: the last
-        # content read stands until the file reads again; with none, Access counts as not set up, which still
-        # refuses every request that came through Cloudflare.
-        a = _last_read.get(block) or {}
+    profiles.data_dir()                       # no data folder is an error here, as before
+    # Through the one guarded read: a file broken by a hand edit neither stops the console nor opens a door the
+    # owner closed, after a restart too (settings.load keeps what it last read, on disk as well).
+    a = settings_file.load().get(block) or {}
     if not isinstance(a, dict):
         return None
     if not all(a.get(k) for k in ("hostname", "team", "aud", "email")):

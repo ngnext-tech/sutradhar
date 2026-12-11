@@ -293,6 +293,7 @@
             var el = document.getElementById(ids[k]);
             if (el && el.dataset.was !== j.panel[k]) { el.innerHTML = j.panel[k]; el.dataset.was = j.panel[k]; localTimes(el); }
           });
+          if (typeof barh === "function") { barh(); }           // the card's height may have changed
           pending.hidden = !j.status;
           if (j.status) { if (j.status_html) { pending.innerHTML = j.status_html; } else { pending.textContent = j.status; } }
           // Approval cards: a new request is added, one answered here or elsewhere is redrawn.
@@ -344,7 +345,12 @@
     });
     // The waiting card sticks just below the header bar, whose height changes with the screen and a phone's notch.
     var bar = document.querySelector("header.bar");
-    function barh() { if (bar) { document.documentElement.style.setProperty("--barh", bar.offsetHeight + "px"); } }
+    var card = document.getElementById("waitcard");
+    function barh() {
+      var s = document.documentElement.style;
+      if (bar) { s.setProperty("--barh", bar.offsetHeight + "px"); }
+      s.setProperty("--cardh", (card ? card.offsetHeight : 0) + "px");      // a link from the card lands below it
+    }
     barh(); window.addEventListener("resize", barh);
     setInterval(poll, 3000);
     document.addEventListener("visibilitychange", function () { if (!document.hidden) { poll(); } });

@@ -195,7 +195,7 @@ The console's own answer is at `/api/health` on its address: `{"ok": true, "vers
 2. The page asks for a one-time code. It is in `~/.config/sutradhar/console-setup-code` on the server. Only someone who can read that file can claim the console.
 3. Choose a password of at least 12 characters. The code file is deleted. The password hash and the sessions are kept in `~/.config/sutradhar/console.json`, mode 600.
 
-A session lasts 90 days. After 8 failed attempts in five minutes, sign-in waits five minutes. Once an `access` block is in `settings.json` (section 9), the password sign-in is off unless that block holds `"password_login": true`.
+A session lasts 90 days. After 8 failed attempts in five minutes, sign-in waits five minutes. Once an `access` block is in `settings.json` (section 9), the password sign-in is off unless that block holds `"password_login": true`. If a hand edit leaves `settings.json` unreadable, the console keeps the block it last read (after a restart too, from `settings-backups/last-readable.json`), so the password sign-in does not come back; every page says the file is broken until it is fixed.
 
 After the first sign-in, the console's "Get started" page (`/welcome`; a new installation with no agent opens on it) lists what is still to do, each step with why it matters and a link to where it is done: Needed: the server's name, the answer about copying transcripts, the tool for Sutradhar's own small jobs, a first agent, a runner taking work. Advised: the chief, the agent that reads what goes out, notifications on a phone. It is read from the installation each time; its sidebar row stands while a needed step is open.
 

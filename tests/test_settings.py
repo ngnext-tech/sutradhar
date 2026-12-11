@@ -29,13 +29,19 @@ def test_a_value_comes_from_the_environment_then_the_runner_then_the_file_then_t
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_PARALLEL", "many")
     assert settings.get("parallel", "runner-b") == 4                                           # a value that cannot be read is passed over
 
-    # The file is read again when it changes; a file that cannot be read gives the defaults.
+    # The file is read again when it changes. A file that cannot be read never gives the defaults (a default may
+    # open what the owner closed): what it last held stands, in this process and in a new one, and it says why.
     f.write_text(json.dumps({"per_agent": 1}), encoding="utf-8")
     os.utime(f, (time.time() + 5, time.time() + 5))
-    assert settings.get("per_agent") == 1 and settings.server() == "the server"
+    assert settings.get("per_agent") == 1 and settings.server() == "the server" and not settings.unreadable()
     f.write_text("{ not json", encoding="utf-8")
     os.utime(f, (time.time() + 10, time.time() + 10))
-    assert settings.get("per_agent") == 2
+    assert settings.get("per_agent") == 1 and "cannot be read as it is" in settings.unreadable()
+    settings._cache.update(file=None, mtime=None, data={}, good=None, error="")     # a new process
+    assert settings.get("per_agent") == 1 and settings.unreadable()
+    f.write_text("[1, 2]", encoding="utf-8")                                         # not an object: the same
+    os.utime(f, (time.time() + 15, time.time() + 15))
+    assert settings.get("per_agent") == 1 and settings.unreadable()
 
 
 def test_a_text_made_while_running_names_the_server_by_the_setting(tmp_path, monkeypatch):

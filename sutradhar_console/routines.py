@@ -190,9 +190,13 @@ def all_routines() -> tuple[dict[str, Routine], dict[str, str]]:
 
 
 def zone() -> dt.tzinfo:
-    f = profiles.data_dir() / "settings.json"
-    name = (json.loads(f.read_text(encoding="utf-8")).get("timezone") if f.is_file() else "") or "UTC"
-    return ZoneInfo(name)
+    profiles.data_dir()
+    from sutradhar_agent import settings     # the one guarded read: a broken file keeps the zone it last had
+    name = str(settings.load().get("timezone") or "") or "UTC"
+    try:
+        return ZoneInfo(name)
+    except (ValueError, KeyError, OSError):
+        return ZoneInfo("UTC")
 
 
 def job_for(r: Routine, minute: dt.datetime | None) -> tuple[uuid.UUID, dict]:
