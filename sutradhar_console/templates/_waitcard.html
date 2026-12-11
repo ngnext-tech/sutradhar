@@ -1,0 +1,3 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% if panel and panel.waits %}<aside class="waitcard" aria-label="Waiting on you"><b>Waiting on you ({{ panel.waits | length }})</b>
+{% for w in panel.waits %}<a href="{{ w.href }}">{{ w.what }}</a>{% endfor %}</aside>{% endif %}

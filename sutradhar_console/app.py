@@ -1183,7 +1183,7 @@ def talk_poll(agent: str, after: str = "", t: str = "", _: str = Depends(owner))
     card = templates.get_template("_approval.html")
     here = next((x for x in threads if x["name"] == thread), {})
     parts = {} if not panel else {
-        k: templates.get_template(f"_{k}.html").render(panel=panel, agent=pr, ago=ago) for k in ("work", "files", "machine")}
+        k: templates.get_template(f"_{k}.html").render(panel=panel, agent=pr, ago=ago) for k in ("work", "files", "machine", "waitcard")}
     return {"status": waiting_line(jobs, pr.cwd if pr else ""), "status_html": waiting_html(jobs, pr.cwd if pr else ""),
             # A page left open (an installed app is resumed, not reloaded) learns here that the
             # console has changed under it, and loads itself again.
@@ -2534,6 +2534,22 @@ def in_units(key: str, value) -> tuple[str, str]:
     return (str(int(n)) if n == int(n) else f"{n:g}"), name
 
 
+DURATION = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\s*$", re.I)
+UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600}
+
+
+def parse_duration(text: str, base: str) -> str:
+    """ "45 minutes", "2 hours", "90 s" as a number in the setting's own unit. A number with no unit is refused:
+    which unit he meant cannot be guessed."""
+    from decimal import Decimal
+    m = DURATION.match(text or "")
+    if not m:
+        raise ValueError("a length of time with its unit, as in 45 minutes, 2 hours or 30 seconds")
+    seconds = Decimal(m.group(1)) * UNIT_SECONDS[m.group(2)[0].lower()]
+    n = seconds / dict(TIME_UNITS[base]).get(base, 1) if base == "seconds" else seconds / 60
+    return str(int(n)) if n == n.to_integral_value() else str(n.normalize())
+
+
 def value_words(key: str, value) -> str:
     """A value as he would say it: "30 minutes", "Yes", "Sutradhar picks"."""
     if value is None or value == "":
@@ -2591,14 +2607,16 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
         others = [(short_runner(r), value_words(key, v[key])) for r, v in sorted(per_runner.items())
                   if isinstance(v, dict) and key in v and r != on and str(v[key]) != str(value)]
         if on:
-            state = (f"Set here for {short_runner(on)}" if mine is not None
+            state = (f"Set here for {short_runner(on)}, which its runner takes when it reads this server's file or keeps a working copy" if mine is not None
                      else f"Not set here for {short_runner(on)}: its own machine's settings file decides, else the default "
                           f"({value_words(key, default)}). On {settings.server()} that file says "
                           + (value_words(key, data[key]) if key in data else f"nothing, so the default, {value_words(key, default)}")
                           + f", which a runner on {settings.server()} uses"
                           + (f" (this console's own environment says {value_words(key, env)}; a runner does not read it)" if env else ""))
-            if key == "parallel":
-                state += ". A runner started with --parallel uses that number instead"
+            flag = {"parallel": "--parallel", "job_timeout_seconds": "--timeout", "poll_seconds": "--poll",
+                    "copy_transcripts": "--no-archive"}.get(key)
+            if flag:
+                state += f". A runner started with {flag} goes by that instead"
             reset = mine is not None
         elif env:
             state, reset = "Set on this machine by its environment", False
@@ -2606,7 +2624,7 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
             state, reset = f"Changed from {value_words(key, default)}", True
         else:
             state, reset = "", key in data
-        state = "; ".join(x for x in [state] + [f"{r} uses {v}" for r, v in others] if x)
+        state = "; ".join(x for x in [state] + [f"set for {r}: {v}" for r, v in others] if x)
         num, unit_now = in_units(key, shown)
         rows.append({"key": key, "default": default, "value": value, "shown": shown, "changed": str(value) != str(default),
                      "state": state, "reset": reset, "num": num, "unit_now": unit_now,
@@ -2614,6 +2632,7 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
                      "unit_sizes": ",".join(f"{n}:{s}" for n, s in TIME_UNITS.get(extra if isinstance(extra, str) else "", ())),
                      "default_num": in_units(key, default)[0] if not on else "", "default_unit": in_units(key, default)[1],
                      "switch": isinstance(extra, tuple) and set(extra) == {"yes", "no"},
+                     "dur": value_words(key, shown) if shown != "" else "", "dur_default": value_words(key, default),
                      "in_file": key in data, "env": env, "source": source, "label": label, "control": control,
                      "choices": extra if isinstance(extra, tuple) else (), "unit": extra if isinstance(extra, str) else "",
                      "runners": [(r, v[key]) for r, v in sorted(per_runner.items()) if isinstance(v, dict) and key in v],
@@ -2621,7 +2640,10 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
     notice = ""
     if refused in settings.DEFAULTS:
         label = label_of(refused)
-        notice = why[:300] if why.startswith("Undo did nothing") else f"Not saved: “{label}” takes {why[:300]}."
+        notice = (why[:300] if why.startswith("Undo did nothing") else
+                  "Not saved: the settings file cannot be read as it is (a hand edit may have broken it), so it was not "
+                  "written over. Details on the server: the file named under any row's Details." if "cannot be read" in why
+                  else f"Not saved: “{label}” takes {why[:300]}.")
     elif saved in settings.DEFAULTS:
         notice = f"Saved “{label_of(saved)}”."
     good, _bad = routines.all_routines()
@@ -2689,8 +2711,7 @@ def runner_names() -> list[str]:
 
 
 @app.post("/settings/set")
-def settings_set(request: Request, key: str = Form(...), value: str = Form(""), where: str = Form(""), unit: str = Form(""),
-                 _: str = Depends(owner)):
+def settings_set(request: Request, key: str = Form(...), value: str = Form(""), where: str = Form(""), _: str = Depends(owner)):
     """The owner changes one setting from the Settings page: in this server's file, or for one runner
     (kept here under "runners" and copied to that runner's own machine at its next sync). An empty
     value takes the setting out, so the value comes from the top of the file or the default."""
@@ -2699,15 +2720,9 @@ def settings_set(request: Request, key: str = Form(...), value: str = Form(""), 
     if where and where not in runner_names():
         raise HTTPException(400, "no such runner")
     base = (SETTING_ROWS.get(key) or ("", "", ""))[2]
-    scale = dict(TIME_UNITS.get(base if isinstance(base, str) else "", ())).get(unit, 1)
-    if scale != 1 and value.strip():
-        from decimal import Decimal, InvalidOperation
-        try:
-            n = Decimal(value.strip()) * scale
-            value = str(int(n)) if n == n.to_integral_value() else str(n.normalize())
-        except (InvalidOperation, ValueError, OverflowError):
-            pass                                    # refused below with the setting's own words
     try:
+        if isinstance(base, str) and base in TIME_UNITS and value.strip():
+            value = parse_duration(value, base)
         settings.change(key, settings.parse(key, value) if value.strip() else None, where)
     except ValueError as e:                        # said on the page itself; the reason never travels in a link
         if request.headers.get("x-requested-with") == "fetch":

@@ -288,7 +288,7 @@
           }
           if (title && j.title && title.textContent !== j.title) { title.textContent = j.title; }
           // The panel's work, files and machine as they are now.
-          var ids = { work: "worklist", files: "filelist", machine: "machine" };
+          var ids = { work: "worklist", files: "filelist", machine: "machine", waitcard: "waitcard" };
           Object.keys(j.panel || {}).forEach(function (k) {
             var el = document.getElementById(ids[k]);
             if (el && el.dataset.was !== j.panel[k]) { el.innerHTML = j.panel[k]; el.dataset.was = j.panel[k]; localTimes(el); }
@@ -406,15 +406,18 @@
   // Settings: a change is saved as it is made, and says so in its row; the search box narrows the rows.
   // The whole row is sent (a value, and the unit of a length of time); Reset and Undo go to the server as forms.
   var setChain = Promise.resolve();          // one save at a time on the whole page, in the order made
-  var unsaved = new Set(), asked = 0, askedRow = {};
-  window.addEventListener("beforeunload", function (ev) { if (unsaved.size) { ev.preventDefault(); ev.returnValue = ""; } });
+  var asked = 0, askedRow = {};
   function refresh(form) {                    // this row's words and Details, and the Changes list, as the page is now
     var mine = ++asked, mineRow = askedRow[form.id] = (askedRow[form.id] || 0) + 1;
-    fetch(location.pathname + location.search, { credentials: "same-origin" }).then(function (r) { return r.text(); }).then(function (t) {
+    var on = form.elements.where ? form.elements.where.value : "";
+    fetch("/settings" + (on ? "?for=" + encodeURIComponent(on) : ""), { credentials: "same-origin" }).then(function (r) {
+      if (!r.ok) { throw new Error(String(r.status)); } return r.text();
+    }).then(function (t) {
       var doc = new DOMParser().parseFromString(t, "text/html");
       // each row takes its own newest answer; the Changes list takes only the page's newest
       var row = doc.getElementById(form.id), fresh = row && row.querySelector(".setlabel");
-      if (fresh && mineRow === askedRow[form.id]) { form.querySelector(".setlabel").innerHTML = fresh.innerHTML; }
+      if (!fresh) { throw new Error("no row"); }
+      if (mineRow === askedRow[form.id]) { form.querySelector(".setlabel").innerHTML = fresh.innerHTML; }
       var ch = doc.getElementById("changes"), here = document.getElementById("changes");
       if (ch && here && mine === asked) { here.innerHTML = ch.innerHTML; localTimes(here); }
     }).catch(function () {                   // saved, but the page could not be brought up to date: say so
@@ -432,7 +435,6 @@
         out.hidden = false; out.classList.add("bad"); out.textContent = "Not a number: nothing was saved."; return;
       }
       var d = data(), sent = JSON.stringify(d);
-      unsaved.delete(form);
       if (sent === was) { return; }
       was = sent;
       out.hidden = false; out.classList.remove("bad"); out.textContent = "Saving";
@@ -451,30 +453,7 @@
       ev.preventDefault(); save();
     });
     // A length of time is saved when he has finished with it: the number and its unit together, not one of them alone.
-    var unit = form.querySelector('select[name="unit"]'), edited = false, before = unit ? unit.value : "";
-    form.addEventListener("change", function (ev) {
-      if (unit && ev.target === unit) {
-        var sizes = {}; (num.dataset.sizes || "").split(",").forEach(function (p) { var kv = p.split(":"); sizes[kv[0]] = +kv[1]; });
-        if (num.value === "") { before = unit.value; return; }             // nothing in the box: nothing to save
-        if (!edited && sizes[before] && sizes[unit.value]) {               // the same length of time in another unit
-          var v = parseFloat(num.value) * sizes[before] / sizes[unit.value];
-          num.value = String(Math.round(v * 10000) / 10000); before = unit.value; was = JSON.stringify(data());
-          out.hidden = false; out.classList.remove("bad"); out.textContent = "The same length of time; nothing changed"; return;
-        }
-        before = unit.value; save(); edited = false; return;
-      }
-      if (!unit) { save(); return; }
-      edited = true;
-      // the number of a length of time alone: it waits for its unit or for Save, so half of it is never in force
-      if (JSON.stringify(data()) !== was) { out.hidden = false; out.classList.remove("bad"); out.textContent = "Not saved yet: pick the unit, or press Save"; unsaved.add(form); }
-    });
-    if (unit && num) {
-      unit.addEventListener("change", function () {          // an empty box shows the default in the unit picked
-        var sizes = {}; (num.dataset.sizes || "").split(",").forEach(function (p) { var kv = p.split(":"); sizes[kv[0]] = +kv[1]; });
-        var base = parseFloat(num.dataset.base), size = sizes[unit.value];
-        if (!isNaN(base) && size) { var v = base / size; num.placeholder = String(Math.round(v * 1000) / 1000); }
-      });
-    }
+    form.addEventListener("change", save);
     form.querySelectorAll(".step").forEach(function (b) {
       b.addEventListener("click", function () {
         var v = parseFloat(num.value || num.placeholder || "0") + parseFloat(b.dataset.step);

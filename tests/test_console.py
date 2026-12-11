@@ -2696,7 +2696,7 @@ def test_the_settings_page_shows_every_setting_and_every_agent(site):
     for part in ('id="general"', 'id="machines"', 'id="tools"', 'id="permissions"', 'id="usage"', 'id="changes"'):
         assert part in page.text, part
     assert "Jobs a machine works on at once" in page.text and '<select id="v-copy_transcripts"' in page.text
-    assert '<input id="v-poll_seconds" name="value" type="number" step="any" min="0" value=""' in page.text   # not set: empty
+    assert '<input id="v-poll_seconds" name="value" type="text" value=""' in page.text   # not set: empty
     assert "the default (3.0)" in page.text, "default"                 # behind Details
     assert ">the default</option>" in page.text, "option"
     other = client.get("/settings?for=runner-t").text                 # a runner's view never shows the server's values as its own
@@ -2730,7 +2730,7 @@ def test_the_owner_changes_a_setting_from_the_settings_page_and_a_runner_gets_it
     # one runner's values: shown as that runner has them, saved for it; a change as it is made answers in JSON
     page = client.get("/settings?for=runner-t").text
     assert 'value="grok, codex"' in page and "set for runner-t on this page" in page
-    r = client.post("/settings/set", data={"key": "poll_seconds", "value": "5", "where": "runner-t"}, headers={"X-Requested-With": "fetch"})
+    r = client.post("/settings/set", data={"key": "poll_seconds", "value": "5 seconds", "where": "runner-t"}, headers={"X-Requested-With": "fetch"})
     assert r.status_code == 200 and r.json() == {"ok": True, "value": "5.0"}
     r = client.post("/settings/set", data={"key": "poll_seconds", "value": "soon", "where": "runner-t"}, headers={"X-Requested-With": "fetch"})
     assert r.status_code == 400 and r.json()["detail"].startswith("Not saved: “An idle runner looks for work every”")
@@ -2783,11 +2783,14 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     assert "Notifications" in text and 'id="push-on"' in client.get("/settings").text
     assert 'id="push-on"' not in client.get("/activity").text and "usage not reported yet" not in client.get("/waiting").text
     # a length of time in its unit: 30 minutes is kept as 1800 seconds and shown as 30 minutes, changed from 30 minutes' default
-    r = client.post("/settings/set", data={"key": "job_timeout_seconds", "value": "45", "unit": "minutes", "where": ""})
+    r = client.post("/settings/set", data={"key": "job_timeout_seconds", "value": "45 minutes", "where": ""})
     assert r.status_code == 303 and settings.get("job_timeout_seconds") == 2700
     page = client.get("/settings").text
     row = page[page.index('id="setting-job_timeout_seconds"'):page.index("</form>", page.index('id="setting-job_timeout_seconds"'))]
-    assert 'value="45"' in row and '<option value="minutes" selected>' in row and "Changed from" in row and "Reset" in row
+    assert 'value="45 minutes"' in row and "Changed from" in row and "Reset" in row
+    # a number with no unit is refused: which unit he meant cannot be guessed
+    r = client.post("/settings/set", data={"key": "job_timeout_seconds", "value": "45", "where": ""}, headers={"X-Requested-With": "fetch"})
+    assert r.status_code == 400 and "with its unit" in r.json()["detail"] and settings.get("job_timeout_seconds") == 2700
     # Reset takes it out; Undo puts back what a change replaced, and is a change of its own
     client.post("/settings/reset", data={"key": "job_timeout_seconds", "where": ""})
     assert "job_timeout_seconds" not in json.loads((root / "data" / "settings.json").read_text(encoding="utf-8"))
@@ -2817,7 +2820,7 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     row = page[page.index('id="setting-per_agent"'):]
     assert row.index('<button type="submit"') == row.index('<button type="submit" class="vh"')
     # a unit is applied exactly, and a value too large to show in units does not take the page down
-    assert client.post("/settings/set", data={"key": "job_timeout_seconds", "value": "0.07", "unit": "hours"}).status_code == 303
+    assert client.post("/settings/set", data={"key": "job_timeout_seconds", "value": "0.07 hours"}).status_code == 303
     assert settings.get("job_timeout_seconds") == 252
     assert console.in_units("job_timeout_seconds", 10 ** 309) == (str(10 ** 309), "seconds")
     client.post("/settings/reset", data={"key": "job_timeout_seconds", "where": ""})
@@ -2830,7 +2833,7 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     # a runner's view offers only what a runner reads, and Undo stays on that machine
     view = client.get("/settings?for=runner-t").text
     assert 'id="setting-parallel"' in view and 'id="setting-review_with"' not in view and 'id="setting-server_name"' not in view
-    assert "--parallel uses that number instead" in view
+    assert "started with --parallel goes by that instead" in view and "started with --timeout goes by that instead" in view
     assert settings.get("per_agent") == settings.DEFAULTS["per_agent"] and settings.changes(1)[0]["after"] is None
     # a value before that the setting no longer takes is refused with the reason, not a server error
     with open(root / "data" / "settings-backups" / "changes.jsonl", "a", encoding="utf-8") as out:
@@ -2881,6 +2884,7 @@ def test_an_agents_number_in_the_sidebar_is_explained_on_its_page(site):
     top = page[page.index('<main'):page.index('<ol id="thread"')]          # at the top of the thread, not only in a pane
     assert 'class="waitcard"' in top and f'href="/ticket/{tid}"' in top
     assert "Free space on the small server" in client.get("/talk/helper/messages").json()["panel"]["work"]
+    assert "Free space on the small server" in client.get("/talk/helper/messages").json()["panel"]["waitcard"]   # follows the page
 
 
 def test_the_frame_lists_agents_pinned_first_then_by_activity_and_the_panel_shows_one(site):
