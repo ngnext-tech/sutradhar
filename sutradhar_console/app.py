@@ -2732,6 +2732,7 @@ RUNNER_VERSIONS: dict[str, str] = {}     # the version each runner says it runs,
 RUNNER_FILE_BROKEN: dict[str, bool] = {}  # a runner whose own machine's settings file cannot be read, as it says
 RUNNER_FILE_ID: dict[str, str] = {}       # which file that is (settings.file_id), to leave out the console's own
 RUNNER_FILE_SAID: dict[str, float] = {}   # when that runner last said it, kept across a restart
+RUNNER_FILE_WRITTEN: dict[str, float] = {}  # when that was last written to the kept file
 FILE_LINE_DAYS = 7                        # a runner not heard from for this long is taken off: retired or renamed
 
 
@@ -3027,9 +3028,10 @@ def api_claim(ctx=Depends(signed)):
     RUNNER_VERSIONS[who] = str(said) if said and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,30}", str(said)) else ""
     broken = isinstance(ctx[1], dict) and ctx[1].get("settings_unreadable") is True
     fid = str((ctx[1] or {}).get("settings_file") or "")[:64] if isinstance(ctx[1], dict) else ""
-    said_before = RUNNER_FILE_SAID.get(who, 0)
     RUNNER_FILE_SAID[who] = time.time()
-    if RUNNER_FILE_BROKEN.get(who) != broken or RUNNER_FILE_ID.get(who) != fid or (broken and time.time() - said_before > 600):
+    if RUNNER_FILE_BROKEN.get(who) != broken or RUNNER_FILE_ID.get(who) != fid or (
+            broken and time.time() - RUNNER_FILE_WRITTEN.get(who, 0) > 600):
+        RUNNER_FILE_WRITTEN[who] = time.time()
         RUNNER_FILE_BROKEN[who], RUNNER_FILE_ID[who] = broken, fid      # kept: written on a change, and every ten minutes
         save_runner_files()                                             # while a broken file is said, for its age
     with S.pool.connection() as c:

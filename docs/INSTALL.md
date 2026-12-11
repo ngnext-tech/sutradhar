@@ -29,7 +29,7 @@ See `docs/ARCHITECTURE.md` for the decisions behind this.
 
 | Need | Detail | Source |
 |---|---|---|
-| A Linux server with systemd and `sudo` | The scripts use `systemctl`, `sudo tee` and `sudo -n -u postgres`. Installed and tested on Ubuntu 24.04 with Python 3.12 and PostgreSQL 16; nothing older has been tried | `deploy/*.sh`, `sutradhar_db/store.py` |
+| A Linux server with systemd and `sudo` | The scripts use `systemctl`, `sudo tee` and `sudo -n -u postgres`. Installed and tested on Ubuntu 24.04 with Python 3.12 and PostgreSQL 16; nothing older has been tried. Python 3.11 or later is needed on every machine with a runner (the check before commands is started with `python -P`; on an older one it cannot start, and no agent work runs) | `deploy/*.sh`, `sutradhar_db/store.py` |
 | PostgreSQL with PL/Python | Used so far with PostgreSQL 16 and the Debian/Ubuntu packages `postgresql-16` and `postgresql-plpython3-16`. The first migration creates the extension `plpython3u` | `db/migrations/0001_core.sql` |
 | `python3-cryptography` for the system Python | The database's own signature check (`sutradhar.ed25519_verify`) imports it inside PostgreSQL | `db/migrations/0001_core.sql` |
 | Python and a virtual environment on the server | The system package for making one (Debian and Ubuntu: `python3-venv`). Packages: `requirements.txt` (`psycopg[binary,pool]>=3.1`, `cryptography>=41`, `fastapi>=0.115`, `uvicorn>=0.30`, `jinja2>=3.1`, `python-multipart>=0.0.9`). For tests also `requirements-dev.txt` (`pytest>=8`, `httpx>=0.27`) | `requirements.txt`, `requirements-dev.txt` |
@@ -72,7 +72,7 @@ The `deploy/` scripts and unit files hard-code these paths under the home folder
 | `~/sutradhar/export` | A local git repository; the nightly export writes every ticket as a file into its folder `tickets/` |
 | `~/sutradhar/files/<id>/<name>` | Files given through the console or attached by agents |
 | `~/.config/sutradhar/writers/<name>.json` | One credential file per writer: signing key and database password, mode 600 (override: `NG_NEXT_SUTRADHAR_KEYS`) |
-| `~/.config/sutradhar/` | Also `console.json`, `console-setup-code`, `push-key.json`, `tunnel-token`, `sessions/<job id>/`, `runner-settings-files.json` (which runner last said its machine's settings file cannot be read; removing it clears those lines) (override for the console's files: `NG_NEXT_SUTRADHAR_CONF`) |
+| `~/.config/sutradhar/` | Also `console.json`, `console-setup-code`, `push-key.json`, `tunnel-token`, `sessions/<job id>/`, `runner-settings-files.json` (which runner last said its machine's settings file cannot be read; it is read when the console starts, so to clear a line stop the console, remove the file, and start it) (override for the console's files: `NG_NEXT_SUTRADHAR_CONF`) |
 | `~/.local/state/sutradhar/` | A runner's state: what it has shipped, proofs that the check is called, routine script state (override: `NG_NEXT_SUTRADHAR_STATE`) |
 
 ## 4. The private data folder
@@ -411,7 +411,7 @@ The restore shown goes into a scratch database, which is how a dump is proven. T
 4. `sh deploy/install-console.sh`. It applies new migrations (`python -m sutradhar_db init`; each migration runs in one transaction and is recorded in `sutradhar.schema_migrations`), keeps the address and port the console listens on, and restarts the console. (The header of the first migration file names a command `migrate`; there is none, `init` is the one.)
 5. `sudo systemctl restart sutradhar-runner` on the server.
 6. A second machine runs from its own checkout: bring that checkout to the same commit and restart its runner there, after the console (Settings, Updates shows the version it reports when it next asks for work).
-7. Run the check command (`python -m sutradhar_agent.doctor`): `console answers` shows the new version and `ledger` is `ok`.
+7. Run the check command (`python -m sutradhar_agent.doctor`): `console answers` shows the new version and `ledger` is `ok`. From 0.9.83 its `python` line fails below Python 3.11, which every machine with a runner needs.
 
 Coming from a version before 0.9.49: runners copied session transcripts to the server without asking. From 0.9.49 a runner copies nothing until `copy_transcripts` is set in its machine's `settings.json` (section 8). To keep the copies going without a gap, put `"copy_transcripts": "all"` into the file on each machine before step 4; to stop them, put `"none"`. What was copied before stays where it is.
 

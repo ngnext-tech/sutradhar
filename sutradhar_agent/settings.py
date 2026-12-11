@@ -134,7 +134,9 @@ def file_id() -> str:
     except OSError:
         where = str(f)
     import uuid as _uuid                 # the network card's id: two machines cloned from one image still differ
-    return hashlib.sha256(f"{socket.gethostname().lower()}\n{_uuid.getnode()}\n{where.lower()}".encode()).hexdigest()[:16]
+    node = _uuid.getnode()
+    card = "" if node >> 40 & 1 else str(node)      # the multicast bit marks a random id made when no card was found
+    return hashlib.sha256(f"{socket.gethostname().lower()}\n{card}\n{where.lower()}".encode()).hexdigest()[:16]
 
 
 def unreadable() -> str:

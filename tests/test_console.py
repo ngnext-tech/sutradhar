@@ -2968,7 +2968,12 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
             console.RUNNER_FILE_SAID["runner-t"] -= 3 * 86400                    # in days when it is days
             assert "last said so 3 days ago" in client.get("/settings").text
             console.save_runner_files()
-            console.RUNNER_FILE_BROKEN.clear(); console.RUNNER_FILE_ID.clear()     # the console restarts
+            said_kept = json.loads(console.runner_files_path().read_text(encoding="utf-8"))["runner-t"]["said"]
+            console.RUNNER_FILE_WRITTEN["runner-t"] -= 700                      # the claim path writes it again after ten minutes
+            signed(client, remote["runner-t"], "POST", "/api/jobs/claim", {"version": "0.9.83", "settings_unreadable": True})
+            assert json.loads(console.runner_files_path().read_text(encoding="utf-8"))["runner-t"]["said"] > said_kept
+            console.RUNNER_FILE_SAID["runner-t"] -= 3 * 86400; console.save_runner_files()
+            console.RUNNER_FILE_BROKEN.clear(); console.RUNNER_FILE_ID.clear(); console.RUNNER_FILE_SAID.clear()   # restart
             console.load_runner_files()
             page = client.get("/settings").text
             assert "The settings file on t cannot be read" in page and "last said so 3 days ago" in page, "kept, with its age"

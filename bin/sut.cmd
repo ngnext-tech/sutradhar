@@ -8,5 +8,6 @@ setlocal
 set "PY=%NG_NEXT_SUTRADHAR_PYTHON%"
 if "%PY%"=="" if exist "%~dp0..\.venv\Scripts\python.exe" set "PY=%~dp0..\.venv\Scripts\python.exe"
 if "%PY%"=="" set "PY=python"
-set "PYTHONPATH=%~dp0..;%PYTHONPATH%"
+rem never an empty entry: Python reads one as the current folder, even under -P
+if defined PYTHONPATH (set "PYTHONPATH=%~dp0..;%PYTHONPATH%") else (set "PYTHONPATH=%~dp0..")
 "%PY%" -P -m sutradhar_agent.cli %*

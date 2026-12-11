@@ -71,8 +71,8 @@ def run(role: str = "", url: str = "") -> list[dict]:
     add = lambda *a, **k: out.append(_result(*a, **k))
 
     v = sys.version_info
-    add("python", "ok" if v >= (3, 11) else "warn", f"{v.major}.{v.minor}.{v.micro} at {sys.executable}",
-        "" if v >= (3, 11) else f"nothing older than {TESTED} has been tried")
+    add("python", "ok" if v >= (3, 11) else "FAIL", f"{v.major}.{v.minor}.{v.micro} at {sys.executable}",
+        "" if v >= (3, 11) else "Python 3.11 or later is needed: the check before commands is started with python -P")
 
     missing = []
     for m in (SERVER_PACKAGES if role == "server" else SECOND_PACKAGES):

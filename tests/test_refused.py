@@ -174,3 +174,27 @@ def test_the_check_loads_the_installed_package_never_one_in_the_runs_folder(tmp_
     safe = subprocess.run([sys.executable, "-P", "-c", probe], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert "the copy in the folder ran" in plain.stderr                  # what happened before
     assert safe.returncode == 0 and Path(safe.stdout.strip()).resolve().parent.parent == repo, safe
+    # review 31b69fff: a job's PYTHONPATH ended in an empty entry, which Python reads as the current folder even under -P,
+    # so a json.py in the job's folder was imported by the check. Built as a job gets it, with the stock service's
+    # environment (no PYTHONPATH of its own), from a folder that also holds a hostile json.py.
+    (tmp_path / "json.py").write_text('raise SystemExit("the json.py in the folder ran")', encoding="utf-8")
+    import os
+    os.environ.pop("PYTHONPATH", None)
+    built = adapters.py_path(str(repo))
+    assert built == str(repo) and "" not in built.split(os.pathsep)
+    probe = "import json, sutradhar_agent.gate; print(json.__file__)"
+    old_way = subprocess.run([sys.executable, "-P", "-c", probe], cwd=tmp_path, capture_output=True, text=True,
+                             env={**os.environ, "PYTHONPATH": str(repo) + os.pathsep})
+    job_way = subprocess.run([sys.executable, "-P", "-c", probe], cwd=tmp_path, capture_output=True, text=True,
+                             env={**os.environ, "PYTHONPATH": built})
+    assert "the json.py in the folder ran" in old_way.stderr, old_way          # what a job had before
+    assert job_way.returncode == 0 and Path(job_way.stdout.strip()).parent != tmp_path, job_way
+    os.environ["PYTHONPATH"] = os.pathsep.join(["", "relative/dir", str(tmp_path / "abs")])
+    assert adapters.py_path(str(repo)).split(os.pathsep) == [str(repo), str(tmp_path / "abs")]
+    os.environ.pop("PYTHONPATH")
+    from sutradhar_agent import runner, sessions
+    import inspect
+    src = inspect.getsource(runner)
+    assert 'os.pathsep + os.environ.get("PYTHONPATH"' not in src and src.count("adapters.py_path(str(REPO))") == 2
+    assert '"-P", "-m", "sutradhar_agent.sessions"' in inspect.getsource(sessions)      # a full session starts the same way
+    assert 'if defined PYTHONPATH' in (repo / "bin" / "sut.cmd").read_text(encoding="utf-8")

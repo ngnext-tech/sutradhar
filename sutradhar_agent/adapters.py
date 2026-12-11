@@ -44,6 +44,14 @@ class Result:
     model: str = ""                  # the model the CLI says it ran, by its short name
 
 
+def py_path(repo: str) -> str:
+    """PYTHONPATH for anything a runner starts: the checkout, then the absolute entries of the runner's own. Never an
+    empty or relative entry: Python reads those as the current folder, even under -P, and a job's folder holding a
+    json.py would then be imported by the check before commands (review of 0.9.83)."""
+    rest = [e for e in os.environ.get("PYTHONPATH", "").split(os.pathsep) if e and os.path.isabs(e) and e != repo]
+    return os.pathsep.join([repo, *rest])
+
+
 def child_env(extra: dict) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(STRIP_PREFIXES)}
     env.update(extra)

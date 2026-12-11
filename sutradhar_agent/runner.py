@@ -135,7 +135,7 @@ def run_script(script: str, api: Client, name: str, timeout: int) -> str:
         argv = ([sys.executable] if own.suffix == ".py" else []) + [str(own), *argv[1:]]
     env = adapters.child_env({"NG_NEXT_SUTRADHAR_WRITER": name, "NG_NEXT_SUTRADHAR_URL": api.url, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable,
                               "NG_NEXT_SUTRADHAR_STATE_DIR": str(shipper.state_dir() / "routines"),
-                              "PYTHONPATH": str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", "")})
+                              "PYTHONPATH": adapters.py_path(str(REPO))})
     try:
         r = subprocess.run(argv, cwd=str(folder), env=env, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
@@ -1093,7 +1093,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     env = adapters.child_env({
         "NG_NEXT_SUTRADHAR_WRITER": agent, "NG_NEXT_SUTRADHAR_URL": api.url, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable,
         "NG_NEXT_SUTRADHAR_JOB": jid, "NG_NEXT_SUTRADHAR_RUN": rid, "NG_NEXT_SUTRADHAR_THREAD": str(p.get("thread") or ""),
-        "PYTHONPATH": str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", ""),
+        "PYTHONPATH": adapters.py_path(str(REPO)),
         "PATH": str(REPO / "bin") + os.pathsep + os.environ.get("PATH", ""),
     })
     turns = int(p.get("max_turns") or (60 if job.get("kind") == "routine" else 0))

@@ -4,7 +4,7 @@ Status: built and verified on 2026-12-03 (step 6 of the first cut). Code: `sutra
 
 ## What happens
 
-1. The runner starts the `claude` CLI with one extra setting for that run: the CLI's own pre-tool hook calls `python -m sutradhar_agent.gate` before every tool call. The hook is the CLI's feature, so asking does not depend on the model remembering.
+1. The runner starts the `claude` CLI with one extra setting for that run: the CLI's own pre-tool hook calls `python -P -m sutradhar_agent.gate` before every tool call. The hook is the CLI's feature, so asking does not depend on the model remembering.
 2. The hook decides with plain patterns whether the call is one of the high-risk types. Most calls are not, and pass at once with no network call.
 3. For a high-risk type it asks the console what the owner's saved rule says:
    - **never ask**: the call runs.
@@ -88,7 +88,7 @@ From a case on 5 Dec (`docs/ops/MISTAKES.md`): the owner was in an agent's chat,
 - The patterns are a net, not a proof. A command written in an unusual way can slip through, and a harmless one can be stopped. The list is in one file and is meant to grow from real misses.
 - **A script the agent writes and then runs is not seen.** Only the call that runs it is judged, not what is inside the file. The answer to that is a container or an operating-system sandbox around unattended runs, which is not built.
 - A shell command that changes a protected file through a relative path, after changing folder, is not recognised. The edit tools are.
-- The check is started with `python -P` (since 0.9.83), so it always loads the installed package. Before, Python put the run's current folder first, and a run standing in a folder that held a package named `sutradhar_agent` (a review's copy of the code under review, or one an agent wrote) ran that copy as the check. Python 3.11 or later is needed for `-P`. Only `gate.py` of the installed checkout is a protected path; the modules it imports are not, so a job with write access to the installed checkout itself is a limit.
+- The check is started with `python -P` (since 0.9.83), so it always loads the installed package. Before, Python put the run's current folder first, and a run standing in a folder that held a package named `sutradhar_agent` (a review's copy of the code under review, or one an agent wrote) ran that copy as the check. `PYTHONPATH` is built with the checkout first and never an empty or relative entry, since Python reads one as the current folder even under `-P` (a job's `json.py` would otherwise be imported by the check). Python 3.11 or later is needed for `-P`. Only `gate.py` of the installed checkout is a protected path; the modules it imports are not, so a job with write access to the installed checkout itself is a limit.
 - It covers `claude` runs started by a runner. A session the owner starts by hand is not checked unless the same hook is added to that machine's own CLI settings, which is the owner's choice.
 - The `codex` CLI is under the check since 0.9.18 (see above), with the limits listed there. Without its sandbox the check is the only thing in front of it.
 - If the server cannot be reached, a high-risk action waits, except for types the owner has set to "never ask" (the laptop keeps a copy of the rules). During a review even those wait: a review never acts.
