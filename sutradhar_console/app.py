@@ -2475,7 +2475,8 @@ SETTING_ROWS = {
     "review_small_lines": ("A change smaller than this gets one question, unless it is a hard change", "number", "lines"),
     "code_reviewer": ("The agent a review runs under", "agent", ""),
 }
-CHOICE_LABELS = {"auto": "Sutradhar picks (another tool if one is free)", "claude": "Claude", "codex": "Codex", "grok": "Grok"}
+CHOICE_LABELS = {"auto": "Sutradhar picks (another tool if one is free)", "claude": "Claude", "codex": "Codex", "grok": "Grok",
+                 "all": "Copy all of them", "none": "Copy none", "ask": "Ask first"}
 SETTING_SECTIONS = (
     ("general", "General", (("Names and links", ("server_name", "source_url")),)),
     ("machines", "Machines", (("Work at once", ("parallel", "per_agent")),
@@ -2547,6 +2548,9 @@ def parse_duration(text: str, base: str) -> str:
         raise ValueError("a length of time with its unit, as in 45 minutes, 2 hours or 30 seconds")
     seconds = Decimal(m.group(1)) * UNIT_SECONDS[m.group(2)[0].lower()]
     n = seconds / dict(TIME_UNITS[base]).get(base, 1) if base == "seconds" else seconds / 60
+    if base == "minutes" and n != n.to_integral_value():
+        raise ValueError(f"whole minutes: {' '.join(text.split())} is {n.normalize():f} minutes; type 1 minute or more, "
+                         "as in 2 minutes or 1 hour")
     return str(int(n)) if n == n.to_integral_value() else str(n.normalize())
 
 
@@ -2570,6 +2574,17 @@ def value_words(key: str, value) -> str:
         return f"{value:g}" if isinstance(value, float) else str(value)
     except (OverflowError, ValueError):
         return str(value)
+
+
+def refusal(key: str, why: str) -> str:
+    """Why a save was refused, in one sentence for the page and the script alike. A file that cannot be used
+    is named under Details, never here: the path means nothing in the middle of a sentence."""
+    if why.startswith("Undo did nothing"):
+        return why[:300]
+    if "not written over" in why:
+        return ("Not saved: the settings file cannot be used as it is (a hand edit may have broken it), so it was not "
+                "written over. Details on the server: the file named under any row's Details.")
+    return f"Not saved: “{label_of(key)}” takes {why[:300]}."
 
 
 def first_sentence(text: str) -> str:
@@ -2639,11 +2654,7 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
                      "what": texts.get(key, ""), "help": first_sentence(texts.get(key, ""))})
     notice = ""
     if refused in settings.DEFAULTS:
-        label = label_of(refused)
-        notice = (why[:300] if why.startswith("Undo did nothing") else
-                  "Not saved: the settings file cannot be read as it is (a hand edit may have broken it), so it was not "
-                  "written over. Details on the server: the file named under any row's Details." if "cannot be read" in why
-                  else f"Not saved: “{label}” takes {why[:300]}.")
+        notice = refusal(refused, why)
     elif saved in settings.DEFAULTS:
         notice = f"Saved “{label_of(saved)}”."
     good, _bad = routines.all_routines()
@@ -2667,7 +2678,9 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
     changes = [{**c, "label": (SETTING_ROWS.get(c.get("key")) or (str(c.get("key") or "").replace("_", " ").capitalize(),))[0],
                 "who_words": "You" if c.get("who") in ("owner", "console", None) else str(c.get("who")),
                 "on": short_runner(c.get("runner") or ""), "before_words": value_words(c.get("key"), c.get("before")),
-                "after_words": value_words(c.get("key"), c.get("after")), "when": change_when(c.get("at"))}
+                "after_words": (value_words(c.get("key"), c.get("after")) if c.get("after") not in (None, "") or not c.get("runner")
+                                else "nothing set here (that machine's own file, else the default, decides)"),
+                "when": change_when(c.get("at"))}
                for c in settings.changes()]
     for c in changes:
         c["undo_id"] = c.get("id") or c.get("at")
@@ -2726,7 +2739,7 @@ def settings_set(request: Request, key: str = Form(...), value: str = Form(""), 
         settings.change(key, settings.parse(key, value) if value.strip() else None, where)
     except ValueError as e:                        # said on the page itself; the reason never travels in a link
         if request.headers.get("x-requested-with") == "fetch":
-            return JSONResponse({"detail": f"Not saved: “{label_of(key)}” takes {str(e)[:300]}."}, status_code=400)
+            return JSONResponse({"detail": refusal(key, str(e))}, status_code=400)
         resp = settings_view(request, refused=key, why=str(e), on=where)
         resp.status_code = 400
         return resp

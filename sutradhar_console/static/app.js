@@ -342,6 +342,10 @@
           buttons.forEach(function (b) { b.disabled = false; });
         });
     });
+    // The waiting card sticks just below the header bar, whose height changes with the screen and a phone's notch.
+    var bar = document.querySelector("header.bar");
+    function barh() { if (bar) { document.documentElement.style.setProperty("--barh", bar.offsetHeight + "px"); } }
+    barh(); window.addEventListener("resize", barh);
     setInterval(poll, 3000);
     document.addEventListener("visibilitychange", function () { if (!document.hidden) { poll(); } });
     var asked = /^#approval-[0-9a-f-]+$/.test(location.hash) ? document.getElementById(location.hash.slice(1)) : null;
@@ -425,11 +429,17 @@
       if (out) { out.textContent = "Saved. Reload the page to see Reset and Undo for it"; }
     });
   }
+  // A row typed into and not yet saved (the cursor still in its box) makes leaving the page ask first.
+  var unsaved = [];
+  window.addEventListener("beforeunload", function (ev) {
+    if (unsaved.some(function (f) { return f(); })) { ev.preventDefault(); ev.returnValue = ""; }
+  });
   document.querySelectorAll('form.setrow[action="/settings/set"]').forEach(function (form) {
     var out = form.querySelector(".saved"), num = form.querySelector('input[type="number"]');
     function data() { var d = {}; new FormData(form).forEach(function (v, k) { d[k] = v; }); if (!("value" in d)) { d.value = ""; } return d; }
     var was = JSON.stringify(data());
     document.body.classList.add("js");
+    unsaved.push(function () { return was === null || JSON.stringify(data()) !== was; });
     function save() {
       if (num && num.validity && num.validity.badInput) {           // not a number: never read as "take it out"
         out.hidden = false; out.classList.add("bad"); out.textContent = "Not a number: nothing was saved."; return;

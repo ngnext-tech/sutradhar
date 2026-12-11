@@ -2807,12 +2807,12 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     settings.change("copy_transcripts", "all")
     t_view = seen("/settings?for=runner-t")
     assert "its own machine's settings file decides, else the default" in t_view
-    assert "that file says All, which a runner on" in t_view, t_view[t_view.find("Copy this machine"):][:400]
+    assert "that file says Copy all of them, which a runner on" in t_view, t_view[t_view.find("Copy this machine"):][:400]
     import os as os_
     os_.environ["NG_NEXT_SUTRADHAR_COPY_TRANSCRIPTS"] = "none"           # the console's own environment is not the file
     try:
         t_view = seen("/settings?for=runner-t")
-        assert "that file says All, which a runner on" in t_view and "a runner does not read it" in t_view
+        assert "that file says Copy all of them, which a runner on" in t_view and "a runner does not read it" in t_view
     finally:
         del os_.environ["NG_NEXT_SUTRADHAR_COPY_TRANSCRIPTS"]
     settings.change("copy_transcripts", None)
@@ -2885,6 +2885,60 @@ def test_an_agents_number_in_the_sidebar_is_explained_on_its_page(site):
     assert 'class="waitcard"' in top and f'href="/ticket/{tid}"' in top
     assert "Free space on the small server" in client.get("/talk/helper/messages").json()["panel"]["work"]
     assert "Free space on the small server" in client.get("/talk/helper/messages").json()["panel"]["waitcard"]   # follows the page
+
+
+def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(site):
+    """Review 304babfd of 0.9.83: a broken settings file printed its path mid-sentence in the row the script answers;
+    a length in seconds for a setting kept in minutes was refused without naming minutes; a tap on a switch's name set
+    it to Yes; a machine's override taken out read "from None to nothing"; the waiting card hid under the header bar;
+    the page promised to ask before leaving and did not."""
+    client, console, remote, root = site
+    from sutradhar_agent import settings
+    if client.get("/settings").status_code != 200:
+        return
+    f = root / "data" / "settings.json"
+    kept = f.read_text(encoding="utf-8") if f.is_file() else "{}"
+    fetch = {"X-Requested-With": "fetch"}
+    try:
+        f.write_text('{"per_agent": 2,}', encoding="utf-8")                   # a stray comma from a hand edit
+        settings._cache["mtime"] = None
+        assert client.get("/settings").status_code == 200                     # the console itself keeps working
+        assert client.get("/settings", headers={"cf-ray": "x"}).status_code == 403   # and Cloudflare's way stays shut
+        for headers in (fetch, {}):
+            r = client.post("/settings/set", data={"key": "per_agent", "value": "3", "where": ""}, headers=headers)
+            said = r.json()["detail"] if headers else r.text[r.text.index('class="notice'):][:600]
+            assert r.status_code == 400 and "settings file cannot be used as it is" in said, said
+            assert str(f) not in said and "takes " not in said.split("settings file")[0], said
+        f.write_text('{"runners": {"runner-t": 5}}', encoding="utf-8")        # a machine's entry that is not an object
+        settings._cache["mtime"] = None
+        r = client.post("/settings/set", data={"key": "parallel", "value": "2", "where": "runner-t"}, headers=fetch)
+        assert r.status_code == 400 and "cannot be used as it is" in r.json()["detail"] and str(f) not in r.json()["detail"]
+    finally:
+        f.write_text(kept, encoding="utf-8")
+        settings._cache["mtime"] = None
+    r = client.post("/settings/set", data={"key": "stale_job_minutes", "value": "90 seconds", "where": ""}, headers=fetch)
+    assert r.status_code == 400 and "whole minutes: 90 seconds is 1.5 minutes" in r.json()["detail"], r.json()
+    assert client.post("/settings/set", data={"key": "stale_job_minutes", "value": "120 seconds", "where": ""},
+                       headers=fetch).json() == {"ok": True, "value": "2"}
+    client.post("/settings/set", data={"key": "stale_job_minutes", "value": "", "where": ""})
+    page = client.get("/settings").text
+    switches = [k for k, v in console.SETTING_ROWS.items() if isinstance(v[2], tuple) and set(v[2]) == {"yes", "no"}]
+    assert switches
+    for k in switches:                                                     # its name is not a button for Yes
+        assert f'<label for="v-{k}">' not in page and f'aria-labelledby="n-{k}"' in page
+    client.post("/settings/set", data={"key": "copy_transcripts", "value": "none", "where": "runner-t"})
+    client.post("/settings/set", data={"key": "copy_transcripts", "value": "", "where": "runner-t"})
+    page = client.get("/settings").text
+    assert "from Copy none to nothing set here (that machine&#39;s own file, else the default, decides)." in page
+    assert "from None to nothing" not in page
+    css = (pathlib.Path(console.__file__).parent / "static" / "app.css").read_text(encoding="utf-8")
+    js = (pathlib.Path(console.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    sticky = css[css.index(".waitwrap {"):].split("}")[0]
+    assert "top: var(--barh" in sticky and "var(--paper)" in sticky and "--bg" not in sticky   # below the bar, its own colour
+    assert int(sticky.split("z-index:")[1].split(";")[0]) < 6 and '"--barh"' in js          # under the bar, never behind it
+    assert "beforeunload" in js and "unsaved.some" in js                   # the ask CONSOLE.md promises
+    limit = css[css.index(".limit { display"):].split("}")[0]
+    assert "flex-wrap: wrap" in limit and "nowrap" not in css[css.index(".limit .lt {"):].split("}")[0]
 
 
 def test_the_frame_lists_agents_pinned_first_then_by_activity_and_the_panel_shows_one(site):

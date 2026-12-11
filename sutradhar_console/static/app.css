@@ -335,7 +335,7 @@ body.settingspage main { max-width: 64rem; }
 .setrow .from { margin: 0.15rem 0 0; color: var(--mute); font-size: 0.75rem; }
 .setrow .from code { font-size: 0.72rem; padding: 0 0.25rem; }
 .setlabel { flex: 1; min-width: 0; }
-.setlabel label { font-weight: 600; font-size: 0.95rem; }
+.setlabel label, .setlabel .name { font-weight: 600; font-size: 0.95rem; }
 .setcontrol { flex: 0 0 auto; display: flex; align-items: center; gap: 0.4rem; max-width: 50%; }
 .setcontrol input[type=text] { width: 16rem; max-width: 100%; }
 .setcontrol input[type=number] { width: 6.5rem; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.5rem; min-height: 2.4rem; }
@@ -379,8 +379,8 @@ details.verdict > summary { cursor: pointer; font-weight: 600; }
 details.verdict .log li { font-size: 0.88rem; }
 
 /* 0.9.83: Settings in his words; notices one line each */
-.limit { display: flex; align-items: center; gap: .5rem; flex-wrap: nowrap; }
-.limit .lt { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.limit { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.limit .lt { flex: 1 1 18rem; min-width: 0; white-space: normal; }
 .limit button { flex: 0 0 auto; }
 details.notices > summary { cursor: pointer; padding: .35rem .75rem; font-size: .9rem; }
 .setrow .state { margin: .2rem 0 0; font-size: .85rem; color: var(--muted, #666); }
@@ -402,7 +402,7 @@ details.notices > summary { cursor: pointer; padding: .35rem .75rem; font-size: 
 .waitcard { display: flex; flex-wrap: wrap; gap: .35rem .9rem; align-items: baseline; margin: .5rem 1rem; padding: .5rem .75rem;
   border: 1px solid var(--line, #ccc); border-radius: 8px; font-size: .9rem; }
 .waitcard a { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.waitwrap { position: sticky; top: 0; z-index: 2; background: var(--bg, #f4f1ea); }
+.waitwrap { position: sticky; top: var(--barh, calc(3.5rem + env(safe-area-inset-top))); z-index: 5; background: var(--paper); }
 .waitwrap:empty { display: none; }
 /* 5: on a narrow screen a notice wraps, so its count and time are read */
 @media (max-width: 600px) { .limit .lt { white-space: normal; overflow: visible; text-overflow: clip; } }

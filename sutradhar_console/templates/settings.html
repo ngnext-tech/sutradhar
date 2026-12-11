@@ -36,7 +36,7 @@
       <input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="where" value="{{ on }}">
       <button type="submit" class="vh" tabindex="-1" aria-hidden="true">Save</button>
       <div class="setlabel">
-        <label for="v-{{ r.key }}">{{ r.label }}</label>
+        {% if r.switch %}<span class="name" id="n-{{ r.key }}">{{ r.label }}</span>{% else %}<label for="v-{{ r.key }}">{{ r.label }}</label>{% endif %}
         <p class="help" title="{{ r.what }}">{{ r.help }}</p>
         {% if r.state or r.reset %}<p class="state">{{ r.state }}{% if r.reset %} <button type="submit" class="quiet reset" formaction="/settings/reset">Reset</button>{% endif %}</p>{% endif %}
         <details class="setdetails"><summary>Details</summary>
@@ -46,7 +46,7 @@
         </details>
       </div>
       <div class="setcontrol">
-        {% if r.switch %}<span class="seg" role="radiogroup" aria-label="{{ r.label }}">
+        {% if r.switch %}<span class="seg" role="radiogroup" aria-labelledby="n-{{ r.key }}">
           {% for c, word in (("yes", "Yes"), ("no", "No")) %}<label><input type="radio" name="value" value="{{ c }}"{{ " checked" if (r.shown if (r.shown != "" or on) else r.value)|string|lower in (c, ("true" if c == "yes" else "false")) }}{% if loop.first %} id="v-{{ r.key }}"{% endif %}><span>{{ word }}</span></label>{% endfor %}
         </span>
         {% elif r.control == "choice" %}<select id="v-{{ r.key }}" name="value"><option value=""{{ " selected" if r.shown == "" }}>{{ "not set here: its own file, else the default" if on else "the default" }}</option>{% if r.shown != "" and r.shown|string not in r.choices %}<option value="{{ r.shown }}" selected>{{ r.shown }} (not one of the choices)</option>{% endif %}{% for c in r.choices %}<option value="{{ c }}"{{ " selected" if c == r.shown|string }}>{{ choice_labels.get(c, c|capitalize) }}</option>{% endfor %}</select>

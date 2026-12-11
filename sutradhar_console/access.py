@@ -39,6 +39,7 @@ from sutradhar_agent import profiles
 
 _lock = threading.Lock()
 _keys: dict = {"at": 0.0, "team": "", "by_kid": {}}
+_last_read: dict = {}        # block -> its last readable content, kept while a hand edit leaves the file broken
 
 
 def settings(block: str = "access") -> dict | None:
@@ -47,7 +48,17 @@ def settings(block: str = "access") -> dict | None:
     f = profiles.data_dir() / "settings.json"
     if not f.is_file():
         return None
-    a = json.loads(f.read_text(encoding="utf-8")).get(block) or {}
+    try:
+        whole = json.loads(f.read_text(encoding="utf-8"))
+        a = (whole.get(block) if isinstance(whole, dict) else None) or {}
+        _last_read[block] = a
+    except (OSError, ValueError):
+        # A file broken by a hand edit must not stop the console, nor open a door the owner closed: the last
+        # content read stands until the file reads again; with none, Access counts as not set up, which still
+        # refuses every request that came through Cloudflare.
+        a = _last_read.get(block) or {}
+    if not isinstance(a, dict):
+        return None
     if not all(a.get(k) for k in ("hostname", "team", "aud", "email")):
         return None
     out = {k: str(a[k]).strip().lower() if k != "aud" else str(a[k]).strip() for k in ("hostname", "team", "aud", "email")}
