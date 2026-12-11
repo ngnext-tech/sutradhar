@@ -383,9 +383,9 @@ details.verdict .log li { font-size: 0.88rem; }
 .limit .lt { flex: 1 1 18rem; min-width: 0; white-space: normal; }
 .limit button { flex: 0 0 auto; }
 details.notices > summary { cursor: pointer; padding: .35rem .75rem; font-size: .9rem; }
-.setrow .state { margin: .2rem 0 0; font-size: .85rem; color: var(--muted, #666); }
+.setrow .state { margin: .2rem 0 0; font-size: .85rem; color: var(--soft); }
 .setrow .state .reset { margin-left: .4rem; }
-.setdetails > summary { cursor: pointer; font-size: .8rem; color: var(--muted, #666); }
+.setdetails > summary { cursor: pointer; font-size: .8rem; color: var(--soft); }
 .setdetails .from { margin: .25rem 0 0; }
 .seg { display: inline-flex; border: 1px solid var(--line, #ccc); border-radius: 8px; overflow: hidden; }
 .seg label { display: inline-flex; }
@@ -404,7 +404,7 @@ details.notices > summary { cursor: pointer; padding: .35rem .75rem; font-size: 
 .waitcard a { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .waitwrap { position: sticky; top: var(--barh, calc(3.5rem + env(safe-area-inset-top))); z-index: 5; background: var(--paper);
   max-height: min(9.5rem, 30vh); overflow-y: auto; overscroll-behavior: contain; }
-.thread > li { scroll-margin-top: calc(var(--barh, 3.5rem) + var(--cardh, 0px) + .5rem); }
+.thread > li, .thread [id^="approval-"] { scroll-margin-top: calc(var(--barh, 3.5rem) + var(--cardh, 0px) + .5rem); }
 .waitwrap:empty { display: none; }
 /* 5: on a narrow screen a notice wraps, so its count and time are read */
 @media (max-width: 600px) { .limit .lt { white-space: normal; overflow: visible; text-overflow: clip; } }

@@ -71,7 +71,10 @@ def config_path(arg: str) -> Path:
         return Path(arg or os.environ["NG_NEXT_SUTRADHAR_MAIL_APP"]).expanduser()
     data = os.environ.get("NG_NEXT_SUTRADHAR_DATA")
     if data and (Path(data) / "settings.json").is_file():
-        p = json.loads((Path(data) / "settings.json").read_text(encoding="utf-8")).get("mail_app_config")
+        try:
+            p = json.loads((Path(data) / "settings.json").read_text(encoding="utf-8")).get("mail_app_config")
+        except (OSError, ValueError, AttributeError) as e:
+            sys.exit(f"settings.json cannot be read as it is ({e}): fix it, or give --config")
         if p:
             return Path(p).expanduser()
     sys.exit("no mail app is named: give --config, or set mail_app_config in settings.json")
@@ -125,10 +128,11 @@ def main() -> int:
     if not a.senders and not a.texts:
         sys.exit("give at least one --from or --text")
     if not a.tz:                      # the installation's own time zone, as its routines use it
+        f = Path(os.environ["NG_NEXT_SUTRADHAR_DATA"]) / "settings.json" if os.environ.get("NG_NEXT_SUTRADHAR_DATA") else None
         try:
-            a.tz = json.loads((Path(os.environ["NG_NEXT_SUTRADHAR_DATA"]) / "settings.json").read_text(encoding="utf-8")).get("timezone") or "UTC"
-        except (KeyError, OSError, ValueError):
-            a.tz = "UTC"
+            a.tz = (json.loads(f.read_text(encoding="utf-8")).get("timezone") if f and f.is_file() else "") or "UTC"
+        except (OSError, ValueError, AttributeError) as e:     # never a guessed UTC: the times would be wrong silently
+            sys.exit(f"settings.json cannot be read as it is ({e}): fix it, or give --tz")
     try:
         from zoneinfo import ZoneInfo
         zone = ZoneInfo(a.tz)

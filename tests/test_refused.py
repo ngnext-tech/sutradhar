@@ -121,6 +121,12 @@ def test_grok_runs_behind_a_hook_written_for_the_run_and_taken_away_after(tmp_pa
     # grok's own tool names are checked as the others are
     assert gate.classify("run_terminal_command", {"command": "rm -rf /srv/data"})[0] == "delete.files"
     assert gate.classify("search_replace", {"path": "/home/x/sutradhar-data/settings.json", "old_string": "a", "new_string": "b"})[0] == "protect.rules"
+    # the copy that decides while settings.json is broken, and the copies kept before each change, are his too
+    for p in ("/home/x/sutradhar-data/settings-backups/last-readable.json", "/home/x/sutradhar-data/settings-backups/changes.jsonl",
+              r"C:\Users\x\sutradhar-data\settings-backups\settings.json.20261211-100000.000000001"):
+        assert gate.classify("write", {"file_path": p, "content": "{}"})[0] == "protect.rules", p
+    assert gate.classify("bash", {"command": "cp /tmp/x ~/sutradhar-data/settings-backups/last-readable.json"})[0] == "protect.rules"
+    assert (gate.classify("bash", {"command": "cat ~/sutradhar-data/settings-backups/changes.jsonl"}) or ("free",))[0] != "protect.rules"
     assert gate.classify("write", {"path": "/w/.grok/hooks/sutradhar-gate-ab12.json", "content": "{}"})[0] == "protect.rules"   # the run's own check
     assert gate.classify("run_terminal_command", {"command": "rm .grok/hooks/sutradhar-gate-ab12.json"})[0] in ("protect.rules", "delete.files")
 

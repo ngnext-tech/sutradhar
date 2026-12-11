@@ -2911,6 +2911,7 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
     try:
         held = json.loads(kept)
         held.update({"code_reviewer": "careful-one", "timezone": "Asia/Kolkata", "questions_answer_first": "off",
+                     "machines": {"Desk": "runner-t"},
                      "access": {"hostname": "c.example.org", "team": "t.example.org", "aud": "a1", "email": "o@example.org",
                                 "password_login": True}})
         f.write_text(json.dumps(held), encoding="utf-8")
@@ -2927,7 +2928,8 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
             assert settings.unreadable() and settings.get("code_reviewer") == "careful-one", "never the defaults"
             conf = access.settings()
             assert conf and conf["hostname"] == "c.example.org" and conf["password_login"] is True, conf
-            assert str(routines.zone()) == "Asia/Kolkata"
+            assert str(routines.zone()) == "Asia/Kolkata" and not routines.zone_problem()
+            assert console.machines().get("desk") == "runner-t"                  # a session asked for by machine name
             old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)
             assert console.ago(old) and console.when_words(old)            # an old thread, a notice: no failure
             for path in ("/settings", "/routines", "/talk/helper", "/activity"):
@@ -2954,6 +2956,22 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
         f.write_text(kept, encoding="utf-8")
         restart()
     assert not settings.unreadable()
+    # a zone name this machine does not know: UTC, and every page says so
+    try:
+        held = json.loads(kept); held["timezone"] = "Asia/Kolkatta"
+        f.write_text(json.dumps(held), encoding="utf-8"); restart()
+        assert str(routines.zone()) == "UTC" and routines.zone_problem() == "Asia/Kolkatta"
+        assert "“Asia/Kolkatta”, is not one this machine knows" in client.get("/settings").text
+        # a value kept for a runner on a setting no runner reads (saved before 0.9.83): shown there, with Reset
+        held = json.loads(kept); held.pop("timezone", None); held.setdefault("runners", {})["runner-t"] = {"per_agent": 3}
+        f.write_text(json.dumps(held), encoding="utf-8"); restart()
+        view = client.get("/settings?for=runner-t").text
+        row = view[view.index('id="setting-per_agent"'):][:2500]
+        assert "a runner does not read this setting" in row and "/settings/reset" in row, row
+        r = client.post("/settings/reset", data={"key": "per_agent", "where": "runner-t"})
+        assert r.status_code in (200, 303) and "per_agent" not in (json.loads(f.read_text(encoding="utf-8")).get("runners") or {}).get("runner-t", {})
+    finally:
+        f.write_text(kept, encoding="utf-8"); restart()
     r = client.post("/settings/set", data={"key": "stale_job_minutes", "value": "90 seconds", "where": ""}, headers=fetch)
     assert r.status_code == 400 and "whole minutes: 90 seconds is 1.5 minutes" in r.json()["detail"], r.json()
     assert client.post("/settings/set", data={"key": "stale_job_minutes", "value": "120 seconds", "where": ""},
@@ -2976,7 +2994,8 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
     assert "top: var(--barh" in sticky and "var(--paper)" in sticky and "--bg" not in sticky   # below the bar, its own colour
     assert int(sticky.split("z-index:")[1].split(";")[0]) < 6 and '"--barh"' in js          # under the bar, never behind it
     assert "max-height" in sticky and "overflow-y: auto" in sticky        # many items never cover the thread
-    assert "scroll-margin-top" in css and '"--cardh"' in js               # a link from the card lands below it
+    assert '.thread [id^="approval-"]' in css.split("scroll-margin-top: calc(var(--barh")[0].rsplit("}", 1)[-1] and '"--cardh"' in js
+    assert "--muted" not in css                                           # never a colour the sheet does not define
     assert "beforeunload" in js and "unsaved.some" in js                   # the ask CONSOLE.md promises
     limit = css[css.index(".limit { display"):].split("}")[0]
     assert "flex-wrap: wrap" in limit and "nowrap" not in css[css.index(".limit .lt {"):].split("}")[0]

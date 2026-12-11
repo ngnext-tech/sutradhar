@@ -89,6 +89,7 @@ Nothing private is kept in the repository. It lives in the database and in the f
 | `reference/folder-map.json` | Which folder on one machine is which folder on the other. Optional | Header of `sutradhar_agent/threads/pathmap.py` |
 | `state/NOW.md`, `state/INFRA.md` | Your own notes on this installation: what runs where, since when. A convention; nothing depends on them | |
 | `tickets/` | Ticket files, only if you import some (`python -m sutradhar_db import`) | `docs/LEDGER-FORMAT.md` |
+| `settings-backups/` | Written by the tool: the file as it was before each change made from the console or `sut set` (the last 30), `changes.jsonl` (each change: when, who, which key, before and after), and `last-readable.json`, what the file last held, used while it cannot be read. Only the owner changes it | `docs/SETTINGS.md` |
 | `working-copy/` | Second machine only: `tickets/`, `agents/`, `rules/`, `gate-rules.json`, `SYNCED`. Written by the runner | `sutradhar_agent/local.py` |
 
 On the server, `agents/` and `rules/` are the originals. A second machine's working copy mirrors them exactly, so edit them on the server.
@@ -98,7 +99,7 @@ Keys in `settings.json` that code reads:
 | Key | What |
 |---|---|
 | `console_url` | The console's address for runners, agents and `sut`. `NG_NEXT_SUTRADHAR_URL` comes first |
-| `timezone` | Zone for routine schedules and reminders. UTC if not set |
+| `timezone` | Zone for routine schedules and reminders. UTC if not set, or if the name is not one the machine knows (every page of the console then says so) |
 | `copy_transcripts` | Whether the runner on this machine copies session transcripts to the server: `all` or `none`. Not set, nothing is copied (section 8) |
 | `machines` | Your names for your machines, each mapped to a runner name. Used by `sut open --on NAME` |
 | `access`, `access_standby` | Sign-in through Cloudflare Access: `hostname`, `team`, `aud`, `email`, optional `password_login` |

@@ -40,7 +40,10 @@ def writer_required_from(d: Path) -> str:
     f = d / "settings.json"
     if not f.is_file():
         return ""
-    return json.loads(f.read_text(encoding="utf-8")).get("writer_required_from", "")
+    try:
+        return json.loads(f.read_text(encoding="utf-8")).get("writer_required_from", "")
+    except (OSError, ValueError, AttributeError) as e:
+        sys.exit(f"{f} cannot be read as it is ({e}); fix it before importing")
 
 
 def parse_value(raw: str):

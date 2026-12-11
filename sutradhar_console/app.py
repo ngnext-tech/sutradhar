@@ -358,7 +358,7 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
                              f"{when_words(dt.datetime.fromtimestamp(r['until'], dt.timezone.utc))}, by your choice."} for r in carries()]
     return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(),
                                                       "limits": held, "warnings": warnings_now(), "carrying": carrying,
-                                                      "settings_broken": settings.unreadable(),
+                                                      "settings_broken": settings.unreadable(), "zone_bad": routines.zone_problem(),
                                                       "tools_offered": TOOLS_OFFERED, "side": side, "usage": usage_now(), **ctx})
 
 
@@ -2606,7 +2606,8 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
     per_runner = data.get("runners") or {}
     rows = []
     for key, default in settings.DEFAULTS.items():
-        if on and key not in RUNNER_KEYS:
+        kept_here = on and isinstance(per_runner.get(on), dict) and key in per_runner[on]
+        if on and key not in RUNNER_KEYS and not kept_here:     # a value from before 0.9.83 stays until taken out
             continue
         value = settings.get(key)
         mine = (per_runner.get(on) or {}).get(key) if on and isinstance(per_runner.get(on), dict) else None
@@ -2622,7 +2623,10 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
                       else f"the default ({default})")
         others = [(short_runner(r), value_words(key, v[key])) for r, v in sorted(per_runner.items())
                   if isinstance(v, dict) and key in v and r != on and str(v[key]) != str(value)]
-        if on:
+        if on and key not in RUNNER_KEYS:
+            state, reset = (f"Kept here for {short_runner(on)} from before, but a runner does not read this setting, "
+                            "so it changes nothing. Reset takes it out"), True
+        elif on:
             state = (f"Set here for {short_runner(on)}, which its runner takes when it reads this server's file or keeps a working copy" if mine is not None
                      else f"Not set here for {short_runner(on)}: its own machine's settings file decides, else the default "
                           f"({value_words(key, default)}). On {settings.server()} that file says "
@@ -2836,9 +2840,9 @@ def api_routine_run(name: str, ctx=Depends(signed)):
 def machines() -> dict:
     """Names the owner uses for his machines, each mapped to the runner there. From the
     `machines` block of settings.json; a runner's own name always works too."""
-    f = profiles.data_dir() / "settings.json"
-    named = (json.loads(f.read_text(encoding="utf-8")).get("machines") or {}) if f.is_file() else {}
-    out = {str(k).lower(): str(v) for k, v in named.items()}
+    profiles.data_dir()
+    named = settings.load().get("machines") or {}          # the one guarded read: a broken file keeps its last names
+    out = {str(k).lower(): str(v) for k, v in (named.items() if isinstance(named, dict) else ())}
     with S.pool.connection() as c:
         for r in c.execute("select name from writers where name like 'runner-%%'"):
             out.setdefault(r["name"], r["name"])

@@ -82,7 +82,8 @@ EDIT_TOOLS = ("write", "edit", "multiedit", "notebookedit", "search_replace", "h
 # this check itself. Matched on any path, whatever the machine.
 PROTECTED = re.compile(
     r"sutradhar-data[\\/]+(working-copy[\\/]+)?(rules|agents|routines)(?![\w.-])"
-    r"|sutradhar-data[\\/]+settings\.json|[\\/]\.config[\\/]+sutradhar(?![\w.-])"
+    r"|sutradhar-data[\\/]+settings\.json|sutradhar-data[\\/]+settings-backups(?![\w.-])"
+    r"|[\\/]\.config[\\/]+sutradhar(?![\w.-])"
     r"|gate-rules\.json|sutradhar_agent[\\/]+gate\.py|[\\/]\.grok[\\/]+hooks[\\/]+sutradhar-gate", re.I)
 CANARY = re.compile(r"sutradhar-gate-canary\s+([A-Za-z0-9]{8,64})")
 WRAPPERS = {"sudo": {"-u", "-g", "-h", "-p"}, "doas": {"-u"}, "env": {"-u", "-C"}, "command": set(), "builtin": set(),

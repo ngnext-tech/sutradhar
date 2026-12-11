@@ -196,7 +196,20 @@ def zone() -> dt.tzinfo:
     try:
         return ZoneInfo(name)
     except (ValueError, KeyError, OSError):
-        return ZoneInfo("UTC")
+        return ZoneInfo("UTC")       # zone_problem() says so on every page of the console
+
+
+def zone_problem() -> str:
+    """The zone named in settings when this machine does not know it (times are then in UTC), else ""."""
+    from sutradhar_agent import settings
+    name = str(settings.load().get("timezone") or "")
+    if not name:
+        return ""
+    try:
+        ZoneInfo(name)
+        return ""
+    except (ValueError, KeyError, OSError):
+        return name
 
 
 def job_for(r: Routine, minute: dt.datetime | None) -> tuple[uuid.UUID, dict]:
