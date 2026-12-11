@@ -9,4 +9,4 @@ set "PY=%NG_NEXT_SUTRADHAR_PYTHON%"
 if "%PY%"=="" if exist "%~dp0..\.venv\Scripts\python.exe" set "PY=%~dp0..\.venv\Scripts\python.exe"
 if "%PY%"=="" set "PY=python"
 set "PYTHONPATH=%~dp0..;%PYTHONPATH%"
-"%PY%" -m sutradhar_agent.cli %*
+"%PY%" -P -m sutradhar_agent.cli %*

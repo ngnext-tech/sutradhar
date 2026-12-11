@@ -2731,6 +2731,8 @@ def change_when(at) -> str:
 RUNNER_VERSIONS: dict[str, str] = {}     # the version each runner says it runs, when it asks for work
 RUNNER_FILE_BROKEN: dict[str, bool] = {}  # a runner whose own machine's settings file cannot be read, as it says
 RUNNER_FILE_ID: dict[str, str] = {}       # which file that is (settings.file_id), to leave out the console's own
+RUNNER_FILE_SAID: dict[str, float] = {}   # when that runner last said it, kept across a restart
+FILE_LINE_DAYS = 7                        # a runner not heard from for this long is taken off: retired or renamed
 
 
 def runner_files_path() -> Path:
@@ -2749,6 +2751,7 @@ def load_runner_files() -> None:
             if isinstance(v, dict):
                 RUNNER_FILE_BROKEN[str(r)] = v.get("broken") is True
                 RUNNER_FILE_ID[str(r)] = str(v.get("file") or "")
+                RUNNER_FILE_SAID[str(r)] = float(v.get("said") or 0) if isinstance(v.get("said"), (int, float)) else 0.0
 
 
 def save_runner_files() -> None:
@@ -2756,7 +2759,7 @@ def save_runner_files() -> None:
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
         tmp = f.with_name(f".{f.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({r: {"broken": b, "file": RUNNER_FILE_ID.get(r, "")}
+        tmp.write_text(json.dumps({r: {"broken": b, "file": RUNNER_FILE_ID.get(r, ""), "said": RUNNER_FILE_SAID.get(r, 0)}
                                    for r, b in RUNNER_FILE_BROKEN.items()}), encoding="utf-8")
         os.replace(tmp, f)
     except OSError:
@@ -2772,10 +2775,14 @@ def broken_files() -> list[dict]:
     reads the console's own file is left out: the line for the console's own file covers it, and goes with it."""
     out = []
     mine = settings.file_id()
+    now = time.time()
     for r, b in sorted(RUNNER_FILE_BROKEN.items()):
-        if b and not (mine and RUNNER_FILE_ID.get(r) == mine):
-            quiet = int((time.time() - SEEN.get(r, time.time())) // 60)
-            out.append({"name": short_runner(r), "since": f"{quiet} minutes ago" if quiet >= 10 else ""})
+        said = RUNNER_FILE_SAID.get(r) or SEEN.get(r) or now
+        if not b or (mine and RUNNER_FILE_ID.get(r) == mine) or now - said > FILE_LINE_DAYS * 86400:
+            continue
+        quiet = int((now - said) // 60)
+        out.append({"name": short_runner(r), "since": "" if quiet < 10 else f"{quiet} minutes ago" if quiet < 120
+                    else f"{quiet // 60} hours ago" if quiet < 2880 else f"{quiet // 1440} days ago"})
     return out
 
 
@@ -3020,9 +3027,11 @@ def api_claim(ctx=Depends(signed)):
     RUNNER_VERSIONS[who] = str(said) if said and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,30}", str(said)) else ""
     broken = isinstance(ctx[1], dict) and ctx[1].get("settings_unreadable") is True
     fid = str((ctx[1] or {}).get("settings_file") or "")[:64] if isinstance(ctx[1], dict) else ""
-    if RUNNER_FILE_BROKEN.get(who) != broken or RUNNER_FILE_ID.get(who) != fid:
-        RUNNER_FILE_BROKEN[who], RUNNER_FILE_ID[who] = broken, fid
-        save_runner_files()
+    said_before = RUNNER_FILE_SAID.get(who, 0)
+    RUNNER_FILE_SAID[who] = time.time()
+    if RUNNER_FILE_BROKEN.get(who) != broken or RUNNER_FILE_ID.get(who) != fid or (broken and time.time() - said_before > 600):
+        RUNNER_FILE_BROKEN[who], RUNNER_FILE_ID[who] = broken, fid      # kept: written on a change, and every ten minutes
+        save_runner_files()                                             # while a broken file is said, for its age
     with S.pool.connection() as c:
         if who in TOLD_DOWN:
             TOLD_DOWN.discard(who)

@@ -114,7 +114,7 @@ def test_grok_runs_behind_a_hook_written_for_the_run_and_taken_away_after(tmp_pa
                             {"NG_NEXT_SUTRADHAR_JOB": "j1", "PYTHONPATH": "/repo", "HOME": "/home/x", "SECRET_TOKEN": "no"}, 30)
     assert res.ok and res.text == "ready" and res.model == "grok-4.7"
     h = seen["hook"]["hooks"]["PreToolUse"][0]["hooks"][0]
-    assert h["args"] == ["-m", "sutradhar_agent.gate"] and h["failClosed"] is True
+    assert h["args"] == ["-P", "-m", "sutradhar_agent.gate"] and h["failClosed"] is True
     assert h["env"] == {"NG_NEXT_SUTRADHAR_JOB": "j1", "PYTHONPATH": "/repo"}          # only what the check needs
     assert "--trust" in seen["argv"] and "--always-approve" in seen["argv"]
     assert not (tmp_path / ".grok").exists()                                             # taken away after the run
@@ -145,3 +145,32 @@ def test_a_cli_in_its_own_install_folder_is_found_without_it_being_on_path(tmp_p
     assert adapters.find("grok").lower() == str(exe).lower()
     with pytest.raises(FileNotFoundError):
         adapters.find("abacus")
+
+
+def test_the_check_loads_the_installed_package_never_one_in_the_runs_folder(tmp_path):
+    """Review c0bed7ef of 0.9.83: started as `python -m sutradhar_agent.gate`, the check ran whatever package of that
+    name stood in the run's current folder: a review's copy of the code under review, or one an agent wrote."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    from sutradhar_agent import adapters
+    repo = Path(adapters.__file__).resolve().parent.parent
+    assert " -P -m sutradhar_agent.gate" in adapters.hook_command() and " -P -m sutradhar_agent.gate" in adapters.hook_command(powershell=True)
+    hook = adapters.grok_hook(str(tmp_path), {"PYTHONPATH": str(repo)})
+    try:
+        import json
+        held = json.loads(hook.read_text(encoding="utf-8"))
+        assert '"-P", "-m", "sutradhar_agent.gate"' in json.dumps(held), held
+    finally:
+        hook.unlink()
+    for wrapper in ("sut", "sut.cmd"):
+        assert "-P -m sutradhar_agent.cli" in (repo / "bin" / wrapper).read_text(encoding="utf-8")
+    fake = tmp_path / "sutradhar_agent"
+    fake.mkdir()
+    (fake / "__init__.py").write_text('raise SystemExit("the copy in the folder ran")', encoding="utf-8")
+    env = {**__import__("os").environ, "PYTHONPATH": str(repo)}
+    probe = "import sutradhar_agent; print(sutradhar_agent.__file__)"
+    plain = subprocess.run([sys.executable, "-c", probe], cwd=tmp_path, env=env, capture_output=True, text=True)
+    safe = subprocess.run([sys.executable, "-P", "-c", probe], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert "the copy in the folder ran" in plain.stderr                  # what happened before
+    assert safe.returncode == 0 and Path(safe.stdout.strip()).resolve().parent.parent == repo, safe

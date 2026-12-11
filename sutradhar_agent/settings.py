@@ -133,7 +133,8 @@ def file_id() -> str:
         where = str(f.resolve())
     except OSError:
         where = str(f)
-    return hashlib.sha256(f"{socket.gethostname().lower()}\n{where.lower()}".encode()).hexdigest()[:16]
+    import uuid as _uuid                 # the network card's id: two machines cloned from one image still differ
+    return hashlib.sha256(f"{socket.gethostname().lower()}\n{_uuid.getnode()}\n{where.lower()}".encode()).hexdigest()[:16]
 
 
 def unreadable() -> str:

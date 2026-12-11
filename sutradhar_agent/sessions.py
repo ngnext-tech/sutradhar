@@ -188,7 +188,7 @@ def start_tmux(sdir: Path, rec: dict) -> None:
     exe = shutil.which("tmux") or "tmux"
     # remain-on-exit: if the CLI stops at once, what it printed can still be read.
     r = subprocess.run([*apart, exe, "-u", "-L", SOCKET, "new-session", "-d", "-s", rec["name"], "-x", "200", "-y", "50",
-                        "-c", rec["folder"], sys.executable, "-m", "sutradhar_agent.sessions", "run", str(sdir),
+                        "-c", rec["folder"], sys.executable, "-P", "-m", "sutradhar_agent.sessions", "run", str(sdir),
                         ";", "set-option", "-t", rec["name"], "remain-on-exit", "on"],
                        capture_output=True, text=True, env=env)
     if r.returncode != 0:

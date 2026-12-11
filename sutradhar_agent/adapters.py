@@ -103,9 +103,11 @@ def hook_command(python: str = "", powershell: bool = False) -> str:
     program is not valid and a program's exit code 2 is not passed on by itself; shown
     live on 2026-12-04: with the sh form the hook "failed" and the call ran."""
     exe = python or sys.executable
+    # -P: Python would otherwise put the run's current folder ahead of PYTHONPATH, so a folder holding a package
+    # named sutradhar_agent (a review's copy of the code, or one an agent wrote) would be the check (0.9.83).
     if powershell:
-        return f'& "{exe}" -m sutradhar_agent.gate; if ($LASTEXITCODE -ne 0) {{ exit 2 }}'
-    return f'"{exe}" -m sutradhar_agent.gate || exit 2'
+        return f'& "{exe}" -P -m sutradhar_agent.gate; if ($LASTEXITCODE -ne 0) {{ exit 2 }}'
+    return f'"{exe}" -P -m sutradhar_agent.gate || exit 2'
 
 
 GROK_ENV = ("NG_NEXT_SUTRADHAR_", "PYTHONPATH")     # what the check needs to know, carried in the hook itself
@@ -124,7 +126,7 @@ def grok_hook(cwd: str, env: dict, python: str = "") -> Path:
     f = Path(cwd) / ".grok" / "hooks" / f"sutradhar-gate-{uuid.uuid4().hex[:12]}.json"
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [
-        {"type": "command", "command": exe, "args": ["-m", "sutradhar_agent.gate"], "env": hook_env, "timeout": 30,
+        {"type": "command", "command": exe, "args": ["-P", "-m", "sutradhar_agent.gate"], "env": hook_env, "timeout": 30,
          "failClosed": True}]}]}}, indent=1) + chr(10), encoding="utf-8")
     return f
 
