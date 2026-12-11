@@ -830,14 +830,17 @@ def bring_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) 
     try:
         with c.transaction():
             back = outcome_back(c, jid, state, result)
-    except psycopg.Error as err:
+    except Exception as err:        # any error, not only the database's: the job's own end is never taken back by it
         print(f"job {str(jid)[:8]} ended, but its outcome could not be put on its ticket yet: {err}", flush=True)
         c.execute("update jobs set result = coalesce(result, '{}'::jsonb) || '{\"outcome_due\": true}'::jsonb where id = %s", (jid,))
         return False
     c.execute("update jobs set result = result - 'outcome_due' where id = %s and result ? 'outcome_due'", (jid,))
     for tid in back:
         t = c.execute("select title from tickets where id = %s", (tid,)).fetchone()
-        S.push.notify("Waiting on you", f"{tid} {t['title'] if t else ''}", f"/ticket/{tid}", tag=tid)
+        try:
+            S.push.notify("Waiting on you", f"{tid} {t['title'] if t else ''}", f"/ticket/{tid}", tag=tid)
+        except Exception as err:    # the ticket is on his list whatever the phone hears
+            print(f"{tid} is back on the Waiting list; the notification could not be sent: {err}", flush=True)
     return True
 
 

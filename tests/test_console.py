@@ -4340,6 +4340,34 @@ def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_
     assert t["status"] == "open" and any(n and "did not finish: the build broke" in n for n in notes)
 
 
+def test_an_outcome_that_cannot_be_written_when_a_job_ends_is_written_by_the_sweep(site, monkeypatch):
+    """Second-model review of 0.9.84: the outcome was written after the job's end was stored, in a transaction of its
+    own, so a failure there lost it for good. It is written with the end; when it cannot be, the job's end still stands
+    and the sweep writes the outcome later."""
+    import time
+    client, console, remote, _ = site
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0850", "ticket.created", {"fields": dict(FIELDS, id="T-0850", status="open", title="Later")})
+        a = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0850", runner="runner-t", payload={"instruction": "go"})
+    api = Via(client, remote["runner-t"])
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(a)
+    real = console.outcome_back
+    monkeypatch.setattr(console, "outcome_back", lambda *a, **k: (_ for _ in ()).throw(ValueError("not now")))
+    assert api.call("POST", f"/api/jobs/{a}/finish", {"state": "done", "result": {"said": "All done."}})["ok"]
+    with console.S.pool.connection() as c:
+        j = c.execute("select state, result from jobs where id = %s", (a,)).fetchone()
+        assert j["state"] == "done" and j["result"].get("outcome_due") is True
+        assert c.execute("select status from tickets where id = 'T-0850'").fetchone()["status"] == "open"
+    monkeypatch.setattr(console, "outcome_back", real)
+    with console.S.pool.connection() as c:
+        console.sweep(c, time.time())
+    with console.S.pool.connection() as c:
+        j = c.execute("select result from jobs where id = %s", (a,)).fetchone()
+        t = c.execute("select status from tickets where id = 'T-0850'").fetchone()
+    assert "outcome_due" not in j["result"] and t["status"] == "waiting-owner"
+
+
 def test_a_tool_out_of_credits_in_the_proof_of_the_check_is_held_not_blamed_on_the_check(site, monkeypatch):
     """0.9.84: a proof of the check that failed because the tool's account was empty failed the job with a reason that
     blamed the check. It is held as out of credits, as a run that met the empty balance is."""
