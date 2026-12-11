@@ -377,3 +377,25 @@ details.verdict.good { border-left-color: var(--ok); }
 details.verdict.bad { border-left-color: var(--accent); }
 details.verdict > summary { cursor: pointer; font-weight: 600; }
 details.verdict .log li { font-size: 0.88rem; }
+
+/* 0.9.83: Settings in his words; notices one line each */
+.limit { display: flex; align-items: center; gap: .5rem; flex-wrap: nowrap; }
+.limit .lt { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.limit button { flex: 0 0 auto; }
+details.notices > summary { cursor: pointer; padding: .35rem .75rem; font-size: .9rem; }
+.setrow .state { margin: .2rem 0 0; font-size: .85rem; color: var(--muted, #666); }
+.setrow .state .reset { margin-left: .4rem; }
+.setdetails > summary { cursor: pointer; font-size: .8rem; color: var(--muted, #666); }
+.setdetails .from { margin: .25rem 0 0; }
+.seg { display: inline-flex; border: 1px solid var(--line, #ccc); border-radius: 8px; overflow: hidden; }
+.seg label { display: inline-flex; }
+.seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.seg span { padding: .5rem .9rem; min-height: 44px; box-sizing: border-box; display: inline-flex; align-items: center; cursor: pointer; }
+.seg input:checked + span { background: var(--accent, #333); color: var(--accent-fg, #fff); }
+.seg input:focus-visible + span { outline: 2px solid var(--accent, #333); outline-offset: -2px; }
+.stepper { display: inline-flex; align-items: center; }
+.stepper input { width: 4.5rem; text-align: center; }
+.stepper .step, .setcontrol select, .setcontrol input, .setcontrol button { min-height: 44px; }
+.setcontrol select[name="unit"] { width: auto; }
+.setfoot { margin-top: 1.5rem; }
+@media (max-width: 600px) { .limit button { font-size: .8rem; padding: .3rem .5rem; } .setcontrol { flex-wrap: wrap; } }

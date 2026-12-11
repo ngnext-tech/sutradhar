@@ -2489,6 +2489,47 @@ def review_pick_words() -> str:
     return f"Now, for a change written with Claude: {tool_words(p['cli'], p['model'])} ({p['how']})."
 
 
+TIME_UNITS = {"seconds": (("seconds", 1), ("minutes", 60), ("hours", 3600)), "minutes": (("minutes", 1), ("hours", 60))}
+
+
+def short_runner(name: str) -> str:
+    """A runner as he calls the machine: `runner-home` is home."""
+    return str(name or "").removeprefix("runner-")
+
+
+def in_units(key: str, value) -> tuple[str, str]:
+    """A length of time as a number and the largest unit it is a whole number of: 1800 seconds is (30, minutes)."""
+    unit = (SETTING_ROWS.get(key) or ("", "", ""))[2]
+    if unit not in TIME_UNITS or value in (None, ""):
+        return ("" if value is None else str(value)), unit
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return str(value), unit
+    name, size = next(((n, s) for n, s in reversed(TIME_UNITS[unit]) if v >= s and v % s == 0), TIME_UNITS[unit][0])
+    n = v / size
+    return (str(int(n)) if n == int(n) else f"{n:g}"), name
+
+
+def value_words(key: str, value) -> str:
+    """A value as he would say it: "30 minutes", "Yes", "Sutradhar picks"."""
+    if value is None or value == "":
+        return "nothing"
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    label, control, extra = SETTING_ROWS.get(key, ("", "text", ""))
+    if isinstance(extra, tuple):
+        return CHOICE_LABELS.get(str(value), str(value).capitalize())
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(x) for x in value) or "nothing"
+    if extra in TIME_UNITS:
+        n, unit = in_units(key, value)
+        return f"{n} {unit[:-1] if n == '1' else unit}"
+    if extra and isinstance(value, (int, float)):
+        return f"{value:g} {extra}"
+    return f"{value:g}" if isinstance(value, float) else str(value)
+
+
 def first_sentence(text: str) -> str:
     """The help line under a setting: its description up to the first full stop."""
     m = re.match(r"(.+?\.)(\s|$)", text or "")
@@ -2517,7 +2558,25 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
             shown = data[key] if key in data else ""
             source = ("the environment of this machine" if env else "settings.json" if key in data
                       else f"the default ({default})")
+        others = [(short_runner(r), value_words(key, v[key])) for r, v in sorted(per_runner.items())
+                  if isinstance(v, dict) and key in v and r != on and str(v[key]) != str(value)]
+        if on:
+            state = (f"Set for {short_runner(on)}: {settings.server()} uses {value_words(key, value)}" if mine is not None
+                     else f"Same as {settings.server()}: {value_words(key, value)}")
+            reset = mine is not None
+        elif env:
+            state, reset = "Set on this machine by its environment", False
+        elif key in data and str(data[key]) != str(default):
+            state, reset = f"Changed from {value_words(key, default)}", True
+        else:
+            state, reset = "", key in data
+        state = "; ".join(x for x in [state] + [f"{r} uses {v}" for r, v in others] if x)
+        num, unit_now = in_units(key, shown)
         rows.append({"key": key, "default": default, "value": value, "shown": shown, "changed": str(value) != str(default),
+                     "state": state, "reset": reset, "num": num, "unit_now": unit_now,
+                     "units": [n for n, _ in TIME_UNITS.get(extra if isinstance(extra, str) else "", ())],
+                     "default_num": in_units(key, default)[0] if not on else "", "default_unit": in_units(key, default)[1],
+                     "switch": isinstance(extra, tuple) and set(extra) == {"yes", "no"},
                      "in_file": key in data, "env": env, "source": source, "label": label, "control": control,
                      "choices": extra if isinstance(extra, tuple) else (), "unit": extra if isinstance(extra, str) else "",
                      "runners": [(r, v[key]) for r, v in sorted(per_runner.items()) if isinstance(v, dict) and key in v],
@@ -2543,11 +2602,33 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
         sections.append({"id": "other", "name": "Other", "groups": [("", other)]})
     with S.pool.connection() as c:
         held = limits_now(c)
-    return page(request, "settings.html", rows=rows, sections=sections, agents=agents, runners=runner_names(), notice=notice,
+        devices = c.execute("select label, created_at, last_ok_at, failures from push_subscriptions "
+                            "order by created_at").fetchall()
+    changes = [{**c, "label": (SETTING_ROWS.get(c.get("key")) or (str(c.get("key")),))[0],
+                "who_words": "You" if c.get("who") in ("owner", "console", None) else str(c.get("who")),
+                "on": short_runner(c.get("runner") or ""), "before_words": value_words(c.get("key"), c.get("before")),
+                "after_words": value_words(c.get("key"), c.get("after")), "when": change_when(c.get("at"))}
+               for c in settings.changes()]
+    versions = [{"name": settings.server(), "version": VERSION}] + [
+        {"name": short_runner(r), "version": v} for r, v in sorted(RUNNER_VERSIONS.items())]
+    return page(request, "settings.html", devices=devices, versions=versions,
+                differ=len({v["version"] for v in versions}) > 1, change_rows=changes, rows=rows, sections=sections, agents=agents, runners=runner_names(), notice=notice,
                 changes=settings.changes(), refused=refused, file=str(settings._file() or "settings.json"), on=on, source_url=settings.get("source_url"),
                 choice_labels=CHOICE_LABELS, review_pick=review_pick_words(),
                 agent_names=sorted(profiles.all_profiles()), usage=usage_now(), held=held, carries_now=[
                     {**r, "until_words": when_words(dt.datetime.fromtimestamp(r["until"], dt.timezone.utc))} for r in carries()])
+
+
+def change_when(at) -> str:
+    """When a change was made, as "9 Dec, 11:20"."""
+    try:
+        d = dt.datetime.strptime(str(at), "%Y-%m-%dT%H:%M:%S%z")
+    except ValueError:
+        return str(at or "")
+    return f"{d.day} {d.strftime('%b')}, {d.strftime('%H:%M')}"
+
+
+RUNNER_VERSIONS: dict[str, str] = {}     # the version each runner says it runs, when it asks for work
 
 
 def runner_names() -> list[str]:
@@ -2562,7 +2643,8 @@ def runner_names() -> list[str]:
 
 
 @app.post("/settings/set")
-def settings_set(request: Request, key: str = Form(...), value: str = Form(""), where: str = Form(""), _: str = Depends(owner)):
+def settings_set(request: Request, key: str = Form(...), value: str = Form(""), where: str = Form(""), unit: str = Form(""),
+                 _: str = Depends(owner)):
     """The owner changes one setting from the Settings page: in this server's file, or for one runner
     (kept here under "runners" and copied to that runner's own machine at its next sync). An empty
     value takes the setting out, so the value comes from the top of the file or the default."""
@@ -2570,6 +2652,14 @@ def settings_set(request: Request, key: str = Form(...), value: str = Form(""), 
         raise HTTPException(400, "no such setting")
     if where and where not in runner_names():
         raise HTTPException(400, "no such runner")
+    base = (SETTING_ROWS.get(key) or ("", "", ""))[2]
+    scale = dict(TIME_UNITS.get(base if isinstance(base, str) else "", ())).get(unit, 1)
+    if scale != 1 and value.strip():
+        try:
+            n = float(value) * scale
+            value = str(int(n)) if n == int(n) else str(n)
+        except ValueError:
+            pass                                    # refused below with the setting's own words
     try:
         settings.change(key, settings.parse(key, value) if value.strip() else None, where)
     except ValueError as e:                        # said on the page itself; the reason never travels in a link
@@ -2581,6 +2671,26 @@ def settings_set(request: Request, key: str = Form(...), value: str = Form(""), 
     if request.headers.get("x-requested-with") == "fetch":       # what was stored at that level, not what applies here
         return JSONResponse({"ok": True, "value": str(settings.parse(key, value)) if value.strip() else ""})
     return RedirectResponse(f"/settings?saved={key}" + (f"&for={where}" if where else "") + f"#setting-{key}", status_code=303)
+
+
+@app.post("/settings/reset")
+def settings_reset(request: Request, key: str = Form(...), where: str = Form(""), _: str = Depends(owner)):
+    """Reset: the value is taken out at that level, so the default (or the server's value, for a runner) applies."""
+    if key not in settings.DEFAULTS or (where and where not in runner_names()):
+        raise HTTPException(400, "no such setting or runner")
+    settings.change(key, None, where)
+    return RedirectResponse(f"/settings" + (f"?for={where}" if where else "") + f"#setting-{key}", status_code=303)
+
+
+@app.post("/settings/undo")
+def settings_undo(request: Request, at: str = Form(...), key: str = Form(...), where: str = Form(""), _: str = Depends(owner)):
+    """Undo one change listed under Changes: the value before it is put back, and that is a change of its own."""
+    c = next((c for c in settings.changes(200) if c.get("at") == at and c.get("key") == key
+              and (c.get("runner") or "") == where), None)
+    if not c or key not in settings.DEFAULTS:
+        raise HTTPException(404, "that change is not in the list")
+    settings.change(key, c.get("before"), where)
+    return RedirectResponse("/settings#changes", status_code=303)
 
 
 @app.get("/routines", response_class=HTMLResponse)
@@ -2733,6 +2843,9 @@ def api_claim(ctx=Depends(signed)):
     jobs for one agent (a setting). See migration 0011 and docs/SURVIVE.md."""
     who = runner_only(ctx[0])
     SEEN[who] = time.time()
+    said = (ctx[1] or {}).get("version") if isinstance(ctx[1], dict) else None
+    if said and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,30}", str(said)):
+        RUNNER_VERSIONS[who] = str(said)
     with S.pool.connection() as c:
         if who in TOLD_DOWN:
             TOLD_DOWN.discard(who)

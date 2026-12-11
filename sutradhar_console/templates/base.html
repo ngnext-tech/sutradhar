@@ -22,14 +22,16 @@
   <a class="icon menu" href="#side" data-open="side" aria-label="Agents and pages" aria-controls="side"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></a>
   {% block bar %}{% endblock %}
 </header>
-{% for l in limits %}<form class="limit" role="status" method="post" action="/limits/release">{{ l.text }}
+{% set notices = (limits | length) + (carrying | length) + (warnings | length) %}{% if notices > 2 %}<details class="notices"><summary>{{ notices }} notices</summary>{% endif %}
+{% for l in limits %}<form class="limit" role="status" method="post" action="/limits/release"><span class="lt" title="{{ l.text | replace("runner-", "") }}">{{ l.text | replace("runner-", "") }}</span>
   <input type="hidden" name="runner" value="{{ l.runner }}"><input type="hidden" name="cli" value="{{ l.cli }}"><input type="hidden" name="model" value="{{ l.model }}">
   <button type="submit" class="quiet" title="If the limit is already over (credits bought, or reset), the held jobs start now. If it is not, they are held again.">Try now</button>
   {% for t in tools_offered if t != l.cli %}<button type="submit" class="quiet" formaction="/limits/carry" name="tool" value="{{ t }}" title="Until the reset, this work is done with {{ t }}: the held jobs now, and new work as it comes. The agents stay the same.">Carry on with {{ t }}</button>{% endfor %}</form>{% endfor %}
-{% for r in carrying %}<form class="limit carry" role="status" method="post" action="/limits/carry">{{ r.text }}
+{% for r in carrying %}<form class="limit carry" role="status" method="post" action="/limits/carry"><span class="lt" title="{{ r.text | replace("runner-", "") }}">{{ r.text | replace("runner-", "") }}</span>
   <input type="hidden" name="cli" value="{{ r.cli }}"><input type="hidden" name="model" value="{{ r.model }}"><input type="hidden" name="tool" value="">
   <button type="submit" class="quiet">Stop</button></form>{% endfor %}
-{% for w in warnings %}<p class="limit warn" role="status">{{ w.text }}</p>{% endfor %}
+{% for w in warnings %}<p class="limit warn" role="status"><span class="lt" title="{{ w.text | replace("runner-", "") }}">{{ w.text | replace("runner-", "") }}</span></p>{% endfor %}
+{% if notices > 2 %}</details>{% endif %}
 <main>{% block main %}{% endblock %}{% include "_made.html" %}</main>
 </div>
 {% block panel %}{% endblock %}

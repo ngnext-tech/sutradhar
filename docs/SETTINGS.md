@@ -76,7 +76,7 @@ Changing the answer needs no restart; the runner reads it again on every pass. C
 
 ## Changing a setting from the console
 
-The console's Settings page (`/settings`, linked from Activity) shows every key of the first table, with its value on the server, the values a runner has of its own, and what it does. Under each is a box to change it, and where it applies: here, on the server, or for one runner.
+The console's Settings page (`/settings`, from the owner's menu) shows every key of the first table in plain words, with its value said against the default and the other machines, and a control that fits it; the key, the file and where the value comes from are behind each row's Details (`docs/CONSOLE.md`). It changes a value here, on the server, or for one runner; Reset takes a value out, and Undo under Changes puts back the value a change replaced.
 
 - **The value is checked first.** A number must be a whole number of 1 or more (`poll_seconds`: 0.2 to 3600 seconds); a word must be one the key knows; `helper_tool` takes only tools Sutradhar can start; `blocked_sites` must name at least one host; `source_url` must be a web address. A value that does not fit is refused with what the key takes, and the file is not touched.
 - **The file is changed safely.** The file as it was is copied into `settings-backups/` beside it first (the last 30 are kept); the new file replaces the old one in one step; only the one key changes, and every other key, those read at start included, stays as it was. A file that cannot be read is never written over. Each change is written to `settings-backups/changes.jsonl` (when, who, which key, for which runner, before and after) and the latest are listed on the page.

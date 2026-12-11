@@ -404,30 +404,41 @@
   }
 
   // Settings: a change is saved as it is made, and says so in its row; the search box narrows the rows.
+  // The whole row is sent (a value, and the unit of a length of time); Reset and Undo go to the server as forms.
   var setChain = Promise.resolve();          // one save at a time on the whole page, in the order made
-  document.querySelectorAll("form.setrow").forEach(function (form) {
-    var out = form.querySelector(".saved"), field = form.elements.value, was = field ? field.value : "";
+  document.querySelectorAll('form.setrow[action="/settings/set"]').forEach(function (form) {
+    var out = form.querySelector(".saved"), num = form.querySelector('input[type="number"]');
+    function data() { var d = {}; new FormData(form).forEach(function (v, k) { d[k] = v; }); if (!("value" in d)) { d.value = ""; } return d; }
+    var was = JSON.stringify(data());
     document.body.classList.add("js");
     function save() {
-      if (!field) { return; }
-      if (field.validity && field.validity.badInput) {           // not a number: never read as "take it out"
+      if (num && num.validity && num.validity.badInput) {           // not a number: never read as "take it out"
         out.hidden = false; out.classList.add("bad"); out.textContent = "Not a number: nothing was saved."; return;
       }
-      if (field.value === was) { return; }
-      var sent = field.value; was = sent;
+      var d = data(), sent = JSON.stringify(d);
+      if (sent === was) { return; }
+      was = sent;
       out.hidden = false; out.classList.remove("bad"); out.textContent = "Saving";
       setChain = setChain.then(function () {
-        return post(form.getAttribute("action"), { key: form.elements.key.value, value: sent, where: form.elements.where.value })
-          .then(function (j) {
-            if (field.value !== sent) { out.textContent = "Changed again"; return; }      // that change saves when he leaves the box
-            out.textContent = sent === "" ? "Taken out" : "Saved";
-            if (field.tagName === "INPUT" && j.value !== undefined) { field.value = j.value; was = j.value; }
+        return post(form.getAttribute("action"), d)
+          .then(function () {
+            if (JSON.stringify(data()) !== sent) { out.textContent = "Changed again"; return; }   // that change saves next
+            out.textContent = d.value === "" ? "Taken out" : "Saved";
           })
           .catch(function (e) { out.classList.add("bad"); out.textContent = e.message; was = null; });
       });
     }
-    form.addEventListener("submit", function (ev) { ev.preventDefault(); save(); });
-    if (field) { field.addEventListener("change", save); }
+    form.addEventListener("submit", function (ev) {
+      if (ev.submitter && ev.submitter.getAttribute("formaction")) { return; }       // Reset: an ordinary post
+      ev.preventDefault(); save();
+    });
+    form.addEventListener("change", save);
+    form.querySelectorAll(".step").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var v = parseFloat(num.value || num.placeholder || "0") + parseFloat(b.dataset.step);
+        num.value = String(Math.max(0, v)); save();
+      });
+    });
   });
   var setfind = document.getElementById("setfind");
   if (setfind) {

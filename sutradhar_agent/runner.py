@@ -1277,7 +1277,7 @@ def main() -> int:
             time.sleep(1)
             continue
         try:
-            job = api.call("POST", "/api/jobs/claim")["job"]
+            job = api.call("POST", "/api/jobs/claim", {"version": about.VERSION})["job"]
             if offline:
                 log("console reachable again")
                 offline = False

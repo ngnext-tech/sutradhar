@@ -5,18 +5,7 @@
 {% block main %}
 <div class="head"><h1>Activity</h1></div>
 <ul class="counts">{% for s in statuses %}<li><b>{{ counts.get(s, 0) }}</b> {{ s }}</li>{% endfor %}</ul>
-<h2>Notifications</h2>
-<div id="push" class="pushbox" hidden>
-  <p id="push-state" class="hint"></p>
-  <div class="acts">
-    <button id="push-on" type="button" hidden>Turn on for this device</button>
-    <button id="push-off" type="button" class="alt" hidden>Turn off for this device</button>
-    <button id="push-test" type="button" class="quiet" hidden>Send a test</button>
-  </div>
-</div>
-<p id="push-none" class="hint">This browser cannot show notifications from this page.</p>
-{% if devices %}<ul class="plain">{% for d in devices %}<li>{{ d.label[:70] or "a browser" }}<br><span class="hint">on since <time datetime="{{ d.created_at.isoformat() }}">{{ d.created_at.strftime("%Y-%m-%d %H:%M") }}</time>{% if d.last_ok_at %}, last delivered <time datetime="{{ d.last_ok_at.isoformat() }}">{{ d.last_ok_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if d.failures %}, {{ d.failures }} failed{% endif %}</span></li>{% endfor %}</ul>
-{% else %}<p class="empty">No device has notifications turned on.</p>{% endif %}
+<p class="hint">Notifications for this device, and your other devices, are under <a href="/settings#notifications">Settings</a>.</p>
 <h2>Runners</h2>
 {% if runners %}<ul class="plain">{% for r in runners %}<li><b>{{ r.runner }}</b> last seen <time datetime="{{ r.seen.isoformat() }}">{{ r.seen.strftime("%Y-%m-%d %H:%M") }}</time></li>{% endfor %}</ul>
 {% else %}<p class="empty">No runner has taken a job yet.</p>{% endif %}

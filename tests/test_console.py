@@ -2273,7 +2273,7 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
         c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t' where id = %s", (two,))
     page = client.get("/activity")
     if page.status_code == 200:                                           # the owner is signed in when the whole file runs
-        assert '<form class="limit" role="status" method="post" action="/limits/release">claude has reached its usage limit on runner-t.' in page.text
+        assert '<form class="limit" role="status" method="post" action="/limits/release"><span class="lt" title="claude has reached its usage limit on t.' in page.text
         assert '>Try now</button>' in page.text
     # a second job held for the same tool on the same runner is not a second alert
     with console.S.pool.connection() as c:
@@ -2627,7 +2627,7 @@ def test_a_window_nearly_full_is_said_before_it_runs_out_and_a_repeated_unknown_
     assert [w["text"][:44] for w in console.warnings_now()] == ["claude Fable is at 95% of its weekly limit o"]
     page = client.get("/activity")
     if page.status_code == 200:
-        assert '<p class="limit warn" role="status">claude Fable is at 95% of its weekly limit on runner-t.' in page.text
+        assert '<p class="limit warn" role="status"><span class="lt" title="claude Fable is at 95% of its weekly limit on t.' in page.text
     console.WINDOWS.clear()
     # a failure that comes back with the same message and is no known limit: said once
     told.clear()
@@ -2691,14 +2691,14 @@ def test_the_settings_page_shows_every_setting_and_every_agent(site):
         return
     for key in settings.DEFAULTS:
         assert f'id="setting-{key}"' in page.text, key
-    assert 'href="/talk/helper"' in page.text and "not separate programs" in page.text
+    assert 'id="agents"' not in page.text                    # the agents' list left Settings (0.9.83): the sidebar has them
     # in sections, each row a plain label with its key in small print and a control that fits it
     for part in ('id="general"', 'id="machines"', 'id="tools"', 'id="permissions"', 'id="usage"', 'id="changes"'):
         assert part in page.text, part
     assert "Jobs a machine works on at once" in page.text and '<select id="v-copy_transcripts"' in page.text
     assert '<input id="v-poll_seconds" name="value" type="number" step="any" min="0" value=""' in page.text   # not set: empty
-    assert "the default (3.0)" in page.text, "default"
-    assert "not set here</option>" in page.text, "option"
+    assert "the default (3.0)" in page.text, "default"                 # behind Details
+    assert ">the default</option>" in page.text, "option"
     other = client.get("/settings?for=runner-t").text                 # a runner's view never shows the server's values as its own
     assert "not set for runner-t here: its own machine" in other
 
@@ -2725,7 +2725,7 @@ def test_the_owner_changes_a_setting_from_the_settings_page_and_a_runner_gets_it
         {"runner": "runner-t", "values": {"helper_tool": "grok, codex"}}                           # what the runner takes home
     assert signed(client, remote["runner-u"], "GET", "/api/sync").json()["settings"]["values"] == {}
     page = client.get("/settings").text
-    assert "per_agent" in page and "(not set) &rarr; 3" in page and "for runner-t" in page
+    assert "“Jobs one agent works on at once” from nothing to 3." in page and " on t from " in page
     # one runner's values: shown as that runner has them, saved for it; a change as it is made answers in JSON
     page = client.get("/settings?for=runner-t").text
     assert 'value="grok, codex"' in page and "set for runner-t on this page" in page
@@ -2746,6 +2746,61 @@ def test_the_owner_changes_a_setting_from_the_settings_page_and_a_runner_gets_it
     assert "per_agent" not in json.loads(f.read_text(encoding="utf-8")) and settings.get("per_agent") == 2
     assert "runners" not in json.loads(f.read_text(encoding="utf-8"))
     assert len(list((root / "data" / "settings-backups").glob("settings.json.*"))) >= 3
+
+
+def test_settings_speak_his_words_and_every_change_can_be_undone(site):
+    """0.9.83: Settings he can read and change like settings. No key, path, runner name or count of seconds over two
+    minutes shows before Details is opened; a length of time is given in its unit; a value says what it is against the
+    default; Reset and Undo put it back; each machine says which version it runs; notifications live here."""
+    import re as re_
+    from sutradhar_agent import settings
+    client, console, remote, root = site
+    client.post("/login", data={"password": "a long password"})
+
+    def seen(path):
+        html = client.get(path).text
+        html = re_.sub(r"(?s)<details class=\"setdetails\">.*?</details>|<script.*?</script>|<style.*?</style>", " ", html)
+        html = re_.sub(r"(?s)<option[^>]*>", " ", html)               # an option's value is not shown; its words are
+        return re_.sub(r"\s+", " ", re_.sub(r"(?s)<[^>]+>", " ", html))
+
+    text = seen("/settings")
+    around = lambda w: [text[max(0, m.start() - 90):m.end() + 40] for m in re_.finditer(re_.escape(w), text)][:3]
+    for key in settings.DEFAULTS:
+        assert not re_.search(r"\b" + key + r"\b", text), (key, around(key))
+    for w in ("settings.json", "/home/", "runner-"):
+        assert w not in text, (w, around(w))
+    assert not [n for n in re_.findall(r"(\d+) seconds", text) if int(n) > 120], re_.findall(r"\d+ seconds", text)
+    assert "Saved as you change it. Every change can be undone under Changes." in text
+    assert "Notifications" in text and 'id="push-on"' in client.get("/settings").text
+    assert 'id="push-on"' not in client.get("/activity").text and "usage not reported yet" not in client.get("/waiting").text
+    # a length of time in its unit: 30 minutes is kept as 1800 seconds and shown as 30 minutes, changed from 30 minutes' default
+    r = client.post("/settings/set", data={"key": "job_timeout_seconds", "value": "45", "unit": "minutes", "where": ""})
+    assert r.status_code == 303 and settings.get("job_timeout_seconds") == 2700
+    page = client.get("/settings").text
+    row = page[page.index('id="setting-job_timeout_seconds"'):page.index("</form>", page.index('id="setting-job_timeout_seconds"'))]
+    assert 'value="45"' in row and '<option value="minutes" selected>' in row and "Changed from" in row and "Reset" in row
+    # Reset takes it out; Undo puts back what a change replaced, and is a change of its own
+    client.post("/settings/reset", data={"key": "job_timeout_seconds", "where": ""})
+    assert "job_timeout_seconds" not in json.loads((root / "data" / "settings.json").read_text(encoding="utf-8"))
+    client.post("/settings/set", data={"key": "per_agent", "value": "3", "where": ""})
+    text = seen("/settings")
+    assert "You changed “Jobs one agent works on at once” from nothing to 3." in text
+    last = settings.changes(1)[0]
+    client.post("/settings/undo", data={"at": last["at"], "key": "per_agent", "where": ""})
+    assert "per_agent" not in json.loads((root / "data" / "settings.json").read_text(encoding="utf-8"))
+    assert settings.changes(1)[0]["before"] == 3 and settings.changes(1)[0]["after"] is None
+    # a yes or no is a switch; a runner's view says what it shares with the server
+    page = client.get("/settings").text
+    assert 'type="radio" name="value" value="yes"' in page and 'type="radio" name="value" value="no"' in page
+    assert "Same as " in seen("/settings?for=runner-t")
+    # each machine's version, as its runner says when it asks for work; a machine behind is said plainly
+    api = Via(client, remote["runner-u"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    api.call("POST", "/api/jobs/claim", {"version": "0.9.79"})
+    text = seen("/settings")
+    assert "Sutradhar 0.9.79" in text and f"Sutradhar {console.VERSION}" in text and "do not all run the same version" in text
+    console.RUNNER_VERSIONS.clear()
 
 
 def test_the_frame_lists_agents_pinned_first_then_by_activity_and_the_panel_shows_one(site):
