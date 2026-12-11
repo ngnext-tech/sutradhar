@@ -340,7 +340,7 @@ The tunnel only dials out and opens no port. Sign-ins and refusals are logged: `
 
 ### The standby console (second machine, Windows)
 
-A small console on the second machine for when the server cannot be reached. It listens on `127.0.0.1` only and is reached under its own public name through a tunnel that machine dials out. It reads the working copy. An answer given there is signed with the owner's key on that machine and waits in the outbox. It takes answers on tickets only, and only while the server is unreachable.
+A small console on the second machine for when the server cannot be reached. It listens on `127.0.0.1` only and is reached under its own public name through a tunnel that machine dials out. It reads the working copy. An answer given there is signed with the owner's key on that machine and waits in the outbox. It takes answers on tickets only, and only while the server is unreachable. When the server is back, a runner sends the outbox on; an Answer given there is then stored and, where answers start work (`answer_starts_work`), sent to an agent in the same step, exactly as one given on the ticket page; if that cannot be done the answer stays in the outbox and is sent again. Upgrading from 0.9.83 or earlier: an Answer already waiting in the outbox from before the upgrade is only recorded, not sent to an agent. Before upgrading, let the outbox empty (the server reachable, the runner running), or after it, look at those tickets and answer again where work should start.
 
 1. Make its name: run `deploy/cf_access_setup.py` as above with `--hostname <standby.your-domain> --block access_standby --out <dir>`.
 2. After `install-laptop.ps1`, from the repository root:

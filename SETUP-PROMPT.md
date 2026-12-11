@@ -86,7 +86,7 @@ bin/sut new --title "Sutradhar is installed" --ask "Confirm you can see and answ
 ~/sutradhar/venv/bin/python -m sutradhar_db verify --as console
 ```
 
-Check: `sut new` prints a ticket number, `verify` exits 0, and the owner sees the ticket under "Waiting on me" in the console and answers it there.
+Check: `sut new` prints a ticket number, `verify` exits 0, and the owner sees the ticket under "Waiting on me" in the console and closes it there with **Already done** and a few words. Not **Answer**: an answer on a ticket is sent on to the agent that worked it or to the chief (`answer_starts_work`, `docs/INTAKE.md`), so once a chief is set it starts a real model run. **Note only** records words and starts nothing.
 
 **10. Write down what you installed.** In the data folder, write `state/INFRA.md` (the machine by role, the user, the address and port the console listens on, the paths, the service names, what was installed and when, and the owner's answer about copying transcripts; never a secret value) and `state/NOW.md` (the version, what runs since when, what waits on the owner, the next safe step). The owner's next agent starts from these two files.
 

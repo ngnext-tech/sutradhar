@@ -479,3 +479,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - The evidence check fetched every web address with GET and took a 405 as "not there"; an address that takes only a POST was refused as evidence. Rule: a 405 is an address that answers.
 - `sut` printing a ticket into a pipe on Windows stopped with UnicodeEncodeError on an arrow, because a pipe there is written in the old code page. The shell wrapper, run from Git Bash on Windows, put a POSIX path into `PYTHONPATH` for a Windows Python, so the command did not start at all. Rule: a command for agents is run once on each machine the way an agent runs it (into a pipe, from each shell it has) before it is called working there.
 - The settings save made its kept copy, pushing an older one out, before it opened the record of changes; and a full disk while the record line was written out raised after the save, because the line was flushed only when the file closed. Rule: open everything a step needs before the first irreversible part of it, and guard the close of a buffered file as well as its write.
+
+## 2026-12-12: a review of 0.9.84 found the answer and its outcome could each be lost or doubled
+
+- Expected: an Answer on a ticket starts one job, and a job's end is always heard on its ticket.
+- Happened: the answer and the job it started were stored in two transactions, as were a job's end and its outcome, so a failure between them left a ticket open with nobody working it, and a retried form queued a second job. A job that failed while other work on its ticket was queued left no trace. A test copy sent to the server with `git archive` from a Windows clone with `core.autocrlf=true` had CRLF line ends, so the shell wrapper failed there although the commit was right.
+- Wrong model: "the first write is the one that matters, the follow-up is best effort"; and "an archive of a tree is the tree's bytes".
+- Rule: a state change and the step it promises are stored in one transaction, or the step is marked as due and retried by the sweep; a failure is always written where the owner looks. Copies for testing are made with `git -c core.autocrlf=false archive`.

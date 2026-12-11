@@ -22,7 +22,7 @@ The file is read again when it changes. The keys in the first table need no rest
 | Key | Default | What it does | Read by |
 |---|---|---|---|
 | `server_name` | `the server` | What the texts call the machine that holds the ledger and the console: in the console, in what `sut` prints and in what agents are told | console, runners, `sut` |
-| `per_agent` | `2` | Running jobs one agent may have at once. Jobs that are connected still wait for each other whatever this is (`docs/SURVIVE.md`) | console |
+| `per_agent` | `2` | Running jobs one agent may have at once. Jobs that are connected still wait for each other whatever this is, except that a review waits only for other reviews (`docs/SURVIVE.md`) | console |
 | `parallel` | `2` | Jobs one runner works on at once. Per runner under `runners`; `--parallel` on the runner's command line comes first (the runner's view of Settings says so) | runner |
 | `job_timeout_seconds` | `1800` | How long one job may run before the runner stops it. `--timeout` comes first | runner |
 | `poll_seconds` | `3.0` | How often an idle runner asks for work. `--poll` comes first | runner |

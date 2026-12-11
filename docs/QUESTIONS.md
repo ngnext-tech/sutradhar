@@ -43,6 +43,8 @@ agent that ships on it has acted on a guess about the answer it never gave. The 
   Sutradhar job: an owner's own Claude Code session may run a hook of his, but it steps aside inside a job.
 
 - Grok has no read-only mode: for it the rule is only words in the prompt.
-- Only messages the owner sends on the Talk page are marked. Work an agent hands another (`sut call`), routines and
-  reviews are not questions of his.
+- Only the owner's own words are marked: a message he sends on the Talk page, and an answer he gives on a ticket
+  (Answer) that starts work. A job started from such an answer that has a "?" answers and stops: it changes
+  nothing, and no `TO <agent>:` line in its answer is sent on. Work an agent hands another (`sut call`), routines
+  and reviews are not questions of his.
 - The mark is per message: a later message with a "?" is answered only, even if it also says go.
