@@ -107,3 +107,18 @@ def test_a_reset_is_read_however_it_is_written():
     assert r(f"usage limit reached|{int(now) + 3600}") == 62
     assert r("resets Mar 30, 1am (Asia/Kolkata)") == limits.MOST_HELD_MINUTES      # never longer than eight days
     assert adapters.limit_minutes("the file was not found", now) is None
+
+
+@pytest.mark.parametrize("text", [
+    'Error: Internal error: { "message": "API error (status 402 Payment Required): Grok Build usage balance exhausted", "http_status": 402 }',
+    "Your usage balance is exhausted. Top up to continue.",
+    "Credit balance is too low",
+])
+def test_an_empty_balance_is_out_of_credits_not_a_limit_that_resets(text):
+    """0.9.84: grok's 402 "usage balance exhausted" was read as a limit that resets on a timer, so its work was tried
+    again every half hour. A used-up balance comes back only when someone pays: it is out of credits."""
+    assert limits.out_of_credits(text) and limits.said_limit(text)
+
+
+def test_a_number_402_alone_is_not_an_empty_balance():
+    assert not limits.out_of_credits("stopped at line 402 of the file")

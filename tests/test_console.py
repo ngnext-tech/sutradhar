@@ -94,7 +94,8 @@ def test_waiting_list_and_answer_in_the_owners_name(site):
     assert client.post("/ticket/T-0001/answer", data={"action": "answer", "text": "  "}).status_code == 400
     r = client.post("/ticket/T-0001/answer", data={"action": "answer", "text": "Launch on the 12th"},
                     headers={"X-Requested-With": "fetch"})
-    assert r.json() == {"ticket": "T-0001", "seq": 2, "status": "open"}
+    assert r.json() == {"ticket": "T-0001", "seq": 2, "status": "open",     # no agent has worked it and there is no chief
+                        "said": "Answered. Nobody was sent: no agent has worked this ticket and there is no chief."}
     with console.S.pool.connection() as c:
         e = c.execute("select writer, kind, payload from events where ticket_id = 'T-0001' and seq = 2").fetchone()
         _, problems = store.verify_ledger(c)
@@ -4154,5 +4155,155 @@ def test_work_held_for_credits_waits_for_the_owner_not_three_hours(site):
         assert left > 7.9
     finally:
         console.CREDITS_OUT.pop("codex", None)
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
+
+
+def test_an_answer_on_a_ticket_starts_work_and_the_outcome_comes_back_to_it(site, monkeypatch):
+    """0.9.84. Answer on a ticket only recorded his words: the ticket left his Waiting list as "open" and nobody worked
+    it. And a job that ended without writing to its ticket left the ticket silent for days. Now an answer is sent, as
+    one job carrying the ticket, to the agent that last worked it; a ticket job that changes nothing on its ticket puts
+    its answer (or why it failed) there, and the ticket comes back to his Waiting list."""
+    client, console, remote, _ = site
+    from sutradhar_agent import adapters, runner
+    fetch = {"X-Requested-With": "fetch"}
+    client.post("/login", data={"password": "a long password"})
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0841", "ticket.created", {"fields": dict(FIELDS, id="T-0841", title="Fix the contact form")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0841", runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done' where id = %s", (old,))
+    said = []
+    answer_with = {"text": "Released; the form answers."}
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
+        said.append(prompt), answer_with.get("result") or adapters.Result(True, answer_with["text"], 0))[1])
+
+    def answer(text: str) -> dict:
+        r = client.post("/ticket/T-0841/answer", data={"action": "answer", "text": text}, headers=fetch)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def ticket() -> tuple[dict, list]:
+        with console.S.pool.connection() as c:
+            t = c.execute("select status, fields from tickets where id = 'T-0841'").fetchone()
+            log = c.execute("select writer, kind, payload from events where ticket_id = 'T-0841' order by seq").fetchall()
+        return t, log
+
+    # 1. His answer goes to the agent that last worked the ticket; the job comes back to the ticket and his list.
+    got = answer("Yes, release the fix")
+    assert got["status"] == "open" and got["sent_to"] == "helper" and got["said"] == "Sent to helper; the outcome will come back to this ticket."
+    answer_got_once = got["job"]
+    t, log = ticket()
+    assert log[-1]["writer"] == "console" and log[-1]["payload"]["text"].startswith(f"Answer sent to helper, job {got['job'][:8]}.")
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == answer_got_once and job["ticket_id"] == "T-0841" and job["created_by"] == "owner"
+    runner.handle(job, api, "runner-t", 60)
+    assert "Yes, release the fix" in said[-1] and "Before you finish: the ticket hears the outcome" in said[-1]
+    t, log = ticket()
+    assert t["status"] == "waiting-owner" and t["fields"]["waiting_on"] == "owner"
+    assert t["fields"]["next_step"] == f"Read the outcome of job {got['job'][:8]} and say what next"
+    assert [e["payload"].get("text") for e in log if e["writer"] == "helper"] == ["Released; the form answers."]
+    assert log[-1]["writer"] == "console" and "Its answer is the note above." in log[-1]["payload"]["note"]
+    assert answer("Yes, release the fix")["job"] != got["job"]          # a second answer is a second job, not the first again
+
+    # 2. A job that writes the outcome itself is left alone.
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    helper = Via(client, remote["helper"])
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
+        helper.event("T-0841", "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
+                                                          "next_step": "Say which day the form goes live"}}),
+        adapters.Result(True, "Asked him which day.", 0))[1])
+    runner.handle(job, api, "runner-t", 60)
+    t, log = ticket()
+    assert t["fields"]["next_step"] == "Say which day the form goes live" and log[-1]["writer"] != "console"
+
+    # 3. A job that fails says why on the ticket, and the ticket comes back.
+    got = answer("Go live on Monday")
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: adapters.Result(False, "", 1, error="the build broke at step 3"))
+    runner.handle(job, api, "runner-t", 60)
+    t, log = ticket()
+    assert t["status"] == "waiting-owner" and log[-1]["payload"]["note"].startswith(f"Job {got['job'][:8]} (helper) did not finish: ")
+    assert "the build broke at step 3" in log[-1]["payload"]["note"]
+
+    # 4. Note only, Already done and Drop start nothing; with the setting off, an answer is only recorded.
+    with console.S.pool.connection() as c:
+        n = c.execute("select count(*) as n from jobs where ticket_id = 'T-0841'").fetchone()["n"]
+    assert "sent_to" not in client.post("/ticket/T-0841/answer", data={"action": "note", "text": "a note"}, headers=fetch).json()
+    from sutradhar_agent import settings
+    settings.change("answer_starts_work", "no")
+    try:
+        got = answer("Only record this")
+        assert got["status"] == "open" and "sent_to" not in got and "said" not in got
+    finally:
+        settings.change("answer_starts_work", None)
+    with console.S.pool.connection() as c:
+        assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0841'").fetchone()["n"] == n
+
+    # 5. Nobody has worked a ticket and there is no chief: recorded, and he is told nobody was sent.
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-0842", "ticket.created", {"fields": dict(FIELDS, id="T-0842", title="Untouched")})
+    r = client.post("/ticket/T-0842/answer", data={"action": "answer", "text": "Do it"}, headers=fetch).json()
+    assert "sent_to" not in r and r["said"].startswith("Answered. Nobody was sent")
+
+    # 6. An answer given on the standby console arrives later through a runner, signed by him: it starts work too.
+    from sutradhar_console import decisions
+    kind, payload = decisions.owner_change({"status": "waiting-owner"}, "answer", "From the standby: ship it")
+    body = signing.make_body(console.S.owner.name, "T-0841", kind, payload)
+    stored = signed(client, remote["runner-t"], "POST", "/api/events",
+                    {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id})
+    assert stored.status_code == 200, stored.text
+    with console.S.pool.connection() as c:
+        j = c.execute("select agent, payload from jobs where ticket_id = 'T-0841' and state = 'queued'").fetchall()
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert [x["agent"] for x in j] == ["helper"] and "From the standby: ship it" in j[0]["payload"]["instruction"]
+
+
+def test_a_reply_bound_in_a_chat_reaches_its_ticket_and_the_last_job_brings_it_back(site, monkeypatch):
+    """T-0174: the owner's yes was bound to the ticket in a chat, the work was done and said in the chat, and the
+    ticket heard nothing for six days. The agent's answer now goes on each ticket his reply was bound to. And a ticket
+    that other work is still queued or running for is not brought back by the first job to end."""
+    client, console, remote, _ = site
+    from sutradhar_agent import adapters, runner
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0843", "ticket.created", {"fields": dict(FIELDS, id="T-0843", status="open", title="Bound")})
+        jid = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t",
+                                payload={"instruction": "yes", "reply_thread": "agent/helper", "bound": [{"id": "T-0843", "title": "Bound"}]})
+        later = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0843", runner="runner-u", payload={"instruction": "next part"})
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: adapters.Result(True, "Fixed and live.", 0))
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == str(jid)
+    runner.handle(job, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        t = c.execute("select status from tickets where id = 'T-0843'").fetchone()
+        notes = [r["payload"].get("text") for r in c.execute("select payload from events where ticket_id = 'T-0843' and writer = 'helper'")]
+    assert notes == ["Fixed and live."] and t["status"] == "open"            # other work on it waits: not back yet
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = %s", (later,))
+
+
+def test_a_tool_out_of_credits_in_the_proof_of_the_check_is_held_not_blamed_on_the_check(site, monkeypatch):
+    """0.9.84: a proof of the check that failed because the tool's account was empty failed the job with a reason that
+    blamed the check. It is held as out of credits, as a run that met the empty balance is."""
+    client, console, remote, _ = site
+    from sutradhar_agent import adapters, runner
+    api = Via(client, remote["runner-t"])
+    why = adapters.credits_reason("claude", "9.9.9", "API error (status 402 Payment Required): usage balance exhausted")
+    assert adapters.proof_out_of_credits(why) and "not at fault" in why
+    monkeypatch.setattr(runner, "gate_unproven", lambda cli="claude": why)
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "x"})
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    try:
+        runner.handle(job, api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            j = c.execute("select state, result from jobs where id = %s", (jid,)).fetchone()
+        assert j["state"] == "queued" and j["result"]["held_how"] == "credits" and "claude" in console.CREDITS_OUT
+    finally:
+        console.CREDITS_OUT.pop("claude", None)
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))

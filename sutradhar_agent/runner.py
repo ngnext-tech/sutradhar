@@ -158,6 +158,19 @@ def gate_unproven(cli: str = "claude") -> str:
         return str(e)
 
 
+def held_for_credits(api: Client, jid: str, cli: str, model: str, unproven: str) -> bool:
+    """A proof of the check that failed because the tool's account is out of credits: the job is held as out of
+    credits (the console passes the tool over until a run succeeds or the owner presses Try now; a review moves to
+    another tool), not failed as if the check were at fault. False when that is not why, or the console said no."""
+    if not adapters.proof_out_of_credits(unproven):
+        return False
+    held = api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": limits.CREDITS_WAIT_MINUTES, "cli": cli, "model": model,
+                                                      "how": "credits", "reason": unproven[-200:]})
+    if held.get("ok"):
+        log(f"job {jid[:8]} held: {cli} is out of credits, so the check could not be tested; the check is not at fault")
+    return bool(held.get("ok"))
+
+
 HELPER_SAID: dict = {"why": None}
 
 
@@ -499,6 +512,15 @@ def moved_to(pr: profiles.Profile, to: str, job: dict) -> tuple[profiles.Profile
     return pr, p
 
 
+OUTCOME_RULE = (
+    "## Before you finish: the ticket hears the outcome\n\n"
+    "This work is for ticket {tids}. Before you give your final answer, write the outcome to the ticket yourself: "
+    "done with evidence that can be checked now (`sut set {tid} status=done evidence='[\"...\"]' --note \"...\"`: "
+    "a commit in a named repository, a web address that answers, a file), or in his hands with one clear question in "
+    "plain words (`sut set {tid} status=waiting-owner waiting_on=owner next_step=\"...\" --note \"...\"`). "
+    "If you change nothing on the ticket, your final answer is put on it and it goes back on his Waiting list.")
+
+
 def approved_step(job: dict) -> bool:
     """A step the owner approved on the console: queued by the console in his name for that approval.
     An agent's own call is never one, whatever its payload says."""
@@ -569,6 +591,9 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
                 for o in others))
     if notes is not None:
         parts.append(NOTES_RULE)
+    worked = ([job["ticket_id"]] if job.get("ticket_id") else []) + [b["id"] for b in p.get("bound") or [] if b.get("id")]
+    if worked and job.get("kind") in ("talk", "call") and not p.get("answer_only") and not p.get("review"):
+        parts.append(OUTCOME_RULE.format(tids=", ".join(dict.fromkeys(worked)), tid=worked[0]))
     if p.get("answer_only"):
         parts.append(questions.NOTE)
     elif p.get("read_only_told"):
@@ -791,6 +816,8 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
     if pick["cli"] not in adapters.ADAPTERS:
         return failed(f"no adapter for {pick['cli']!r} on {name}")
     unproven = gate_unproven(pick["cli"])      # as for any agent work: the check must be shown to run for this tool
+    if unproven and held_for_credits(api, jid, pick["cli"], pick.get("model") or "", unproven):
+        return                                  # the tool's account is empty: the review moves to another tool
     if unproven:
         return failed(f"the check before commands is not shown to run for {pick['cli']} on {name}: {unproven}")
     pr = dataclasses.replace(pr, cli=pick["cli"], model=pick["model"], effort=str(pick.get("effort") or ""), mode="")
@@ -1031,6 +1058,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         log(f"job {jid[:8]} is a step the owner approved: {pr.cli} with write access for this run, not {pr.mode}")
         pr = dataclasses.replace(pr, mode=WRITE_MODE.get(pr.cli, ""))
     unproven = gate_unproven(pr.cli)   # no agent work unless the check is shown to be called by this CLI
+    if unproven and held_for_credits(api, jid, pr.cli, pr.model, unproven):
+        return
     if unproven:
         return fail(unproven)
     if job.get("kind") == "session":
@@ -1197,16 +1226,24 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                                   "rules": rules_mark(pr),
                                   "why": moved if how == "notes" else ""})
         said = said or "(The answer held only the thread's notes.)"
-    # The agent that did the work reports it, under its own name.
+    # The agent that did the work reports it, under its own name: on its ticket, and on each ticket his reply was
+    # bound to, so a ticket never waits on an answer that was given only in a chat.
     if job.get("ticket_id"):
         api.event(job["ticket_id"], "ticket.note", {"text": said, "job": jid}, signer=me,
                   event_id=uuid.uuid5(uuid.UUID(jid), "note"))
+    for b in p.get("bound") or []:
+        if b.get("id") and b["id"] != job.get("ticket_id"):
+            try:
+                api.event(b["id"], "ticket.note", {"text": said, "job": jid}, signer=me,
+                          event_id=uuid.uuid5(uuid.UUID(jid), f"note:{b['id']}"))
+            except ApiError as e:
+                log(f"job {jid[:8]}: its answer could not be put on {b['id']}: {e}")
     nothing = job.get("kind") == "routine" and said.strip().strip(".").upper() == "NOTHING"
     if thread and not nothing:
         api.message(to, thread, said, job.get("ticket_id") or "", signer=me,
                     message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
     relay(api, me, job, said)
-    finish({"session_id": res.session_id, "chars": len(res.text), "model": True, "cli": pr.cli,
+    finish({"session_id": res.session_id, "chars": len(res.text), "model": True, "cli": pr.cli, "said": said[:1500],
             "ran_model": pr.model, "ran_effort": pr.effort,
             "script": bool(found), **({"usage": res.usage} if res.usage else {})})
     log(f"job {jid[:8]} done, {len(res.text)} characters"

@@ -33,7 +33,10 @@ MOST_HELD_MINUTES = 8 * 1440        # a weekly limit can be days away; a job is 
 # An account out of credits (a team workspace, prepaid use) does not come back at a reset: someone must add
 # credits. The runner asks for this long; the console holds such a job until the owner presses Try now (at most
 # MOST_HELD_MINUTES) and moves a review to another tool at once (docs/ROUTING.md).
-CREDITS = re.compile(r"out of credits|insufficient credits?|credit balance is too low|no credits? (?:left|remaining)|ask your workspace owner to refill", re.I)
+# A prepaid balance that is used up says so too: grok answers "API error (status 402 Payment Required): Grok Build
+# usage balance exhausted"; HTTP 402 is "payment required", never a window that resets.
+CREDITS = re.compile(r"out of credits|insufficient credits?|credit balance is too low|no credits? (?:left|remaining)|ask your workspace owner to refill"
+                     r"|usage balance (?:is |has been |was )?exhausted|\b402 payment required|\"http_status\": ?402\b", re.I)
 CREDITS_WAIT_MINUTES = 180
 
 

@@ -277,3 +277,32 @@ def test_a_limit_is_told_from_a_failure_and_an_interrupted_run_carries_on(monkey
     adapters.run_claude(pr, "Do the job.", ".", {"NG_NEXT_SUTRADHAR_RESUME": "old-9"}, 5)
     assert seen["argv"][seen["argv"].index("--resume") + 1] == "old-9" and "--session-id" not in seen["argv"]
     assert "interrupted" in seen["prompt"] and "do not do it twice" in seen["prompt"]       # it carries on, it does not start again
+
+
+def test_a_test_run_refused_for_credits_is_not_blamed_on_the_check(monkeypatch, tmp_path):
+    """0.9.84: when the tool's account was empty, the test run of the check ended before any command and the reason
+    said "the check before commands was not called", sending the owner after the check. It says credits."""
+    from sutradhar_agent import adapters
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+    monkeypatch.setattr(adapters, "run_process", lambda *a: (1, "", 'Error: { "message": "API error (status 402 Payment Required): '
+                                                                       'Grok Build usage balance exhausted", "http_status": 402 }'))
+    why = adapters.prove_gate({}, tmp_path / "proof.json", now=1000)
+    assert adapters.proof_out_of_credits(why) and "not at fault" in why and "was not called" not in why
+    monkeypatch.setattr(adapters, "run_process", lambda *a: (1, "", "hooks failed to load"))
+    why = adapters.prove_gate({}, tmp_path / "other.json", now=1000)
+    assert "was not called" in why and not adapters.proof_out_of_credits(why)
+
+
+def test_sut_prints_any_text_into_a_pipe_in_an_old_code_page(monkeypatch):
+    """0.9.84: `sut ticket` on the Windows laptop stopped with UnicodeEncodeError on an arrow in a ticket's log when its
+    output went to a pipe (an agent reading it), unless PYTHONIOENCODING was set."""
+    import io
+    import sys
+    from sutradhar_agent import cli
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+    cli.any_text_prints()
+    print("status → done; ✓ checked")
+    sys.stdout.flush()
+    assert out.buffer.getvalue().decode("utf-8") == "status → done; ✓ checked\n"

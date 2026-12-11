@@ -47,7 +47,34 @@ What the owner sees: each ask of a split message says "starts in" when that is n
 
 Asks of one message are placed at the same time. A job queued by another agent or by a routine is not searched for: it starts in the folder it was queued with, else its ticket's, else the agent's own.
 
+## 5. An answer on a ticket starts the work, and the work reports back (0.9.84)
+
+Pressing **Answer** on a ticket (in the main console, or on the standby console while the server cannot be reached)
+records his words, as before, and sends them on as one job that carries the ticket. It goes to the agent that last
+worked the ticket (the latest work on it, or a chat turn his reply was bound to; a reviewer's or a fresh reader's run
+does not count), else to the chief. The ticket's log says to whom ("Answer sent to AGENT, job ID"), and the page tells
+him: "Sent to AGENT; the outcome will come back to this ticket." With nobody to send it to, he is told that. **Note only**,
+**Already done** and **Drop** start nothing. His words are his approval for what they say, for that ticket only; the
+check before commands still holds. An answer with a "?" is answered read-only, as a message is (`docs/QUESTIONS.md`).
+Whether an answer starts work is the setting `answer_starts_work` (default `yes`).
+
+A job that carries a ticket (a call or a chat turn, his reply bound to tickets included) is told to write its outcome
+to the ticket before it finishes: done with evidence, or in his hands with one clear question. Whatever it does, the
+agent's final answer is put on the ticket, and on each ticket his reply was bound to. When it ends, done or failed,
+and changed nothing on the ticket (no status, evidence or field set by anyone but the console since it started), the
+console puts the reason it failed there, and a ticket still open goes back on his Waiting list with the next step
+"Read the outcome of job ID and say what next". While other work on the same ticket is still queued or running, the
+last of it to end brings the ticket back, not the first. Reminders, routines, reviews and fresh readers' runs are not
+work on a ticket in this sense.
+
+Why: an answer used to set the ticket to open with "Act on the owner's answer" and nothing looked for it, so it left
+his list and nobody worked it; and a job that did the work but said so only in a chat left its ticket waiting on him
+for days.
+
 ## Limits
+
+- An answer goes to the agent that last worked the ticket, which may not be the best one for what he now asks. He can
+  name another in a chat.
 
 - Binding covers tickets. An approval card is answered on the waiting page, where it is already tied to the exact action.
 - "Pending in this thread" means tickets the agent itself put in his hands. A ticket another writer made waiting is answered on the waiting page.

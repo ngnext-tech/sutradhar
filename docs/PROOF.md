@@ -10,7 +10,7 @@ Each new piece of evidence is looked at by rule, with no model, before the closi
 
 | In the evidence | What is done | If it fails |
 |---|---|---|
-| a web address | fetched; it must answer (a page behind a sign-in counts as there) | the closing is refused |
+| a web address | fetched; it must answer (a page behind a sign-in counts as there; so does an address that answers 405, there and taking another method, such as a form that takes a POST, since 0.9.84) | the closing is refused |
 | a path that exists on the server | confirmed | (a path not found may be on another machine: left unchecked) |
 | a commit id beside a repository path that is on the server | must be in that repository | refused |
 | a ticket id | must exist | refused |

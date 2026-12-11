@@ -50,3 +50,21 @@ def test_what_counts_as_outbound():
         assert not proof.is_outbound(t), t
     assert proof.MARK in proof.REVIEW_CLOSING and proof.MARK in proof.REVIEW_OUTBOUND
     assert "{tid}" in proof.REVIEW_CLOSING and "Do not rewrite the draft" in proof.REVIEW_OUTBOUND
+
+
+def test_an_address_that_wants_another_method_answers(monkeypatch):
+    """0.9.84: closing a ticket on "an empty POST to the form's address answers 400" was refused, because the check
+    fetches with GET and the address said 405. A 405 means the address is there and takes another method."""
+    import io
+    import urllib.error
+    import urllib.request
+
+    def said(code):
+        def urlopen(req, timeout=0):
+            raise urllib.error.HTTPError(req.full_url, code, "x", {}, io.BytesIO(b""))
+        return urlopen
+    monkeypatch.setattr(urllib.request, "urlopen", said(405))
+    ok, why = proof.url_answers("https://form.example/api/contact")
+    assert ok and why == "answers, takes another method (405 to a GET)"
+    monkeypatch.setattr(urllib.request, "urlopen", said(404))
+    assert proof.url_answers("https://form.example/api/contact") == (False, "answered 404")

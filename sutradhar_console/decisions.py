@@ -21,6 +21,9 @@ def owner_change(fields: dict, action: str, text: str, today: str | None = None)
     if action == "answer":
         change = {"status": "open", "waiting_on": "",
                   "next_step": f"Act on the owner's answer of {today}; it is in the log."}
+        # Given with the Answer button: the console that stores it sends it on to an agent (a reply bound in a chat
+        # already has its own turn, and is recorded straight, never through the relay that reads this mark).
+        return "ticket.changed", {"set": change, "note": text, "via": "answer"}
     elif action == "done":
         change = {"status": "done", "waiting_on": "",
                   "evidence": ev + [f"owner said it is done, {today}: {text}"]}

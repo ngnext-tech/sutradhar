@@ -264,6 +264,20 @@ def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "
     return code, (err or out).strip()[-200:]
 
 
+CREDITS_PROOF = "is out of credits, so its test of the check before commands could not run"
+
+
+def credits_reason(cli: str, ver: str, said: str) -> str:
+    """Why no work starts when the test run was refused by the tool's account: said as credits, not as the check."""
+    return (f"the {cli} CLI ({ver}) on this machine {CREDITS_PROOF}: its account needs a refill, which does not happen "
+            f"by itself. The check itself is not at fault. The CLI said: {' '.join(said.split())[-160:]}")
+
+
+def proof_out_of_credits(reason: str) -> bool:
+    """Whether a failed proof was the account's refusal, not the check's: such work is held, not failed."""
+    return CREDITS_PROOF in (reason or "")
+
+
 def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str = "claude") -> str:
     """Proof that the CLI on this machine really calls the check, in the way jobs
     are run. A test call that the check must stop is issued; the check leaves a mark; no
@@ -292,6 +306,9 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
         reason = "" if ok else (f"the check before commands was not called in a test run of the {cli} CLI ({ver}) on this "
                                 "machine, so no agent work is started here. A CLI update may have changed how hooks load. "
                                 f"The test run ended with code {code}: {tail}")
+        if not ok and limits.out_of_credits(tail):
+            # The test run never reached a command: the account refused it. That is no fault of the check.
+            reason = credits_reason(cli, ver, tail)
         if ok:
             # 2. A check that cannot start must stop the call too: nothing may be made.
             line = f'"{sys.executable}" -c "open(r\'{made}\', \'w\').write(\'x\')"'

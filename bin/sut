@@ -6,4 +6,7 @@
 # -P: the installed package, never a folder named sutradhar_agent in the current folder; this checkout is put on
 # the path instead, as sut.cmd does.
 here=$(cd "$(dirname "$0")/.." && pwd)
-PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec "${NG_NEXT_SUTRADHAR_PYTHON:-python3}" -P -m sutradhar_agent.cli "$@"
+sep=:
+# Git Bash on Windows: the Python it starts is a Windows program, which reads C:\... paths joined with ";".
+if command -v cygpath >/dev/null 2>&1; then here=$(cygpath -w "$here"); sep=';'; fi
+PYTHONPATH="$here${PYTHONPATH:+$sep$PYTHONPATH}" exec "${NG_NEXT_SUTRADHAR_PYTHON:-python3}" -P -m sutradhar_agent.cli "$@"

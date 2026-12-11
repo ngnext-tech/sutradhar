@@ -405,7 +405,7 @@ The restore shown goes into a scratch database, which is how a dump is proven. T
 
 ### Updating and applying migrations
 
-Before updating to 0.9.83 or later, check that every machine with a runner has Python 3.11 or later (`python3 -V`; on Windows the runner's `.venv\Scripts\python.exe -V`). From 0.9.83 the check before commands is started with `python -P`, which an older Python refuses: no agent work would start on that machine, and the reason shown would blame the CLI.
+Before updating to 0.9.83 or later, check that every machine with a runner has Python 3.11 or later in the environment the runner uses (`~/sutradhar/venv/bin/python -V` on the server, not `python3 -V`, which may be another Python; on Windows the runner's `.venv\Scripts\python.exe -V`). From 0.9.83 the check before commands is started with `python -P`, which an older Python refuses: no agent work would start on that machine, and the reason shown would blame the CLI.
 
 1. Wait until no job is running (below).
 2. Take a dump.

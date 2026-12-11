@@ -271,3 +271,88 @@ def test_a_change_is_refused_when_its_copy_or_its_record_cannot_be_written(tmp_p
     finally:
         os.chmod(log, 0o600)
     assert settings.change("parallel", 3) and json.loads(f.read_text(encoding="utf-8")) == {"parallel": 3}
+
+
+def test_a_save_that_cannot_be_recorded_pushes_no_kept_copy_out_and_says_which_part_failed(tmp_path, monkeypatch):
+    """Review 339aed3b of 0.9.83: the kept copy was made, and older copies pushed out, before the record of changes was
+    opened, so a save refused for its record still lost a kept copy; and the refusal always blamed the settings file."""
+    import pytest
+    from sutradhar_agent import settings
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("file modes are not enforced here")
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    monkeypatch.setattr(settings, "KEPT_COPIES", 2)
+    f = tmp_path / "settings.json"
+    f.write_text('{"parallel": 2}', encoding="utf-8")
+    kept = tmp_path / "settings-backups"
+    kept.mkdir()
+    for n in (1, 2):
+        (kept / f"settings.json.20261201-00000{n}.000000000").write_text("{}", encoding="utf-8")
+    log = kept / "changes.jsonl"
+    log.write_text("", encoding="utf-8"); os.chmod(log, 0o400)
+    try:
+        settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
+        with pytest.raises(ValueError) as refused:
+            settings.change("parallel", 3)
+        assert str(refused.value).startswith(settings.RECORD_WORDS)
+        assert sorted(p.name for p in kept.glob("settings.json.*")) == [
+            "settings.json.20261201-000001.000000000", "settings.json.20261201-000002.000000000"], "no copy made, none pushed out"
+    finally:
+        os.chmod(log, 0o600)
+    os.chmod(kept, 0o500)
+    try:
+        with pytest.raises(ValueError) as refused:
+            settings.change("parallel", 3)
+        assert str(refused.value).startswith(settings.KEPT_WORDS)
+    finally:
+        os.chmod(kept, 0o700)
+
+
+def test_a_full_disk_while_the_record_is_written_is_said_not_a_500(tmp_path, monkeypatch):
+    """Review 339aed3b: the line of the record was only written out when the file closed, outside the try, so a full
+    disk there raised after the save. It is flushed inside the try: stored, only that line lost."""
+    import builtins
+    from sutradhar_agent import settings
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    (tmp_path / "settings.json").write_text('{"parallel": 2}', encoding="utf-8")
+    settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
+    real_open = Path.open
+
+    class Full:
+        def __init__(self, f):
+            self.f = f
+        def write(self, s):
+            return len(s)                    # taken into the buffer
+        def flush(self):
+            raise OSError(28, "No space left on device")
+        def close(self):                     # as a real buffered file: what is held is written out at close
+            try:
+                self.flush()
+            finally:
+                self.f.close()
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            self.close()
+
+    monkeypatch.setattr(Path, "open", lambda self, *a, **k: Full(real_open(self, *a, **k)) if self.name == "changes.jsonl" else real_open(self, *a, **k))
+    assert settings.change("parallel", 3) is True
+    assert json.loads((tmp_path / "settings.json").read_text(encoding="utf-8")) == {"parallel": 3}
+
+
+def test_an_absurdly_long_length_of_time_is_refused_in_words():
+    """Review 339aed3b: a length with thousands of digits raised decimal.InvalidOperation, a 500."""
+    import pytest
+    from sutradhar_console.app import parse_duration
+    for said in ("9" * 40 + ".5 seconds", "9" * 5000 + " minutes"):     # too long to round; too long to read as a number
+        with pytest.raises(ValueError, match="sensible size"):
+            parse_duration(said, "minutes")
+    assert parse_duration("2 hours", "minutes") == "120"
+
+
+def test_the_answer_setting_is_yes_or_no():
+    import pytest
+    from sutradhar_agent import settings
+    assert settings.DEFAULTS["answer_starts_work"] == "yes" and settings.parse("answer_starts_work", " No ") == "no"
+    with pytest.raises(ValueError):
+        settings.parse("answer_starts_work", "sometimes")

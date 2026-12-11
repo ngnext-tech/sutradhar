@@ -201,7 +201,21 @@ def review_request(a) -> dict:
     return out
 
 
+def any_text_prints() -> None:
+    """Whatever a ticket holds can be printed. On Windows a pipe or a file is written in the machine's old code page,
+    which cannot hold an arrow or a name in another script, and printing one stopped `sut` with an error. Such a
+    stream is written in UTF-8 instead; a console window already takes any text and is left as it is."""
+    for stream in (sys.stdout, sys.stderr):
+        enc = (getattr(stream, "encoding", "") or "").lower().replace("-", "")
+        if enc != "utf8" and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def main() -> int:
+    any_text_prints()
     ap = argparse.ArgumentParser(prog="sut", description=__doc__.replace(settings.DEFAULTS["server_name"], settings.server()),
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=about.line())

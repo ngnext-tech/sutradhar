@@ -61,6 +61,8 @@ def url_answers(url: str, timeout: float = 8.0) -> tuple[bool, str]:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return True, f"answered {r.status}"
     except urllib.error.HTTPError as e:
+        if e.code == 405:               # there, and wants another method (a form that takes a POST): it answers
+            return True, "answers, takes another method (405 to a GET)"
         return (e.code in (401, 403), f"answered {e.code}")        # behind a sign-in still exists
     except Exception as e:                                         # no route, no name, a timeout
         return False, f"did not answer ({type(e).__name__})"

@@ -696,6 +696,98 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str) -> d
     return store.append(c, S.owner, tid, kind, payload)
 
 
+ANSWER_JOBS = uuid.UUID("2f7c1e0a-84d4-4c55-9a8e-0b9840000984")      # one job per answer, whoever retries
+# The kinds of job that do work on a ticket: what an answer is sent on to, and what reports its outcome back.
+WORK_KINDS = ("talk", "call")
+ANSWER_ASK = (
+    "The owner answered on ticket {tid} ({title}) with the Answer button, in his own words:\n\n{text}\n\n"
+    "Read the ticket and its log with `sut ticket {tid}`, then do what his answer says, for this ticket only and "
+    "nothing wider. His words are his approval for what they say; the check before commands still holds, and a step "
+    "it stops waits for his own tap. Do not ask him what he meant unless his words truly allow two readings.")
+
+
+def worker_of(c: psycopg.Connection, tid: str) -> str:
+    """Who an answer on this ticket goes to: the agent that last worked it (a job on it, or a chat turn his reply was
+    bound to), else the chief. "" when there is neither. A fresh reader's or a reviewer's run is not working it."""
+    agents = profiles.all_profiles()
+    readers = {proof.reviewer(), str(settings.get("code_reviewer") or "")}
+    rows = c.execute("select agent from jobs where agent is not null and kind = any(%s) "
+                     "and coalesce(payload->>'review', '') <> 'true' and (ticket_id = %s or payload->'bound' @> %s) "
+                     "order by created_at desc limit 30", (list(WORK_KINDS), tid, Jsonb([{"id": tid}]))).fetchall()
+    for r in rows:
+        if r["agent"] in agents and r["agent"] not in readers:
+            return r["agent"]
+    chief = sorted(n for n, pr in agents.items() if pr.chief)
+    return chief[0] if chief else ""
+
+
+def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> dict:
+    """His answer on a ticket is sent on to an agent who acts on it, as one job that carries the ticket; the ticket's
+    log says to whom. What the page tells him is in "said". Nothing is sent when the setting says no."""
+    if not settings.answer_starts_work():
+        return {}
+    t = c.execute("select title from tickets where id = %s", (tid,)).fetchone()
+    agent = worker_of(c, tid)
+    if not t or not agent:
+        if t:
+            store.append(c, S.console, tid, "ticket.note", {"text": "Answer recorded. Nobody was sent: no agent has worked "
+                                                                    "this ticket and there is no chief."})
+        return {"said": "Answered. Nobody was sent: no agent has worked this ticket and there is no chief."}
+    pr = profiles.all_profiles()[agent]
+    jid = uuid.uuid5(ANSWER_JOBS, f"answer:{tid}:{seq}")
+    payload = {"instruction": ANSWER_ASK.format(tid=tid, title=t["title"], text=text.strip()),
+               "reply_thread": thread_of(agent), "for_owner": True, "answer": {"ticket": tid, "seq": seq},
+               **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) else {})}
+    store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid, runner=pr.runner or None, payload=payload, job_id=jid)
+    store.append(c, S.console, tid, "ticket.note", {"text": f"Answer sent to {agent}, job {str(jid)[:8]}. "
+                                                            "The outcome comes back to this ticket.", "job": str(jid)})
+    return {"sent_to": agent, "job": str(jid), "said": f"Sent to {agent}; the outcome will come back to this ticket."}
+
+
+def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) -> list[str]:
+    """A job that carried a ticket has ended: make sure the ticket heard. When the job changed nothing on it (no status,
+    evidence or field set by anyone but the console since the job started), its answer or the reason it failed is put on
+    the ticket, and a ticket still open goes back to the owner's Waiting list, unless other work on it is still queued
+    or running (the last to end brings it back). Returns the tickets brought back."""
+    j = c.execute("select id, kind, agent, ticket_id, payload, created_at, claimed_at from jobs where id = %s", (jid,)).fetchone()
+    p = (j or {}).get("payload") or {}
+    if not j or j["kind"] not in WORK_KINDS or p.get("review"):
+        return []
+    tids = ([j["ticket_id"]] if j["ticket_id"] else []) + [
+        str(b.get("id")) for b in (p.get("bound") or []) if isinstance(b, dict) and b.get("id")]
+    since, short, who = j["claimed_at"] or j["created_at"], str(j["id"])[:8], j["agent"] or "the job"
+    back = []
+    for tid in dict.fromkeys(tids):
+        t = c.execute("select status, title from tickets where id = %s", (tid,)).fetchone()
+        if not t:
+            continue
+        heard = c.execute("select 1 from events where ticket_id = %s and kind in ('ticket.changed', 'ticket.imported') "
+                          "and writer <> %s and at >= %s limit 1", (tid, S.console.name, since)).fetchone()
+        if heard:
+            continue
+        busy = c.execute("select 1 from jobs where id <> %s and state in ('queued', 'claimed') and kind = any(%s) "
+                         "and (ticket_id = %s or payload->'bound' @> %s) limit 1",
+                         (jid, list(WORK_KINDS), tid, Jsonb([{"id": tid}]))).fetchone()
+        if busy:
+            continue
+        if state == "failed":
+            text = f"Job {short} ({who}) did not finish: {' '.join(str(result.get('error') or 'no reason given').split())[:600]}"
+        else:
+            noted = c.execute("select 1 from events where ticket_id = %s and kind = 'ticket.note' and writer = %s and at >= %s "
+                              "limit 1", (tid, j["agent"] or "", since)).fetchone()
+            said = " ".join(str(result.get("said") or "").split())
+            text = (f"Job {short} ({who}) ended without writing its outcome to this ticket. "
+                    + ("Its answer is the note above." if noted or not said else f"Its answer: {said[:1500]}"))
+        if t["status"] == "open":
+            store.append(c, S.console, tid, "ticket.changed", {"set": {
+                "status": "waiting-owner", "waiting_on": "owner",
+                "next_step": f"Read the outcome of job {short} and say what next"}, "note": text})
+            back.append(tid)
+        else:
+            store.append(c, S.console, tid, "ticket.note", {"text": text, "job": str(jid)})
+    return back
+
+
 @app.post("/ticket/{tid}/answer")
 def answer(request: Request, tid: str, action: str = Form(...), text: str = Form(""),
            _: str = Depends(owner)):
@@ -705,8 +797,16 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
         except psycopg.Error as err:
             raise HTTPException(400, str(err).split("\n")[0])
         status = c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"]
+    sent = {}
+    if action == "answer":                   # in a transaction of its own: his answer is stored whatever happens here
+        try:
+            with S.pool.connection() as c:
+                sent = answer_starts_work(c, tid, e["seq"], text)
+        except psycopg.Error as err:
+            print(f"the answer on {tid} was recorded, but no work could be queued for it: {err}", flush=True)
+            sent = {"said": "Answered and recorded, but no agent could be sent; say it in a chat."}
     if request.headers.get("x-requested-with") == "fetch":
-        return JSONResponse({"ticket": tid, "seq": e["seq"], "status": status})
+        return JSONResponse({"ticket": tid, "seq": e["seq"], "status": status, **sent})
     return RedirectResponse(request.headers.get("referer") or "/waiting", status_code=303)
 
 
@@ -1408,6 +1508,14 @@ def api_event(ctx=Depends(signed)):
                         tid=e["ticket_id"], who=e["writer"], what="; ".join(judged["unchecked"])[:600]))
         except (ValueError, AttributeError, psycopg.Error):
             pass
+    # An answer he gave on the standby console while the server could not be reached arrives here, signed by him:
+    # it starts work as one given on the ticket page does.
+    if e["writer"] == "owner" and b.get("kind") == "ticket.changed" and p.get("via") == "answer":
+        try:
+            with S.pool.connection() as c:
+                answer_starts_work(c, e["ticket_id"], e["seq"], str(p.get("note") or ""))
+        except psycopg.Error as err:
+            print(f"the answer on {e['ticket_id']} was stored, but no work could be queued for it: {err}", flush=True)
     return {"ticket": e["ticket_id"], "seq": e["seq"], "writer": e["writer"]}
 
 
@@ -2470,6 +2578,7 @@ SETTING_ROWS = {
     "blocked_sites": ("Sites nothing a runner starts may open", "text", ""),
     "refuse_browser_name": ("Refuse a fetch that gives a browser's name as its own", "choice", ("yes", "no")),
     "questions_answer_first": ("A message of yours with a question mark is answered, not acted on", "choice", ("yes", "no")),
+    "answer_starts_work": ("Your answer on a ticket is sent to an agent who acts on it", "choice", ("yes", "no")),
     "model_never": ("Models never to use", "text", ""),
     "fast_when": ("The faster, dearer speed", "choice", ("never", "live")),
     "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
@@ -2485,7 +2594,7 @@ SETTING_SECTIONS = (
                               ("When something hangs", ("job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds")),
                               ("Checking for work", ("poll_seconds",)))),
     ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),
-                        ("Your questions", ("questions_answer_first",)),
+                        ("Your questions and answers", ("questions_answer_first", "answer_starts_work")),
                         ("Which model does the work", ("model_never", "fast_when")))),
     ("permissions", "Permissions", (("What runners may reach", ("blocked_sites", "refuse_browser_name")),
                                     ("Session transcripts", ("copy_transcripts",)))),
@@ -2548,12 +2657,18 @@ def parse_duration(text: str, base: str) -> str:
     m = DURATION.match(text or "")
     if not m:
         raise ValueError("a length of time with its unit, as in 45 minutes, 2 hours or 30 seconds")
-    seconds = Decimal(m.group(1)) * UNIT_SECONDS[m.group(2)[0].lower()]
-    n = seconds / dict(TIME_UNITS[base]).get(base, 1) if base == "seconds" else seconds / 60
-    if base == "minutes" and n != n.to_integral_value():
-        raise ValueError(f"whole minutes: {' '.join(text.split())} is about {n.quantize(Decimal('0.01')).normalize():f} minutes; type 1 minute or more, "
-                         "as in 2 minutes or 1 hour")
-    return str(int(n)) if n == n.to_integral_value() else str(n.normalize())
+    from decimal import InvalidOperation
+    if len(m.group(1)) > 24:                # longer than any length of time: refused in words, never a 500
+        raise ValueError("a length of time of a sensible size, as in 45 minutes, 2 hours or 30 seconds")
+    try:
+        seconds = Decimal(m.group(1)) * UNIT_SECONDS[m.group(2)[0].lower()]
+        n = seconds / dict(TIME_UNITS[base]).get(base, 1) if base == "seconds" else seconds / 60
+        if base == "minutes" and n != n.to_integral_value():
+            raise ValueError(f"whole minutes: {' '.join(text.split())} is about {n.quantize(Decimal('0.01')).normalize():f} minutes; "
+                             "type 1 minute or more, as in 2 minutes or 1 hour")
+        return str(int(n)) if n == n.to_integral_value() else str(n.normalize())
+    except InvalidOperation:                # a number too long to work with: refused in words, never a 500
+        raise ValueError("a length of time of a sensible size, as in 45 minutes, 2 hours or 30 seconds") from None
 
 
 def value_words(key: str, value) -> str:
@@ -2593,6 +2708,11 @@ def refusal(key: str, why: str) -> str:
     is named under Details, never here: the path means nothing in the middle of a sentence."""
     if why.startswith("Undo did nothing"):
         return why[:300]
+    if "not written over" in why and why.startswith((settings.KEPT_WORDS, settings.RECORD_WORDS)):
+        what = ("the folder that keeps a copy of the settings file before each change" if why.startswith(settings.KEPT_WORDS)
+                else "the record of changes (the list under Changes)")
+        return (f"Not saved: {what} cannot be written on the server (a full disk, or a change of its owner), so nothing "
+                "was changed. Details on the server: the settings-backups folder beside the file named under any row's Details.")
     if "not written over" in why:
         return ("Not saved: the settings file cannot be read or written as it is (a hand edit, or a change of its owner, "
                 "may have broken it), so it was not written over. Details on the server: the file named under any row's Details.")
@@ -3220,7 +3340,17 @@ def api_finish(jid: uuid.UUID, ctx=Depends(signed)):
                          "answer = 'withdrawn: the scheduled run that asked has ended' "
                          "where state = 'pending' and job_id = %s and exists "
                          "(select 1 from jobs where id = %s and kind = 'routine')", (jid, jid)).rowcount if n == 1 else 0
-    return {"ok": n == 1, **({"withdrawn": gone} if gone else {})}
+    back = []
+    if n == 1:          # in a transaction of its own: the job's end is stored whatever happens here
+        try:
+            with S.pool.connection() as c:
+                back = outcome_back(c, jid, state, d.get("result") or {})
+                for tid in back:
+                    t = c.execute("select title from tickets where id = %s", (tid,)).fetchone()
+                    S.push.notify("Waiting on you", f"{tid} {t['title'] if t else ''}", f"/ticket/{tid}", tag=tid)
+        except psycopg.Error as err:
+            print(f"job {str(jid)[:8]} ended, but its outcome could not be put on its ticket: {err}", flush=True)
+    return {"ok": n == 1, **({"withdrawn": gone} if gone else {}), **({"back": back} if back else {})}
 
 
 @app.get("/api/approvals")

@@ -458,3 +458,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: `PYTHONPATH` decides which package is imported. It decides only after the current folder.
 - Then: the first fix added `-P`, and a review found that ordinary jobs still loaded from their folder: the runner built `PYTHONPATH` as the checkout, a separator, then its own, which is empty under the stock service, and Python reads that empty entry as the current folder even under `-P`. A planted `json.py` would have been imported by the check.
 - Rule: a module the tool starts by name (`-m`) is started with `python -P`, and `PYTHONPATH` is built by one function that drops empty and relative entries. A guard is tested from a folder that holds a hostile copy of itself and of a module it imports, with the environment a job really gets.
+
+## 2026-12-12: an answer was recorded and nothing looked for it; work was reported where the ticket could not hear it
+
+- Expected: pressing Answer on a ticket gets the work done, and the ticket shows what became of it.
+- Happened: Answer set the ticket to open with the next step "Act on the owner's answer", and nothing in the code looked for open tickets or queued a job. The ticket left the owner's Waiting list and sat. Separately, a job started by a reply bound to a ticket in a chat did the work and reported it in the chat only: the job carried no ticket id, so nothing was written to the ticket, and it stayed on his list for days although the fix was live.
+- Wrong model: recording a decision was taken as acting on it, and a report anywhere was taken as a report everywhere.
+- Rule: every state a person puts work into has something that moves it on, and every job tied to a ticket writes its end back to that ticket, failures included. Test the whole path: his press, the job, its end, the ticket on his list again.
+
+## 2026-12-12: small readings that were wrong in ways no test had asked about
+
+- A used-up prepaid balance ("402 Payment Required ... usage balance exhausted") matched the general rule for a limit (a word of usage and a word of waiting) and was held as a window that resets, so the tool was tried again every half hour. When the same refusal came during the proof of the check before commands, the reason said the check was not called. Rule: an HTTP 402 or a used-up balance is credits, read before the general rule; a test run refused by the account proves nothing about the check and must say so.
+- The evidence check fetched every web address with GET and took a 405 as "not there"; an address that takes only a POST was refused as evidence. Rule: a 405 is an address that answers.
+- `sut` printing a ticket into a pipe on Windows stopped with UnicodeEncodeError on an arrow, because a pipe there is written in the old code page. The shell wrapper, run from Git Bash on Windows, put a POSIX path into `PYTHONPATH` for a Windows Python, so the command did not start at all. Rule: a command for agents is run once on each machine the way an agent runs it (into a pipe, from each shell it has) before it is called working there.
+- The settings save made its kept copy, pushing an older one out, before it opened the record of changes; and a full disk while the record line was written out raised after the save, because the line was flushed only when the file closed. Rule: open everything a step needs before the first irreversible part of it, and guard the close of a buffered file as well as its write.

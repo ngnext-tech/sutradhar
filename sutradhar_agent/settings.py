@@ -56,6 +56,9 @@ DEFAULTS: dict = {
     # the like on a command-line fetch) is refused. An agent's fetch says what it is.
     "refuse_browser_name": "yes",       # "yes" or "no"
     "questions_answer_first": "yes",    # "yes" or "no": an owner's message with "?" is answered, read-only (docs/QUESTIONS.md)
+    # Whether pressing Answer on a ticket also sends his words to an agent who acts on them (the agent that last worked
+    # the ticket, else the chief), or only records them.
+    "answer_starts_work": "yes",        # "yes" or "no"
     # Which model CLI does Sutradhar's own small jobs (splitting a long message into asks, choosing a
     # folder): "claude", "codex", or "ask", which means the owner has not chosen yet and those jobs are not
     # done: a message is handed to the agent whole. The tool that ran the installation is never assumed.
@@ -189,6 +192,10 @@ def questions_answer_first() -> bool:
     return str(get("questions_answer_first")).strip().lower() not in ("no", "false", "0", "off")
 
 
+def answer_starts_work() -> bool:
+    return str(get("answer_starts_work")).strip().lower() not in ("no", "false", "0", "off")
+
+
 def refuse_browser_name(runner: str = "") -> bool:
     return str(get("refuse_browser_name", runner)).strip().lower() not in ("no", "false", "0", "off")
 
@@ -232,6 +239,9 @@ def copy_transcripts(runner: str = "") -> str:
 WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds", "review_small_lines")
 REVIEW_WITH = ("auto", "claude", "codex", "grok")
 KEPT_COPIES = 30
+# How a refusal names what failed: the folder of kept copies or the record of changes, not always the settings file.
+KEPT_WORDS = "the folder of kept copies"
+RECORD_WORDS = "the record of changes"
 
 
 def parse(key: str, text: str):
@@ -257,7 +267,7 @@ def parse(key: str, text: str):
         if word not in COPY_ANSWERS + ("ask",):
             raise ValueError("all, none or ask")
         return word
-    if key in ("refuse_browser_name", "questions_answer_first"):
+    if key in ("refuse_browser_name", "questions_answer_first", "answer_starts_work"):
         if word not in ("yes", "no"):
             raise ValueError("yes or no")
         return word
@@ -370,27 +380,27 @@ def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
     else:
         place[key] = value
     stamp = time.strftime("%Y%m%d-%H%M%S")
+    kept = f.parent / "settings-backups"
+    log = kept / "changes.jsonl"
+    try:                                        # the record is opened first: a save it cannot record is refused before
+        kept.mkdir(exist_ok=True)               # any copy is made or an older one pushed out
+    except OSError as e:
+        raise ValueError(f"{KEPT_WORDS} {kept} cannot be made ({e.strerror or e}); the file is not written over") from None
+    try:
+        record = log.open("a", encoding="utf-8")
+    except OSError as e:
+        raise ValueError(f"{RECORD_WORDS} {log} cannot be written ({e.strerror or e}); the file is not written over") from None
     if f.is_file():
-        kept = f.parent / "settings-backups"
-        try:
-            kept.mkdir(exist_ok=True)
-        except OSError as e:
-            raise ValueError(f"{kept} cannot be made ({e.strerror or e}); the file is not written over") from None
         try:
             shutil.copy2(f, kept / f"settings.json.{stamp}.{time.time_ns() % 10**9:09d}")  # several in one second: each kept
             for old in sorted(kept.glob("settings.json.*"))[:-KEPT_COPIES]:
                 old.unlink()
         except OSError as e:
-            raise ValueError(f"the copy kept before a change cannot be written in {kept} ({e.strerror or e}); "
-                             "the file is not written over") from None
-    log = f.parent / "settings-backups" / "changes.jsonl"
-    try:                                        # opened before the change, so a change is never stored unrecorded
-        log.parent.mkdir(exist_ok=True)
-        record = log.open("a", encoding="utf-8")
-    except OSError as e:
-        raise ValueError(f"{log} cannot be written ({e.strerror or e}); the file is not written over") from None
+            record.close()
+            raise ValueError(f"{KEPT_WORDS} {kept}: the copy kept before a change cannot be written there "
+                             f"({e.strerror or e}); the file is not written over") from None
     tmp = f.with_name(f".settings.json.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    with record:
+    try:
         try:
             tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             os.replace(tmp, f)
@@ -402,8 +412,14 @@ def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
             record.write(json.dumps({"id": uuid.uuid4().hex, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "who": who,
                                      "key": key, "runner": runner, "before": before, "after": value},
                                     ensure_ascii=False) + "\n")
+            record.flush()                      # here, not at close: a full disk is caught here, never a 500 after the save
         except OSError:
             pass                                # stored; only the line in the list of changes is lost (a full disk)
+    finally:
+        try:
+            record.close()                      # a line still held after a failed flush is tried once more here
+        except OSError:
+            pass
     return True
 
 
