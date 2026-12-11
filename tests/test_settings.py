@@ -274,8 +274,8 @@ def test_a_change_is_refused_when_its_copy_or_its_record_cannot_be_written(tmp_p
 
 
 def test_a_save_that_cannot_be_recorded_pushes_no_kept_copy_out_and_says_which_part_failed(tmp_path, monkeypatch):
-    """Review 339aed3b of 0.9.83: the kept copy was made, and older copies pushed out, before the record of changes was
-    opened, so a save refused for its record still lost a kept copy; and the refusal always blamed the settings file."""
+    """The kept copy was made, and older copies pushed out, before the record of changes was opened, so a save refused
+    for its record still lost a kept copy; and the refusal always blamed the settings file."""
     import pytest
     from sutradhar_agent import settings
     if os.name == "nt" or os.geteuid() == 0:
@@ -309,8 +309,8 @@ def test_a_save_that_cannot_be_recorded_pushes_no_kept_copy_out_and_says_which_p
 
 
 def test_a_full_disk_while_the_record_is_written_is_said_not_a_500(tmp_path, monkeypatch):
-    """Review 339aed3b: the line of the record was only written out when the file closed, outside the try, so a full
-    disk there raised after the save. It is flushed inside the try: stored, only that line lost."""
+    """A full disk while the line of the record is written out raised after the save (a 500), or, once caught, left a
+    change in force with no record to undo it. The line is written before the change takes effect: no line, no change."""
     import builtins
     from sutradhar_agent import settings
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
@@ -323,6 +323,10 @@ def test_a_full_disk_while_the_record_is_written_is_said_not_a_500(tmp_path, mon
             self.f = f
         def write(self, s):
             return len(s)                    # taken into the buffer
+        def tell(self):
+            return 0
+        def truncate(self, n):
+            return n
         def flush(self):
             raise OSError(28, "No space left on device")
         def close(self):                     # as a real buffered file: what is held is written out at close
@@ -336,18 +340,26 @@ def test_a_full_disk_while_the_record_is_written_is_said_not_a_500(tmp_path, mon
             self.close()
 
     monkeypatch.setattr(Path, "open", lambda self, *a, **k: Full(real_open(self, *a, **k)) if self.name == "changes.jsonl" else real_open(self, *a, **k))
-    assert settings.change("parallel", 3) is True
-    assert json.loads((tmp_path / "settings.json").read_text(encoding="utf-8")) == {"parallel": 3}
+    import pytest
+    with pytest.raises(ValueError) as refused:
+        settings.change("parallel", 3)
+    assert str(refused.value).startswith(settings.RECORD_WORDS)
+    assert json.loads((tmp_path / "settings.json").read_text(encoding="utf-8")) == {"parallel": 2}
+    assert not list(tmp_path.glob(".settings.json.*.tmp"))
 
 
 def test_an_absurdly_long_length_of_time_is_refused_in_words():
-    """Review 339aed3b: a length with thousands of digits raised decimal.InvalidOperation, a 500."""
+    """A length with very many digits raised decimal.InvalidOperation (a 500), and one that fits the digits but not the
+    range the queue can use was stored and broke the sweep."""
     import pytest
     from sutradhar_console.app import parse_duration
     for said in ("9" * 40 + ".5 seconds", "9" * 5000 + " minutes"):     # too long to round; too long to read as a number
         with pytest.raises(ValueError, match="sensible size"):
             parse_duration(said, "minutes")
     assert parse_duration("2 hours", "minutes") == "120"
+    from sutradhar_agent import settings
+    with pytest.raises(ValueError, match="from 1 to"):      # fits the digits, not the range the sweep can use
+        settings.parse("stale_job_minutes", parse_duration("999999999999999999999999 minutes", "minutes"))
 
 
 def test_the_answer_setting_is_yes_or_no():

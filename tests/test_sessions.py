@@ -300,9 +300,24 @@ def test_sut_prints_any_text_into_a_pipe_in_an_old_code_page(monkeypatch):
     import io
     import sys
     from sutradhar_agent import cli
-    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", newline="\n")      # the same bytes on every machine
     monkeypatch.setattr(sys, "stdout", out)
     cli.any_text_prints()
     print("status → done; ✓ checked")
     sys.stdout.flush()
     assert out.buffer.getvalue().decode("utf-8") == "status → done; ✓ checked\n"
+
+
+def test_the_sut_wrapper_never_imports_from_the_folder_it_is_run_in(tmp_path):
+    """0.9.84 review: `bin/sut` carried an inherited PYTHONPATH of "." straight through, so a project folder with a
+    json.py of its own supplied a module the ledger command imports, despite -P."""
+    import os
+    import subprocess
+    import sys
+    if os.name == "nt":
+        pytest.skip("the shell wrapper is run by sh")
+    repo = Path(__file__).resolve().parent.parent
+    (tmp_path / "json.py").write_text("raise SystemExit('hostile json imported')\n", encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": f".::{tmp_path}/no-such:relative/dir", "NG_NEXT_SUTRADHAR_PYTHON": sys.executable}
+    r = subprocess.run(["sh", str(repo / "bin" / "sut"), "--version"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and "hostile" not in r.stdout + r.stderr, r.stdout + r.stderr

@@ -485,13 +485,31 @@ def reviews(pr: profiles.Profile) -> bool:
     return bool(re.search(r"verdict:\s*(ship|fix first)", pr.brief or "", re.I))
 
 
-def again(ask: str, p: dict, pr: profiles.Profile) -> str:
+def bound_part(p: dict) -> str:
+    """What a turn is told when his short reply was bound to tickets before it started."""
+    if not p.get("bound"):
+        return ""
+    return ("## What his reply was bound to\n\nBefore you were started, the owner's short reply was recorded as his "
+            "answer on: " + "; ".join(f"{b['id']} ({b['title']})" for b in p["bound"])
+            + ". Read each with `sut ticket` and act on his answer there. Do not ask him what he meant.")
+
+
+def outcome_part(job: dict, p: dict) -> str:
+    """The rule to write the outcome to the ticket, for work on one (not a question, not a review)."""
+    worked = ([job["ticket_id"]] if job.get("ticket_id") else []) + [b["id"] for b in p.get("bound") or [] if b.get("id")]
+    if not worked or job.get("kind") not in ("talk", "call") or p.get("answer_only") or p.get("review"):
+        return ""
+    return OUTCOME_RULE.format(tids=", ".join(dict.fromkeys(worked)), tid=worked[0])
+
+
+def again(ask: str, p: dict, pr: profiles.Profile, job: dict | None = None) -> str:
     """What a continued turn of a thread is told: what he said now, the notes reminder, and every note a first turn
-    would carry that holds for this turn too (a question, read-only on a tool without the mode, not a review). The
-    session remembers the first turn, but a note given once is not a rule for every later turn."""
-    return "\n\n".join([ask, NOTES_AGAIN] + ([questions.NOTE] if p.get("answer_only") else
-                                             [READ_ONLY_NOTE] if p.get("read_only_told") else [])
-                         + ([CONVERSATION] if reviews(pr) else []))
+    would carry that holds for this turn too (a question, read-only on a tool without the mode, not a review, the
+    tickets his reply was bound to and the rule to write the outcome there). The session remembers the first turn,
+    but a note given once is not a rule for every later turn."""
+    return "\n\n".join(x for x in [ask, bound_part(p), NOTES_AGAIN, outcome_part(job or {}, p)]
+                       + ([questions.NOTE] if p.get("answer_only") else [READ_ONLY_NOTE] if p.get("read_only_told") else [])
+                       + ([CONVERSATION] if reviews(pr) else []) if x)
 
 
 # The writing mode named for an approved step. Named, not left empty: a resumed claude session with no mode given
@@ -546,10 +564,7 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
                 "title", "status", "lane", "ask", "done_means", "next_step", "waiting_on", "due", "evidence"))
             + f"\n\nLast log lines:\n{lines}")
     ask = p.get("instruction", "")
-    if p.get("bound"):
-        parts.append("## What his reply was bound to\n\nBefore you were started, the owner's short reply was recorded as his "
-                     "answer on: " + "; ".join(f"{b['id']} ({b['title']})" for b in p["bound"])
-                     + ". Read each with `sut ticket` and act on his answer there. Do not ask him what he meant.")
+    parts.append(bound_part(p))
     if p.get("thread"):
         msgs = api.call("GET", f"/api/threads?thread={p['thread']}&limit=12")["messages"]
         if p.get("message") and not ask:
@@ -591,9 +606,7 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
                 for o in others))
     if notes is not None:
         parts.append(NOTES_RULE)
-    worked = ([job["ticket_id"]] if job.get("ticket_id") else []) + [b["id"] for b in p.get("bound") or [] if b.get("id")]
-    if worked and job.get("kind") in ("talk", "call") and not p.get("answer_only") and not p.get("review"):
-        parts.append(OUTCOME_RULE.format(tids=", ".join(dict.fromkeys(worked)), tid=worked[0]))
+    parts.append(outcome_part(job, p))
     if p.get("answer_only"):
         parts.append(questions.NOTE)
     elif p.get("read_only_told"):
@@ -1150,7 +1163,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
             # The next turn of a thread, in the session that holds the whole conversation: it is told only
             # what he said now, and to keep the notes.
             env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
-            prompt = again(ask, p, pr)
+            prompt = again(ask, p, pr, job)
             log(f"job {jid[:8]} continues the session {str(st['session'])[:8]} of {thread}")
             try:
                 api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": str(st["session"]), "cli": pr.cli})
@@ -1171,7 +1184,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     elif go_on:
         # codex and grok: the next turn of a thread in its own session, as for claude above
         env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
-        prompt = again(ask, p, pr)
+        prompt = again(ask, p, pr, job)
         log(f"job {jid[:8]} continues the {pr.cli} session {str(st['session'])[:8]} of {thread}")
     try:
         api.call("POST", f"/api/jobs/{jid}/heartbeat", {"cwd": cwd})
@@ -1242,7 +1255,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     if thread and not nothing:
         api.message(to, thread, said, job.get("ticket_id") or "", signer=me,
                     message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
-    relay(api, me, job, said)
+    if not p.get("answer_only"):       # a question is answered and stops there: no call it names is started
+        relay(api, me, job, said)
     finish({"session_id": res.session_id, "chars": len(res.text), "model": True, "cli": pr.cli, "said": said[:1500],
             "ran_model": pr.model, "ran_effort": pr.effort,
             "script": bool(found), **({"usage": res.usage} if res.usage else {})})

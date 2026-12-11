@@ -2,9 +2,11 @@
 --
 -- Jobs on one ticket wait for each other (0011). A job that builds a change and asks for its review
 -- (`sut review`) runs on the ticket the review is for, so the review waited for the job while the job
--- waited for the review: neither moved until the job gave up. A review reads a fixed range of commits
--- from an archive and writes only its verdict, so it waits only for another running review it is
--- connected to. Every other job still waits for everything it is connected to, a review included.
+-- waited for the review: neither moved until the job gave up. The same with a follow-up queued on the
+-- ticket before the review: the follow-up waits for the job, the review for the follow-up. A review
+-- reads a fixed range of commits from an archive and writes only its verdict, so it waits only for
+-- another review it is connected to, running or queued before it. Every other job still waits for
+-- everything it is connected to, a review included.
 
 set local role sutradhar_owner;
 set local search_path = sutradhar;
@@ -28,6 +30,7 @@ begin
                                                   and (j.kind <> 'codereview' or c.kind = 'codereview'))
           and not exists (select 1 from jobs q
                            where q.state = 'queued' and q.id <> j.id and q.links && j.links
+                             and (j.kind <> 'codereview' or q.kind = 'codereview')
                              and not (q.not_before > now() and (q.result ? 'held_cli' or q.kind = 'codereview'))
                              and (q.front and not j.front
                                   or (q.front = j.front and q.created_at < j.created_at)))))

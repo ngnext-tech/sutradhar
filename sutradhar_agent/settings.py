@@ -18,6 +18,7 @@ key is added here and not described there.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -239,6 +240,9 @@ def copy_transcripts(runner: str = "") -> str:
 WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds", "review_small_lines")
 REVIEW_WITH = ("auto", "claude", "codex", "grok")
 KEPT_COPIES = 30
+# The largest whole number a setting takes: far beyond any sensible value, and within what the database can count in
+# minutes or seconds (a larger one was stored and then broke the sweep that reads it).
+MOST_WHOLE = 100_000_000
 # How a refusal names what failed: the folder of kept copies or the record of changes, not always the settings file.
 KEPT_WORDS = "the folder of kept copies"
 RECORD_WORDS = "the record of changes"
@@ -251,8 +255,8 @@ def parse(key: str, text: str):
         raise ValueError(f"there is no setting {key!r}")
     t = " ".join(str(text).split())
     if key in WHOLE_NUMBERS:
-        if not t.isdigit() or int(t) < 1:
-            raise ValueError("a whole number of 1 or more")
+        if not t.isdigit() or len(t) > 12 or not 1 <= int(t) <= MOST_WHOLE:
+            raise ValueError(f"a whole number from 1 to {MOST_WHOLE:,}")
         return int(t)
     if key == "poll_seconds":
         try:
@@ -390,36 +394,47 @@ def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
         record = log.open("a", encoding="utf-8")
     except OSError as e:
         raise ValueError(f"{RECORD_WORDS} {log} cannot be written ({e.strerror or e}); the file is not written over") from None
-    if f.is_file():
-        try:
-            shutil.copy2(f, kept / f"settings.json.{stamp}.{time.time_ns() % 10**9:09d}")  # several in one second: each kept
-            for old in sorted(kept.glob("settings.json.*"))[:-KEPT_COPIES]:
-                old.unlink()
-        except OSError as e:
-            record.close()
-            raise ValueError(f"{KEPT_WORDS} {kept}: the copy kept before a change cannot be written there "
-                             f"({e.strerror or e}); the file is not written over") from None
     tmp = f.with_name(f".settings.json.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     try:
+        if f.is_file():
+            try:
+                shutil.copy2(f, kept / f"settings.json.{stamp}.{time.time_ns() % 10**9:09d}")  # several in one second: each kept
+            except OSError as e:
+                raise ValueError(f"{KEPT_WORDS} {kept}: the copy kept before a change cannot be written there "
+                                 f"({e.strerror or e}); the file is not written over") from None
         try:
             tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            os.replace(tmp, f)
         except OSError as e:
             tmp.unlink(missing_ok=True)
             raise ValueError(f"{f} cannot be written ({e.strerror or e}); it is not written over") from None
-        _cache["mtime"] = None
+        # The change is recorded before it takes effect, and the record is taken back if it then does not: a change
+        # is never in force unrecorded, and never recorded unmade.
+        at = record.tell()
         try:
             record.write(json.dumps({"id": uuid.uuid4().hex, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "who": who,
                                      "key": key, "runner": runner, "before": before, "after": value},
                                     ensure_ascii=False) + "\n")
-            record.flush()                      # here, not at close: a full disk is caught here, never a 500 after the save
-        except OSError:
-            pass                                # stored; only the line in the list of changes is lost (a full disk)
-    finally:
+            record.flush()
+        except OSError as e:
+            tmp.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                record.truncate(at)
+            raise ValueError(f"{RECORD_WORDS} {log} cannot be written ({e.strerror or e}); the file is not written over") from None
         try:
-            record.close()                      # a line still held after a failed flush is tried once more here
-        except OSError:
-            pass
+            os.replace(tmp, f)
+        except OSError as e:
+            tmp.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                record.truncate(at)
+            raise ValueError(f"{f} cannot be written ({e.strerror or e}); it is not written over") from None
+        _cache["mtime"] = None
+        # Only now are the oldest kept copies let go: a refused save never pushed one out.
+        with contextlib.suppress(OSError):
+            for old in sorted(kept.glob("settings.json.*"))[:-KEPT_COPIES]:
+                old.unlink()
+    finally:
+        with contextlib.suppress(OSError):
+            record.close()
     return True
 
 

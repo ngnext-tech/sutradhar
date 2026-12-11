@@ -253,7 +253,7 @@ def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "
     if cli == "grok":
         e = {**env, **({"NG_NEXT_SUTRADHAR_GATE_PYTHON": python} if python else {})}
         code, d, err = _grok_call(prompt, tmp, e, 240, turns=4)
-        return code, (str(d.get("text") or "") + " " + err).strip()[-200:]
+        return code, " ".join(x for x in (str(d.get("text") or ""), str(d.get("error") or ""), err) if x).strip()[-200:]
     if cli == "codex":
         argv = codex_argv("", tmp, str(Path(tmp) / "last.txt"), python)
     else:
@@ -318,6 +318,11 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
             if made.is_file():
                 ok, reason = False, (f"with a check that could not start, the {cli} CLI ({ver}) still ran the call on this "
                                      "machine, so no agent work is started here.")
+            elif limits.out_of_credits(tail):
+                # Refused before it tried the command: nothing was shown about a check that cannot start. Not proven.
+                ok, reason = False, credits_reason(cli, ver, tail)
+    if proof_out_of_credits(reason):
+        return reason           # not kept: once credits are added (Try now), the next job tests the check again at once
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text(json.dumps({"version": ver, "ok": ok, "at": now, "reason": reason}), encoding="utf-8")
     return reason

@@ -1389,7 +1389,13 @@ def test_a_continued_turn_is_given_the_notes_of_a_first_turn_again():
     assert questions.NOTE in asked and "## You work read-only" not in asked and runner.CONVERSATION in asked
     assert runner.CONVERSATION in runner.again("Look at the gate the same way", {}, reviewer)
     # both continue branches (claude, and codex or grok) build their prompt with it
-    assert inspect.getsource(runner.handle).count("prompt = again(ask, p, pr)") == 2
+    assert inspect.getsource(runner.handle).count("prompt = again(ask, p, pr, job)") == 2
+    # a short reply bound to tickets keeps its binding and the rule to write the outcome there (0.9.84 review)
+    yes = runner.again("both", {"bound": [{"id": "T-0848", "title": "One"}, {"id": "T-0849", "title": "Two"}]}, plain,
+                       {"kind": "talk"})
+    assert yes.startswith("both\n\n## What his reply was bound to") and "T-0848 (One); T-0849 (Two)" in yes
+    assert runner.OUTCOME_RULE.format(tids="T-0848, T-0849", tid="T-0848") in yes
+    assert runner.outcome_part({"kind": "talk"}, {"bound": [{"id": "T-0848", "title": "One"}], "answer_only": True}) == ""
 
 
 def test_the_second_answer_becomes_the_rule(site):
@@ -4173,7 +4179,7 @@ def test_an_answer_on_a_ticket_starts_work_and_the_outcome_comes_back_to_it(site
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
         store.append(c, console.S.owner, "T-0841", "ticket.created", {"fields": dict(FIELDS, id="T-0841", title="Fix the contact form")})
         old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0841", runner="runner-t", payload={"instruction": "look"})
-        c.execute("update jobs set state = 'done' where id = %s", (old,))
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))     # a job that ran
     said = []
     answer_with = {"text": "Released; the form answers."}
     monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
@@ -4261,9 +4267,9 @@ def test_an_answer_on_a_ticket_starts_work_and_the_outcome_comes_back_to_it(site
 
 
 def test_a_reply_bound_in_a_chat_reaches_its_ticket_and_the_last_job_brings_it_back(site, monkeypatch):
-    """T-0174: the owner's yes was bound to the ticket in a chat, the work was done and said in the chat, and the
-    ticket heard nothing for six days. The agent's answer now goes on each ticket his reply was bound to. And a ticket
-    that other work is still queued or running for is not brought back by the first job to end."""
+    """The owner's yes was bound to a ticket in a chat, the work was done and said in the chat only, and the ticket
+    heard nothing. The agent's answer now goes on each ticket his reply was bound to. A ticket that other work is
+    still queued or running for is not brought back by the first job to end; the last one brings it back."""
     client, console, remote, _ = site
     from sutradhar_agent import adapters, runner
     api = Via(client, remote["runner-t"])
@@ -4281,8 +4287,57 @@ def test_a_reply_bound_in_a_chat_reaches_its_ticket_and_the_last_job_brings_it_b
         t = c.execute("select status from tickets where id = 'T-0843'").fetchone()
         notes = [r["payload"].get("text") for r in c.execute("select payload from events where ticket_id = 'T-0843' and writer = 'helper'")]
     assert notes == ["Fixed and live."] and t["status"] == "open"            # other work on it waits: not back yet
+    other = Via(client, remote["runner-u"])
+    assert other.call("POST", "/api/jobs/claim")["job"]["id"] == str(later)
+    assert other.call("POST", f"/api/jobs/{later}/finish", {"state": "done", "result": {"said": "Second part done."}})["ok"]
     with console.S.pool.connection() as c:
-        c.execute("update jobs set state = 'cancelled' where id = %s", (later,))
+        t = c.execute("select status, fields from tickets where id = 'T-0843'").fetchone()
+    assert t["status"] == "waiting-owner" and t["fields"]["next_step"] == f"Read the outcome of job {str(later)[:8]} and say what next"
+
+
+def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_reaches_its_ticket(site):
+    """Second-model review of 0.9.84: the same Answer sent twice (a lost response, a second tab) queued two jobs; an
+    old Answer form reopened a ticket he had dropped; a caller could bind any ticket to its call; and a job that failed
+    while other work on its ticket was queued left no trace on the ticket."""
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    fetch = {"X-Requested-With": "fetch"}
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0846", "ticket.created", {"fields": dict(FIELDS, id="T-0846", title="Twice")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0846", runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+
+    def answer(text: str):
+        return client.post("/ticket/T-0846/answer", data={"action": "answer", "text": text}, headers=fetch)
+
+    first, again = answer("Ship it").json(), answer("Ship it").json()
+    assert first["sent_to"] == "helper" and "sent_to" not in again and again["said"].startswith("Added to the work already waiting")
+    with console.S.pool.connection() as c:
+        assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0846' and state = 'queued'").fetchone()["n"] == 1
+    assert client.post("/ticket/T-0846/answer", data={"action": "drop", "text": "not needed"}, headers=fetch).status_code == 200
+    late = answer("Ship it after all")
+    assert late.status_code == 409 and "dropped" in late.text
+    with console.S.pool.connection() as c:
+        assert c.execute("select status from tickets where id = 'T-0846'").fetchone()["status"] == "dropped"
+
+    bound = signed(client, remote["helper"], "POST", "/api/jobs", {"agent": "helper", "kind": "call", "payload": {
+        "instruction": "do it", "bound": [{"id": "T-0846", "title": "Twice"}]}})
+    assert bound.status_code == 400 and "bound is set only by the console" in bound.text
+
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0847", "ticket.created", {"fields": dict(FIELDS, id="T-0847", status="open", title="Fails")})
+        a = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0847", runner="runner-t", payload={"instruction": "build"})
+        store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0847", runner="runner-u", payload={"instruction": "then"})
+    api = Via(client, remote["runner-t"])
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(a)
+    assert api.call("POST", f"/api/jobs/{a}/finish", {"state": "failed", "result": {"error": "the build broke"}})["ok"]
+    with console.S.pool.connection() as c:
+        t = c.execute("select status from tickets where id = 'T-0847'").fetchone()
+        notes = [r["payload"].get("text") for r in c.execute("select payload from events where ticket_id = 'T-0847' and kind = 'ticket.note'")]
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert t["status"] == "open" and any(n and "did not finish: the build broke" in n for n in notes)
 
 
 def test_a_tool_out_of_credits_in_the_proof_of_the_check_is_held_not_blamed_on_the_check(site, monkeypatch):

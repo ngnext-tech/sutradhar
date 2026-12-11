@@ -197,7 +197,12 @@ def sweep(c, now: float) -> dict:
         tell_owner(c, j["agent"] or "", f"A {what} job for {j['agent'] or 'an agent'} was given up: the runner stopped answering "
                    "three times while working on it. Nothing more will happen to it unless it is started again.", j["ticket_id"] or "")
         c.execute("update jobs set result = result || '{\"told\": true}'::jsonb where id = %s", (j["id"],))
+        bring_back(c, j["id"], "failed", {"error": "the runner stopped answering three times while working on it"})
         did["gave_up"] += 1
+    # An ended job whose ticket could not hear of it then: tried again now.
+    for j in c.execute("select id, state, result from jobs where result->>'outcome_due' = 'true' "
+                       "and state in ('done', 'failed')").fetchall():
+        bring_back(c, j["id"], j["state"], j["result"] or {})
     # A review whose job ended without its result (given up, failed) does not stand as running.
     for r in c.execute("update code_reviews r set state = 'failed', why = 'its job ended without a result', done_at = now() "
                        "from jobs j where j.id = r.id and j.state in ('failed', 'cancelled') and r.state in ('waiting', 'running') "
@@ -684,11 +689,20 @@ def waiting(request: Request, _: str = Depends(owner)):
                 approvals=approvals, answered=answered, back="/waiting")
 
 
+def lock_ticket(c: psycopg.Connection, tid: str) -> None:
+    """One change to a ticket's state at a time, until the transaction ends: his answer and a job's outcome
+    coming back cannot cross (a ticket he has just closed is never put back on his list)."""
+    c.execute("select pg_advisory_xact_lock(hashtext('sutradhar.ticket:' || %s))", (tid,))
+
+
 def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str) -> dict:
     """Record the owner's answer in the owner's words, signed as the owner."""
-    t = c.execute("select fields from tickets where id = %s", (tid,)).fetchone()
+    lock_ticket(c, tid)
+    t = c.execute("select fields, status from tickets where id = %s", (tid,)).fetchone()
     if not t:
         raise HTTPException(404, "no such ticket")
+    if action == "answer" and t["status"] in ("done", "dropped"):
+        raise HTTPException(409, f"{tid} is {t['status']} since this page was opened. Reload it; a note can still be added.")
     try:
         kind, payload = decisions.owner_change(t["fields"], action, text)
     except ValueError as err:
@@ -708,30 +722,50 @@ ANSWER_ASK = (
 
 def worker_of(c: psycopg.Connection, tid: str) -> str:
     """Who an answer on this ticket goes to: the agent that last worked it (a job on it, or a chat turn his reply was
-    bound to), else the chief. "" when there is neither. A fresh reader's or a reviewer's run is not working it."""
+    bound to, that a runner took), else the chief. "" when there is neither. A fresh reader's or a reviewer's run, and
+    a job that was never started, are not working it."""
     agents = profiles.all_profiles()
     readers = {proof.reviewer(), str(settings.get("code_reviewer") or "")}
-    rows = c.execute("select agent from jobs where agent is not null and kind = any(%s) "
-                     "and coalesce(payload->>'review', '') <> 'true' and (ticket_id = %s or payload->'bound' @> %s) "
-                     "order by created_at desc limit 30", (list(WORK_KINDS), tid, Jsonb([{"id": tid}]))).fetchall()
-    for r in rows:
-        if r["agent"] in agents and r["agent"] not in readers:
-            return r["agent"]
+    r = c.execute("select agent from jobs where agent = any(%s) and kind = any(%s) and claimed_at is not null "
+                  "and state in ('claimed', 'done', 'failed') and coalesce(payload->>'review', '') <> 'true' "
+                  "and (ticket_id = %s or payload->'bound' @> %s) order by claimed_at desc limit 1",
+                  (sorted(set(agents) - readers), list(WORK_KINDS), tid, Jsonb([{"id": tid}]))).fetchone()
+    if r:
+        return r["agent"]
     chief = sorted(n for n, pr in agents.items() if pr.chief)
     return chief[0] if chief else ""
 
 
+def work_waiting(c: psycopg.Connection, tid: str, but: uuid.UUID | None = None, running: bool = False) -> dict | None:
+    """Work on this ticket not yet started (and, with running, started and not ended): a job, or a chat turn his reply
+    was bound to. A fresh reader's or a reviewer's run is not work on it."""
+    return c.execute("select id, agent from jobs where state = any(%s) and kind = any(%s) and id is distinct from %s "
+                     "and coalesce(payload->>'review', '') <> 'true' and (ticket_id = %s or payload->'bound' @> %s) "
+                     "order by created_at limit 1",
+                     (["queued", "claimed"] if running else ["queued"], list(WORK_KINDS), but, tid,
+                      Jsonb([{"id": tid}]))).fetchone()
+
+
 def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> dict:
     """His answer on a ticket is sent on to an agent who acts on it, as one job that carries the ticket; the ticket's
-    log says to whom. What the page tells him is in "said". Nothing is sent when the setting says no."""
+    log says to whom. What the page tells him is in "said". Nothing is sent when the setting says no. When work on the
+    ticket is already waiting to start (the same answer sent twice, a second tab), that work reads his words in the
+    log: no second job. Called in the transaction that records the answer, so the two stand or fall together."""
     if not settings.answer_starts_work():
         return {}
+    lock_ticket(c, tid)
     t = c.execute("select title from tickets where id = %s", (tid,)).fetchone()
+    if not t:
+        return {}
+    queued = work_waiting(c, tid)
+    if queued:
+        store.append(c, S.console, tid, "ticket.note", {"text": f"Answer added to the work already waiting for "
+                     f"{queued['agent']} (job {str(queued['id'])[:8]}): it reads this log when it starts. Nothing new was sent."})
+        return {"said": f"Added to the work already waiting for {queued['agent']}; the outcome will come back to this ticket."}
     agent = worker_of(c, tid)
-    if not t or not agent:
-        if t:
-            store.append(c, S.console, tid, "ticket.note", {"text": "Answer recorded. Nobody was sent: no agent has worked "
-                                                                    "this ticket and there is no chief."})
+    if not agent:
+        store.append(c, S.console, tid, "ticket.note", {"text": "Answer recorded. Nobody was sent: no agent has worked "
+                                                                "this ticket and there is no chief."})
         return {"said": "Answered. Nobody was sent: no agent has worked this ticket and there is no chief."}
     pr = profiles.all_profiles()[agent]
     jid = uuid.uuid5(ANSWER_JOBS, f"answer:{tid}:{seq}")
@@ -745,10 +779,11 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
 
 
 def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) -> list[str]:
-    """A job that carried a ticket has ended: make sure the ticket heard. When the job changed nothing on it (no status,
-    evidence or field set by anyone but the console since the job started), its answer or the reason it failed is put on
-    the ticket, and a ticket still open goes back to the owner's Waiting list, unless other work on it is still queued
-    or running (the last to end brings it back). Returns the tickets brought back."""
+    """A job that carried a ticket has ended: make sure the ticket heard. The reason a job failed is always put on the
+    ticket. When the job changed nothing on it (no status, evidence or field set by anyone but the console since the job
+    started), its answer is put there too, and a ticket still open goes back to the owner's Waiting list, unless other
+    work on it is still queued or running (the last to end brings it back), and with the same check for something
+    outbound as any ticket put in his hands. Returns the tickets brought back."""
     j = c.execute("select id, kind, agent, ticket_id, payload, created_at, claimed_at from jobs where id = %s", (jid,)).fetchone()
     p = (j or {}).get("payload") or {}
     if not j or j["kind"] not in WORK_KINDS or p.get("review"):
@@ -758,53 +793,66 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
     since, short, who = j["claimed_at"] or j["created_at"], str(j["id"])[:8], j["agent"] or "the job"
     back = []
     for tid in dict.fromkeys(tids):
-        t = c.execute("select status, title from tickets where id = %s", (tid,)).fetchone()
+        lock_ticket(c, tid)
+        t = c.execute("select status, title, fields->>'next_step' as next_step from tickets where id = %s", (tid,)).fetchone()
         if not t:
             continue
         heard = c.execute("select 1 from events where ticket_id = %s and kind in ('ticket.changed', 'ticket.imported') "
                           "and writer <> %s and at >= %s limit 1", (tid, S.console.name, since)).fetchone()
-        if heard:
-            continue
-        busy = c.execute("select 1 from jobs where id <> %s and state in ('queued', 'claimed') and kind = any(%s) "
-                         "and (ticket_id = %s or payload->'bound' @> %s) limit 1",
-                         (jid, list(WORK_KINDS), tid, Jsonb([{"id": tid}]))).fetchone()
-        if busy:
-            continue
+        busy = work_waiting(c, tid, but=jid, running=True)
         if state == "failed":
             text = f"Job {short} ({who}) did not finish: {' '.join(str(result.get('error') or 'no reason given').split())[:600]}"
+        elif heard:
+            continue
         else:
             noted = c.execute("select 1 from events where ticket_id = %s and kind = 'ticket.note' and writer = %s and at >= %s "
                               "limit 1", (tid, j["agent"] or "", since)).fetchone()
             said = " ".join(str(result.get("said") or "").split())
             text = (f"Job {short} ({who}) ended without writing its outcome to this ticket. "
                     + ("Its answer is the note above." if noted or not said else f"Its answer: {said[:1500]}"))
-        if t["status"] == "open":
-            store.append(c, S.console, tid, "ticket.changed", {"set": {
-                "status": "waiting-owner", "waiting_on": "owner",
-                "next_step": f"Read the outcome of job {short} and say what next"}, "note": text})
+        if t["status"] == "open" and not heard and not busy:
+            next_step = f"Read the outcome of job {short} and say what next"
+            e = store.append(c, S.console, tid, "ticket.changed", {"set": {
+                "status": "waiting-owner", "waiting_on": "owner", "next_step": next_step}, "note": text})
             back.append(tid)
-        else:
+            reviewer = proof.reviewer()
+            if reviewer in profiles.all_profiles() and reviewer != j["agent"] and proof.is_outbound(t["title"], t["next_step"] or "", text):
+                ask_review(c, reviewer, {"ticket_id": tid, "seq": e["seq"]},
+                           proof.REVIEW_OUTBOUND.format(tid=tid, who=who))
+        elif state == "failed" or not busy:
             store.append(c, S.console, tid, "ticket.note", {"text": text, "job": str(jid)})
     return back
+
+
+def bring_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) -> bool:
+    """outcome_back in a savepoint of the caller's transaction. When it cannot be written now, the job is marked so the
+    sweep tries again (an ended job is never reported twice, and never left unreported). True when it was written."""
+    try:
+        with c.transaction():
+            back = outcome_back(c, jid, state, result)
+    except psycopg.Error as err:
+        print(f"job {str(jid)[:8]} ended, but its outcome could not be put on its ticket yet: {err}", flush=True)
+        c.execute("update jobs set result = coalesce(result, '{}'::jsonb) || '{\"outcome_due\": true}'::jsonb where id = %s", (jid,))
+        return False
+    c.execute("update jobs set result = result - 'outcome_due' where id = %s and result ? 'outcome_due'", (jid,))
+    for tid in back:
+        t = c.execute("select title from tickets where id = %s", (tid,)).fetchone()
+        S.push.notify("Waiting on you", f"{tid} {t['title'] if t else ''}", f"/ticket/{tid}", tag=tid)
+    return True
 
 
 @app.post("/ticket/{tid}/answer")
 def answer(request: Request, tid: str, action: str = Form(...), text: str = Form(""),
            _: str = Depends(owner)):
-    with S.pool.connection() as c:
+    sent = {}
+    with S.pool.connection() as c:      # his answer and the work it starts are stored together, or neither is
         try:
             e = owner_decision(c, tid, action, text)
+            if action == "answer":
+                sent = answer_starts_work(c, tid, e["seq"], text)
         except psycopg.Error as err:
             raise HTTPException(400, str(err).split("\n")[0])
         status = c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"]
-    sent = {}
-    if action == "answer":                   # in a transaction of its own: his answer is stored whatever happens here
-        try:
-            with S.pool.connection() as c:
-                sent = answer_starts_work(c, tid, e["seq"], text)
-        except psycopg.Error as err:
-            print(f"the answer on {tid} was recorded, but no work could be queued for it: {err}", flush=True)
-            sent = {"said": "Answered and recorded, but no agent could be sent; say it in a chat."}
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"ticket": tid, "seq": e["seq"], "status": status, **sent})
     return RedirectResponse(request.headers.get("referer") or "/waiting", status_code=303)
@@ -1489,6 +1537,11 @@ def api_event(ctx=Depends(signed)):
                 raise HTTPException(400, f"{tid} is not closed: {blocked}")
         try:
             e = store.relay_event(c, d["body"], base64.b64decode(d["sig"]), d["key_id"])
+            # An answer he gave on the standby console while the server could not be reached arrives here, signed by
+            # him: it starts work as one given on the ticket page does, in the same transaction, so a failure leaves
+            # it in the standby's outbox to be sent again instead of stored with nobody sent.
+            if e["writer"] == "owner" and b.get("kind") == "ticket.changed" and p.get("via") == "answer":
+                answer_starts_work(c, e["ticket_id"], e["seq"], str(p.get("note") or ""))
         except psycopg.Error as err:
             raise db_error(err)
         try:
@@ -1508,14 +1561,6 @@ def api_event(ctx=Depends(signed)):
                         tid=e["ticket_id"], who=e["writer"], what="; ".join(judged["unchecked"])[:600]))
         except (ValueError, AttributeError, psycopg.Error):
             pass
-    # An answer he gave on the standby console while the server could not be reached arrives here, signed by him:
-    # it starts work as one given on the ticket page does.
-    if e["writer"] == "owner" and b.get("kind") == "ticket.changed" and p.get("via") == "answer":
-        try:
-            with S.pool.connection() as c:
-                answer_starts_work(c, e["ticket_id"], e["seq"], str(p.get("note") or ""))
-        except psycopg.Error as err:
-            print(f"the answer on {e['ticket_id']} was stored, but no work could be queued for it: {err}", flush=True)
     return {"ticket": e["ticket_id"], "seq": e["seq"], "writer": e["writer"]}
 
 
@@ -3059,6 +3104,8 @@ def api_enqueue(ctx=Depends(signed)):
     reserved = sorted({"approval", "resume_session", "beside"} & set(payload))
     if reserved:            # only the console queues these, for a step the owner approved (docs/GATE.md)
         raise HTTPException(400, f"{', '.join(reserved)} is set only by the console, for a step the owner approved")
+    if "bound" in payload:  # a reply bound to tickets is his own, bound by the console as it arrives in a chat
+        raise HTTPException(400, "bound is set only by the console, for a reply of the owner's in a chat")
     if d.get("kind") == "session":
         # A session opens on the machine the owner names, whatever machine the agent's
         # one-shot runs go to.
@@ -3340,17 +3387,9 @@ def api_finish(jid: uuid.UUID, ctx=Depends(signed)):
                          "answer = 'withdrawn: the scheduled run that asked has ended' "
                          "where state = 'pending' and job_id = %s and exists "
                          "(select 1 from jobs where id = %s and kind = 'routine')", (jid, jid)).rowcount if n == 1 else 0
-    back = []
-    if n == 1:          # in a transaction of its own: the job's end is stored whatever happens here
-        try:
-            with S.pool.connection() as c:
-                back = outcome_back(c, jid, state, d.get("result") or {})
-                for tid in back:
-                    t = c.execute("select title from tickets where id = %s", (tid,)).fetchone()
-                    S.push.notify("Waiting on you", f"{tid} {t['title'] if t else ''}", f"/ticket/{tid}", tag=tid)
-        except psycopg.Error as err:
-            print(f"job {str(jid)[:8]} ended, but its outcome could not be put on its ticket: {err}", flush=True)
-    return {"ok": n == 1, **({"withdrawn": gone} if gone else {}), **({"back": back} if back else {})}
+        if n == 1:      # its ticket hears how it ended, in this transaction; if that cannot be written, the sweep tries again
+            bring_back(c, jid, state, d.get("result") or {})
+    return {"ok": n == 1, **({"withdrawn": gone} if gone else {})}
 
 
 @app.get("/api/approvals")

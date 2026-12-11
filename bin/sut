@@ -9,4 +9,11 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 sep=:
 # Git Bash on Windows: the Python it starts is a Windows program, which reads C:\... paths joined with ";".
 if command -v cygpath >/dev/null 2>&1; then here=$(cygpath -w "$here"); sep=';'; fi
-PYTHONPATH="$here${PYTHONPATH:+$sep$PYTHONPATH}" exec "${NG_NEXT_SUTRADHAR_PYTHON:-python3}" -P -m sutradhar_agent.cli "$@"
+# Only absolute entries are carried over: an empty or relative one (".") is the current folder, even under -P.
+keep=""
+set -f; old_ifs=$IFS; IFS=$sep
+for p in ${PYTHONPATH:-}; do
+  case "$p" in /*|[A-Za-z]:[\\/]*|[\\/][\\/]*) keep="$keep$sep$p" ;; esac
+done
+IFS=$old_ifs; set +f
+PYTHONPATH="$here$keep" exec "${NG_NEXT_SUTRADHAR_PYTHON:-python3}" -P -m sutradhar_agent.cli "$@"
