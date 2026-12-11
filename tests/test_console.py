@@ -4307,3 +4307,30 @@ def test_a_tool_out_of_credits_in_the_proof_of_the_check_is_held_not_blamed_on_t
         console.CREDITS_OUT.pop("claude", None)
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
+
+
+def test_a_review_asked_from_inside_a_job_does_not_wait_for_that_job(site):
+    """0.9.84, found by building 0.9.84 through Sutradhar: a job asked for the review of its own ticket's change, and
+    the review, connected to the job by the ticket, waited for the job while the job waited for the review. A review
+    waits only for another running review on its ticket; other work still waits for a running review."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0844", "ticket.created", {"fields": dict(FIELDS, id="T-0844", status="open", title="Build it")})
+        build = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0844", runner="runner-t", payload={"instruction": "build"})
+    try:
+        assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(build)
+        with console.S.pool.connection() as c:
+            first = store.enqueue_job(c, "helper", "codereview", ticket="T-0844", runner="runner-t", payload={"review": {}})
+        assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(first)       # not behind the job that asked
+        with console.S.pool.connection() as c:
+            second = store.enqueue_job(c, "helper", "codereview", ticket="T-0844", runner="runner-t", payload={"review": {}})
+            more = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0844", runner="runner-t", payload={"instruction": "more"})
+        assert api.call("POST", "/api/jobs/claim")["job"] is None                    # a review waits for a running review,
+        assert api.call("POST", f"/api/jobs/{first}/finish", {"state": "done", "result": {}})["ok"]
+        assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(second)
+        assert api.call("POST", "/api/jobs/claim")["job"] is None                    # and other work waits for both
+    finally:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")

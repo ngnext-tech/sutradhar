@@ -466,6 +466,13 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: recording a decision was taken as acting on it, and a report anywhere was taken as a report everywhere.
 - Rule: every state a person puts work into has something that moves it on, and every job tied to a ticket writes its end back to that ticket, failures included. Test the whole path: his press, the job, its end, the ticket on his list again.
 
+## 2026-12-12: a job could not get the review of its own change
+
+- Expected: an agent that builds a release in a job asks for its review (`sut review`) and waits for the verdict, as a person in a session does.
+- Happened: the review is a job on the same ticket, and jobs on one ticket wait for each other, so the review waited for the job that asked and the job waited for the review. Every earlier release had been built in a hand session, which is not a job, so it was never seen.
+- Wrong model: "connected jobs wait" was written for work that touches the same things; a review only reads a fixed range of commits and writes its verdict.
+- Rule: a rule that orders jobs is tested with the job that asks and the job it asks for on the same ticket. Whatever a tool expects its users to do from a session, test from inside one of its own jobs too.
+
 ## 2026-12-12: small readings that were wrong in ways no test had asked about
 
 - A used-up prepaid balance ("402 Payment Required ... usage balance exhausted") matched the general rule for a limit (a word of usage and a word of waiting) and was held as a window that resets, so the tool was tried again every half hour. When the same refusal came during the proof of the check before commands, the reason said the check was not called. Rule: an HTTP 402 or a used-up balance is credits, read before the general rule; a test run refused by the account proves nothing about the check and must say so.
