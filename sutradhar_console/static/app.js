@@ -417,7 +417,10 @@
       if (fresh && mineRow === askedRow[form.id]) { form.querySelector(".setlabel").innerHTML = fresh.innerHTML; }
       var ch = doc.getElementById("changes"), here = document.getElementById("changes");
       if (ch && here && mine === asked) { here.innerHTML = ch.innerHTML; localTimes(here); }
-    }).catch(function () {});
+    }).catch(function () {                   // saved, but the page could not be brought up to date: say so
+      var out = form.querySelector(".saved");
+      if (out) { out.textContent = "Saved. Reload the page to see Reset and Undo for it"; }
+    });
   }
   document.querySelectorAll('form.setrow[action="/settings/set"]').forEach(function (form) {
     var out = form.querySelector(".saved"), num = form.querySelector('input[type="number"]');

@@ -2508,6 +2508,11 @@ RUNNER_KEYS = ("parallel", "job_timeout_seconds", "poll_seconds", "blocked_sites
                "copy_transcripts")
 
 
+def label_of(key: str) -> str:
+    """A setting as the page names it, never its key."""
+    return (SETTING_ROWS.get(key) or (str(key).replace("_", " ").capitalize(),))[0]
+
+
 def short_runner(name: str) -> str:
     """A runner as he calls the machine: `runner-home` is home."""
     return str(name or "").removeprefix("runner-")
@@ -2588,8 +2593,10 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
         if on:
             state = (f"Set here for {short_runner(on)}" if mine is not None
                      else f"Not set here for {short_runner(on)}: its own machine's settings file decides, else the default "
-                          f"({value_words(key, default)}). On {settings.server()} that file says {value_words(key, value)}"
-                          f"{'' if key in data else ' (the default)'}, which a runner on {settings.server()} uses")
+                          f"({value_words(key, default)}). On {settings.server()} that file says "
+                          + (value_words(key, data[key]) if key in data else f"nothing, so the default, {value_words(key, default)}")
+                          + f", which a runner on {settings.server()} uses"
+                          + (f" (this console's own environment says {value_words(key, env)}; a runner does not read it)" if env else ""))
             if key == "parallel":
                 state += ". A runner started with --parallel uses that number instead"
             reset = mine is not None
@@ -2613,10 +2620,10 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
                      "what": texts.get(key, ""), "help": first_sentence(texts.get(key, ""))})
     notice = ""
     if refused in settings.DEFAULTS:
-        label = (SETTING_ROWS.get(refused) or (refused.replace("_", " ").capitalize(),))[0]
+        label = label_of(refused)
         notice = why[:300] if why.startswith("Undo did nothing") else f"Not saved: “{label}” takes {why[:300]}."
     elif saved in settings.DEFAULTS:
-        notice = f"Saved {saved}."
+        notice = f"Saved “{label_of(saved)}”."
     good, _bad = routines.all_routines()
     count = {}
     for r in good.values():
@@ -2704,7 +2711,7 @@ def settings_set(request: Request, key: str = Form(...), value: str = Form(""), 
         settings.change(key, settings.parse(key, value) if value.strip() else None, where)
     except ValueError as e:                        # said on the page itself; the reason never travels in a link
         if request.headers.get("x-requested-with") == "fetch":
-            return JSONResponse({"detail": f"Not saved: {key} takes {str(e)[:300]}."}, status_code=400)
+            return JSONResponse({"detail": f"Not saved: “{label_of(key)}” takes {str(e)[:300]}."}, status_code=400)
         resp = settings_view(request, refused=key, why=str(e), on=where)
         resp.status_code = 400
         return resp

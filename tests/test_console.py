@@ -2711,6 +2711,7 @@ def test_the_owner_changes_a_setting_from_the_settings_page_and_a_runner_gets_it
     f = root / "data" / "settings.json"
     r = client.post("/settings/set", data={"key": "per_agent", "value": "3", "where": ""})
     assert r.status_code == 303 and "saved=per_agent" in r.headers["location"]
+    assert "Saved “Jobs one agent works on at once”." in client.get(r.headers["location"]).text      # in words, not its key
     assert json.loads(f.read_text(encoding="utf-8"))["per_agent"] == 3 and settings.get("per_agent") == 3
     r = client.post("/settings/set", data={"key": "per_agent", "value": "many", "where": ""})
     assert r.status_code == 400 and settings.get("per_agent") == 3                                 # refused, file unchanged
@@ -2732,7 +2733,7 @@ def test_the_owner_changes_a_setting_from_the_settings_page_and_a_runner_gets_it
     r = client.post("/settings/set", data={"key": "poll_seconds", "value": "5", "where": "runner-t"}, headers={"X-Requested-With": "fetch"})
     assert r.status_code == 200 and r.json() == {"ok": True, "value": "5.0"}
     r = client.post("/settings/set", data={"key": "poll_seconds", "value": "soon", "where": "runner-t"}, headers={"X-Requested-With": "fetch"})
-    assert r.status_code == 400 and r.json()["detail"].startswith("Not saved: poll_seconds")
+    assert r.status_code == 400 and r.json()["detail"].startswith("Not saved: “An idle runner looks for work every”")
     client.post("/settings/set", data={"key": "poll_seconds", "value": "", "where": "runner-t"})
     # two saves at once (two rows changed in quick succession): both are kept
     import threading as th
@@ -2804,6 +2805,13 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     t_view = seen("/settings?for=runner-t")
     assert "its own machine's settings file decides, else the default" in t_view
     assert "that file says All, which a runner on" in t_view, t_view[t_view.find("Copy this machine"):][:400]
+    import os as os_
+    os_.environ["NG_NEXT_SUTRADHAR_COPY_TRANSCRIPTS"] = "none"           # the console's own environment is not the file
+    try:
+        t_view = seen("/settings?for=runner-t")
+        assert "that file says All, which a runner on" in t_view and "a runner does not read it" in t_view
+    finally:
+        del os_.environ["NG_NEXT_SUTRADHAR_COPY_TRANSCRIPTS"]
     settings.change("copy_transcripts", None)
     # Enter saves: the row's first submit button is Save, never Reset
     row = page[page.index('id="setting-per_agent"'):]
