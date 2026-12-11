@@ -145,16 +145,32 @@ def test_the_tools_that_read_settings_alone_stop_with_the_reason(tmp_path, monke
     mw = importlib.util.module_from_spec(spec); spec.loader.exec_module(mw)
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
     f = tmp_path / "settings.json"
-    f.write_text('{"timezone": "Asia/Kolkata"}', encoding="utf-8")
-    assert str(mw.zone_for("")) == "Asia/Kolkata" and str(mw.zone_for("UTC")) == "UTC"
-    for broken, said in (('{"timezone": "Asia/Kolkata",}', "cannot be read as it is"),
-                         ('{"timezone": "Asia/Kolkatta"}', "no time zone is called 'Asia/Kolkatta'")):
-        f.write_text(broken, encoding="utf-8")
+    f.write_text('{"timezone": "Asia/Kolkata",}', encoding="utf-8")         # broken: stops before any zone is looked up
+    with pytest.raises(SystemExit) as e:
+        mw.zone_for("")
+    assert "cannot be read as it is" in str(e.value), e.value
+    try:
+        ZoneInfo("Asia/Kolkata"); have_zones = True
+    except Exception:
+        have_zones = False
+    if have_zones:
+        f.write_text('{"timezone": "Asia/Kolkata"}', encoding="utf-8")
+        assert str(mw.zone_for("")) == "Asia/Kolkata" and str(mw.zone_for("UTC")) == "UTC"
+        f.write_text('{"timezone": "Asia/Kolkatta"}', encoding="utf-8")
         with pytest.raises(SystemExit) as e:
             mw.zone_for("")
-        assert said in str(e.value), e.value
+        assert "no time zone is called 'Asia/Kolkatta'" in str(e.value), e.value
+    # a Python with no zone data at all (Windows without tzdata): UTC still works, another name says what is missing
+    import zoneinfo
+
+    def none_known(name):
+        raise zoneinfo.ZoneInfoNotFoundError(f"No time zone found with key {name}")
+    monkeypatch.setattr(zoneinfo, "ZoneInfo", none_known)
     f.unlink()
-    assert str(mw.zone_for("")) == "UTC"                                   # none set: UTC, as the guide says
+    assert mw.zone_for("") == dt.timezone.utc and mw.zone_for("UTC") == dt.timezone.utc
+    with pytest.raises(SystemExit) as e:
+        mw.zone_for("Asia/Kolkata")
+    assert "no time zone data" in str(e.value) and "tzdata" in str(e.value), e.value
     spec = importlib.util.spec_from_file_location("sutradhar_tool", tools / "sutradhar.py")
     st = importlib.util.module_from_spec(spec); spec.loader.exec_module(st)
     f.write_text('{"writer_required_from": "2026-01-01",}', encoding="utf-8")

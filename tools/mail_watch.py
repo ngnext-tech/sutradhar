@@ -129,7 +129,14 @@ def zone_for(tz: str):
     try:
         return ZoneInfo(tz)
     except Exception:
-        sys.exit(f"no time zone is called {tz!r} on this machine: correct it in settings.json, or give --tz")
+        pass
+    try:
+        ZoneInfo("Europe/Paris")              # does this Python know any zone at all? (Windows without tzdata knows none)
+    except Exception:
+        if tz.upper() == "UTC":
+            return dt.timezone.utc
+        sys.exit(f"this Python has no time zone data, so {tz!r} cannot be used: install it (pip install tzdata), or give --tz UTC")
+    sys.exit(f"no time zone is called {tz!r} on this machine: correct it in settings.json, or give --tz")
 
 
 def main() -> int:

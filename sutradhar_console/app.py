@@ -359,6 +359,8 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
     return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(),
                                                       "limits": held, "warnings": warnings_now(), "carrying": carrying,
                                                       "settings_broken": settings.unreadable(), "zone_bad": routines.zone_problem(),
+                                                      "broken_on": sorted(short_runner(r) for r, b in RUNNER_FILE_BROKEN.items()
+                                                                          if b and time.time() - SEEN.get(r, 0) < 600),
                                                       "tools_offered": TOOLS_OFFERED, "side": side, "usage": usage_now(), **ctx})
 
 
@@ -2728,6 +2730,7 @@ def change_when(at) -> str:
 
 
 RUNNER_VERSIONS: dict[str, str] = {}     # the version each runner says it runs, when it asks for work
+RUNNER_FILE_BROKEN: dict[str, bool] = {}  # a runner whose own machine's settings file cannot be read, as it says
 
 
 def runner_names() -> list[str]:
@@ -2969,6 +2972,7 @@ def api_claim(ctx=Depends(signed)):
     said = (ctx[1] or {}).get("version") if isinstance(ctx[1], dict) else None
     # a runner before 0.9.83 says nothing: that is said too, so an old one is never left off the list
     RUNNER_VERSIONS[who] = str(said) if said and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,30}", str(said)) else ""
+    RUNNER_FILE_BROKEN[who] = isinstance(ctx[1], dict) and ctx[1].get("settings_unreadable") is True
     with S.pool.connection() as c:
         if who in TOLD_DOWN:
             TOLD_DOWN.discard(who)

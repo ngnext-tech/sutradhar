@@ -2956,6 +2956,11 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
         f.write_text(kept, encoding="utf-8")
         restart()
     assert not settings.unreadable()
+    # a runner whose own machine's file is broken says so with its claim; every page names that machine until it reads again
+    for broken in (True, False):
+        r = signed(client, remote["runner-t"], "POST", "/api/jobs/claim", {"version": "0.9.83", "settings_unreadable": broken})
+        assert r.status_code == 200, r.text
+        assert ("The settings file on t cannot be read as it is" in client.get("/settings").text) is broken
     # a zone name this machine does not know: UTC, and every page says so
     try:
         held = json.loads(kept); held["timezone"] = "Asia/Kolkatta"

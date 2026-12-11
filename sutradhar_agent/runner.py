@@ -1270,14 +1270,19 @@ def main() -> int:
                          kwargs={"log": log}, daemon=True).start()
     offline = False
     active: dict = {}                    # job id -> (thread, agent)
+    told_file = ""                       # what the log last said about this machine's settings file
     while True:
+        problem = settings.unreadable()
+        if problem != told_file:         # said once when it breaks and once when it reads again, never every pass
+            log(f"{problem}: going on with what it last held until it is fixed" if problem else "settings file reads again")
+            told_file = problem
         for k in [k for k, (t, _) in active.items() if not t.is_alive()]:
             del active[k]
         if len(active) >= parallel() and not a.once:
             time.sleep(1)
             continue
         try:
-            job = api.call("POST", "/api/jobs/claim", {"version": about.VERSION})["job"]
+            job = api.call("POST", "/api/jobs/claim", {"version": about.VERSION, "settings_unreadable": bool(problem)})["job"]
             if offline:
                 log("console reachable again")
                 offline = False
