@@ -1040,8 +1040,18 @@ def agent_panel(c: psycopg.Connection, pr) -> dict:
             if path not in seen and len(named) < 20:
                 seen.add(path)
                 named.append({"path": path, "name": path.rstrip("/").rsplit("/", 1)[-1], "at": r["recorded_at"]})
+    # What the sidebar's number on this agent counts, so the number is explained where he clicks: the tickets it put in
+    # his hands (as the sidebar decides) and its requests for approval.
+    waits = [{"href": f"/ticket/{r['id']}", "what": r["title"], "id": r["id"], "at": r["updated_at"]} for r in c.execute(
+        "select t.id, t.title, t.updated_at from tickets t where t.status = 'waiting-owner' and "
+        "(select e.writer from events e where e.ticket_id = t.id and (e.payload->'set'->>'status' = 'waiting-owner' or "
+        " e.payload->'fields'->>'status' = 'waiting-owner') order by e.seq desc limit 1) = %s order by t.updated_at",
+        (pr.name,))] + [{"href": f"{thread_of(pr.name).replace('agent/', '/talk/')}#approval-{r['id']}", "what": r["summary"],
+                         "id": "approval", "at": r["requested_at"]} for r in c.execute(
+        "select id, summary, requested_at from approvals where state = 'pending' and requested_by = %s "
+        "order by requested_at", (pr.name,))]
     st = runner_state(pr.runner)
-    return {"jobs": jobs, "files": named, "state": st, "state_words": STATE_WORDS[st],
+    return {"jobs": jobs, "files": named, "state": st, "state_words": STATE_WORDS[st], "waits": waits,
             "busy": sum(1 for j in jobs if j["state"] == "claimed"), "initials": initials(list(profiles.all_profiles()))[pr.name],
             "colour": colour(pr.name)}
 

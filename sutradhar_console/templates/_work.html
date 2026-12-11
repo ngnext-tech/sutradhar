@@ -1,3 +1,6 @@
 {# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% if panel.waits %}<p class="lbl"><span>Waiting on you ({{ panel.waits | length }})</span></p>
+{% for w in panel.waits %}<a class="th wait" href="{{ w.href }}"><b>{{ w.what }}</b><small>{{ w.id }} · {{ ago(w.at) }}</small></a>{% endfor %}
+<p class="lbl"><span>Its work</span></p>{% endif %}
 {% for j in panel.jobs %}<a class="th" href="{{ '/ticket/' ~ j.ticket_id if j.ticket_id else '/activity' }}"><b>{{ j.what or j.routine or j.kind }}</b><small><span class="st st-{{ j.state }}">{{ "running" if j.state == "claimed" else j.state }}</span> {{ j.kind }}{% if j.ticket_id %} · {{ j.ticket_id }}{% endif %} · {{ ago(j.finished_at or j.created_at) }}{% if j.error %} · {{ j.error }}{% endif %}</small></a>
     {% else %}<p class="hint">No work yet.</p>{% endfor %}

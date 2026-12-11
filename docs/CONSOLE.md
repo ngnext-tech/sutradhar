@@ -55,6 +55,8 @@ A page for a new installation (`/welcome`, `setup_steps` in `sutradhar_console/a
 
 ## Settings
 
+An agent's number in the sidebar counts the tickets it put in his hands and its requests for approval; its panel lists them under "Waiting on you", each a link, so the number is explained where he clicks (0.9.83).
+
 The Settings page (from the owner's menu) is in sections: General, Machines, Tools, Permissions, Review, Usage and limits, Notifications, Updates, Changes. A narrow column of sections stands on the left, under the title, the search box and the machine switch; on a phone the sections are a row of links at the top. The agents' list left the page in 0.9.83 (the sidebar has them).
 - Each setting is a row in his words: a plain label and the first sentence of its description (the whole of it on hover). Its value is said against the default: nothing when it is the default, "Changed from 30 minutes" with Reset when it is not, "laptop uses 3" when a machine differs, and on a machine's view, when the page holds no value for it, that it uses its own machine's file if that sets one, else the server's value. The key, the file, where the value comes from and the environment variable are behind Details. No key, path or runner name shows before Details is opened, and a length of time shows in minutes or hours whenever it is a whole number of them (a test reads the drawn page, the values in its boxes included). A setting the page has no section for stands under Other.
 - The control fits the setting: a yes or no is a switch; a count is a stepper; a length of time is a number with its unit (seconds, minutes or hours: 1800 seconds shows as 30 minutes, and is kept in seconds); a choice, an agent from the list, or text.

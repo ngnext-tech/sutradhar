@@ -2827,6 +2827,20 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     console.RUNNER_VERSIONS.clear()
 
 
+def test_an_agents_number_in_the_sidebar_is_explained_on_its_page(site):
+    """The owner saw a number on three agents that never went away: tickets they had put in his hands days before,
+    which their own pages did not show. The panel now lists what the number counts, each one a link."""
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper = Via(client, remote["helper"])
+    tid = helper.call("GET", "/api/next-ticket-id")["id"]
+    helper.event(tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "title": "Free space on the small server",
+                                                     "status": "waiting-owner"}})
+    page = client.get("/talk/helper").text
+    assert "Waiting on you (" in page and f'href="/ticket/{tid}"' in page and "Free space on the small server" in page
+    assert "Free space on the small server" in client.get("/talk/helper/messages").json()["panel"]["work"]
+
+
 def test_the_frame_lists_agents_pinned_first_then_by_activity_and_the_panel_shows_one(site):
     client, console, remote, root = site
     client.post("/login", data={"password": "a long password"})
