@@ -146,8 +146,10 @@ def get(key: str, runner: str = ""):
     """One setting, of the type of its default."""
     default = DEFAULTS[key]
     data = load()
+    runners = data.get("runners") if isinstance(data.get("runners"), dict) else {}
+    mine = runners.get(runner) if runner and isinstance(runners.get(runner), dict) else {}
     for found in (os.environ.get("NG_NEXT_SUTRADHAR_" + key.upper()),
-                  ((data.get("runners") or {}).get(runner) or {}).get(key) if runner else None,
+                  mine.get(key) if runner else None,
                   data.get(key)):
         if found is None or found == "":
             continue
@@ -391,7 +393,8 @@ def changes(n: int | None = 15) -> list[dict]:
 
 def for_runner(runner: str) -> dict:
     """On the server: the values set for one runner, which the runner copies into its own machine's file."""
-    own = (load().get("runners") or {}).get(runner)
+    runners = load().get("runners")
+    own = runners.get(runner) if isinstance(runners, dict) else None
     return {k: v for k, v in own.items() if k in DEFAULTS} if isinstance(own, dict) else {}
 
 

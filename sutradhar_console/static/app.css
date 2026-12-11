@@ -391,7 +391,7 @@ details.notices > summary { cursor: pointer; padding: .35rem .75rem; font-size: 
 .seg label { display: inline-flex; }
 .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .seg span { padding: .5rem .9rem; min-height: 44px; box-sizing: border-box; display: inline-flex; align-items: center; cursor: pointer; }
-.seg input:checked + span { background: var(--accent, #333); color: var(--accent-fg, #fff); }
+.seg input:checked + span { background: var(--accent, #333); color: var(--accent-ink); }
 .seg input:focus-visible + span { outline: 2px solid var(--accent, #333); outline-offset: -2px; }
 .stepper { display: inline-flex; align-items: center; }
 .stepper input { width: 4.5rem; text-align: center; }

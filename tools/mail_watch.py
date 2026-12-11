@@ -14,7 +14,7 @@ one line per new matching message when there is. It only ever issues GET request
 - `--text` matches a phrase in the subject or the preview, for bounces and automatic replies.
 - What was already reported is remembered under NAME in the folder named by NG_NEXT_SUTRADHAR_STATE_DIR.
 - `--until`: after that day the script says once that the watch has ended, then stays silent.
-- `--tz`: the time zone the times are printed in. Not given: `timezone` in the data folder's settings.json, else UTC.
+- `--tz`: the time zone the times are printed in. Not given: `timezone` in the data folder's settings.json, else UTC. A settings file that cannot be read, or a zone name the machine does not know, stops the watch with the reason.
 - `--dry`: look and print, remember nothing.
 
 Access: an app registration in the mail account, limited there to a list of mailboxes. Its file (tenant_id, client_id, client_secret, allowed_mailboxes) is
@@ -115,6 +115,23 @@ def fetch(tok: str, mailbox: str, folder: str, since: str) -> list[dict]:
     return out
 
 
+def zone_for(tz: str):
+    """The zone times are printed in: --tz, else `timezone` in the data folder's settings.json, else UTC when none is
+    set. A file that cannot be read or a name the machine does not know stops the watch with the reason: a guessed
+    UTC would print every time wrong without a word."""
+    from zoneinfo import ZoneInfo
+    if not tz:
+        f = Path(os.environ["NG_NEXT_SUTRADHAR_DATA"]) / "settings.json" if os.environ.get("NG_NEXT_SUTRADHAR_DATA") else None
+        try:
+            tz = (json.loads(f.read_text(encoding="utf-8")).get("timezone") if f and f.is_file() else "") or "UTC"
+        except (OSError, ValueError, AttributeError) as e:
+            sys.exit(f"settings.json cannot be read as it is ({e}): fix it, or give --tz")
+    try:
+        return ZoneInfo(tz)
+    except Exception:
+        sys.exit(f"no time zone is called {tz!r} on this machine: correct it in settings.json, or give --tz")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", required=True); ap.add_argument("--mailbox", required=True)
@@ -127,17 +144,7 @@ def main() -> int:
     a = ap.parse_args()
     if not a.senders and not a.texts:
         sys.exit("give at least one --from or --text")
-    if not a.tz:                      # the installation's own time zone, as its routines use it
-        f = Path(os.environ["NG_NEXT_SUTRADHAR_DATA"]) / "settings.json" if os.environ.get("NG_NEXT_SUTRADHAR_DATA") else None
-        try:
-            a.tz = (json.loads(f.read_text(encoding="utf-8")).get("timezone") if f and f.is_file() else "") or "UTC"
-        except (OSError, ValueError, AttributeError) as e:     # never a guessed UTC: the times would be wrong silently
-            sys.exit(f"settings.json cannot be read as it is ({e}): fix it, or give --tz")
-    try:
-        from zoneinfo import ZoneInfo
-        zone = ZoneInfo(a.tz)
-    except Exception:
-        zone = dt.timezone.utc
+    zone = zone_for(a.tz)              # the installation's own time zone, as its routines use it
     state_dir = Path(os.environ.get("NG_NEXT_SUTRADHAR_STATE_DIR") or Path.home() / ".local" / "state" / "sutradhar" / "routines")
     state_file = state_dir / f"mail-watch-{a.name}.json"
     state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.is_file() else {}

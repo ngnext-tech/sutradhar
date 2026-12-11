@@ -28,7 +28,7 @@
 {% for s in sections %}
 <section id="{{ s.id }}" class="setsec">
   <h2>{{ s.name }}</h2>
-  {% if s.id == "review" and review_pick %}<p class="hint">{{ review_pick }}</p>{% endif %}
+  {% if s.id == "review" and review_pick and not on %}<p class="hint">{{ review_pick }}</p>{% endif %}
   {% for g, items in s.groups %}{% if g %}<p class="lbl"><span>{{ g }}</span></p>{% endif %}
   <div class="setcard">
   {% for r in items %}
@@ -49,8 +49,8 @@
         {% if r.switch %}<span class="seg" role="radiogroup" aria-labelledby="n-{{ r.key }}">
           {% for c, word in (("yes", "Yes"), ("no", "No")) %}<label><input type="radio" name="value" value="{{ c }}"{{ " checked" if (r.shown != "" or not on) and r.is_yes == (c == "yes") }}{% if loop.first %} id="v-{{ r.key }}"{% endif %}><span>{{ word }}</span></label>{% endfor %}
         </span>
-        {% elif r.control == "choice" %}<select id="v-{{ r.key }}" name="value"><option value=""{{ " selected" if r.shown == "" }}>{{ "not set here: its own file, else the default" if on else "the default" }}</option>{% if r.shown != "" and r.shown|string not in r.choices %}<option value="{{ r.shown }}" selected>{{ r.shown }} (not one of the choices)</option>{% endif %}{% for c in r.choices %}<option value="{{ c }}"{{ " selected" if c == r.shown|string }}>{{ choice_labels.get(c, c|capitalize) }}</option>{% endfor %}</select>
-        {% elif r.control == "agent" %}<select id="v-{{ r.key }}" name="value"><option value=""{{ " selected" if r.shown == "" }}>{{ "not set here: its own file, else the default" if on else "the default" }}</option>{% if r.shown and r.shown not in agent_names %}<option value="{{ r.shown }}" selected>{{ r.shown }} (no such agent: nothing is reviewed)</option>{% endif %}{% for a in agent_names %}<option value="{{ a }}"{{ " selected" if a == r.shown }}>{{ a }}</option>{% endfor %}</select>
+        {% elif r.control == "choice" %}<select id="v-{{ r.key }}" name="value"><option value=""{{ " selected" if r.shown == "" }}>{{ "not set here: its own file, else the default" if on else "the default" }} ({{ r.dur_default }})</option>{% if r.shown != "" and r.shown|string not in r.choices %}<option value="{{ r.shown }}" selected>{{ r.shown }} (not one of the choices)</option>{% endif %}{% for c in r.choices %}<option value="{{ c }}"{{ " selected" if c == r.shown|string }}>{{ choice_labels.get(c, c|capitalize) }}</option>{% endfor %}</select>
+        {% elif r.control == "agent" %}<select id="v-{{ r.key }}" name="value"><option value=""{{ " selected" if r.shown == "" }}>{{ "not set here: its own file, else the default" if on else "the default" }} ({{ r.dur_default }})</option>{% if r.shown and r.shown not in agent_names %}<option value="{{ r.shown }}" selected>{{ r.shown }} (no such agent: nothing is reviewed)</option>{% endif %}{% for a in agent_names %}<option value="{{ a }}"{{ " selected" if a == r.shown }}>{{ a }}</option>{% endfor %}</select>
         {% elif r.control == "number" and r.units %}<input id="v-{{ r.key }}" name="value" type="text" value="{{ r.dur }}" placeholder="{{ r.dur_default }}" aria-describedby="h-{{ r.key }}" autocomplete="off"><span class="unit" id="h-{{ r.key }}">as in 45 minutes or 2 hours</span>
         {% elif r.control == "number" %}<span class="stepper"><button type="button" class="quiet step" data-step="-1" aria-label="Less">−</button><input id="v-{{ r.key }}" name="value" type="number" step="any" min="0" value="{{ r.shown }}" placeholder="{{ r.default if on or not r.changed else r.value }}" inputmode="decimal"><button type="button" class="quiet step" data-step="1" aria-label="More">+</button></span>{% if r.unit %}<span class="unit">{{ r.unit }}</span>{% endif %}
         {% else %}<input id="v-{{ r.key }}" name="value" type="text" value="{{ r.shown }}" placeholder="{{ r.default }}">{% endif %}

@@ -134,6 +134,35 @@ def test_a_script_is_run_without_a_model(data):
         runner.run_script("no-such-program-anywhere", Api, "runner-t", 30)
 
 
+def test_the_tools_that_read_settings_alone_stop_with_the_reason(tmp_path, monkeypatch):
+    """Review 163f5978 of 0.9.83: the mail watcher and the ticket import read settings.json on their own. A file that
+    cannot be read, or a zone the machine does not know, stops them with a sentence; never a guessed UTC."""
+    import importlib.util
+    import pytest
+    from pathlib import Path
+    tools = Path(__file__).resolve().parent.parent / "tools"
+    spec = importlib.util.spec_from_file_location("mail_watch", tools / "mail_watch.py")
+    mw = importlib.util.module_from_spec(spec); spec.loader.exec_module(mw)
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    f = tmp_path / "settings.json"
+    f.write_text('{"timezone": "Asia/Kolkata"}', encoding="utf-8")
+    assert str(mw.zone_for("")) == "Asia/Kolkata" and str(mw.zone_for("UTC")) == "UTC"
+    for broken, said in (('{"timezone": "Asia/Kolkata",}', "cannot be read as it is"),
+                         ('{"timezone": "Asia/Kolkatta"}', "no time zone is called 'Asia/Kolkatta'")):
+        f.write_text(broken, encoding="utf-8")
+        with pytest.raises(SystemExit) as e:
+            mw.zone_for("")
+        assert said in str(e.value), e.value
+    f.unlink()
+    assert str(mw.zone_for("")) == "UTC"                                   # none set: UTC, as the guide says
+    spec = importlib.util.spec_from_file_location("sutradhar_tool", tools / "sutradhar.py")
+    st = importlib.util.module_from_spec(spec); spec.loader.exec_module(st)
+    f.write_text('{"writer_required_from": "2026-01-01",}', encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        st.writer_required_from(tmp_path)
+    assert "cannot be read as it is" in str(e.value)
+
+
 def test_which_mail_a_watch_reports():
     import importlib.util
     from pathlib import Path

@@ -2577,6 +2577,16 @@ def value_words(key: str, value) -> str:
         return str(value)
 
 
+def unset_words(c: dict, side: str) -> str:
+    """One side of a change under Changes. A value taken out is said as what then applies, not as "nothing"."""
+    key, v = c.get("key"), c.get(side)
+    if v not in (None, ""):
+        return value_words(key, v)
+    if c.get("runner"):
+        return "nothing set here (that machine's own file, else the default, decides)"
+    return f"the default ({value_words(key, settings.DEFAULTS[key])})" if key in settings.DEFAULTS else "nothing"
+
+
 def refusal(key: str, why: str) -> str:
     """Why a save was refused, in one sentence for the page and the script alike. A file that cannot be used
     is named under Details, never here: the path means nothing in the middle of a sentence."""
@@ -2603,7 +2613,7 @@ def settings_page(request: Request, saved: str = "", runner: str = Query("", ali
 
 def settings_view(request: Request, saved: str = "", refused: str = "", why: str = "", on: str = "") -> HTMLResponse:
     texts, data = setting_texts(), settings.load()
-    per_runner = data.get("runners") or {}
+    per_runner = data.get("runners") if isinstance(data.get("runners"), dict) else {}
     rows = []
     for key, default in settings.DEFAULTS.items():
         kept_here = on and isinstance(per_runner.get(on), dict) and key in per_runner[on]
@@ -2672,8 +2682,11 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
                "routines": count.get(p.name, 0)} for p in sorted(profiles.all_profiles().values(), key=lambda p: p.name)]
     by_key = {r["key"]: r for r in rows}
     listed = {k for _, _, groups in SETTING_SECTIONS for _, keys in groups for k in keys}
-    sections = [{"id": sid, "name": name, "groups": [(g, [by_key[k] for k in keys if k in by_key]) for g, keys in groups]}
+    sections = [{"id": sid, "name": name, "groups": [(g, items) for g, keys in groups
+                                                     if (items := [by_key[k] for k in keys if k in by_key])]}
                 for sid, name, groups in SETTING_SECTIONS]
+    if on:                          # a runner's view: a section with nothing a runner reads is not drawn
+        sections = [s for s in sections if s["groups"]]
     other = [r for r in rows if r["key"] not in listed]
     if other:
         sections.append({"id": "other", "name": "Other", "groups": [("", other)]})
@@ -2683,9 +2696,8 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
                             "order by created_at").fetchall()
     changes = [{**c, "label": (SETTING_ROWS.get(c.get("key")) or (str(c.get("key") or "").replace("_", " ").capitalize(),))[0],
                 "who_words": "You" if c.get("who") in ("owner", "console", None) else str(c.get("who")),
-                "on": short_runner(c.get("runner") or ""), "before_words": value_words(c.get("key"), c.get("before")),
-                "after_words": (value_words(c.get("key"), c.get("after")) if c.get("after") not in (None, "") or not c.get("runner")
-                                else "nothing set here (that machine's own file, else the default, decides)"),
+                "on": short_runner(c.get("runner") or ""), "before_words": unset_words(c, "before"),
+                "after_words": unset_words(c, "after"),
                 "when": change_when(c.get("at"))}
                for c in settings.changes()]
     for c in changes:
@@ -2721,7 +2733,8 @@ RUNNER_VERSIONS: dict[str, str] = {}     # the version each runner says it runs,
 def runner_names() -> list[str]:
     """The runners the owner can set a value for: those that took work in the last 30 days, those
     named by an agent, and those that already have values of their own."""
-    names = set((settings.load().get("runners") or {}).keys())
+    held = settings.load().get("runners")
+    names = set(held.keys()) if isinstance(held, dict) else set()
     names |= {p.runner for p in profiles.all_profiles().values() if p.runner}
     with S.pool.connection() as c:
         names |= {r["claimed_by"] for r in c.execute(

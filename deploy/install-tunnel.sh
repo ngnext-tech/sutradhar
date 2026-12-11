@@ -11,7 +11,14 @@ set -e
 T="$HOME/.config/sutradhar/tunnel-token"
 test -s "$T" || { echo "missing $T"; exit 1; }
 chmod 600 "$T"
-python3 -c "import json,sys; a=json.load(open(sys.argv[1])).get('access') or {}; sys.exit(0 if all(a.get(k) for k in ('hostname','team','aud','email')) else 'settings.json has no complete access block: the console would refuse every request from the tunnel')" "$HOME/sutradhar-data/settings.json"
+python3 -c "
+import json, sys
+try:
+    a = json.load(open(sys.argv[1], encoding='utf-8')).get('access') or {}
+except (OSError, ValueError, AttributeError) as e:
+    sys.exit(f'{sys.argv[1]} cannot be read as it is ({e}): fix it first')
+sys.exit(0 if all(a.get(k) for k in ('hostname', 'team', 'aud', 'email')) else 'settings.json has no complete access block: the console would refuse every request from the tunnel')
+" "$HOME/sutradhar-data/settings.json"
 sed -e "s|SERVICE_USER|$(id -un)|g" -e "s|SERVICE_HOME|$HOME|g" deploy/sutradhar-tunnel.service \
   | sudo tee /etc/systemd/system/sutradhar-tunnel.service >/dev/null
 sudo systemctl daemon-reload

@@ -33,7 +33,8 @@ if (-not (Test-Path "$bin\cloudflared.exe")) {
 }
 if ($TunnelToken -and (Test-Path $TunnelToken)) { Move-Item -Force $TunnelToken "$conf\standby-tunnel-token" }
 if ($AccessSettings) {
-  & "$repo\.venv\Scripts\python.exe" -c "import json,sys; p=sys.argv[1]; d=json.load(open(p,encoding='utf-8')); d['access_standby']=json.load(open(sys.argv[2],encoding='utf-8'))['access_standby']; open(p,'w',encoding='utf-8').write(json.dumps(d,indent=1))" "$data\settings.json" $AccessSettings
+  & "$repo\.venv\Scripts\python.exe" -c "import json,sys`ntry:`n d=json.load(open(sys.argv[1],encoding='utf-8')); n=json.load(open(sys.argv[2],encoding='utf-8'))['access_standby']`nexcept (OSError,ValueError,KeyError,TypeError) as e:`n sys.exit(f'{sys.argv[1]} or {sys.argv[2]} cannot be read as it is ({e}): fix it first; nothing was written')`nd['access_standby']=n; open(sys.argv[1],'w',encoding='utf-8').write(json.dumps(d,indent=1))" "$data\settings.json" $AccessSettings
+  if ($LASTEXITCODE) { exit 1 }
 }
 $log = Join-Path $env:LOCALAPPDATA "sutradhar\standby.log"
 $action = New-ScheduledTaskAction -Execute "$repo\.venv\Scripts\pythonw.exe" -WorkingDirectory $repo `

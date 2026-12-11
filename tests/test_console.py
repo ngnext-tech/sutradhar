@@ -2700,7 +2700,7 @@ def test_the_settings_page_shows_every_setting_and_every_agent(site):
     assert "Jobs a machine works on at once" in page.text and '<select id="v-copy_transcripts"' in page.text
     assert '<input id="v-poll_seconds" name="value" type="text" value=""' in page.text   # not set: empty
     assert "the default (3.0)" in page.text, "default"                 # behind Details
-    assert ">the default</option>" in page.text, "option"
+    assert ">the default (Sutradhar picks (another tool if one is free))</option>" in page.text, "option"
     other = client.get("/settings?for=runner-t").text                 # a runner's view never shows the server's values as its own
     assert "not set for runner-t here: its own machine" in other
 
@@ -2728,7 +2728,7 @@ def test_the_owner_changes_a_setting_from_the_settings_page_and_a_runner_gets_it
         {"runner": "runner-t", "values": {"helper_tool": "grok, codex"}}                           # what the runner takes home
     assert signed(client, remote["runner-u"], "GET", "/api/sync").json()["settings"]["values"] == {}
     page = client.get("/settings").text
-    assert "“Jobs one agent works on at once” from nothing to 3." in page and " on t from " in page
+    assert "“Jobs one agent works on at once” from the default (2) to 3." in page and " on t from " in page
     # one runner's values: shown as that runner has them, saved for it; a change as it is made answers in JSON
     page = client.get("/settings?for=runner-t").text
     assert 'value="grok, codex"' in page and "set for runner-t on this page" in page
@@ -2798,7 +2798,7 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     assert "job_timeout_seconds" not in json.loads((root / "data" / "settings.json").read_text(encoding="utf-8"))
     client.post("/settings/set", data={"key": "per_agent", "value": "3", "where": ""})
     text = seen("/settings")
-    assert "You changed “Jobs one agent works on at once” from nothing to 3." in text
+    assert "You changed “Jobs one agent works on at once” from the default (2) to 3." in text
     last = settings.changes(1)[0]
     client.post("/settings/undo", data={"at": last["id"], "key": "per_agent", "where": "", "shown": json.dumps(last["before"])})
     assert "per_agent" not in json.loads((root / "data" / "settings.json").read_text(encoding="utf-8"))
@@ -2961,7 +2961,8 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
         held = json.loads(kept); held["timezone"] = "Asia/Kolkatta"
         f.write_text(json.dumps(held), encoding="utf-8"); restart()
         assert str(routines.zone()) == "UTC" and routines.zone_problem() == "Asia/Kolkatta"
-        assert "“Asia/Kolkatta”, is not one this machine knows" in client.get("/settings").text
+        page = client.get("/settings").text
+        assert "“Asia/Kolkatta”, is not one this machine knows" in page and "corrected in the settings file by hand" in page
         # a value kept for a runner on a setting no runner reads (saved before 0.9.83): shown there, with Reset
         held = json.loads(kept); held.pop("timezone", None); held.setdefault("runners", {})["runner-t"] = {"per_agent": 3}
         f.write_text(json.dumps(held), encoding="utf-8"); restart()
@@ -2987,6 +2988,14 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
     page = client.get("/settings").text
     assert "from Copy none to nothing set here (that machine&#39;s own file, else the default, decides)." in page
     assert "from None to nothing" not in page
+    assert "the default (Ask first)</option>" in page                       # a choice at its default says which value
+    client.post("/settings/set", data={"key": "stale_job_minutes", "value": "45 minutes", "where": ""})
+    client.post("/settings/reset", data={"key": "stale_job_minutes", "where": ""})
+    page = client.get("/settings").text                                    # taken out on the server: what then applies
+    assert "from 45 minutes to the default (" in page and "from 45 minutes to nothing" not in page
+    view = client.get("/settings?for=runner-t").text                       # a runner's view: no heading over nothing
+    assert "Your questions" not in view and "Which model does the work" not in view and 'id="general"' not in view
+    assert "Now, for a change written" not in view
     static = pathlib.Path(console.__file__).parent
     css = (static / "static" / "app.css").read_text(encoding="utf-8")
     js = (static / "static" / "app.js").read_text(encoding="utf-8")
@@ -2995,7 +3004,9 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
     assert int(sticky.split("z-index:")[1].split(";")[0]) < 6 and '"--barh"' in js          # under the bar, never behind it
     assert "max-height" in sticky and "overflow-y: auto" in sticky        # many items never cover the thread
     assert '.thread [id^="approval-"]' in css.split("scroll-margin-top: calc(var(--barh")[0].rsplit("}", 1)[-1] and '"--cardh"' in js
-    assert "--muted" not in css                                           # never a colour the sheet does not define
+    defined = set(re.findall(r"(--[\w-]+)\s*:", css)) | set(re.findall(r'"(--[\w-]+)"', js)) | {"--c"}   # --c: inline
+    used = set(re.findall(r"var\((--[\w-]+)", css))
+    assert used <= defined, used - defined                                # never a colour the sheet does not define
     assert "beforeunload" in js and "unsaved.some" in js                   # the ask CONSOLE.md promises
     limit = css[css.index(".limit { display"):].split("}")[0]
     assert "flex-wrap: wrap" in limit and "nowrap" not in css[css.index(".limit .lt {"):].split("}")[0]

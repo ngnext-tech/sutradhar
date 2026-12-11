@@ -181,3 +181,15 @@ def test_a_runner_takes_its_values_from_the_server_and_leaves_its_own_alone(tmp_
     said["values"] = {"parallel": 5}
     sync.pull()                                               # the copy still syncs; the unreadable file is left alone
     assert "not written over" in sync.state["settings_problem"] and f.read_text(encoding="utf-8") == "{ broken"
+
+
+def test_a_runners_entry_that_is_not_an_object_is_passed_over(tmp_path, monkeypatch):
+    """Review 163f5978 of 0.9.83: "runners": {"runner-t": 5} stopped settings.get for that runner, and with it the
+    runner's own loop."""
+    from sutradhar_agent import settings
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_PARALLEL", raising=False)
+    for held in ({"parallel": 3, "runners": {"runner-t": 5}}, {"parallel": 3, "runners": 5}):
+        (tmp_path / "settings.json").write_text(json.dumps(held), encoding="utf-8")
+        settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
+        assert settings.get("parallel", "runner-t") == 3 and settings.for_runner("runner-t") == {}
