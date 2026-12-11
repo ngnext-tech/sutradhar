@@ -10,8 +10,8 @@
   <label class="setfind"><span class="vh">Search settings</span><input type="search" id="setfind" placeholder="Search settings"></label>
   <form class="setfor" method="get" action="/settings">
     <label><span class="vh">Which machine's values</span><select name="for" aria-label="Which machine's values" onchange="this.form.submit()">
-      <option value="">{{ server_name }}</option>
-      {% for r in runners %}<option value="{{ r }}"{{ " selected" if r == on }}>{{ r | replace("runner-", "") }}</option>{% endfor %}
+      <option value="">Server: {{ server_name }}</option>
+      {% for r in runners %}<option value="{{ r }}"{{ " selected" if r == on }}>Runner: {{ r | replace("runner-", "") }}</option>{% endfor %}
     </select></label>
     <noscript><button type="submit" class="alt">Show</button></noscript>
   </form>
@@ -34,6 +34,7 @@
   {% for r in items %}
     <form class="setrow" id="setting-{{ r.key }}" method="post" action="/settings/set" data-text="{{ (r.label ~ ' ' ~ r.key ~ ' ' ~ r.what)|lower }}">
       <input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="where" value="{{ on }}">
+      <button type="submit" class="vh" tabindex="-1" aria-hidden="true">Save</button>
       <div class="setlabel">
         <label for="v-{{ r.key }}">{{ r.label }}</label>
         <p class="help" title="{{ r.what }}">{{ r.help }}</p>
@@ -50,7 +51,7 @@
         </span>
         {% elif r.control == "choice" %}<select id="v-{{ r.key }}" name="value"><option value=""{{ " selected" if r.shown == "" }}>{{ "as " ~ server_name if on else "the default" }}</option>{% if r.shown != "" and r.shown|string not in r.choices %}<option value="{{ r.shown }}" selected>{{ r.shown }} (not one of the choices)</option>{% endif %}{% for c in r.choices %}<option value="{{ c }}"{{ " selected" if c == r.shown|string }}>{{ choice_labels.get(c, c|capitalize) }}</option>{% endfor %}</select>
         {% elif r.control == "agent" %}<select id="v-{{ r.key }}" name="value"><option value=""{{ " selected" if r.shown == "" }}>{{ "as " ~ server_name if on else "the default" }}</option>{% if r.shown and r.shown not in agent_names %}<option value="{{ r.shown }}" selected>{{ r.shown }} (no such agent: nothing is reviewed)</option>{% endif %}{% for a in agent_names %}<option value="{{ a }}"{{ " selected" if a == r.shown }}>{{ a }}</option>{% endfor %}</select>
-        {% elif r.control == "number" and r.units %}<input id="v-{{ r.key }}" name="value" type="number" step="any" min="0" value="{{ r.num }}" placeholder="{{ r.default_num }}" inputmode="decimal">
+        {% elif r.control == "number" and r.units %}<input id="v-{{ r.key }}" name="value" type="number" step="any" min="0" value="{{ r.num }}" placeholder="{{ r.default_num }}" inputmode="decimal" data-base="{{ r.default }}" data-sizes="{{ r.unit_sizes }}">
           <select name="unit" aria-label="Unit">{% for u in r.units %}<option value="{{ u }}"{{ " selected" if u == (r.unit_now if r.shown != "" else r.default_unit) }}>{{ u }}</option>{% endfor %}</select>
         {% elif r.control == "number" %}<span class="stepper"><button type="button" class="quiet step" data-step="-1" aria-label="Less">−</button><input id="v-{{ r.key }}" name="value" type="number" step="any" min="0" value="{{ r.shown }}" placeholder="{{ r.default if on or not r.changed else r.value }}" inputmode="decimal"><button type="button" class="quiet step" data-step="1" aria-label="More">+</button></span>{% if r.unit %}<span class="unit">{{ r.unit }}</span>{% endif %}
         {% else %}<input id="v-{{ r.key }}" name="value" type="text" value="{{ r.shown }}" placeholder="{{ r.default }}">{% endif %}
@@ -88,28 +89,29 @@
       </div>
     </div>
     <p id="push-none" class="help">This browser cannot show notifications from this page.</p></div></div>
-  {% for d in devices %}<div class="setrow"><div class="setlabel"><label>{{ d.label[:70] or "A browser" }}</label><p class="help">On since <time datetime="{{ d.created_at.isoformat() }}">{{ d.created_at.strftime("%Y-%m-%d %H:%M") }}</time>{% if d.last_ok_at %}; last delivered <time datetime="{{ d.last_ok_at.isoformat() }}">{{ d.last_ok_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if d.failures %}; {{ d.failures }} failed{% endif %}.</p></div></div>
-  {% else %}<div class="setrow"><p class="help">No other device has notifications turned on.</p></div>{% endfor %}</div>
+  {% if devices %}<div class="setrow"><p class="help">Devices with notifications on, this one among them if it is:</p></div>{% endif %}
+  {% for d in devices %}<div class="setrow"><div class="setlabel"><label>{{ d.label[:70] or "A browser" }}</label><p class="help">On since <time datetime="{{ d.created_at.isoformat() }}">{{ d.created_at.strftime("%Y-%m-%d %H:%M") }}</time>{% if d.last_ok_at %}; last taken by its push service <time datetime="{{ d.last_ok_at.isoformat() }}">{{ d.last_ok_at.strftime("%Y-%m-%d %H:%M") }}</time>, which hands it on when the device is online{% endif %}{% if d.failures %}; {{ d.failures }} refused{% endif %}.</p></div></div>
+  {% else %}<div class="setrow"><p class="help">No device has notifications turned on.</p></div>{% endfor %}</div>
 </section>
 
 <section id="updates" class="setsec">
   <h2>Updates</h2>
-  <div class="setcard">{% for v in versions %}<div class="setrow"><div class="setlabel"><label>{{ v.name }}</label><p class="help">Sutradhar {{ v.version }}</p></div></div>{% endfor %}
-  {% if versions | length == 1 %}<div class="setrow"><p class="help">A machine's runner says which version it runs when it next asks for work.</p></div>{% endif %}</div>
-  {% if differ %}<p class="notice" role="status">The machines do not all run the same version: the one behind is updated at the next release.</p>{% endif %}
+  <div class="setcard">{% for v in versions %}<div class="setrow"><div class="setlabel"><label>{{ v.name }}, {{ v.what }}</label><p class="help">{% if v.version %}Sutradhar {{ v.version }}{% else %}Has not said which version it runs: older than 0.9.83, which is when runners began to say{% endif %}</p></div></div>{% endfor %}
+  <div class="setrow"><p class="help">A runner says which version it runs each time it asks for work; one that has not asked since the console started is not listed.</p></div></div>
+  {% if differ %}<p class="notice" role="status">The machines do not all run the same version. Update the one behind as the install guide's section on updating says.</p>{% endif %}
   <p class="hint"><a href="{{ source_url }}">Source of this copy</a></p>
 </section>
 
 <section id="changes" class="setsec">
   <h2>Changes</h2>
   {% if change_rows %}<div class="setcard">{% for c in change_rows %}
-    <form class="setrow" method="post" action="/settings/undo"><input type="hidden" name="at" value="{{ c.at }}"><input type="hidden" name="key" value="{{ c.key }}"><input type="hidden" name="where" value="{{ c.runner or '' }}">
-      <p class="help">{{ c.who_words }} changed “{{ c.label }}”{% if c.on %} on {{ c.on }}{% endif %} from {{ c.before_words }} to {{ c.after_words }}. {{ c.when }}.</p>
+    <form class="setrow" method="post" action="/settings/undo"><input type="hidden" name="at" value="{{ c.undo_id }}"><input type="hidden" name="key" value="{{ c.key }}"><input type="hidden" name="where" value="{{ c.runner or '' }}">
+      <p class="help">{{ c.who_words }} changed “{{ c.label }}”{% if c.on %} on {{ c.on }}{% endif %} from {{ c.before_words }} to {{ c.after_words }}. {% if c.iso %}<time datetime="{{ c.iso }}">{{ c.when }}</time>{% else %}{{ c.when }}{% endif %}.</p>
       <button type="submit" class="quiet">Undo</button></form>
   {% endfor %}</div>{% else %}<p class="hint">None yet.</p>{% endif %}
   <p class="hint"><a href="/routines">Routines</a>: what runs by itself, for which agent, how often and how.</p>
 </section>
-<p class="hint setfoot">Saved as you change it. Every change can be undone under Changes.</p>
+<p class="hint setfoot">Saved as you change it. The last fifteen changes can be undone under Changes.</p>
 </div>
 </div>
 {% endblock %}

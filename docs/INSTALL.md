@@ -354,7 +354,7 @@ A small console on the second machine for when the server cannot be reached. It 
 
 ### Notifications
 
-In the console, open Activity on each device, press "Turn on for this device", allow it in the browser, then "Send a test". The console's own push key is made on first use (`~/.config/sutradhar/push-key.json`). Failures are logged as `push:` lines. See `sutradhar_console/push.py`.
+In the console, open Settings, Notifications on each device, press "Turn on for this device", allow it in the browser, then "Send a test". The console's own push key is made on first use (`~/.config/sutradhar/push-key.json`). Failures are logged as `push:` lines. See `sutradhar_console/push.py`.
 
 ### Routines, sessions, search, thread sync
 

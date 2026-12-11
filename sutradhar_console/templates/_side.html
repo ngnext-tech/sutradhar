@@ -26,7 +26,7 @@
     {% for u in usage %}<div class="use{{ ' warn' if u.warn }}"><span>{{ u.cli }}</span>{% if u.used is not none %}<meter min="0" max="100" value="{{ u.pct }}" low="0" high="{{ 89 }}" optimum="0" aria-label="{{ u.cli }} usage">{{ u.pct }}%</meter><small>{{ u.pct }}% of its {{ u.window }} window{% if u.resets %}, resets {{ u.resets }}{% endif %}</small>{% else %}<small>not reported since the console started</small>{% endif %}</div>
     {% endfor %}
     <a class="row" role="menuitem" href="/settings">Settings</a>
-    <a class="row" role="menuitem" href="/activity#push">Notifications on this device</a>
+    <a class="row" role="menuitem" href="/settings#notifications">Notifications on this device</a>
     <form method="post" action="/logout"><button class="row quiet" role="menuitem" type="submit">Sign out</button></form>
   </div>
 </details>

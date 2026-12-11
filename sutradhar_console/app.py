@@ -242,7 +242,7 @@ def device_gone(label: str) -> None:
     taken off the list, and the owner is told, on the devices left and on the Activity page."""
     with S.pool.connection() as c:
         tell_owner(c, "", f"A device stopped taking Sutradhar's notifications and was taken off the list: {label[:90] or 'a browser'}. "
-                   "Nothing more will reach it until notifications are turned on again from that device (Activity page).",
+                   "Nothing more will reach it until notifications are turned on again from that device (Settings, Notifications).",
                    title="A device stopped taking notifications", tag="device-gone", urgent=True)
 
 
@@ -610,8 +610,8 @@ def setup_steps(c: psycopg.Connection, agents: dict | None = None) -> list[dict]
          "go": "/settings#setting-reviewer_agent", "act": "Choose"},
         {"id": "push", "need": False, "done": devices > 0, "title": "Turn on notifications on your phone",
          "why": "Advised. Approvals, limits and answers reach you as notifications. A browser offers them only over "
-                "https; the button is on the Activity page.",
-         "go": "/activity#push", "act": "Turn on"},
+                "https; the button is under Settings, Notifications.",
+         "go": "/settings#notifications", "act": "Turn on"},
     ]
     now = {"name": f"The server is called {settings.server()}.",
            "copy": f"The server's transcripts: {settings.copy_transcripts()}.",
@@ -2471,7 +2471,7 @@ SETTING_SECTIONS = (
                               ("Checking for work", ("poll_seconds",)))),
     ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),
                         ("Your questions", ("questions_answer_first",)),
-                        ("Which model does the work (docs/ROUTING.md)", ("model_never", "fast_when")))),
+                        ("Which model does the work", ("model_never", "fast_when")))),
     ("permissions", "Permissions", (("What runners may reach", ("blocked_sites", "refuse_browser_name")),
                                     ("Session transcripts", ("copy_transcripts",)))),
     ("review", "Review", (("A release is read by a second model before it ships", ("review_with", "review_small_lines", "code_reviewer")),)),
@@ -2504,7 +2504,9 @@ def in_units(key: str, value) -> tuple[str, str]:
         return ("" if value is None else str(value)), unit
     try:
         v = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return str(value), unit
+    if v != v or v in (float("inf"), float("-inf")) or v > 10 ** 12:
         return str(value), unit
     name, size = next(((n, s) for n, s in reversed(TIME_UNITS[unit]) if v >= s and v % s == 0), TIME_UNITS[unit][0])
     n = v / size
@@ -2533,7 +2535,9 @@ def value_words(key: str, value) -> str:
 def first_sentence(text: str) -> str:
     """The help line under a setting: its description up to the first full stop."""
     m = re.match(r"(.+?\.)(\s|$)", text or "")
-    return m.group(1) if m else (text or "")
+    line = m.group(1) if m else (text or "")
+    # a pointer to a document is for the reader of the documents, not for this page
+    return re.sub(r"\s*\([^()]*docs/[^()]*\)", "", line)
 
 
 @app.get("/settings", response_class=HTMLResponse)
@@ -2562,7 +2566,8 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
                   if isinstance(v, dict) and key in v and r != on and str(v[key]) != str(value)]
         if on:
             state = (f"Set for {short_runner(on)}: {settings.server()} uses {value_words(key, value)}" if mine is not None
-                     else f"Same as {settings.server()}: {value_words(key, value)}")
+                     else f"Not set here: {short_runner(on)} uses its own machine's value if it has one, "
+                          f"else {settings.server()}'s, {value_words(key, value)}")
             reset = mine is not None
         elif env:
             state, reset = "Set on this machine by its environment", False
@@ -2575,6 +2580,7 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
         rows.append({"key": key, "default": default, "value": value, "shown": shown, "changed": str(value) != str(default),
                      "state": state, "reset": reset, "num": num, "unit_now": unit_now,
                      "units": [n for n, _ in TIME_UNITS.get(extra if isinstance(extra, str) else "", ())],
+                     "unit_sizes": ",".join(f"{n}:{s}" for n, s in TIME_UNITS.get(extra if isinstance(extra, str) else "", ())),
                      "default_num": in_units(key, default)[0] if not on else "", "default_unit": in_units(key, default)[1],
                      "switch": isinstance(extra, tuple) and set(extra) == {"yes", "no"},
                      "in_file": key in data, "env": env, "source": source, "label": label, "control": control,
@@ -2609,10 +2615,17 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
                 "on": short_runner(c.get("runner") or ""), "before_words": value_words(c.get("key"), c.get("before")),
                 "after_words": value_words(c.get("key"), c.get("after")), "when": change_when(c.get("at"))}
                for c in settings.changes()]
-    versions = [{"name": settings.server(), "version": VERSION}] + [
-        {"name": short_runner(r), "version": v} for r, v in sorted(RUNNER_VERSIONS.items())]
+    for c in changes:
+        c["undo_id"] = c.get("id") or c.get("at")
+        try:
+            c["iso"] = dt.datetime.strptime(str(c.get("at")), "%Y-%m-%dT%H:%M:%S%z").isoformat()
+        except ValueError:
+            c["iso"] = ""
+    versions = [{"name": settings.server(), "version": VERSION, "what": "the console"}] + [
+        {"name": short_runner(r), "what": "its runner", "version": RUNNER_VERSIONS.get(r) or ""}
+        for r in sorted(set(RUNNER_VERSIONS) | set(SEEN))]
     return page(request, "settings.html", devices=devices, versions=versions,
-                differ=len({v["version"] for v in versions}) > 1, change_rows=changes, rows=rows, sections=sections, agents=agents, runners=runner_names(), notice=notice,
+                differ=len({v["version"] for v in versions}) > 1, change_rows=changes, server_label=settings.server(), rows=rows, sections=sections, agents=agents, runners=runner_names(), notice=notice,
                 changes=settings.changes(), refused=refused, file=str(settings._file() or "settings.json"), on=on, source_url=settings.get("source_url"),
                 choice_labels=CHOICE_LABELS, review_pick=review_pick_words(),
                 agent_names=sorted(profiles.all_profiles()), usage=usage_now(), held=held, carries_now=[
@@ -2655,10 +2668,11 @@ def settings_set(request: Request, key: str = Form(...), value: str = Form(""), 
     base = (SETTING_ROWS.get(key) or ("", "", ""))[2]
     scale = dict(TIME_UNITS.get(base if isinstance(base, str) else "", ())).get(unit, 1)
     if scale != 1 and value.strip():
+        from decimal import Decimal, InvalidOperation
         try:
-            n = float(value) * scale
-            value = str(int(n)) if n == int(n) else str(n)
-        except ValueError:
+            n = Decimal(value.strip()) * scale
+            value = str(int(n)) if n == n.to_integral_value() else str(n.normalize())
+        except (InvalidOperation, ValueError, OverflowError):
             pass                                    # refused below with the setting's own words
     try:
         settings.change(key, settings.parse(key, value) if value.strip() else None, where)
@@ -2685,11 +2699,20 @@ def settings_reset(request: Request, key: str = Form(...), where: str = Form("")
 @app.post("/settings/undo")
 def settings_undo(request: Request, at: str = Form(...), key: str = Form(...), where: str = Form(""), _: str = Depends(owner)):
     """Undo one change listed under Changes: the value before it is put back, and that is a change of its own."""
-    c = next((c for c in settings.changes(200) if c.get("at") == at and c.get("key") == key
-              and (c.get("runner") or "") == where), None)
+    c = next((c for c in settings.changes(None) if (c.get("id") == at if c.get("id") else c.get("at") == at)
+              and c.get("key") == key and (c.get("runner") or "") == where), None)
     if not c or key not in settings.DEFAULTS:
         raise HTTPException(404, "that change is not in the list")
-    settings.change(key, c.get("before"), where)
+    before = c.get("before")
+    try:
+        if before is not None:
+            settings.parse(key, before if isinstance(before, str) else json.dumps(before) if isinstance(before, (list, dict))
+                           else str(before).lower() if isinstance(before, bool) else str(before))
+        settings.change(key, before, where)
+    except ValueError as e:
+        resp = settings_view(request, refused=key, why=f"{e} (the value before, {value_words(key, before)}, is not one it takes now)", on=where)
+        resp.status_code = 400
+        return resp
     return RedirectResponse("/settings#changes", status_code=303)
 
 
@@ -2844,8 +2867,8 @@ def api_claim(ctx=Depends(signed)):
     who = runner_only(ctx[0])
     SEEN[who] = time.time()
     said = (ctx[1] or {}).get("version") if isinstance(ctx[1], dict) else None
-    if said and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,30}", str(said)):
-        RUNNER_VERSIONS[who] = str(said)
+    # a runner before 0.9.83 says nothing: that is said too, so an old one is never left off the list
+    RUNNER_VERSIONS[who] = str(said) if said and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,30}", str(said)) else ""
     with S.pool.connection() as c:
         if who in TOLD_DOWN:
             TOLD_DOWN.discard(who)

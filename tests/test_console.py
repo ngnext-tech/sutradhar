@@ -2760,17 +2760,19 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     def seen(path):
         html = client.get(path).text
         html = re_.sub(r"(?s)<details class=\"setdetails\">.*?</details>|<script.*?</script>|<style.*?</style>", " ", html)
+        html = re_.sub(r'(?s)<input[^>]*type="(?:number|text)"[^>]*value="([^"]*)"[^>]*>', r" \1 ", html)   # a box shows its value
         html = re_.sub(r"(?s)<option[^>]*>", " ", html)               # an option's value is not shown; its words are
-        return re_.sub(r"\s+", " ", re_.sub(r"(?s)<[^>]+>", " ", html))
+        import html as html_
+        return html_.unescape(re_.sub(r"\s+", " ", re_.sub(r"(?s)<[^>]+>", " ", html)))
 
     text = seen("/settings")
     around = lambda w: [text[max(0, m.start() - 90):m.end() + 40] for m in re_.finditer(re_.escape(w), text)][:3]
     for key in settings.DEFAULTS:
         assert not re_.search(r"\b" + key + r"\b", text), (key, around(key))
-    for w in ("settings.json", "/home/", "runner-"):
+    for w in ("settings.json", "/home/", "runner-", "docs/", ".md"):
         assert w not in text, (w, around(w))
     assert not [n for n in re_.findall(r"(\d+) seconds", text) if int(n) > 120], re_.findall(r"\d+ seconds", text)
-    assert "Saved as you change it. Every change can be undone under Changes." in text
+    assert "Saved as you change it. The last fifteen changes can be undone under Changes." in text
     assert "Notifications" in text and 'id="push-on"' in client.get("/settings").text
     assert 'id="push-on"' not in client.get("/activity").text and "usage not reported yet" not in client.get("/waiting").text
     # a length of time in its unit: 30 minutes is kept as 1800 seconds and shown as 30 minutes, changed from 30 minutes' default
@@ -2786,13 +2788,32 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     text = seen("/settings")
     assert "You changed “Jobs one agent works on at once” from nothing to 3." in text
     last = settings.changes(1)[0]
-    client.post("/settings/undo", data={"at": last["at"], "key": "per_agent", "where": ""})
+    client.post("/settings/undo", data={"at": last["id"], "key": "per_agent", "where": ""})
     assert "per_agent" not in json.loads((root / "data" / "settings.json").read_text(encoding="utf-8"))
     assert settings.changes(1)[0]["before"] == 3 and settings.changes(1)[0]["after"] is None
     # a yes or no is a switch; a runner's view says what it shares with the server
     page = client.get("/settings").text
     assert 'type="radio" name="value" value="yes"' in page and 'type="radio" name="value" value="no"' in page
-    assert "Same as " in seen("/settings?for=runner-t")
+    assert "uses its own machine's value if it has one" in seen("/settings?for=runner-t")
+    # Enter saves: the row's first submit button is Save, never Reset
+    row = page[page.index('id="setting-per_agent"'):]
+    assert row.index('<button type="submit"') == row.index('<button type="submit" class="vh"')
+    # a unit is applied exactly, and a value too large to show in units does not take the page down
+    assert client.post("/settings/set", data={"key": "job_timeout_seconds", "value": "0.07", "unit": "hours"}).status_code == 303
+    assert settings.get("job_timeout_seconds") == 252
+    assert console.in_units("job_timeout_seconds", 10 ** 309) == (str(10 ** 309), "seconds")
+    client.post("/settings/reset", data={"key": "job_timeout_seconds", "where": ""})
+    # two changes in one second: Undo of the first puts back what the first replaced, not the second's
+    client.post("/settings/set", data={"key": "per_agent", "value": "3"}); client.post("/settings/set", data={"key": "per_agent", "value": "4"})
+    first = settings.changes(2)[1]
+    client.post("/settings/undo", data={"at": first["id"], "key": "per_agent", "where": ""})
+    assert settings.get("per_agent") == settings.DEFAULTS["per_agent"] and settings.changes(1)[0]["after"] is None
+    # a value before that the setting no longer takes is refused with the reason, not a server error
+    with open(root / "data" / "settings-backups" / "changes.jsonl", "a", encoding="utf-8") as out:
+        out.write(json.dumps({"id": "old1", "at": "2026-12-01T10:00:00+0530", "who": "owner", "key": "refuse_browser_name",
+                              "runner": "", "before": "off", "after": "yes"}) + "\n")
+    r = client.post("/settings/undo", data={"at": "old1", "key": "refuse_browser_name", "where": ""})
+    assert r.status_code == 400 and "is not one it takes now" in r.text
     # each machine's version, as its runner says when it asks for work; a machine behind is said plainly
     api = Via(client, remote["runner-u"])
     with console.S.pool.connection() as c:
@@ -2800,6 +2821,9 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     api.call("POST", "/api/jobs/claim", {"version": "0.9.79"})
     text = seen("/settings")
     assert "Sutradhar 0.9.79" in text and f"Sutradhar {console.VERSION}" in text and "do not all run the same version" in text
+    # a runner that says nothing (before 0.9.83) is listed as older, never left off
+    Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")
+    assert "Has not said which version it runs" in seen("/settings")
     console.RUNNER_VERSIONS.clear()
 
 

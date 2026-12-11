@@ -319,19 +319,20 @@ def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
     log = f.parent / "settings-backups" / "changes.jsonl"
     log.parent.mkdir(exist_ok=True)
     with log.open("a", encoding="utf-8") as out:
-        out.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "who": who, "key": key, "runner": runner,
+        out.write(json.dumps({"id": uuid.uuid4().hex, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "who": who, "key": key,
+                              "runner": runner,
                               "before": before, "after": value}, ensure_ascii=False) + "\n")
     return True
 
 
-def changes(n: int = 15) -> list[dict]:
-    """The latest changes made through change(), newest first."""
+def changes(n: int | None = 15) -> list[dict]:
+    """The latest changes made through change(), newest first; all of them when n is None."""
     f = _file()
     log = f.parent / "settings-backups" / "changes.jsonl" if f else None
     if not log or not log.is_file():
         return []
     out = []
-    for line in log.read_text(encoding="utf-8").splitlines()[-n:]:
+    for line in log.read_text(encoding="utf-8").splitlines()[-n if n else 0:]:
         try:
             out.append(json.loads(line))
         except ValueError:

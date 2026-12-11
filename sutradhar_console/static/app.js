@@ -406,6 +406,17 @@
   // Settings: a change is saved as it is made, and says so in its row; the search box narrows the rows.
   // The whole row is sent (a value, and the unit of a length of time); Reset and Undo go to the server as forms.
   var setChain = Promise.resolve();          // one save at a time on the whole page, in the order made
+  function refresh(form) {                    // take this row's state line and the Changes list from the page as it is now
+    fetch(location.pathname + location.search, { credentials: "same-origin" }).then(function (r) { return r.text(); }).then(function (t) {
+      var doc = new DOMParser().parseFromString(t, "text/html");
+      var row = doc.getElementById(form.id), mine = form.querySelector(".setlabel"), fresh = row && row.querySelector(".state");
+      var old = mine.querySelector(".state");
+      if (old) { old.remove(); }
+      if (fresh) { mine.querySelector(".help").after(fresh); }
+      var ch = doc.getElementById("changes"), here = document.getElementById("changes");
+      if (ch && here) { here.innerHTML = ch.innerHTML; localTimes(here); }
+    }).catch(function () {});
+  }
   document.querySelectorAll('form.setrow[action="/settings/set"]').forEach(function (form) {
     var out = form.querySelector(".saved"), num = form.querySelector('input[type="number"]');
     function data() { var d = {}; new FormData(form).forEach(function (v, k) { d[k] = v; }); if (!("value" in d)) { d.value = ""; } return d; }
@@ -424,6 +435,7 @@
           .then(function () {
             if (JSON.stringify(data()) !== sent) { out.textContent = "Changed again"; return; }   // that change saves next
             out.textContent = d.value === "" ? "Taken out" : "Saved";
+            refresh(form);                       // the row's Reset and the list of changes follow the save
           })
           .catch(function (e) { out.classList.add("bad"); out.textContent = e.message; was = null; });
       });
@@ -432,7 +444,19 @@
       if (ev.submitter && ev.submitter.getAttribute("formaction")) { return; }       // Reset: an ordinary post
       ev.preventDefault(); save();
     });
-    form.addEventListener("change", save);
+    // A length of time is saved when he has finished with it: the number and its unit together, not one of them alone.
+    var later = null, unit = form.querySelector('select[name="unit"]');
+    form.addEventListener("change", function () {
+      if (!unit) { save(); return; }
+      clearTimeout(later); later = setTimeout(save, 1500);
+    });
+    if (unit && num) {
+      unit.addEventListener("change", function () {          // an empty box shows the default in the unit picked
+        var sizes = {}; (num.dataset.sizes || "").split(",").forEach(function (p) { var kv = p.split(":"); sizes[kv[0]] = +kv[1]; });
+        var base = parseFloat(num.dataset.base), size = sizes[unit.value];
+        if (!isNaN(base) && size) { var v = base / size; num.placeholder = String(Math.round(v * 1000) / 1000); }
+      });
+    }
     form.querySelectorAll(".step").forEach(function (b) {
       b.addEventListener("click", function () {
         var v = parseFloat(num.value || num.placeholder || "0") + parseFloat(b.dataset.step);
@@ -444,7 +468,9 @@
   if (setfind) {
     setfind.addEventListener("input", function () {
       var q = setfind.value.trim().toLowerCase();
-      document.querySelectorAll("form.setrow").forEach(function (r) { r.hidden = q && r.dataset.text.indexOf(q) < 0; });
+      document.querySelectorAll('form.setrow[action="/settings/set"]').forEach(function (r) {
+        r.hidden = q && (r.dataset.text || "").indexOf(q) < 0;
+      });
     });
   }
 

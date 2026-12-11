@@ -398,4 +398,4 @@ details.notices > summary { cursor: pointer; padding: .35rem .75rem; font-size: 
 .stepper .step, .setcontrol select, .setcontrol input, .setcontrol button { min-height: 44px; }
 .setcontrol select[name="unit"] { width: auto; }
 .setfoot { margin-top: 1.5rem; }
-@media (max-width: 600px) { .limit button { font-size: .8rem; padding: .3rem .5rem; } .setcontrol { flex-wrap: wrap; } }
+@media (max-width: 600px) { .limit { flex-wrap: wrap; } .limit .lt { flex-basis: 100%; } .limit button { font-size: .8rem; padding: .3rem .5rem; } .setcontrol { flex-wrap: wrap; } }
