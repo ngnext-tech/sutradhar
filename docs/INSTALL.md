@@ -407,7 +407,8 @@ The restore shown goes into a scratch database, which is how a dump is proven. T
 1. Wait until no job is running (below).
 2. Take a dump.
 3. Bring `~/sutradhar/app` to the new commit (`git pull`; if it was cloned from another folder on the machine, bring that folder up to date first). Install any new packages from `requirements.txt`.
-4. `sh deploy/install-console.sh`. It applies new migrations (`python -m sutradhar_db init`; each migration runs in one transaction and is recorded in `sutradhar.schema_migrations`), keeps the address and port the console listens on, and restarts the console. (The header of the first migration file names a command `migrate`; there is none, `init` is the one.)
+4. A second machine runs from its own checkout: bring that checkout to the same commit and restart its runner there too (Settings, Updates shows the version it reports when it next asks for work).
+5. `sh deploy/install-console.sh`. It applies new migrations (`python -m sutradhar_db init`; each migration runs in one transaction and is recorded in `sutradhar.schema_migrations`), keeps the address and port the console listens on, and restarts the console. (The header of the first migration file names a command `migrate`; there is none, `init` is the one.)
 5. `sudo systemctl restart sutradhar-runner`, and restart the runner on the second machine.
 6. Run the check command (`python -m sutradhar_agent.doctor`): `console answers` shows the new version and `ledger` is `ok`.
 

@@ -412,6 +412,7 @@ def ago(at: dt.datetime | None, now: dt.datetime | None = None) -> str:
 
 
 templates.env.globals["ago"] = ago
+templates.env.filters["short_runner"] = lambda name: str(name or "").removeprefix("runner-")
 templates.env.globals["own_model"] = lambda a: routing.own_model(a.cli or "claude", a.model)   # never another tool's
 
 
@@ -2500,6 +2501,10 @@ def review_pick_words() -> str:
 
 
 TIME_UNITS = {"seconds": (("seconds", 1), ("minutes", 60), ("hours", 3600)), "minutes": (("minutes", 1), ("hours", 60))}
+# The settings a runner reads for itself (settings.get with its name, or an accessor that takes one). Only these are
+# offered on a runner's view: a value for a runner of anything else would be kept and never read.
+RUNNER_KEYS = ("parallel", "job_timeout_seconds", "poll_seconds", "blocked_sites", "refuse_browser_name", "helper_tool",
+               "copy_transcripts")
 
 
 def short_runner(name: str) -> str:
@@ -2537,9 +2542,12 @@ def value_words(key: str, value) -> str:
     if extra in TIME_UNITS:
         n, unit = in_units(key, value)
         return f"{n} {unit[:-1] if n == '1' else unit}"
-    if extra and isinstance(value, (int, float)):
-        return f"{value:g} {extra}"
-    return f"{value:g}" if isinstance(value, float) else str(value)
+    try:
+        if extra and isinstance(value, (int, float)):
+            return f"{value:g} {extra}"
+        return f"{value:g}" if isinstance(value, float) else str(value)
+    except (OverflowError, ValueError):
+        return str(value)
 
 
 def first_sentence(text: str) -> str:
@@ -2560,6 +2568,8 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
     per_runner = data.get("runners") or {}
     rows = []
     for key, default in settings.DEFAULTS.items():
+        if on and key not in RUNNER_KEYS:
+            continue
         value = settings.get(key)
         mine = (per_runner.get(on) or {}).get(key) if on and isinstance(per_runner.get(on), dict) else None
         env = os.environ.get("NG_NEXT_SUTRADHAR_" + key.upper(), "")
@@ -2576,8 +2586,10 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
                   if isinstance(v, dict) and key in v and r != on and str(v[key]) != str(value)]
         if on:
             state = (f"Set for {short_runner(on)}: {settings.server()} uses {value_words(key, value)}" if mine is not None
-                     else f"Not set here: {short_runner(on)} uses its own machine's value if it has one, "
-                          f"else {settings.server()}'s, {value_words(key, value)}")
+                     else f"Not set here for {short_runner(on)}: it uses its own machine's settings file, else the default, "
+                          f"{value_words(key, default)}")
+            if key == "parallel":
+                state += ". A runner started with --parallel uses that number instead"
             reset = mine is not None
         elif env:
             state, reset = "Set on this machine by its environment", False
@@ -2620,13 +2632,14 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
         held = limits_now(c)
         devices = c.execute("select label, created_at, last_ok_at, failures from push_subscriptions "
                             "order by created_at").fetchall()
-    changes = [{**c, "label": (SETTING_ROWS.get(c.get("key")) or (str(c.get("key")),))[0],
+    changes = [{**c, "label": (SETTING_ROWS.get(c.get("key")) or (str(c.get("key") or "").replace("_", " ").capitalize(),))[0],
                 "who_words": "You" if c.get("who") in ("owner", "console", None) else str(c.get("who")),
                 "on": short_runner(c.get("runner") or ""), "before_words": value_words(c.get("key"), c.get("before")),
                 "after_words": value_words(c.get("key"), c.get("after")), "when": change_when(c.get("at"))}
                for c in settings.changes()]
     for c in changes:
         c["undo_id"] = c.get("id") or c.get("at")
+        c["shown"] = json.dumps(c.get("before"), sort_keys=True)
         try:
             c["iso"] = dt.datetime.strptime(str(c.get("at")), "%Y-%m-%dT%H:%M:%S%z").isoformat()
         except ValueError:
@@ -2645,10 +2658,10 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
 def change_when(at) -> str:
     """When a change was made, as "9 Dec, 11:20"."""
     try:
-        d = dt.datetime.strptime(str(at), "%Y-%m-%dT%H:%M:%S%z")
+        d = dt.datetime.strptime(str(at), "%Y-%m-%dT%H:%M:%S%z").astimezone(routines.zone())
     except ValueError:
         return str(at or "")
-    return f"{d.day} {d.strftime('%b')}, {d.strftime('%H:%M')}"
+    return f"{d.day} {d.strftime('%b')}, {d.strftime('%H:%M')} {d.tzname() or ''}".rstrip()
 
 
 RUNNER_VERSIONS: dict[str, str] = {}     # the version each runner says it runs, when it asks for work
@@ -2702,17 +2715,31 @@ def settings_reset(request: Request, key: str = Form(...), where: str = Form("")
     """Reset: the value is taken out at that level, so the default (or the server's value, for a runner) applies."""
     if key not in settings.DEFAULTS or (where and where not in runner_names()):
         raise HTTPException(400, "no such setting or runner")
-    settings.change(key, None, where)
+    try:
+        settings.change(key, None, where)
+    except ValueError as e:
+        resp = settings_view(request, refused=key, why=str(e), on=where)
+        resp.status_code = 400
+        return resp
     return RedirectResponse(f"/settings" + (f"?for={where}" if where else "") + f"#setting-{key}", status_code=303)
 
 
 @app.post("/settings/undo")
-def settings_undo(request: Request, at: str = Form(...), key: str = Form(...), where: str = Form(""), _: str = Depends(owner)):
+def settings_undo(request: Request, at: str = Form(...), key: str = Form(...), where: str = Form(""), shown: str = Form(""),
+                  on: str = Form(""), _: str = Depends(owner)):
     """Undo one change listed under Changes: the value before it is put back, and that is a change of its own."""
-    c = next((c for c in settings.changes(None) if (c.get("id") == at if c.get("id") else c.get("at") == at)
-              and c.get("key") == key and (c.get("runner") or "") == where), None)
-    if not c or key not in settings.DEFAULTS:
-        raise HTTPException(404, "that change is not in the list")
+    # The value to put back is the one the page showed him, sent with the click; the record must still say the same,
+    # so a history file changed since is refused, not applied in his name. A change made before ids, in the same second
+    # as another of the same key, cannot be told apart and is refused too.
+    found = [c for c in settings.changes(None) if (c.get("id") == at if c.get("id") else c.get("at") == at)
+             and c.get("key") == key and (c.get("runner") or "") == where]
+    matched = bool(found)
+    found = [c for c in found if json.dumps(c.get("before"), sort_keys=True) == shown] if shown else found
+    if len(found) != 1 or key not in settings.DEFAULTS:
+        raise HTTPException(409 if matched else 404, "that change cannot be told apart, or its record has changed since the page "
+                                                   "showed it; set the value by hand")
+    c = found[0]
+    back = f"/settings?for={on}#changes" if on and on in runner_names() else "/settings#changes"
     before = c.get("before")
     try:
         if before is not None:
@@ -2720,10 +2747,10 @@ def settings_undo(request: Request, at: str = Form(...), key: str = Form(...), w
                            else str(before).lower() if isinstance(before, bool) else str(before))
         settings.change(key, before, where)
     except ValueError as e:
-        resp = settings_view(request, refused=key, why=f"{e} (the value before, {value_words(key, before)}, is not one it takes now)", on=where)
+        resp = settings_view(request, refused=key, why=f"{e} (the value before, {value_words(key, before)}, is not one it takes now)", on=on)
         resp.status_code = 400
         return resp
-    return RedirectResponse("/settings#changes", status_code=303)
+    return RedirectResponse(back, status_code=303)
 
 
 @app.get("/routines", response_class=HTMLResponse)

@@ -11,7 +11,7 @@
   <form class="setfor" method="get" action="/settings">
     <label><span class="vh">Which machine's values</span><select name="for" aria-label="Which machine's values" onchange="this.form.submit()">
       <option value="">Server: {{ server_name }}</option>
-      {% for r in runners %}<option value="{{ r }}"{{ " selected" if r == on }}>Runner: {{ r | replace("runner-", "") }}</option>{% endfor %}
+      {% for r in runners %}<option value="{{ r }}"{{ " selected" if r == on }}>Runner: {{ r | short_runner }}</option>{% endfor %}
     </select></label>
     <noscript><button type="submit" class="alt">Show</button></noscript>
   </form>
@@ -23,7 +23,7 @@
 </nav>
 <div class="setbody">
 {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
-{% if on %}<p class="hint">These are the values for <b>{{ on | replace("runner-", "") }}</b>. A value set here reaches that machine within a few minutes.</p>{% endif %}
+{% if on %}<p class="hint">These are the settings <b>{{ on | short_runner }}</b>'s runner reads for itself. A value set here is kept on {{ server_name }}: a runner on {{ server_name }} reads it at once; a runner on another machine takes it at its next sync only if it keeps a working copy (it was started with --working-copy).</p>{% endif %}
 
 {% for s in sections %}
 <section id="{{ s.id }}" class="setsec">
@@ -68,7 +68,7 @@
 <section id="usage" class="setsec">
   <h2>Usage and limits</h2>
   <div class="setcard">
-  {% for u in usage %}<div class="setrow"><div class="setlabel"><label>{{ u.cli | capitalize }}</label>{% if u.used is not none %}<p class="help">{{ u.pct }}% of its {{ u.window }} allowance on {{ u.runner | replace("runner-", "") }}{% if u.resets %}; resets {{ u.resets }}{% endif %}.</p>{% else %}<p class="help">Nothing reported since the console started.</p>{% endif %}</div>
+  {% for u in usage %}<div class="setrow"><div class="setlabel"><label>{{ u.cli | capitalize }}</label>{% if u.used is not none %}<p class="help">{{ u.pct }}% of its {{ u.window }} allowance on {{ u.runner | short_runner }}{% if u.resets %}; resets {{ u.resets }}{% endif %}.</p>{% else %}<p class="help">Nothing reported since the console started.</p>{% endif %}</div>
     <div class="setcontrol">{% if u.used is not none %}<meter min="0" max="100" value="{{ u.pct }}" high="89" optimum="0">{{ u.pct }}%</meter>{% endif %}</div></div>
   {% endfor %}
   </div>
@@ -90,7 +90,7 @@
     </div>
     <p id="push-none" class="help">This browser cannot show notifications from this page.</p></div></div>
   {% if devices %}<div class="setrow"><p class="help">Devices with notifications on, this one among them if it is:</p></div>{% endif %}
-  {% for d in devices %}<div class="setrow"><div class="setlabel"><label>{{ d.label[:70] or "A browser" }}</label><p class="help">On since <time datetime="{{ d.created_at.isoformat() }}">{{ d.created_at.strftime("%Y-%m-%d %H:%M") }}</time>{% if d.last_ok_at %}; last taken by its push service <time datetime="{{ d.last_ok_at.isoformat() }}">{{ d.last_ok_at.strftime("%Y-%m-%d %H:%M") }}</time>, which hands it on when the device is online{% endif %}{% if d.failures %}; {{ d.failures }} refused{% endif %}.</p></div></div>
+  {% for d in devices %}<div class="setrow"><div class="setlabel"><label>{{ d.label[:70] or "A browser" }}</label><p class="help">On since <time datetime="{{ d.created_at.isoformat() }}">{{ d.created_at.strftime("%Y-%m-%d %H:%M") }}</time>{% if d.last_ok_at %}; last accepted by its push service <time datetime="{{ d.last_ok_at.isoformat() }}">{{ d.last_ok_at.strftime("%Y-%m-%d %H:%M") }}</time> (a device offline for more than a day may never get it){% endif %}{% if d.failures %}; {{ d.failures }} not delivered{% endif %}.</p></div></div>
   {% else %}<div class="setrow"><p class="help">No device has notifications turned on.</p></div>{% endfor %}</div>
 </section>
 
@@ -98,14 +98,14 @@
   <h2>Updates</h2>
   <div class="setcard">{% for v in versions %}<div class="setrow"><div class="setlabel"><label>{{ v.name }}, {{ v.what }}</label><p class="help">{% if v.version %}Sutradhar {{ v.version }}{% else %}Has not said which version it runs: older than 0.9.83, which is when runners began to say{% endif %}</p></div></div>{% endfor %}
   <div class="setrow"><p class="help">A runner says which version it runs each time it asks for work; one that has not asked since the console started is not listed.</p></div></div>
-  {% if differ %}<p class="notice" role="status">The machines do not all run the same version. Update the one behind as the install guide's section on updating says.</p>{% endif %}
+  {% if differ %}<p class="notice" role="status">The machines do not all run the same version. Update the one behind on that machine itself, from its own checkout, as the install guide's section on updating says; it reports its new version when it next asks for work.</p>{% endif %}
   <p class="hint"><a href="{{ source_url }}">Source of this copy</a></p>
 </section>
 
 <section id="changes" class="setsec">
   <h2>Changes</h2>
   {% if change_rows %}<div class="setcard">{% for c in change_rows %}
-    <form class="setrow" method="post" action="/settings/undo"><input type="hidden" name="at" value="{{ c.undo_id }}"><input type="hidden" name="key" value="{{ c.key }}"><input type="hidden" name="where" value="{{ c.runner or '' }}">
+    <form class="setrow" method="post" action="/settings/undo"><input type="hidden" name="at" value="{{ c.undo_id }}"><input type="hidden" name="key" value="{{ c.key }}"><input type="hidden" name="where" value="{{ c.runner or '' }}"><input type="hidden" name="shown" value="{{ c.shown }}"><input type="hidden" name="on" value="{{ on }}">
       <p class="help">{{ c.who_words }} changed “{{ c.label }}”{% if c.on %} on {{ c.on }}{% endif %} from {{ c.before_words }} to {{ c.after_words }}. {% if c.iso %}<time datetime="{{ c.iso }}">{{ c.when }}</time>{% else %}{{ c.when }}{% endif %}.</p>
       <button type="submit" class="quiet">Undo</button></form>
   {% endfor %}</div>{% else %}<p class="hint">None yet.</p>{% endif %}

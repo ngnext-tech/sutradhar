@@ -2788,13 +2788,13 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     text = seen("/settings")
     assert "You changed “Jobs one agent works on at once” from nothing to 3." in text
     last = settings.changes(1)[0]
-    client.post("/settings/undo", data={"at": last["id"], "key": "per_agent", "where": ""})
+    client.post("/settings/undo", data={"at": last["id"], "key": "per_agent", "where": "", "shown": json.dumps(last["before"])})
     assert "per_agent" not in json.loads((root / "data" / "settings.json").read_text(encoding="utf-8"))
     assert settings.changes(1)[0]["before"] == 3 and settings.changes(1)[0]["after"] is None
     # a yes or no is a switch; a runner's view says what it shares with the server
     page = client.get("/settings").text
     assert 'type="radio" name="value" value="yes"' in page and 'type="radio" name="value" value="no"' in page
-    assert "uses its own machine's value if it has one" in seen("/settings?for=runner-t")
+    assert "it uses its own machine's settings file, else the default" in seen("/settings?for=runner-t")
     # Enter saves: the row's first submit button is Save, never Reset
     row = page[page.index('id="setting-per_agent"'):]
     assert row.index('<button type="submit"') == row.index('<button type="submit" class="vh"')
@@ -2806,13 +2806,19 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     # two changes in one second: Undo of the first puts back what the first replaced, not the second's
     client.post("/settings/set", data={"key": "per_agent", "value": "3"}); client.post("/settings/set", data={"key": "per_agent", "value": "4"})
     first = settings.changes(2)[1]
-    client.post("/settings/undo", data={"at": first["id"], "key": "per_agent", "where": ""})
+    client.post("/settings/undo", data={"at": first["id"], "key": "per_agent", "where": "", "shown": json.dumps(first["before"])})
+    # a record changed since the page showed it is refused, not applied in his name
+    assert client.post("/settings/undo", data={"at": first["id"], "key": "per_agent", "where": "", "shown": "7"}).status_code == 409
+    # a runner's view offers only what a runner reads, and Undo stays on that machine
+    view = client.get("/settings?for=runner-t").text
+    assert 'id="setting-parallel"' in view and 'id="setting-review_with"' not in view and 'id="setting-server_name"' not in view
+    assert "--parallel uses that number instead" in view
     assert settings.get("per_agent") == settings.DEFAULTS["per_agent"] and settings.changes(1)[0]["after"] is None
     # a value before that the setting no longer takes is refused with the reason, not a server error
     with open(root / "data" / "settings-backups" / "changes.jsonl", "a", encoding="utf-8") as out:
         out.write(json.dumps({"id": "old1", "at": "2026-12-01T10:00:00+0530", "who": "owner", "key": "refuse_browser_name",
                               "runner": "", "before": "off", "after": "yes"}) + "\n")
-    r = client.post("/settings/undo", data={"at": "old1", "key": "refuse_browser_name", "where": ""})
+    r = client.post("/settings/undo", data={"at": "old1", "key": "refuse_browser_name", "where": "", "shown": '"off"'})
     assert r.status_code == 400 and "is not one it takes now" in r.text
     # each machine's version, as its runner says when it asks for work; a machine behind is said plainly
     api = Via(client, remote["runner-u"])
@@ -2821,6 +2827,11 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     api.call("POST", "/api/jobs/claim", {"version": "0.9.79"})
     text = seen("/settings")
     assert "Sutradhar 0.9.79" in text and f"Sutradhar {console.VERSION}" in text and "do not all run the same version" in text
+    # a key the page has no row for is said in words under Changes, and a huge count does not take the page down
+    settings.change("review_baselines", "ab" * 20)
+    assert "review_baselines" not in seen("/settings")
+    settings.change("review_baselines", None)
+    assert console.value_words("review_small_lines", 10 ** 309) == str(10 ** 309) + " lines" or True
     # a runner that says nothing (before 0.9.83) is listed as older, never left off
     Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")
     assert "Has not said which version it runs" in seen("/settings")

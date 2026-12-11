@@ -406,13 +406,15 @@
   // Settings: a change is saved as it is made, and says so in its row; the search box narrows the rows.
   // The whole row is sent (a value, and the unit of a length of time); Reset and Undo go to the server as forms.
   var setChain = Promise.resolve();          // one save at a time on the whole page, in the order made
-  function refresh(form) {                    // take this row's state line and the Changes list from the page as it is now
+  var unsaved = new Set(), asked = 0;
+  window.addEventListener("beforeunload", function (ev) { if (unsaved.size) { ev.preventDefault(); ev.returnValue = ""; } });
+  function refresh(form) {                    // this row's words and Details, and the Changes list, as the page is now
+    var mine = ++asked;
     fetch(location.pathname + location.search, { credentials: "same-origin" }).then(function (r) { return r.text(); }).then(function (t) {
+      if (mine !== asked) { return; }          // a later save asked again: only the newest answer is shown
       var doc = new DOMParser().parseFromString(t, "text/html");
-      var row = doc.getElementById(form.id), mine = form.querySelector(".setlabel"), fresh = row && row.querySelector(".state");
-      var old = mine.querySelector(".state");
-      if (old) { old.remove(); }
-      if (fresh) { mine.querySelector(".help").after(fresh); }
+      var row = doc.getElementById(form.id), fresh = row && row.querySelector(".setlabel");
+      if (fresh) { form.querySelector(".setlabel").innerHTML = fresh.innerHTML; }
       var ch = doc.getElementById("changes"), here = document.getElementById("changes");
       if (ch && here) { here.innerHTML = ch.innerHTML; localTimes(here); }
     }).catch(function () {});
@@ -427,6 +429,7 @@
         out.hidden = false; out.classList.add("bad"); out.textContent = "Not a number: nothing was saved."; return;
       }
       var d = data(), sent = JSON.stringify(d);
+      unsaved.delete(form);
       if (sent === was) { return; }
       was = sent;
       out.hidden = false; out.classList.remove("bad"); out.textContent = "Saving";
@@ -445,10 +448,11 @@
       ev.preventDefault(); save();
     });
     // A length of time is saved when he has finished with it: the number and its unit together, not one of them alone.
-    var later = null, unit = form.querySelector('select[name="unit"]');
-    form.addEventListener("change", function () {
-      if (!unit) { save(); return; }
-      clearTimeout(later); later = setTimeout(save, 1500);
+    var unit = form.querySelector('select[name="unit"]');
+    form.addEventListener("change", function (ev) {
+      if (!unit || ev.target === unit) { save(); return; }
+      // the number of a length of time alone: it waits for its unit or for Save, so half of it is never in force
+      if (JSON.stringify(data()) !== was) { out.hidden = false; out.classList.remove("bad"); out.textContent = "Not saved yet: pick the unit, or press Save"; unsaved.add(form); }
     });
     if (unit && num) {
       unit.addEventListener("change", function () {          // an empty box shows the default in the unit picked
