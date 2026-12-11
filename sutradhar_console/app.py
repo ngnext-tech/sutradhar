@@ -844,15 +844,37 @@ def bring_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) 
     return True
 
 
+def repeated_answer(c: psycopg.Connection, tid: str, text: str) -> tuple[dict, dict] | None:
+    """The same answer sent again while the work his last answer started has not ended (a response lost on the way
+    and the form sent again, a second tab): what the first one did, and nothing new. A new answer in other words, or
+    the same words once that work has ended, is a new answer."""
+    lock_ticket(c, tid)
+    last = c.execute("select seq, payload from events where ticket_id = %s and writer = %s and kind = 'ticket.changed' "
+                     "order by seq desc limit 1", (tid, S.owner.name)).fetchone()
+    p = (last or {}).get("payload") or {}
+    if not last or p.get("via") != "answer" or " ".join(str(p.get("note") or "").split()) != " ".join(text.split()):
+        return None
+    j = c.execute("select id, agent from jobs where id = %s and state in ('queued', 'claimed')",
+                  (uuid.uuid5(ANSWER_JOBS, f"answer:{tid}:{last['seq']}"),)).fetchone()
+    if not j:
+        return None
+    return {"seq": last["seq"]}, {"sent_to": j["agent"], "job": str(j["id"]),
+                                  "said": f"Already sent to {j['agent']}; not sent again. The outcome will come back to this ticket."}
+
+
 @app.post("/ticket/{tid}/answer")
 def answer(request: Request, tid: str, action: str = Form(...), text: str = Form(""),
            _: str = Depends(owner)):
     sent = {}
     with S.pool.connection() as c:      # his answer and the work it starts are stored together, or neither is
         try:
-            e = owner_decision(c, tid, action, text)
-            if action == "answer":
-                sent = answer_starts_work(c, tid, e["seq"], text)
+            again = repeated_answer(c, tid, text) if action == "answer" else None
+            if again:
+                e, sent = again
+            else:
+                e = owner_decision(c, tid, action, text)
+                if action == "answer":
+                    sent = answer_starts_work(c, tid, e["seq"], text)
         except psycopg.Error as err:
             raise HTTPException(400, str(err).split("\n")[0])
         status = c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"]

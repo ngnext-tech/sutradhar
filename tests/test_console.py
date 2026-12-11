@@ -4311,10 +4311,20 @@ def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_
     def answer(text: str):
         return client.post("/ticket/T-0846/answer", data={"action": "answer", "text": text}, headers=fetch)
 
-    first, again = answer("Ship it").json(), answer("Ship it").json()
-    assert first["sent_to"] == "helper" and "sent_to" not in again and again["said"].startswith("Added to the work already waiting")
+    first, again = answer("Ship it").json(), answer(" Ship  it ").json()          # the response lost, the form sent again
+    assert first["sent_to"] == "helper" and again["job"] == first["job"] and again["said"].startswith("Already sent to helper")
+    more = answer("And tell the client").json()                                 # other words while that work still waits
+    assert "sent_to" not in more and more["said"].startswith("Added to the work already waiting")
+    assert Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")["job"]["id"] == first["job"]
     with console.S.pool.connection() as c:
-        assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0846' and state = 'queued'").fetchone()["n"] == 1
+        n = c.execute("select count(*) as n from jobs where ticket_id = 'T-0846'").fetchone()["n"]
+        events = c.execute("select count(*) as n from events where ticket_id = 'T-0846'").fetchone()["n"]
+    assert n == 2      # the earlier job and his first answer's, nothing more
+    assert answer("And tell the client").json()["said"].startswith("Sent to helper")   # not his last answer: a new one
+    assert answer("Ship it").json()["said"].startswith("Added to the work already waiting")  # not his last answer either
+    with console.S.pool.connection() as c:
+        assert c.execute("select count(*) as n from events where ticket_id = 'T-0846'").fetchone()["n"] > events
+        c.execute("update jobs set state = 'cancelled' where ticket_id = 'T-0846' and state in ('queued', 'claimed')")
     assert client.post("/ticket/T-0846/answer", data={"action": "drop", "text": "not needed"}, headers=fetch).status_code == 200
     late = answer("Ship it after all")
     assert late.status_code == 409 and "dropped" in late.text
