@@ -234,3 +234,40 @@ def test_a_value_for_a_runner_is_refused_when_runners_is_not_an_object(tmp_path,
         with pytest.raises(ValueError, match="is not an object; it is not written over"):
             settings.change("parallel", 2, "runner-t")
         assert (tmp_path / "settings.json").read_text(encoding="utf-8") == held
+
+
+def test_the_check_command_fails_below_python_3_11():
+    """Review 82f65456 of 0.9.83: below 3.11 `python -P` cannot start, so no agent work runs; a warning was not enough."""
+    from sutradhar_agent import doctor
+    assert doctor.python_line((3, 10, 12))[0] == "FAIL" and "3.11 or later" in doctor.python_line((3, 10, 12))[2]
+    assert doctor.python_line((3, 11, 0))[0] == "ok" and doctor.python_line((3, 12, 3))[0] == "ok"
+
+
+def test_a_change_is_refused_when_its_copy_or_its_record_cannot_be_written(tmp_path, monkeypatch):
+    """Review 82f65456 of 0.9.83: a full disk or a folder of another user gave a 500, or a value stored unrecorded."""
+    import pytest
+    from sutradhar_agent import settings
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("folder modes are not enforced here")
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    f = tmp_path / "settings.json"
+    f.write_text('{"parallel": 2}', encoding="utf-8")
+    kept = tmp_path / "settings-backups"
+    kept.mkdir()
+    os.chmod(kept, 0o500)                                                  # the copy cannot be written
+    try:
+        settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
+        with pytest.raises(ValueError, match="not written over"):
+            settings.change("parallel", 3)
+        assert json.loads(f.read_text(encoding="utf-8")) == {"parallel": 2}
+    finally:
+        os.chmod(kept, 0o700)
+    log = kept / "changes.jsonl"
+    log.write_text("", encoding="utf-8"); os.chmod(log, 0o400)             # only the record cannot be written
+    try:
+        with pytest.raises(ValueError, match="not written over"):
+            settings.change("parallel", 3)
+        assert json.loads(f.read_text(encoding="utf-8")) == {"parallel": 2}, "never stored unrecorded"
+    finally:
+        os.chmod(log, 0o600)
+    assert settings.change("parallel", 3) and json.loads(f.read_text(encoding="utf-8")) == {"parallel": 3}

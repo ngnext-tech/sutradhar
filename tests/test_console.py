@@ -2968,10 +2968,17 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
             console.RUNNER_FILE_SAID["runner-t"] -= 3 * 86400                    # in days when it is days
             assert "last said so 3 days ago" in client.get("/settings").text
             console.save_runner_files()
-            said_kept = json.loads(console.runner_files_path().read_text(encoding="utf-8"))["runner-t"]["said"]
-            console.RUNNER_FILE_WRITTEN["runner-t"] -= 700                      # the claim path writes it again after ten minutes
-            signed(client, remote["runner-t"], "POST", "/api/jobs/claim", {"version": "0.9.83", "settings_unreadable": True})
-            assert json.loads(console.runner_files_path().read_text(encoding="utf-8"))["runner-t"]["said"] > said_kept
+            kept_said = lambda: json.loads(console.runner_files_path().read_text(encoding="utf-8"))["runner-t"]["said"]
+            claim = lambda: signed(client, remote["runner-t"], "POST", "/api/jobs/claim",
+                                   {"version": "0.9.83", "settings_unreadable": True})
+            claim()                                                             # it asks every few seconds
+            console.RUNNER_FILE_WRITTEN["runner-t"] = time.time()               # just written
+            before = kept_said()
+            claim()
+            assert kept_said() == before, "never written more than every ten minutes"
+            console.RUNNER_FILE_WRITTEN["runner-t"] -= 700                      # the last write over ten minutes ago,
+            claim()                                                             # the last claim seconds ago: written
+            assert kept_said() > before
             console.RUNNER_FILE_SAID["runner-t"] -= 3 * 86400; console.save_runner_files()
             console.RUNNER_FILE_BROKEN.clear(); console.RUNNER_FILE_ID.clear(); console.RUNNER_FILE_SAID.clear()   # restart
             console.load_runner_files()
@@ -3002,7 +3009,9 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
     finally:
         f.write_text(kept, encoding="utf-8"); restart()
     r = client.post("/settings/set", data={"key": "stale_job_minutes", "value": "90 seconds", "where": ""}, headers=fetch)
-    assert r.status_code == 400 and "whole minutes: 90 seconds is 1.5 minutes" in r.json()["detail"], r.json()
+    assert r.status_code == 400 and "whole minutes: 90 seconds is about 1.5 minutes" in r.json()["detail"], r.json()
+    r = client.post("/settings/set", data={"key": "stale_job_minutes", "value": "100 seconds", "where": ""}, headers=fetch)
+    assert "100 seconds is about 1.67 minutes;" in r.json()["detail"], r.json()                  # never 27 places
     assert client.post("/settings/set", data={"key": "stale_job_minutes", "value": "120 seconds", "where": ""},
                        headers=fetch).json() == {"ok": True, "value": "2"}
     client.post("/settings/set", data={"key": "stale_job_minutes", "value": "", "where": ""})

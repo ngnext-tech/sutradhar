@@ -2551,7 +2551,7 @@ def parse_duration(text: str, base: str) -> str:
     seconds = Decimal(m.group(1)) * UNIT_SECONDS[m.group(2)[0].lower()]
     n = seconds / dict(TIME_UNITS[base]).get(base, 1) if base == "seconds" else seconds / 60
     if base == "minutes" and n != n.to_integral_value():
-        raise ValueError(f"whole minutes: {' '.join(text.split())} is {n.normalize():f} minutes; type 1 minute or more, "
+        raise ValueError(f"whole minutes: {' '.join(text.split())} is about {n.quantize(Decimal('0.01')).normalize():f} minutes; type 1 minute or more, "
                          "as in 2 minutes or 1 hour")
     return str(int(n)) if n == n.to_integral_value() else str(n.normalize())
 

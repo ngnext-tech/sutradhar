@@ -65,14 +65,20 @@ def guess_role() -> str:
     return "second"
 
 
+def python_line(v) -> tuple[str, str, str]:
+    """The check command's python line: Python 3.11 or later is needed on every machine with a runner, because the
+    check before commands is started with `python -P`, which an older Python refuses."""
+    ok = tuple(v[:2]) >= (3, 11)
+    return ("ok" if ok else "FAIL", f"{v[0]}.{v[1]}.{v[2]} at {sys.executable}",
+            "" if ok else "Python 3.11 or later is needed: the check before commands is started with python -P")
+
+
 def run(role: str = "", url: str = "") -> list[dict]:
     role = role or guess_role()
     out: list[dict] = []
     add = lambda *a, **k: out.append(_result(*a, **k))
 
-    v = sys.version_info
-    add("python", "ok" if v >= (3, 11) else "FAIL", f"{v.major}.{v.minor}.{v.micro} at {sys.executable}",
-        "" if v >= (3, 11) else "Python 3.11 or later is needed: the check before commands is started with python -P")
+    add("python", *python_line(sys.version_info))
 
     missing = []
     for m in (SERVER_PACKAGES if role == "server" else SECOND_PACKAGES):

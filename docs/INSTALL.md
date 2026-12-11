@@ -405,6 +405,8 @@ The restore shown goes into a scratch database, which is how a dump is proven. T
 
 ### Updating and applying migrations
 
+Before updating to 0.9.83 or later, check that every machine with a runner has Python 3.11 or later (`python3 -V`; on Windows the runner's `.venv\Scripts\python.exe -V`). From 0.9.83 the check before commands is started with `python -P`, which an older Python refuses: no agent work would start on that machine, and the reason shown would blame the CLI.
+
 1. Wait until no job is running (below).
 2. Take a dump.
 3. Bring `~/sutradhar/app` to the new commit (`git pull`; if it was cloned from another folder on the machine, bring that folder up to date first). Install any new packages from `requirements.txt`.

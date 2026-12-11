@@ -376,23 +376,34 @@ def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
             kept.mkdir(exist_ok=True)
         except OSError as e:
             raise ValueError(f"{kept} cannot be made ({e.strerror or e}); the file is not written over") from None
-        shutil.copy2(f, kept / f"settings.json.{stamp}.{time.time_ns() % 10**9:09d}")      # several in one second: each kept
-        for old in sorted(kept.glob("settings.json.*"))[:-KEPT_COPIES]:
-            old.unlink()
-    tmp = f.with_name(f".settings.json.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        os.replace(tmp, f)
-    except OSError as e:
-        tmp.unlink(missing_ok=True)
-        raise ValueError(f"{f} cannot be written ({e.strerror or e}); it is not written over") from None
-    _cache["mtime"] = None
+        try:
+            shutil.copy2(f, kept / f"settings.json.{stamp}.{time.time_ns() % 10**9:09d}")  # several in one second: each kept
+            for old in sorted(kept.glob("settings.json.*"))[:-KEPT_COPIES]:
+                old.unlink()
+        except OSError as e:
+            raise ValueError(f"the copy kept before a change cannot be written in {kept} ({e.strerror or e}); "
+                             "the file is not written over") from None
     log = f.parent / "settings-backups" / "changes.jsonl"
-    log.parent.mkdir(exist_ok=True)
-    with log.open("a", encoding="utf-8") as out:
-        out.write(json.dumps({"id": uuid.uuid4().hex, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "who": who, "key": key,
-                              "runner": runner,
-                              "before": before, "after": value}, ensure_ascii=False) + "\n")
+    try:                                        # opened before the change, so a change is never stored unrecorded
+        log.parent.mkdir(exist_ok=True)
+        record = log.open("a", encoding="utf-8")
+    except OSError as e:
+        raise ValueError(f"{log} cannot be written ({e.strerror or e}); the file is not written over") from None
+    tmp = f.with_name(f".settings.json.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    with record:
+        try:
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            os.replace(tmp, f)
+        except OSError as e:
+            tmp.unlink(missing_ok=True)
+            raise ValueError(f"{f} cannot be written ({e.strerror or e}); it is not written over") from None
+        _cache["mtime"] = None
+        try:
+            record.write(json.dumps({"id": uuid.uuid4().hex, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "who": who,
+                                     "key": key, "runner": runner, "before": before, "after": value},
+                                    ensure_ascii=False) + "\n")
+        except OSError:
+            pass                                # stored; only the line in the list of changes is lost (a full disk)
     return True
 
 
