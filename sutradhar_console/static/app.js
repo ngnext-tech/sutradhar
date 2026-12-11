@@ -406,17 +406,17 @@
   // Settings: a change is saved as it is made, and says so in its row; the search box narrows the rows.
   // The whole row is sent (a value, and the unit of a length of time); Reset and Undo go to the server as forms.
   var setChain = Promise.resolve();          // one save at a time on the whole page, in the order made
-  var unsaved = new Set(), asked = 0;
+  var unsaved = new Set(), asked = 0, askedRow = {};
   window.addEventListener("beforeunload", function (ev) { if (unsaved.size) { ev.preventDefault(); ev.returnValue = ""; } });
   function refresh(form) {                    // this row's words and Details, and the Changes list, as the page is now
-    var mine = ++asked;
+    var mine = ++asked, mineRow = askedRow[form.id] = (askedRow[form.id] || 0) + 1;
     fetch(location.pathname + location.search, { credentials: "same-origin" }).then(function (r) { return r.text(); }).then(function (t) {
-      if (mine !== asked) { return; }          // a later save asked again: only the newest answer is shown
       var doc = new DOMParser().parseFromString(t, "text/html");
+      // each row takes its own newest answer; the Changes list takes only the page's newest
       var row = doc.getElementById(form.id), fresh = row && row.querySelector(".setlabel");
-      if (fresh) { form.querySelector(".setlabel").innerHTML = fresh.innerHTML; }
+      if (fresh && mineRow === askedRow[form.id]) { form.querySelector(".setlabel").innerHTML = fresh.innerHTML; }
       var ch = doc.getElementById("changes"), here = document.getElementById("changes");
-      if (ch && here) { here.innerHTML = ch.innerHTML; localTimes(here); }
+      if (ch && here && mine === asked) { here.innerHTML = ch.innerHTML; localTimes(here); }
     }).catch(function () {});
   }
   document.querySelectorAll('form.setrow[action="/settings/set"]').forEach(function (form) {
@@ -560,7 +560,7 @@
       json("/push/test").then(function (j) {
         var all = Object.keys(j.sent), ok = all.filter(function (k) { return j.sent[k] >= 200 && j.sent[k] < 300; });
         state.textContent = all.length ? ("Test sent to " + ok.length + " of " + all.length + " device(s)." +
-          (ok.length < all.length ? " A push service refused: " + all.filter(function (k) { return ok.indexOf(k) < 0; }).map(function (k) { return k + " (" + (j.sent[k] || "no answer") + ")"; }).join(", ") : ""))
+          (ok.length < all.length ? " Not delivered: " + all.filter(function (k) { return ok.indexOf(k) < 0; }).map(function (k) { return k + " (" + (j.sent[k] ? "refused, " + j.sent[k] : "no answer: the device or the network may be away") + ")"; }).join(", ") : ""))
           : "No device has notifications turned on.";
       }).catch(function (e) { state.textContent = e.message; }).finally(function () { test.disabled = false; });
     });

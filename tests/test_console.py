@@ -2831,7 +2831,18 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     settings.change("review_baselines", "ab" * 20)
     assert "review_baselines" not in seen("/settings")
     settings.change("review_baselines", None)
-    assert console.value_words("review_small_lines", 10 ** 309) == str(10 ** 309) + " lines" or True
+    assert console.value_words("review_small_lines", 10 ** 309).startswith(str(10 ** 309)[:20])     # no raise; the digits
+    # a runner's view never shows the server's value as the runner's: nothing chosen when the page holds none for it
+    view = client.get("/settings?for=runner-t").text
+    row = view[view.index('id="setting-refuse_browser_name"'):view.index("</form>", view.index('id="setting-refuse_browser_name"'))]
+    assert " checked" not in row
+    row = view[view.index('id="setting-copy_transcripts"'):view.index("</form>", view.index('id="setting-copy_transcripts"'))]
+    assert "not set here: its own file, else the default" in row and "as " + settings.server() not in row
+    # one "runner-" off a name, so two machines never read the same
+    assert console.templates.env.filters["machine_words"]("on runner-runner-lab and runner-lab") == "on runner-lab and lab"
+    # an Undo that cannot be done says why on the page
+    r = client.post("/settings/undo", data={"at": "nope", "key": "per_agent", "where": "", "shown": "1"})
+    assert r.status_code == 404 and "Undo did nothing" in r.text
     # a runner that says nothing (before 0.9.83) is listed as older, never left off
     Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")
     assert "Has not said which version it runs" in seen("/settings")

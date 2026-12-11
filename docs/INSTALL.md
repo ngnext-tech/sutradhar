@@ -409,10 +409,10 @@ The restore shown goes into a scratch database, which is how a dump is proven. T
 3. Bring `~/sutradhar/app` to the new commit (`git pull`; if it was cloned from another folder on the machine, bring that folder up to date first). Install any new packages from `requirements.txt`.
 4. A second machine runs from its own checkout: bring that checkout to the same commit and restart its runner there too (Settings, Updates shows the version it reports when it next asks for work).
 5. `sh deploy/install-console.sh`. It applies new migrations (`python -m sutradhar_db init`; each migration runs in one transaction and is recorded in `sutradhar.schema_migrations`), keeps the address and port the console listens on, and restarts the console. (The header of the first migration file names a command `migrate`; there is none, `init` is the one.)
-5. `sudo systemctl restart sutradhar-runner`, and restart the runner on the second machine.
-6. Run the check command (`python -m sutradhar_agent.doctor`): `console answers` shows the new version and `ledger` is `ok`.
+6. `sudo systemctl restart sutradhar-runner` on the server.
+7. Run the check command (`python -m sutradhar_agent.doctor`): `console answers` shows the new version and `ledger` is `ok`.
 
-Coming from a version before 0.9.49: runners copied session transcripts to the server without asking. From 0.9.49 a runner copies nothing until `copy_transcripts` is set in its machine's `settings.json` (section 8). To keep the copies going without a gap, put `"copy_transcripts": "all"` into the file on each machine before step 5; to stop them, put `"none"`. What was copied before stays where it is.
+Coming from a version before 0.9.49: runners copied session transcripts to the server without asking. From 0.9.49 a runner copies nothing until `copy_transcripts` is set in its machine's `settings.json` (section 8). To keep the copies going without a gap, put `"copy_transcripts": "all"` into the file on each machine before step 6; to stop them, put `"none"`. What was copied before stays where it is.
 
 Coming from a version before 0.9.52: a runner also copies, for each Grok session, its summary and its update log (section 8). The console must be updated before or together with the runners. A runner that meets an older console is refused those two files, leaves them unsent, and offers them again after it is restarted. The first pass after the update sends them for every Grok session on the machine.
 

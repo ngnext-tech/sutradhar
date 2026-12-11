@@ -16,6 +16,13 @@ LICENCE = "AGPL-3.0-or-later"
 VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip()
 
 
+def machine_words(text) -> str:
+    """A sentence with each machine named as he names it: one leading "runner-" off each name, so `runner-runner-lab`
+    reads runner-lab and is never taken for `runner-lab`."""
+    import re
+    return re.sub(r"\brunner-(\S+)", lambda m: m.group(1), str(text or ""))
+
+
 def line() -> str:
     """One line: for `--version` and for the top of a service's log."""
     return f"{NAME} {VERSION}, {MAKER_FULL}"

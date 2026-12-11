@@ -55,6 +55,7 @@ SERVER = dict(host="127.0.0.1", log_config=None, access_log=False, proxy_headers
 
 templates = Jinja2Templates(directory=HERE / "templates")
 templates.env.globals["made"] = about.foot
+templates.env.filters["machine_words"] = about.machine_words      # base.html names machines without "runner-"
 
 
 class State:

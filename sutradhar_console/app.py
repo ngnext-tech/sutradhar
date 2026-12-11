@@ -413,6 +413,7 @@ def ago(at: dt.datetime | None, now: dt.datetime | None = None) -> str:
 
 templates.env.globals["ago"] = ago
 templates.env.filters["short_runner"] = lambda name: str(name or "").removeprefix("runner-")
+templates.env.filters["machine_words"] = about.machine_words
 templates.env.globals["own_model"] = lambda a: routing.own_model(a.cli or "claude", a.model)   # never another tool's
 
 
@@ -2585,7 +2586,7 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
         others = [(short_runner(r), value_words(key, v[key])) for r, v in sorted(per_runner.items())
                   if isinstance(v, dict) and key in v and r != on and str(v[key]) != str(value)]
         if on:
-            state = (f"Set for {short_runner(on)}: {settings.server()} uses {value_words(key, value)}" if mine is not None
+            state = (f"Set here for {short_runner(on)}" if mine is not None
                      else f"Not set here for {short_runner(on)}: it uses its own machine's settings file, else the default, "
                           f"{value_words(key, default)}")
             if key == "parallel":
@@ -2712,7 +2713,8 @@ def settings_set(request: Request, key: str = Form(...), value: str = Form(""), 
 
 @app.post("/settings/reset")
 def settings_reset(request: Request, key: str = Form(...), where: str = Form(""), _: str = Depends(owner)):
-    """Reset: the value is taken out at that level, so the default (or the server's value, for a runner) applies."""
+    """Reset: the value is taken out at that level: the default applies on the server; a runner then uses its own
+    machine's settings file, else the default."""
     if key not in settings.DEFAULTS or (where and where not in runner_names()):
         raise HTTPException(400, "no such setting or runner")
     try:
@@ -2736,8 +2738,13 @@ def settings_undo(request: Request, at: str = Form(...), key: str = Form(...), w
     matched = bool(found)
     found = [c for c in found if json.dumps(c.get("before"), sort_keys=True) == shown] if shown else found
     if len(found) != 1 or key not in settings.DEFAULTS:
-        raise HTTPException(409 if matched else 404, "that change cannot be told apart, or its record has changed since the page "
-                                                   "showed it; set the value by hand")
+        if key not in settings.DEFAULTS:
+            raise HTTPException(404, "no such setting")
+        resp = settings_view(request, refused=key, why="a value set by hand: that change cannot be told apart from another, or "
+                                                       "its record has changed since the page showed it, so Undo did nothing",
+                             on=on if on in runner_names() else "")
+        resp.status_code = 409 if matched else 404
+        return resp
     c = found[0]
     back = f"/settings?for={on}#changes" if on and on in runner_names() else "/settings#changes"
     before = c.get("before")
