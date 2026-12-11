@@ -399,3 +399,6 @@ details.notices > summary { cursor: pointer; padding: .35rem .75rem; font-size: 
 .setcontrol select[name="unit"] { width: auto; }
 .setfoot { margin-top: 1.5rem; }
 @media (max-width: 600px) { .limit { flex-wrap: wrap; } .limit .lt { flex-basis: 100%; } .limit button { font-size: .8rem; padding: .3rem .5rem; } .setcontrol { flex-wrap: wrap; } }
+.waitcard { display: flex; flex-wrap: wrap; gap: .35rem .9rem; align-items: baseline; margin: .5rem 1rem; padding: .5rem .75rem;
+  border: 1px solid var(--line, #ccc); border-radius: 8px; font-size: .9rem; }
+.waitcard a { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }

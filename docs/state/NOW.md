@@ -30,7 +30,7 @@ The state of a particular installation (what runs where, since when, what waits 
 | Second machine | Working copy, outbox for offline writes, nightly snapshots, a standby console | `sutradhar_agent/local.py`, `sutradhar_console/standby.py` |
 | Notifications | Web push to the owner's own devices | `sutradhar_console/push.py` |
 | Files | A file named in an answer opens in the console; the owner can give a file | `sutradhar_console/files.py` |
-| Settings page | Every setting in plain words, its value said against the default and the other machines, the key and file behind Details; changed from the console (checked, the old file kept, each change logged, Reset and Undo); a runner's own values reach its machine at its next sync; usage, notifications, each machine's version | `docs/SETTINGS.md`, `docs/CONSOLE.md` |
+| Settings page | Every setting in plain words, its value said against the default and the other machines, the key and file behind Details; changed from the console (checked, the old file kept, each change logged, Reset and Undo); a runner's own values reach its machine at its next sync when that runner keeps a working copy (`--working-copy`); usage, notifications, each machine's version | `docs/SETTINGS.md`, `docs/CONSOLE.md` |
 | Thread sync | A `claude` session run on one machine can be opened on the other, in the matching folder. The same for `grok` sessions when a pass names them (`--tools claude,grok`) | `sutradhar_agent/threads/` |
 | Nightly dump and export | A checked dump, 14 kept; every ticket as a file in a local git repository | `deploy/nightly.sh` |
 | Settings | One file in the data folder; every key has a default | `docs/SETTINGS.md` |

@@ -448,9 +448,20 @@
       ev.preventDefault(); save();
     });
     // A length of time is saved when he has finished with it: the number and its unit together, not one of them alone.
-    var unit = form.querySelector('select[name="unit"]');
+    var unit = form.querySelector('select[name="unit"]'), edited = false, before = unit ? unit.value : "";
     form.addEventListener("change", function (ev) {
-      if (!unit || ev.target === unit) { save(); return; }
+      if (unit && ev.target === unit) {
+        var sizes = {}; (num.dataset.sizes || "").split(",").forEach(function (p) { var kv = p.split(":"); sizes[kv[0]] = +kv[1]; });
+        if (num.value === "") { before = unit.value; return; }             // nothing in the box: nothing to save
+        if (!edited && sizes[before] && sizes[unit.value]) {               // the same length of time in another unit
+          var v = parseFloat(num.value) * sizes[before] / sizes[unit.value];
+          num.value = String(Math.round(v * 10000) / 10000); before = unit.value; was = JSON.stringify(data());
+          out.hidden = false; out.classList.remove("bad"); out.textContent = "The same length of time; nothing changed"; return;
+        }
+        before = unit.value; save(); edited = false; return;
+      }
+      if (!unit) { save(); return; }
+      edited = true;
       // the number of a length of time alone: it waits for its unit or for Save, so half of it is never in force
       if (JSON.stringify(data()) !== was) { out.hidden = false; out.classList.remove("bad"); out.textContent = "Not saved yet: pick the unit, or press Save"; unsaved.add(form); }
     });

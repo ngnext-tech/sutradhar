@@ -2714,7 +2714,7 @@ def test_the_owner_changes_a_setting_from_the_settings_page_and_a_runner_gets_it
     assert json.loads(f.read_text(encoding="utf-8"))["per_agent"] == 3 and settings.get("per_agent") == 3
     r = client.post("/settings/set", data={"key": "per_agent", "value": "many", "where": ""})
     assert r.status_code == 400 and settings.get("per_agent") == 3                                 # refused, file unchanged
-    assert "Not saved: per_agent takes a whole number" in r.text
+    assert "Not saved: “Jobs one agent works on at once” takes a whole number" in r.text
     r = client.post("/settings/set", data={"key": "helper_tool", "value": "grok, codex", "where": "runner-t"})
     assert r.status_code == 303 and json.loads(f.read_text(encoding="utf-8"))["runners"]["runner-t"] == {"helper_tool": "grok, codex"}
     assert client.post("/settings/set", data={"key": "per_agent", "value": "2", "where": "no-such-runner"}).status_code == 400
@@ -2757,6 +2757,12 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     client, console, remote, root = site
     client.post("/login", data={"password": "a long password"})
 
+    def seen_text(html):
+        import html as html_
+        html = re_.sub(r"(?s)<details class=\"setdetails\">.*?</details>|<script.*?</script>|<style.*?</style>", " ", html)
+        html = re_.sub(r"(?s)<option[^>]*>", " ", html)
+        return html_.unescape(re_.sub(r"\s+", " ", re_.sub(r"(?s)<[^>]+>", " ", html)))
+
     def seen(path):
         html = client.get(path).text
         html = re_.sub(r"(?s)<details class=\"setdetails\">.*?</details>|<script.*?</script>|<style.*?</style>", " ", html)
@@ -2794,7 +2800,11 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     # a yes or no is a switch; a runner's view says what it shares with the server
     page = client.get("/settings").text
     assert 'type="radio" name="value" value="yes"' in page and 'type="radio" name="value" value="no"' in page
-    assert "it uses its own machine's settings file, else the default" in seen("/settings?for=runner-t")
+    settings.change("copy_transcripts", "all")
+    t_view = seen("/settings?for=runner-t")
+    assert "its own machine's settings file decides, else the default" in t_view
+    assert "that file says All, which a runner on" in t_view, t_view[t_view.find("Copy this machine"):][:400]
+    settings.change("copy_transcripts", None)
     # Enter saves: the row's first submit button is Save, never Reset
     row = page[page.index('id="setting-per_agent"'):]
     assert row.index('<button type="submit"') == row.index('<button type="submit" class="vh"')
@@ -2842,7 +2852,7 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     assert console.templates.env.filters["machine_words"]("on runner-runner-lab and runner-lab") == "on runner-lab and lab"
     # an Undo that cannot be done says why on the page
     r = client.post("/settings/undo", data={"at": "nope", "key": "per_agent", "where": "", "shown": "1"})
-    assert r.status_code == 404 and "Undo did nothing" in r.text
+    assert r.status_code == 404 and "Undo did nothing" in r.text and "per_agent" not in seen_text(r.text)
     # a runner that says nothing (before 0.9.83) is listed as older, never left off
     Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")
     assert "Has not said which version it runs" in seen("/settings")
@@ -2860,6 +2870,8 @@ def test_an_agents_number_in_the_sidebar_is_explained_on_its_page(site):
                                                      "status": "waiting-owner"}})
     page = client.get("/talk/helper").text
     assert "Waiting on you (" in page and f'href="/ticket/{tid}"' in page and "Free space on the small server" in page
+    top = page[page.index('<main'):page.index('<ol id="thread"')]          # at the top of the thread, not only in a pane
+    assert 'class="waitcard"' in top and f'href="/ticket/{tid}"' in top
     assert "Free space on the small server" in client.get("/talk/helper/messages").json()["panel"]["work"]
 
 

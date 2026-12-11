@@ -2587,8 +2587,9 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
                   if isinstance(v, dict) and key in v and r != on and str(v[key]) != str(value)]
         if on:
             state = (f"Set here for {short_runner(on)}" if mine is not None
-                     else f"Not set here for {short_runner(on)}: it uses its own machine's settings file, else the default, "
-                          f"{value_words(key, default)}")
+                     else f"Not set here for {short_runner(on)}: its own machine's settings file decides, else the default "
+                          f"({value_words(key, default)}). On {settings.server()} that file says {value_words(key, value)}"
+                          f"{'' if key in data else ' (the default)'}, which a runner on {settings.server()} uses")
             if key == "parallel":
                 state += ". A runner started with --parallel uses that number instead"
             reset = mine is not None
@@ -2612,7 +2613,8 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
                      "what": texts.get(key, ""), "help": first_sentence(texts.get(key, ""))})
     notice = ""
     if refused in settings.DEFAULTS:
-        notice = f"Not saved: {refused} takes {why[:300]}."
+        label = (SETTING_ROWS.get(refused) or (refused.replace("_", " ").capitalize(),))[0]
+        notice = why[:300] if why.startswith("Undo did nothing") else f"Not saved: “{label}” takes {why[:300]}."
     elif saved in settings.DEFAULTS:
         notice = f"Saved {saved}."
     good, _bad = routines.all_routines()
@@ -2740,8 +2742,8 @@ def settings_undo(request: Request, at: str = Form(...), key: str = Form(...), w
     if len(found) != 1 or key not in settings.DEFAULTS:
         if key not in settings.DEFAULTS:
             raise HTTPException(404, "no such setting")
-        resp = settings_view(request, refused=key, why="a value set by hand: that change cannot be told apart from another, or "
-                                                       "its record has changed since the page showed it, so Undo did nothing",
+        resp = settings_view(request, refused=key, why="Undo did nothing: that change cannot be told apart from another, or its "
+                                                       "record has changed since the page showed it. Set the value by hand.",
                              on=on if on in runner_names() else "")
         resp.status_code = 409 if matched else 404
         return resp

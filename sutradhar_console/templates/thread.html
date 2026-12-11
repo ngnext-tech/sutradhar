@@ -8,6 +8,8 @@
 <form class="newthread" method="post" action="/talk/{{ agent.name }}/new"><button class="alt" type="submit">New thread</button></form>
 {% endblock %}
 {% block main %}
+{% if panel and panel.waits %}<aside class="waitcard" aria-label="Waiting on you"><b>Waiting on you ({{ panel.waits | length }})</b>
+{% for w in panel.waits %}<a href="{{ w.href }}">{{ w.what }}</a>{% endfor %}</aside>{% endif %}
 <ol id="thread" class="thread" data-agent="{{ agent.name }}" data-t="{{ t }}" data-cursor="{{ msgs[-1].recorded_at.isoformat() if msgs else '' }}">
 {% for kind, m in items %}{% if kind == "asks" %}{% set a = m %}
   <li class="them ask">{% include "_approval.html" %}</li>
