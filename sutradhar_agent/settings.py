@@ -333,7 +333,9 @@ def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
         raise ValueError(f"{f} cannot be read as it is ({e}); it is not written over") from None
     place = data
     if runner:
-        place = data.setdefault("runners", {}).setdefault(runner, {})
+        if not isinstance(data.setdefault("runners", {}), dict):
+            raise ValueError(f"runners in {f} is not an object; it is not written over")
+        place = data["runners"].setdefault(runner, {})
         if not isinstance(place, dict):
             raise ValueError(f"runners.{runner} in {f} is not an object; it is not written over")
     before = place.get(key)

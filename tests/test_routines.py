@@ -179,6 +179,36 @@ def test_the_tools_that_read_settings_alone_stop_with_the_reason(tmp_path, monke
     assert "cannot be read as it is" in str(e.value)
 
 
+def test_a_watch_report_names_the_zone_its_times_are_in(tmp_path, monkeypatch, capsys):
+    """Review 050b0460 of 0.9.83: with no --tz the report's first line read "times are ;"."""
+    import importlib.util
+    import sys
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("mail_watch", Path(__file__).resolve().parent.parent / "tools" / "mail_watch.py")
+    mw = importlib.util.module_from_spec(spec); spec.loader.exec_module(mw)
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_STATE_DIR", str(tmp_path / "state"))
+    cfg = tmp_path / "app.json"
+    cfg.write_text('{"allowed_mailboxes": ["a@example.org"]}', encoding="utf-8")
+    monkeypatch.setattr(mw, "config_path", lambda _: cfg)
+    monkeypatch.setattr(mw, "token", lambda _: "t")
+    monkeypatch.setattr(mw, "ipv4_first", lambda: None)
+    one = {"id": "m1", "receivedDateTime": "2026-12-04T05:10:00Z", "subject": "Hello", "bodyPreview": "Hi",
+           "from": {"emailAddress": {"address": "x@example.com"}}}
+    monkeypatch.setattr(mw, "fetch", lambda tok, box, folder, since: [one] if folder == "inbox" else [])
+    try:
+        ZoneInfo("Asia/Kolkata"); cases = [("", "UTC"), ('{"timezone": "Asia/Kolkata"}', "Asia/Kolkata")]
+    except Exception:
+        cases = [("", "UTC")]
+    for held, zone in cases:
+        (tmp_path / "settings.json").write_text(held or "{}", encoding="utf-8")
+        monkeypatch.setattr(sys, "argv", ["mail_watch", "--name", f"n-{zone[:3]}", "--mailbox", "a@example.org",
+                                          "--since", "2026-12-04T00:00:00Z", "--from", "example.com", "--dry"])
+        assert mw.main() == 0
+        first = capsys.readouterr().out.splitlines()[0]
+        assert f"(times are {zone};" in first, first
+
+
 def test_which_mail_a_watch_reports():
     import importlib.util
     from pathlib import Path

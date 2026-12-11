@@ -380,6 +380,7 @@ details.verdict .log li { font-size: 0.88rem; }
 
 /* 0.9.83: Settings in his words; notices one line each */
 .limit { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.limit code { background: transparent; color: inherit; border: 1px solid currentColor; }
 .limit .lt { flex: 1 1 18rem; min-width: 0; white-space: normal; }
 .limit button { flex: 0 0 auto; }
 details.notices > summary { cursor: pointer; padding: .35rem .75rem; font-size: .9rem; }

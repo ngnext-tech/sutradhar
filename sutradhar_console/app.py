@@ -359,8 +359,7 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
     return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(),
                                                       "limits": held, "warnings": warnings_now(), "carrying": carrying,
                                                       "settings_broken": settings.unreadable(), "zone_bad": routines.zone_problem(),
-                                                      "broken_on": sorted(short_runner(r) for r, b in RUNNER_FILE_BROKEN.items()
-                                                                          if b and time.time() - SEEN.get(r, 0) < 600),
+                                                      "broken_on": broken_files(),
                                                       "tools_offered": TOOLS_OFFERED, "side": side, "usage": usage_now(), **ctx})
 
 
@@ -2731,6 +2730,17 @@ def change_when(at) -> str:
 
 RUNNER_VERSIONS: dict[str, str] = {}     # the version each runner says it runs, when it asks for work
 RUNNER_FILE_BROKEN: dict[str, bool] = {}  # a runner whose own machine's settings file cannot be read, as it says
+
+
+def broken_files() -> list[dict]:
+    """Each machine whose runner last said its settings file cannot be read. It stays until that runner says the file
+    reads again: a runner busy with long jobs asks for no work, and its copying goes on all the same."""
+    out = []
+    for r, b in sorted(RUNNER_FILE_BROKEN.items()):
+        if b:
+            quiet = int((time.time() - SEEN.get(r, time.time())) // 60)
+            out.append({"name": short_runner(r), "since": f"{quiet} minutes ago" if quiet >= 10 else ""})
+    return out
 
 
 def runner_names() -> list[str]:

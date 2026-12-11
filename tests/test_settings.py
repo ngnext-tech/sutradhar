@@ -193,3 +193,43 @@ def test_a_runners_entry_that_is_not_an_object_is_passed_over(tmp_path, monkeypa
         (tmp_path / "settings.json").write_text(json.dumps(held), encoding="utf-8")
         settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
         assert settings.get("parallel", "runner-t") == 3 and settings.for_runner("runner-t") == {}
+
+
+def test_a_runner_says_once_that_its_own_settings_file_cannot_be_read_and_tells_the_console(tmp_path, monkeypatch):
+    """Review 050b0460 of 0.9.83: the runner's half of the broken-file line had no test; taking the field out of the
+    claim, or the log line, left the suite green."""
+    import inspect
+    from sutradhar_agent import runner, settings
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    f = tmp_path / "settings.json"
+    f.write_text('{"copy_transcripts": "all"}', encoding="utf-8")
+    settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
+    said = []
+    told = runner.file_note("", said.append)
+    assert told == "" and said == [] and runner.claim_body(told)["settings_unreadable"] is False
+    f.write_text('{"copy_transcripts": "none",}', encoding="utf-8")         # the hand edit that leaves a stray comma
+    os.utime(f, (time.time() + 5, time.time() + 5))
+    told = runner.file_note(told, said.append)
+    told = runner.file_note(told, said.append)                             # the next pass: said once, not again
+    assert len(said) == 1 and "cannot be read as it is" in said[0] and "what it last held" in said[0], said
+    assert runner.claim_body(told) == {"version": runner.about.VERSION, "settings_unreadable": True}
+    assert settings.copy_transcripts() == "all"                            # what it last held, and the log says so
+    f.write_text('{"copy_transcripts": "none"}', encoding="utf-8")
+    os.utime(f, (time.time() + 10, time.time() + 10))
+    told = runner.file_note(told, said.append)
+    assert said[-1] == "settings file reads again" and runner.claim_body(told)["settings_unreadable"] is False
+    loop = inspect.getsource(runner.main)                                  # the loop uses both, on every pass
+    assert "told_file = file_note(told_file, log)" in loop and 'claim_body(told_file)' in loop
+
+
+def test_a_value_for_a_runner_is_refused_when_runners_is_not_an_object(tmp_path, monkeypatch):
+    """Review 050b0460 of 0.9.83: the write side of "runners": 5 raised AttributeError, a 500 on the page."""
+    import pytest
+    from sutradhar_agent import settings
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    for held in ('{"runners": 5}', '{"runners": []}'):
+        (tmp_path / "settings.json").write_text(held, encoding="utf-8")
+        settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
+        with pytest.raises(ValueError, match="is not an object; it is not written over"):
+            settings.change("parallel", 2, "runner-t")
+        assert (tmp_path / "settings.json").read_text(encoding="utf-8") == held

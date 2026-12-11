@@ -2961,6 +2961,10 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
         r = signed(client, remote["runner-t"], "POST", "/api/jobs/claim", {"version": "0.9.83", "settings_unreadable": broken})
         assert r.status_code == 200, r.text
         assert ("The settings file on t cannot be read as it is" in client.get("/settings").text) is broken
+        if broken:                                                         # busy with long jobs, it asks for nothing
+            console.SEEN["runner-t"] -= 1800
+            page = client.get("/settings").text
+            assert "The settings file on t cannot be read" in page and "last said so 30 minutes ago" in page
     # a zone name this machine does not know: UTC, and every page says so
     try:
         held = json.loads(kept); held["timezone"] = "Asia/Kolkatta"
@@ -3007,6 +3011,7 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
     sticky = css[css.index(".waitwrap {"):].split("}")[0]
     assert "top: var(--barh" in sticky and "var(--paper)" in sticky and "--bg" not in sticky   # below the bar, its own colour
     assert int(sticky.split("z-index:")[1].split(";")[0]) < 6 and '"--barh"' in js          # under the bar, never behind it
+    assert ".limit code {" in css and "color: inherit" in css[css.index(".limit code {"):].split("}")[0]   # a key in a notice reads
     assert "max-height" in sticky and "overflow-y: auto" in sticky        # many items never cover the thread
     assert '.thread [id^="approval-"]' in css.split("scroll-margin-top: calc(var(--barh")[0].rsplit("}", 1)[-1] and '"--cardh"' in js
     defined = set(re.findall(r"(--[\w-]+)\s*:", css)) | set(re.findall(r'"(--[\w-]+)"', js)) | {"--c"}   # --c: inline

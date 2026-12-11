@@ -139,6 +139,11 @@ def zone_for(tz: str):
     sys.exit(f"no time zone is called {tz!r} on this machine: correct it in settings.json, or give --tz")
 
 
+def zone_name(zone) -> str:
+    """The name a report gives its zone: "Asia/Kolkata", or "UTC" for the stand-in used without zone data."""
+    return getattr(zone, "key", None) or str(zone)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", required=True); ap.add_argument("--mailbox", required=True)
@@ -178,7 +183,7 @@ def main() -> int:
                 found.append((m["receivedDateTime"], line(m, folder, zone), m["id"]))
     found.sort()
     if found:
-        print(f"{len(found)} new in {a.mailbox} (times are {a.tz}; columns: received | folder | sender | subject | first words):")
+        print(f"{len(found)} new in {a.mailbox} (times are {zone_name(zone)}; columns: received | folder | sender | subject | first words):")
         print("\n".join(text for _, text, _ in found))
     if not a.dry:
         # Look again from just before the newest mail seen, and remember what was reported,

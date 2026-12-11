@@ -193,6 +193,21 @@ def helper(prompt: str, cwd: str, timeout: int) -> str:
     return ""
 
 
+def file_note(told: str, say) -> str:
+    """Whether this machine's settings file can be read, said in the log once when it breaks and once when it reads
+    again, never on every pass. Returns what is now said, for the next pass and for claim_body."""
+    problem = settings.unreadable()
+    if problem != told:
+        say(f"{problem}: going on with what it last held until it is fixed" if problem else "settings file reads again")
+    return problem
+
+
+def claim_body(problem: str) -> dict:
+    """What a runner says when it asks for work: its version, and whether its own settings file cannot be read, so
+    the console names this machine on every page until it reads again (the path stays on this machine)."""
+    return {"version": about.VERSION, "settings_unreadable": bool(problem)}
+
+
 def log(*a) -> None:
     line = " ".join(str(x) for x in (time.strftime("%Y-%m-%d %H:%M:%S"), *a))
     if LOG_FILE:
@@ -1272,17 +1287,14 @@ def main() -> int:
     active: dict = {}                    # job id -> (thread, agent)
     told_file = ""                       # what the log last said about this machine's settings file
     while True:
-        problem = settings.unreadable()
-        if problem != told_file:         # said once when it breaks and once when it reads again, never every pass
-            log(f"{problem}: going on with what it last held until it is fixed" if problem else "settings file reads again")
-            told_file = problem
+        told_file = file_note(told_file, log)
         for k in [k for k, (t, _) in active.items() if not t.is_alive()]:
             del active[k]
         if len(active) >= parallel() and not a.once:
             time.sleep(1)
             continue
         try:
-            job = api.call("POST", "/api/jobs/claim", {"version": about.VERSION, "settings_unreadable": bool(problem)})["job"]
+            job = api.call("POST", "/api/jobs/claim", claim_body(told_file))["job"]
             if offline:
                 log("console reachable again")
                 offline = False
