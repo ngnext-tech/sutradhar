@@ -121,6 +121,21 @@ def load() -> dict:
     return _cache["data"]
 
 
+def file_id() -> str:
+    """Which settings file this process reads, as a short fingerprint of the machine and the path (the path itself
+    stays on the machine). The console leaves out a runner that reads its own file: its own line covers that."""
+    import hashlib
+    import socket
+    f = _file()
+    if f is None:
+        return ""
+    try:
+        where = str(f.resolve())
+    except OSError:
+        where = str(f)
+    return hashlib.sha256(f"{socket.gethostname().lower()}\n{where.lower()}".encode()).hexdigest()[:16]
+
+
 def unreadable() -> str:
     """Why the settings file cannot be read, or "" when it can. While it cannot, load() gives what it last held."""
     load()

@@ -2965,6 +2965,14 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
             console.SEEN["runner-t"] -= 1800
             page = client.get("/settings").text
             assert "The settings file on t cannot be read" in page and "last said so 30 minutes ago" in page
+            console.RUNNER_FILE_BROKEN.clear(); console.RUNNER_FILE_ID.clear()     # the console restarts
+            console.load_runner_files()
+            assert "The settings file on t cannot be read" in client.get("/settings").text, "kept across a restart"
+    # a runner reading the console's own file (one machine) is not named twice: the console's own line covers it
+    r = signed(client, remote["runner-t"], "POST", "/api/jobs/claim",
+               {"version": "0.9.83", "settings_unreadable": True, "settings_file": settings.file_id()})
+    assert r.status_code == 200 and "The settings file on t" not in client.get("/settings").text
+    signed(client, remote["runner-t"], "POST", "/api/jobs/claim", {"version": "0.9.83", "settings_unreadable": False})
     # a zone name this machine does not know: UTC, and every page says so
     try:
         held = json.loads(kept); held["timezone"] = "Asia/Kolkatta"

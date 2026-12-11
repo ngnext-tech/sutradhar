@@ -2730,14 +2730,50 @@ def change_when(at) -> str:
 
 RUNNER_VERSIONS: dict[str, str] = {}     # the version each runner says it runs, when it asks for work
 RUNNER_FILE_BROKEN: dict[str, bool] = {}  # a runner whose own machine's settings file cannot be read, as it says
+RUNNER_FILE_ID: dict[str, str] = {}       # which file that is (settings.file_id), to leave out the console's own
+
+
+def runner_files_path() -> Path:
+    return auth.conf_dir() / "runner-settings-files.json"
+
+
+def load_runner_files() -> None:
+    """What each runner last said about its settings file, kept across a restart of the console: a runner busy with
+    long jobs asks for no work, and its line must not vanish only because the console started again."""
+    try:
+        held = json.loads(runner_files_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(held, dict):
+        for r, v in held.items():
+            if isinstance(v, dict):
+                RUNNER_FILE_BROKEN[str(r)] = v.get("broken") is True
+                RUNNER_FILE_ID[str(r)] = str(v.get("file") or "")
+
+
+def save_runner_files() -> None:
+    f = runner_files_path()
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f".{f.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({r: {"broken": b, "file": RUNNER_FILE_ID.get(r, "")}
+                                   for r, b in RUNNER_FILE_BROKEN.items()}), encoding="utf-8")
+        os.replace(tmp, f)
+    except OSError:
+        pass                         # costs only the restart case; the next claim says it again
+
+
+load_runner_files()
 
 
 def broken_files() -> list[dict]:
     """Each machine whose runner last said its settings file cannot be read. It stays until that runner says the file
-    reads again: a runner busy with long jobs asks for no work, and its copying goes on all the same."""
+    reads again: a runner busy with long jobs asks for no work, and its copying goes on all the same. A runner that
+    reads the console's own file is left out: the line for the console's own file covers it, and goes with it."""
     out = []
+    mine = settings.file_id()
     for r, b in sorted(RUNNER_FILE_BROKEN.items()):
-        if b:
+        if b and not (mine and RUNNER_FILE_ID.get(r) == mine):
             quiet = int((time.time() - SEEN.get(r, time.time())) // 60)
             out.append({"name": short_runner(r), "since": f"{quiet} minutes ago" if quiet >= 10 else ""})
     return out
@@ -2982,7 +3018,11 @@ def api_claim(ctx=Depends(signed)):
     said = (ctx[1] or {}).get("version") if isinstance(ctx[1], dict) else None
     # a runner before 0.9.83 says nothing: that is said too, so an old one is never left off the list
     RUNNER_VERSIONS[who] = str(said) if said and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,30}", str(said)) else ""
-    RUNNER_FILE_BROKEN[who] = isinstance(ctx[1], dict) and ctx[1].get("settings_unreadable") is True
+    broken = isinstance(ctx[1], dict) and ctx[1].get("settings_unreadable") is True
+    fid = str((ctx[1] or {}).get("settings_file") or "")[:64] if isinstance(ctx[1], dict) else ""
+    if RUNNER_FILE_BROKEN.get(who) != broken or RUNNER_FILE_ID.get(who) != fid:
+        RUNNER_FILE_BROKEN[who], RUNNER_FILE_ID[who] = broken, fid
+        save_runner_files()
     with S.pool.connection() as c:
         if who in TOLD_DOWN:
             TOLD_DOWN.discard(who)

@@ -212,7 +212,8 @@ def test_a_runner_says_once_that_its_own_settings_file_cannot_be_read_and_tells_
     told = runner.file_note(told, said.append)
     told = runner.file_note(told, said.append)                             # the next pass: said once, not again
     assert len(said) == 1 and "cannot be read as it is" in said[0] and "what it last held" in said[0], said
-    assert runner.claim_body(told) == {"version": runner.about.VERSION, "settings_unreadable": True}
+    assert runner.claim_body(told) == {"version": runner.about.VERSION, "settings_unreadable": True,
+                                       "settings_file": settings.file_id()} and len(settings.file_id()) == 16
     assert settings.copy_transcripts() == "all"                            # what it last held, and the log says so
     f.write_text('{"copy_transcripts": "none"}', encoding="utf-8")
     os.utime(f, (time.time() + 10, time.time() + 10))

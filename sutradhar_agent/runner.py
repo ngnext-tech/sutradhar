@@ -205,7 +205,7 @@ def file_note(told: str, say) -> str:
 def claim_body(problem: str) -> dict:
     """What a runner says when it asks for work: its version, and whether its own settings file cannot be read, so
     the console names this machine on every page until it reads again (the path stays on this machine)."""
-    return {"version": about.VERSION, "settings_unreadable": bool(problem)}
+    return {"version": about.VERSION, "settings_unreadable": bool(problem), "settings_file": settings.file_id()}
 
 
 def log(*a) -> None:
