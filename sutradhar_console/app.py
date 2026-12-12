@@ -3951,6 +3951,11 @@ def api_finish(jid: uuid.UUID, ctx=Depends(signed)):
                       (state, Jsonb(d.get("result") or {}), jid, who)).rowcount
         if n == 1 and state == "failed":
             said_repeat(c, who, jid, str((d.get("result") or {}).get("error") or ""))
+            # A job he stopped: its ticket hears that it has ended, as well as that he pressed Stop.
+            ended = c.execute("select ticket_id from jobs where id = %s and result ? 'stop_asked'", (jid,)).fetchone()
+            if ended and ended["ticket_id"]:
+                store.append(c, S.console, ended["ticket_id"], "ticket.note",
+                             {"text": f"The job {str(jid)[:8]} that the owner stopped has ended: stopped by the owner."})
         # A scheduled run that has ended cannot use an approval that comes later, and the
         # follow-up would run out of its context. Its open requests leave the waiting list.
         gone = c.execute("update approvals set state = 'withdrawn', decided_at = now(), "

@@ -6233,6 +6233,7 @@ def test_the_owner_sees_what_a_long_job_is_doing_is_told_once_and_can_stop_it(si
         store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
         jid = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", ticket=tid, payload={"instruction": "x"})
     assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+    console.RUNNER_VERSIONS["runner-t"] = "0.9.86"           # a runner that acts on Stop (it says so when it asks for work)
     beat = api.call("POST", f"/api/jobs/{jid}/heartbeat", {"step": "Bash: Run the suite"})
     assert beat["ok"] and "stop" not in beat
     page = client.get("/activity").text
@@ -6242,16 +6243,16 @@ def test_the_owner_sees_what_a_long_job_is_doing_is_told_once_and_can_stop_it(si
         c.execute("update jobs set claimed_at = now() - interval '31 minutes' where id = %s", (jid,))
         assert console.long_jobs(c) == 1 and console.long_jobs(c) == 0    # told once
     text = str(told[-1][0])
-    assert "for 31 min" in text and "Now: Bash: Run the suite" in text and "press Stop" in text
+    assert "for 31 min" in text and f"/activity#job-{jid}" in text and "Bash: Run the suite" not in text   # the step stays on the console
     r = client.post(f"/jobs/{jid}/stop", headers={"X-Requested-With": "fetch"})
     assert r.json() == {"stopping": True}
-    assert client.post(f"/jobs/{jid}/stop", headers={"X-Requested-With": "fetch"}).json() == {"stopping": False}   # once
+    assert client.post(f"/jobs/{jid}/stop", headers={"X-Requested-With": "fetch"}).json() == {"stopping": True}    # again: no second note
     assert api.call("POST", f"/api/jobs/{jid}/heartbeat")["stop"] is True
-    assert "Stopping: its runner ends it" in client.get("/activity").text
+    assert "Stop asked: its runner ends it" in client.get("/activity").text and "Stop again" in client.get("/activity").text
     with console.S.pool.connection() as c:
         notes = [e["payload"]["text"] for e in c.execute("select payload from events where ticket_id = %s and kind = 'ticket.note'",
                                                          (tid,)).fetchall()]
-    assert any("The owner stopped the running job" in n for n in notes), notes
+    assert len([n for n in notes if "The owner pressed Stop" in n]) == 1, notes
     # no time limit is set in words on the Settings page, and shown as none
     from sutradhar_agent import settings
     r = client.post("/settings/set", data={"key": "job_timeout_seconds", "value": "None", "where": ""})
