@@ -844,3 +844,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: over five passes the exemption for shown writes was closed by one route each time (an odd field name, a reused id, an older write sent again, a write claiming to be his), and the folders the page reads were protected by their literal path only.
 - Wrong model: "the route the review named is the hole"; the hole was trusting what a writer on that machine supplies, whatever the route.
 - Rule: when a check trusts input from a party it guards against, list every field that party controls (id, writer, content, time, path) before fixing one, and say plainly in the document what the check cannot stop.
+
+## 2026-12-12: a tightened check that refused the honest case, and a field still missed
+
+- Expected: after listing the fields a writer controls, every route through them is closed, and honest use still works.
+- Happened: the id was on the list, yet a queued write with no id was still shown and not named; and requiring a named write to be stored after the page's version refused an honest write whose response was lost and that was sent again.
+- Wrong model: "listed is checked"; a list is checked only when each entry has a test, and a tightened rule needs its honest twin tested too.
+- Rule: for each field on the list, write the test that sends it missing, empty and malformed; for each refusal added, write the test of the honest case beside it.

@@ -728,8 +728,8 @@ def seen_of(value) -> int | None:
 
 def shown_writes_stored(c: psycopg.Connection, tid: str, writes: list[str], seen: int) -> list[str]:
     """The ids of the writes a standby Answer names ("id:digest") that are stored on this ticket with that very body,
-    after the version its page showed (`seen`): one stored at or before it was in that version already, so a copy of
-    it queued again and shown over a later question is not what the ticket asks."""
+    and either after the version its page showed (`seen`), or at or before it with no change by anyone but him after
+    it: a copy of an older write queued again and shown over a later question is not what the ticket asks."""
     named = dict(w.partition(":")[::2] for w in writes)
     rows = c.execute("select id::text as id, body, seq from events where ticket_id = %s and id::text = any(%s)",
                      (tid, list(named))).fetchall()

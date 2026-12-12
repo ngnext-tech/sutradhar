@@ -83,8 +83,9 @@ the digest of its signed body, since an id is the writer's to choose) is left ou
 write is stored on that ticket after the version his page showed (or at or before it, with no change by anyone but him
 after it, as when a write's response was lost and it was sent again), his own queued writes included (the standby does
 not check who signed what it shows, and does not show a queued write with no well-formed id): one the server refused (a field name it does not take, a retired
-key, a new ticket over an existing one, a second write under an id already used, an older change sent again) was
-shown to him and never happened, so the Answer is refused and kept aside
+key, a new ticket over an existing one, a second write under an id already used), or an older change sent again
+after someone else changed the ticket (stored long before, so it was not what the ticket asked by then), was shown
+to him over a question the ticket does not ask, so the Answer is refused and kept aside
 with the reason. What this rests on: the standby shows him the working copy and the writes queued on that machine, and
 signs with his key kept there. A process on that machine that could write those files, or read his key, could put a
 question before him, or sign an answer, that he never saw; what stands in the way is the check before commands, which
