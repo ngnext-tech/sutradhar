@@ -229,10 +229,15 @@ def test_stop_before_a_process_starts_means_none_starts_and_the_step_needs_the_o
     assert code == -15 and "stopped by the owner" in err
     adapters.STOP_BEFORE.pop("job-early", None)
     # still_mine says no when the owner pressed Stop, and nothing of the job starts after that
+    sent = []
+
     class Api:
         def call(self, method, path, data=None, timeout=30):
+            sent.append((path, data))
             return {"ok": True, "attempts": 1, "stop": True}
     assert runner.still_mine(Api(), {"id": "job-late", "attempts": 1}) is False and "job-late" in adapters.STOP_BEFORE
+    # and it is ended now, not left claimed until the sweep finds it silent
+    assert ("/api/jobs/job-late/finish", {"state": "failed", "result": {"error": "stopped by the owner"}}) in sent
     adapters.STOP_BEFORE.pop("job-late", None)
 
 
@@ -262,4 +267,19 @@ def test_the_catalog_report_is_made_once_per_interval_and_a_change_once(tmp_path
     assert modelwatch.due(r, day + dt.timedelta(days=7))             # the interval, from the last report
     r2 = {**r, "new": {"codex": ["gpt-7"]}}
     assert modelwatch.due(r2, day + dt.timedelta(days=1))            # a change not reported before: at once
-    assert modelwatch.main(["--if-due"]) == 0                          # due today (no report kept for today's date)
+    capsys.readouterr()
+    later = day + dt.timedelta(days=8)
+    monkeypatch.setattr(modelwatch, "due", lambda rep, today=None, _due=modelwatch.due: _due(rep, later))
+    monkeypatch.setattr(modelwatch, "reported", lambda rep, today=None, _rep=modelwatch.reported: _rep(rep, later))
+    modelwatch.main(["--if-due"])
+    assert "Model watch" in capsys.readouterr().out                     # due: it printed, so the model starts
+    modelwatch.main(["--if-due"])
+    assert capsys.readouterr().out == ""                                # another job the same day: reported, nothing new
+    # a retry of the same job (held for a limit, put back) prints again: no model has read the report yet
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_JOB", "job-1")
+    modelwatch.reported(r)
+    modelwatch.main(["--if-due"])
+    assert "Model watch" in capsys.readouterr().out
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_JOB", "job-2")
+    modelwatch.main(["--if-due"])
+    assert capsys.readouterr().out == ""

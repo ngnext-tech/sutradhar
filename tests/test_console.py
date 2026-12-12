@@ -6445,3 +6445,51 @@ def test_one_line_for_a_tool_out_of_credits_and_its_try_now_starts_every_job_hel
     assert r.json() == {"released": 1}
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
+
+
+def test_a_heartbeat_says_the_runners_version_two_stops_are_not_a_failing_tool_and_an_old_run_does_not_clear_a_mark(site, monkeypatch):
+    """The third review of 0.9.86."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    told = []
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: told.append(str(a[2])))
+    console.RUNNER_VERSIONS["runner-t"] = ""
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        jobs = [store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "x"}) for _ in range(2)]
+    for jid in jobs:
+        assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+        api.call("POST", f"/api/jobs/{jid}/heartbeat", {"version": "0.9.86"})
+        with console.S.pool.connection() as c:
+            c.execute("insert into runs (id, job_id, runner, cli) values (%s, %s, 'runner-t', 'claude')", (uuid.uuid4(), jid))
+        api.call("POST", f"/api/jobs/{jid}/finish", {"state": "failed", "result": {"error": "stopped by the owner"}})
+    assert console.RUNNER_VERSIONS["runner-t"] == "0.9.86" and console.runner_can_stop("runner-t")
+    assert not any("keeps failing" in t or "failed 2 times" in t for t in told), told
+    # a run that started before the tool was marked out does not bring it back when it ends
+    rid = str(uuid.uuid4())
+    api.call("POST", "/api/runs", {"id": rid, "cli": "codex", "agent": "helper"})
+    with console.S.pool.connection() as c:
+        c.execute("update runs set started_at = now() - interval '1 minute' where id = %s", (rid,))
+        console.availability.went_out(c, "runner-t", "codex", "", "credits", None, "out of credits")
+    api.call("POST", f"/api/runs/{rid}/end", {"exit_code": 0})
+    assert tool_row(console, "codex")["state"] == "credits"
+    rid = str(uuid.uuid4())                                   # one that started after it does
+    api.call("POST", "/api/runs", {"id": rid, "cli": "codex", "agent": "helper"})
+    api.call("POST", f"/api/runs/{rid}/end", {"exit_code": 0})
+    assert tool_row(console, "codex")["state"] == "usable"
+
+
+def test_a_request_of_a_job_still_running_stays_open_after_its_ticket_closes(site):
+    client, console, remote, _ = site
+    tid = "T-9865"
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
+        job = store.enqueue_job(c, "runner-t", "call", agent="helper", ticket=tid, payload={"instruction": "x"})
+        c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t' where id = %s", (job,))
+        aid = uuid.uuid4()
+        c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, first_of_type, "
+                  "needed) values (%s, 'post.code', %s, 'push', '{}', 'helper', %s, false, 1)", (aid, "f" * 64, job))
+        store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "done", "evidence": ["x"]}})
+        assert console.stale_approvals(c) == 0
+        c.execute("update jobs set state = 'done' where id = %s", (job,))
+        assert console.stale_approvals(c) == 1                 # once its job has ended

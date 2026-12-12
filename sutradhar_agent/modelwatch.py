@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -98,7 +99,6 @@ def words(r: dict) -> str:
 
 def _kept() -> Path:
     """Where the script keeps what it last reported (the routine's state folder, else the data folder's state)."""
-    import os
     d = os.environ.get("NG_NEXT_SUTRADHAR_STATE_DIR")
     from . import profiles
     return (Path(d) if d else profiles.data_dir() / "state") / "model-watch.json"
@@ -127,13 +127,18 @@ def due(r: dict, today: dt.date | None = None) -> bool:
     ages = [a for a in (r.get("catalog_age_days"), since) if a is not None]
     if not ages or min(ages) >= every:
         return True
+    # A report made for this very job (a retry after it was held or put back): no model has read it yet, so again.
+    job = os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")
+    if job and kept.get("job") == job:
+        return True
     return _changes(r) != kept.get("changes", [])
 
 
 def reported(r: dict, today: dt.date | None = None) -> None:
     f = _kept()
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"reported": str(today or dt.date.today()), "changes": _changes(r)}), encoding="utf-8")
+    f.write_text(json.dumps({"reported": str(today or dt.date.today()), "changes": _changes(r),
+                             "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")}), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:

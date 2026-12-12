@@ -291,12 +291,14 @@ STALE_WHY = "withdrawn: its ticket {tid} was closed before it was answered, so t
 
 
 def stale_approvals(c, aid: uuid.UUID | None = None) -> int:
-    """Open requests whose job belongs to a ticket that is done or dropped: the work they were part of is over, so
-    each is withdrawn with the reason, and a tap on its card starts nothing. One request (`aid`), or every one."""
+    """Open requests whose job has ended and belongs to a ticket that is done or dropped: the work they were part of is
+    over, so each is withdrawn with the reason, and a tap on its card starts nothing. A job still running (one that
+    closed its ticket and then asked) keeps its request open. One request (`aid`), or every one."""
     return c.execute(
         "update approvals a set state = 'withdrawn', decided_at = now(), answer = replace(%s, '{tid}', t.id) "
         "from jobs j join tickets t on t.id = j.ticket_id "
-        "where a.state = 'pending' and a.job_id = j.id and t.status in ('done', 'dropped') and (%s::uuid is null or a.id = %s::uuid)",
+        "where a.state = 'pending' and a.job_id = j.id and t.status in ('done', 'dropped') "
+        "and j.state not in ('queued', 'claimed') and (%s::uuid is null or a.id = %s::uuid)",
         (STALE_WHY, aid, aid)).rowcount
 
 
@@ -3961,8 +3963,9 @@ def api_finish(jid: uuid.UUID, ctx=Depends(signed)):
         n = c.execute("update jobs set state = %s, finished_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
                       "where id = %s and claimed_by = %s and state = 'claimed'",
                       (state, Jsonb(d.get("result") or {}), jid, who)).rowcount
-        if n == 1 and state == "failed":
+        if n == 1 and state == "failed" and "stopped by the owner" not in str((d.get("result") or {}).get("error") or ""):
             said_repeat(c, who, jid, str((d.get("result") or {}).get("error") or ""))
+        if n == 1 and state == "failed":
             # A job he stopped: its ticket hears that it has ended, as well as that he pressed Stop.
             ended = c.execute("select ticket_id from jobs where id = %s and result ? 'stop_asked'", (jid,)).fetchone()
             if ended and ended["ticket_id"]:
@@ -4021,12 +4024,12 @@ def api_run_end(rid: uuid.UUID, ctx=Depends(signed)):
     with S.pool.connection() as c:
         run = c.execute("update runs set ended_at = now(), exit_code = %s, summary = %s, transcript_path = %s, "
                         "model = coalesce(%s, model) "         # the model the CLI says it used, where it says
-                        "where id = %s and runner = %s returning cli, model",
+                        "where id = %s and runner = %s returning cli, model, started_at",
                         (d.get("exit_code"), (d.get("summary") or "")[:2000], d.get("transcript_path"),
                          str(d.get("model") or "")[:80] or None, rid, who)).fetchone()
         # A run that succeeded: its tool can run. If the record had it out, it is back (migration 0026).
         if run and d.get("exit_code") == 0:
-            came = availability.worked(c, who, run["cli"], str(run["model"] or ""), "run")
+            came = availability.worked(c, who, run["cli"], str(run["model"] or ""), "run", started=run["started_at"])
             if came:
                 came_back(c, who, run["cli"], came, "a run on it succeeded")
     return {"ok": True}

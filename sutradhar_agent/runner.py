@@ -128,7 +128,7 @@ def split_message(job: dict, api: Client, pr, me, thread: str, cwd: str) -> bool
     return True
 
 
-def run_script(script: str, api: Client, name: str, timeout: int) -> str:
+def run_script(script: str, api: Client, name: str, timeout: int, job: str = "") -> str:
     """Run a routine's script, with no model, and return what it printed. The command's
     first word may be a file in the data folder's `routines/scripts`."""
     import shlex
@@ -145,6 +145,7 @@ def run_script(script: str, api: Client, name: str, timeout: int) -> str:
         argv = ([sys.executable] if own.suffix == ".py" else []) + [str(own), *argv[1:]]
     env = adapters.child_env({"NG_NEXT_SUTRADHAR_WRITER": name, "NG_NEXT_SUTRADHAR_URL": api.url, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable,
                               "NG_NEXT_SUTRADHAR_STATE_DIR": str(shipper.state_dir() / "routines"),
+                              **({"NG_NEXT_SUTRADHAR_JOB": job} if job else {}),     # a retry of the same job is the same job
                               "PYTHONPATH": adapters.py_path(str(REPO))})
     try:
         r = subprocess.run(argv, cwd=str(folder), env=env, capture_output=True, text=True, encoding="utf-8",
@@ -1249,7 +1250,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     found = ""
     if job.get("kind") == "routine" and p.get("script"):
         try:
-            found = run_script(p["script"], api, name, min(timeout or 600, 600))     # "none" (0) is no limit for a model, not 0 s
+            found = run_script(p["script"], api, name, min(timeout or 600, 600), str(job["id"]))     # "none" (0) is no limit for a model, not 0 s
         except ScriptFailed as e:
             return fail(f"the script of routine {p.get('routine')} failed: {e}")
         if not found or found.strip(". \n").upper() == "NOTHING":

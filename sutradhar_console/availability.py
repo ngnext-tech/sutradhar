@@ -73,24 +73,28 @@ def went_out(c, runner: str, cli: str, model: str, how: str, minutes: int | None
               (runner, cli, short(model), minutes, evidence, minutes))
 
 
-def worked(c, runner: str, cli: str, model: str = "", source: str = "run", evidence: dict | None = None) -> list[str]:
+def worked(c, runner: str, cli: str, model: str = "", source: str = "run", evidence: dict | None = None,
+           started: dt.datetime | None = None) -> list[str]:
     """A run (or a test call, or the owner's Try now) on this tool succeeded: its account, and the model it ran, are
-    usable. Returns the models ('' for the account) that were out and are back, for the caller to act on."""
+    usable. Returns the models ('' for the account) that were out and are back, for the caller to act on. A run that
+    `started` before the tool was marked out says nothing about it since: that mark stands."""
     model = short(model)
     ev = Jsonb(evidence or {})
+    after = "(state = 'usable' or %s::timestamptz is null or since < %s::timestamptz)"
     back = [r["model"] for r in c.execute(
-        "select model from tool_state where runner = %s and cli = %s and state <> 'usable' and (model = '' or model = %s)",
-        (runner, cli, model)).fetchall()]
+        "select model from tool_state where runner = %s and cli = %s and state <> 'usable' and (model = '' or model = %s) "
+        "and (%s::timestamptz is null or since < %s::timestamptz)", (runner, cli, model, started, started)).fetchall()]
     c.execute("insert into tool_state (runner, cli, model, state, source, evidence) values (%s, %s, '', 'usable', %s, %s) "
               "on conflict (runner, cli, model) do update set "
               "since = case when tool_state.state = 'usable' then tool_state.since else now() end, "
               "state = 'usable', until = null, next_probe_at = null, probe_fails = 0, checked_at = now(), "
               "source = excluded.source, evidence = case when excluded.evidence = '{}'::jsonb then tool_state.evidence "
-              "else excluded.evidence end", (runner, cli, source, ev))
+              "else excluded.evidence end where " + after.replace("state", "tool_state.state").replace("since", "tool_state.since"),
+              (runner, cli, source, ev, started, started))
     if model:
         c.execute("update tool_state set since = case when state = 'usable' then since else now() end, state = 'usable', "
                   "until = null, next_probe_at = null, probe_fails = 0, checked_at = now(), source = %s "
-                  "where runner = %s and cli = %s and model = %s", (source, runner, cli, model))
+                  "where runner = %s and cli = %s and model = %s and " + after, (source, runner, cli, model, started, started))
     return back
 
 
