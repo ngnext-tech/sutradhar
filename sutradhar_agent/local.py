@@ -212,6 +212,13 @@ class Sync:
                     if old.name not in names:
                         old.unlink()
                         changed += 1
+        if "catalog" in r:                         # the server's model catalog, or none: then this machine's own or the shipped one
+            mine = self.dir / "models.json"
+            if isinstance(r["catalog"], dict):
+                changed += _write_if_changed(mine, json.dumps(r["catalog"], indent=1, ensure_ascii=False) + "\n")
+            elif mine.is_file():
+                mine.unlink()
+                changed += 1
         if "gate" in r:                            # the owner's saved rules, for checks made offline
             changed += _write_if_changed(self.dir / "gate-rules.json", json.dumps(r["gate"], indent=1, sort_keys=True))
         own = r.get("settings")                    # what the owner set for this runner on the server's Settings page

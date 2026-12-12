@@ -2531,6 +2531,52 @@ def tool_can_run(cli: str, model: str = "", runner: str = "") -> tuple[bool, flo
     return True, None
 
 
+WINDOW_WAIT_HOURS = 6       # only a window that resets within this keeps work back; a weekly one is met as a limit
+
+
+def window_full(cli: str, model: str, runner: str, at: float) -> dict | None:
+    """The usage window that keeps new work nobody waits on from this tool's model on a runner: stopped, or `at` or
+    more of it used, resetting within WINDOW_WAIT_HOURS. The one that resets last, so the work starts once all have.
+    None when there is none (docs/ROUTING.md, "Whether a tool can run now")."""
+    now = time.time()
+    full = [(w, win) for (r, c_, m, win), w in list(WINDOWS.items()) if r == runner and c_ == cli
+            and (not model or not m or availability.short(m) == availability.short(model))
+            and now < w["resets_at"] <= now + WINDOW_WAIT_HOURS * 3600 and (w["stopped"] or w["used"] >= at)]
+    if not full:
+        return None
+    w, win = max(full, key=lambda x: x[0]["resets_at"])
+    return {"until": w["resets_at"], "window": win, "used": w["used"]}
+
+
+@app.get("/api/limits/window")
+def api_limit_window(cli: str = "", model: str = "", at: int = 90, ctx=Depends(signed)):
+    """For a runner about to start work nobody waits on: whether its model's usage window keeps it back, and until when."""
+    who = runner_only(ctx[0])
+    return {"full": window_full(cli.lower(), model, who, max(50, min(at, 100)) / 100)}
+
+
+@app.post("/api/jobs/{jid}/later")
+def api_later(jid: uuid.UUID, ctx=Depends(signed)):
+    """A runner keeps work nobody waits on back until its model's usage window resets: it waits on the same model.
+    The tool's record is not changed, since it can still run: the rest of the window is the owner's."""
+    who, d = runner_only(ctx[0]), ctx[1] or {}
+    try:
+        until = float(d.get("until"))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "until: the time the window resets")
+    until = max(time.time(), min(until, time.time() + WINDOW_WAIT_HOURS * 3600))
+    reason = " ".join(str(d.get("reason") or "").split())[:300]
+    with S.pool.connection() as c:
+        j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
+                      "not_before = to_timestamp(%s), result = (coalesce(result, '{}'::jsonb) - %s::text[]) || %s "
+                      "where id = %s and claimed_by = %s and state = 'claimed' and kind <> 'codereview' returning id",
+                      (until, list(ATTEMPT_MARKS), Jsonb({"held": reason, "held_cli": str(d.get("cli") or "")[:20], "held_by": who,
+                                                          "held_model": str(d.get("model") or "")[:40],
+                                                          "held_window": str(d.get("window") or "")[:20], "held_how": "window"}),
+                       jid, who)).fetchone()
+    return {"ok": bool(j)}
+
+
 def out_words(cli: str, model: str = "", runner: str = "") -> str:
     """Why a tool with no known time to free up cannot take work now, in the owner's words."""
     with S.pool.connection() as c:
@@ -3203,6 +3249,8 @@ SETTING_ROWS = {
     "model_catalog_every": ("Check the model catalog against the makers' own pages every", "number", "days"),
     "probe_tools": ("Test a tool that is out, to know when it can run again", "choice", ("yes", "no")),
     "probe_minutes": ("Minutes between those tests (the last repeats)", "text", ""),
+    "window_wait_at": ("Work you are not waiting on waits for a usage window to reset once it is this full (none: never)",
+                       "number", "percent"),
     "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
     "review_with": ("Who reviews a release", "choice", ("auto", "claude", "codex", "grok")),
     "review_small_lines": ("A change smaller than this gets one question, unless it is a hard change", "number", "lines"),
@@ -3217,7 +3265,7 @@ SETTING_SECTIONS = (
                               ("Checking for work", ("poll_seconds",)))),
     ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),
                         ("Your questions and answers", ("questions_answer_first", "answer_starts_work")),
-                        ("Which model does the work", ("model_never", "fast_when", "model_catalog_every")),
+                        ("Which model does the work", ("model_never", "fast_when", "model_catalog_every", "window_wait_at")),
                         ("Whether a tool can run now", ("probe_tools", "probe_minutes")))),
     ("permissions", "Permissions", (("What runners may reach", ("blocked_sites", "refuse_browser_name")),
                                     ("Session transcripts", ("copy_transcripts",)))),
@@ -3236,13 +3284,13 @@ def review_pick_words() -> str:
     return f"Now, for a change written with Claude: {tool_words(p['cli'], p['model'])} ({p['how']})."
 
 
-NONE_IS_ZERO = ("job_timeout_seconds", "long_job_minutes")      # lengths of time where "none" (kept as 0) means no limit
+NONE_IS_ZERO = ("job_timeout_seconds", "long_job_minutes", "window_wait_at")   # where "none" (kept as 0) means no limit
 NONE_WORDS = ("none", "never", "no limit", "0")
 TIME_UNITS = {"seconds": (("seconds", 1), ("minutes", 60), ("hours", 3600)), "minutes": (("minutes", 1), ("hours", 60))}
 # The settings a runner reads for itself (settings.get with its name, or an accessor that takes one). Only these are
 # offered on a runner's view: a value for a runner of anything else would be kept and never read.
 RUNNER_KEYS = ("parallel", "job_timeout_seconds", "poll_seconds", "blocked_sites", "refuse_browser_name", "helper_tool",
-               "copy_transcripts", "probe_tools")
+               "copy_transcripts", "probe_tools", "window_wait_at")
 
 
 def label_of(key: str) -> str:
@@ -3310,9 +3358,9 @@ def value_words(key: str, value) -> str:
         return CHOICE_LABELS.get(str(value), str(value).capitalize())
     if isinstance(value, (list, tuple)):
         return ", ".join(str(x) for x in value) or "nothing"
+    if key in NONE_IS_ZERO and str(value) == "0":
+        return "none"
     if extra in TIME_UNITS:
-        if key in NONE_IS_ZERO and str(value) == "0":
-            return "none"
         n, unit = in_units(key, value)
         return f"{n} {unit[:-1] if n == '1' else unit}"
     try:
@@ -4223,7 +4271,12 @@ def api_sync(since: str = "", ctx=Depends(signed)):
                 files.append({"path": f"{folder}/{f.name}", "text": f.read_text(encoding="utf-8")})
     with S.pool.connection() as c:
         gate = {r["action_type"]: r["treatment"] for r in c.execute("select action_type, treatment from risk_rules")}
-    return {"cursor": cursor.isoformat() if cursor else "", "ids": ids, "files": files, "gate": gate,
+    try:                                # the installation's model catalog: every runner chooses from the same one
+        catalog = json.loads((data / "models.json").read_text(encoding="utf-8"))
+        catalog = catalog if isinstance(catalog, dict) and isinstance(catalog.get("models"), list) else None
+    except (OSError, ValueError):
+        catalog = None
+    return {"cursor": cursor.isoformat() if cursor else "", "ids": ids, "files": files, "gate": gate, "catalog": catalog,
             "settings": {"runner": ctx[0], "values": settings.for_runner(ctx[0])},
             "tickets": [{"id": r["id"], "last_seq": r["last_seq"], "text": r["text"]} for r in rows]}
 

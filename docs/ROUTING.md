@@ -77,6 +77,13 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
    - A tool out of credits or broken with no work held for it (a review moved on, say) still has its line at the top of every page with Try now, so with `probe_tools = no` it comes back when he presses it.
    - A review held because its tool cannot run, for any reason, is chosen again at once: it moves to a tool that can run now, or waits, as a review, for the first that frees up. A review's line says why each tool was passed over.
    - When the owner carries a tool's work on with another, he is still told if its account needs a refill.
+   - **A usage window is a limit on when, not on which (0.9.87).** Work nobody waits on (an agent's call, a routine,
+     work handed on) does not start on a model whose window on that machine is `window_wait_at` full (90% by default)
+     and resets within 6 hours: the runner asks the console (`/api/limits/window`), and the job waits on the same
+     model until the reset (`/api/jobs/{id}/later`; Activity shows why). No other model is chosen for it, and the
+     tool's record is not changed, since the tool can still run: the rest of the window is the owner's. His own
+     message, what it was split into, and a step he approved run at once. A weekly window is not waited for: work
+     meets it as a limit and is held as above. A review is chosen by the console and is not kept back this way.
 
 7. **What the machine offers.** Each runner reads its CLIs' own model lists (Codex's model cache, `grok models`) and logs them at start. The picker uses only models the machine has. Claude's CLI has no model list: for it, and for a CLI whose list cannot be read, the catalog's word is taken, and a new Claude model is found by the watch's reading of the maker's pages.
 
@@ -89,7 +96,7 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
 - models retiring within 30 days, with their named replacement;
 - how old the catalog's check is.
 
-An installation adds it as a daily routine with the script in front, which starts the agent only when the check is due (`model_catalog_every` days, 7 by default, since the catalog was checked or last reported, or a change on the machine not reported before); `docs/ROUTINES.md` has the routine's file. The routine's agent reads the makers' pages listed in the catalog's `sources`, and proposes the catalog's changes as one ticket for the owner, each line with its source. An installation's own `models.json` in its data folder takes the place of the shipped one once the owner accepts a change. Nothing in it changes without his word. A CLI update is proposed the same way. After an update the check before commands proves itself again for that CLI version.
+An installation adds it as a daily routine with the script in front, which starts the agent only when the check is due (`model_catalog_every` days, 7 by default, since the catalog was checked or last reported, or a change on the machine not reported before); `docs/ROUTINES.md` has the routine's file. The routine's agent reads the makers' pages listed in the catalog's `sources`, and proposes the catalog's changes as one ticket for the owner, each line with its source. An installation's own `models.json` in its data folder takes the place of the shipped one once the owner accepts a change, and every runner chooses from it: a runner that keeps a working copy gets the server's catalog at each sync (`working-copy/models.json`), never a copy made by hand, and when the server keeps none the copy goes and that machine's own or the shipped one applies (0.9.87). The shipped catalog says, for each model it offers, what its makers say it is good at (`good_at`), the effort they recommend for each kind of work (`effort_by_work`), how much of a window it takes (`limit_use`, for reading only) and where they say it (`src`). Nothing in it changes without his word. A CLI update is proposed the same way. After an update the check before commands proves itself again for that CLI version.
 
 ## Limits
 

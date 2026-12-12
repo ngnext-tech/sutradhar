@@ -66,10 +66,19 @@ def hard_path(path: str) -> bool:
     return bool(HARD_PATHS.search(path) or sensitive_name(path))
 
 
+def synced_catalog() -> Path:
+    """Where a machine that keeps a working copy holds the server's catalog, as its last sync brought it."""
+    import os
+    d = os.environ.get("NG_NEXT_SUTRADHAR_WORKING_COPY")
+    return (Path(d) if d else profiles.data_dir() / "working-copy") / "models.json"
+
+
 def catalog() -> dict:
-    """The installation's own catalog if it keeps one, else the one shipped with the code."""
+    """The installation's catalog: the server's, as a working copy's sync brought it to this machine; else the one in
+    this machine's data folder (the server's own); else the one shipped with the code. One catalog for every runner,
+    never copied by hand."""
     own = profiles.data_dir() / "models.json"
-    for p in (own, PACKAGE_CATALOG):
+    for p in (synced_catalog(), own, PACKAGE_CATALOG):
         try:
             return json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):

@@ -28,9 +28,10 @@ def test_the_work_decides_the_tier_and_the_cheapest_fit_runs_it(data):
     assert routing.tier_for("codereview", lines=3, paths=["db/migrations/0020_x.sql"])[0] == 3
     assert routing.tier_for("talk", answer_only=True)[0] == 1 and routing.tier_for("talk")[0] == 2
     assert routing.tier_for("routine")[0] == 1 and routing.tier_for("call", chief=True)[0] == 3
-    # inside a tier, the catalog's own order (no model in the shipped catalog names its work yet)
+    # inside a tier, the catalog's own order, the model its makers name for the work first
     assert routing.pick("claude", 0)["model"] == "haiku" and routing.pick("claude", 2)["model"] == "sonnet"
-    assert routing.pick("codex", 1)["model"] == "gpt-6.1-terra" and routing.pick("codex", 3)["model"] == "gpt-6.2-astra"
+    assert routing.pick("codex", 1)["model"] == "gpt-6.1-terra" and routing.pick("codex", 3)["model"] == "gpt-6.3-astra"
+    assert routing.pick("claude", 3, work="release_review")["model"] == "fable"
     # a model that cannot run here is passed over for the next
     assert routing.pick("claude", 2, can_run=lambda c, m: m != "sonnet")["model"] == "opus"
 
@@ -120,7 +121,7 @@ def test_the_owners_word_comes_first_and_a_rule_needs_his_words(data):
     assert (got.model, got.effort) == ("fable", "medium") and "profile names" in why
     # 4. otherwise the picker
     got, why = runner.route_job(job, pr, {})
-    assert (got.model, got.effort) == ("sonnet", "medium") and "the catalog's claude model" in why
+    assert (got.model, got.effort) == ("sonnet", "medium") and "the claude model its makers name for code work" in why
     # a retry is harder than it looked: one step more effort
     got, _ = runner.route_job({**job, "attempts": 2}, pr, {})
     assert got.effort == "high"
@@ -253,14 +254,15 @@ def test_sutradhars_own_small_jobs_use_the_catalogs_light_model(data, monkeypatc
     adapters.helper_text("claude", "split this", str(tmp_path), {}, 5)
     adapters.helper_text("codex", "split this", str(tmp_path), {}, 5)
     assert seen[0][seen[0].index("--model") + 1] == "haiku" and seen[0][seen[0].index("--effort") + 1] == "low"
-    assert seen[1][seen[1].index("-m") + 1] == "gpt-6-luna" and 'model_reasoning_effort="low"' in seen[1]
+    # Luna at the effort its makers give light work ("start Luna at High"), not one fixed for every model
+    assert seen[1][seen[1].index("-m") + 1] == "gpt-6-luna" and 'model_reasoning_effort="high"' in seen[1]
 
 
 def test_an_effort_chosen_alone_still_lets_the_picker_choose_the_model(data):
     from sutradhar_agent import profiles, runner
     got, why = runner.route_job({"kind": "call", "agent": "a", "created_by": "owner", "attempts": 1},
                                 profiles.Profile(name="a", cli="claude"), {"effort": "high"})
-    assert (got.model, got.effort) == ("sonnet", "high") and "effort chosen by you" in why and "the catalog's claude model" in why
+    assert (got.model, got.effort) == ("sonnet", "high") and "effort chosen by you" in why and "its makers name for code work" in why
 
 
 def test_a_rule_never_puts_one_tools_model_on_another(data):
@@ -465,3 +467,19 @@ def test_a_later_pass_of_a_hard_change_stays_with_the_strong_model(data):
     assert routing.tier_for("codereview", lines=600, paths=["sutradhar_agent/gate.py"], second_pass=True)[0] == 3
     assert routing.tier_for("codereview", lines=600, paths=["web/page.html"], second_pass=True)[0] == 2
     assert routing.work_for("codereview", 3, second_pass=True) == "fix_check"
+
+
+def test_the_shipped_catalog_says_what_each_model_it_offers_is_good_at_from_its_makers():
+    """The catalog shipped with the code named no kind of work for any model, so an installation without its own chose
+    inside a tier by the catalog's order alone. Every model it offers for a tier now says what its makers say it is
+    good at and where they say it, and names efforts only of kinds the picker knows and that the model offers."""
+    from sutradhar_agent import routing
+    rows = json.loads(routing.PACKAGE_CATALOG.read_text(encoding="utf-8"))["models"]
+    offered = [r for r in rows if r.get("tiers") and not r.get("never")]
+    assert offered
+    for r in offered:
+        assert r.get("good_at") and r.get("src"), r["model"]
+    for r in rows:
+        for work, effort in (r.get("effort_by_work") or {}).items():
+            assert work in routing.WORK_KINDS and effort in (r.get("efforts") or routing.EFFORTS), (r["model"], work)
+    assert any((r.get("effort_by_work") or {}).get("release_review") for r in offered)

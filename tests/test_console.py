@@ -3071,7 +3071,9 @@ def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(
     page = client.get("/settings").text                                    # taken out on the server: what then applies
     assert "from 45 minutes to the default (" in page and "from 45 minutes to nothing" not in page
     view = client.get("/settings?for=runner-t").text                       # a runner's view: no heading over nothing
-    assert "Your questions" not in view and "Which model does the work" not in view and 'id="general"' not in view
+    assert "Your questions" not in view and 'id="general"' not in view
+    # of the model settings, a runner reads only how full a window may get before work nobody waits on waits
+    assert 'id="setting-window_wait_at"' in view and 'id="setting-model_never"' not in view
     assert "Now, for a change written" not in view
     static = pathlib.Path(console.__file__).parent
     css = (static / "static" / "app.css").read_text(encoding="utf-8")
@@ -3485,7 +3487,8 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         assert not (pathlib.Path(seen["cwd"]) / "before" / "app.py").exists() and "`before/`" in seen["prompt"]
         assert "verdict: ship" in seen["prompt"] and "concrete" in seen["prompt"]
         page = client.get("/ticket/T-0001").text
-        assert f"Reviewed {h0[:7]}..{h1[:7]} by codex gpt-6.1-terra (another tool than the one named; no runs on record" in page
+        # the codex model its makers name for review work (the shipped catalog says so since 0.9.87)
+        assert f"Reviewed {h0[:7]}..{h1[:7]} by codex gpt-6.2-sol (another tool than the one named; no runs on record" in page
         assert "First:" in seen["prompt"]          # no runs on record: the fresh-session question is asked too and "Fix first." in page
         # a result is taken only from the runner holding the review, once
         assert signed(client, remote["runner-u"], "POST", f"/api/reviews/{job['id']}/result", {"text": "verdict: ship"}).status_code in (403, 409)
@@ -3760,6 +3763,105 @@ def test_a_pass_after_fix_first_reads_only_what_changed_since_and_the_full_revie
         console.WINDOWS.clear()
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+def test_work_nobody_waits_on_waits_for_a_nearly_full_window_on_the_same_model_and_the_owners_own_does_not(site, monkeypatch):
+    """A usage window is a limit on when work runs, not a reason to pick another model: work an agent queued, started on
+    a model whose window was nearly full, used up the rest and was cut off halfway, while the owner's own next message
+    found the tool out. Now such work waits for the reset, on the same model, and the tool's record is not changed;
+    the owner's own message runs at once; with the setting at none nothing waits."""
+    client, console, remote, root = site
+    from sutradhar_agent import adapters, runner, settings
+    api = Via(client, remote["runner-t"])
+    ran = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: ran.append(pr.model) or adapters.Result(True, "Done.", 0))
+    resets = int(time.time()) + 3600
+    console.WINDOWS.clear()
+    console.WINDOWS[("runner-t", "claude", "claude-sonnet-5-5", "5-hour")] = {"used": 0.93, "resets_at": resets, "stopped": False}
+    console.WINDOWS[("runner-u", "claude", "", "5-hour")] = {"used": 0.99, "resets_at": resets, "stopped": False}
+    console.WINDOWS[("runner-t", "claude", "", "weekly")] = {"used": 0.95, "resets_at": resets + 4 * 86400, "stopped": False}
+    try:
+        # the console says which window keeps work back: this runner's, for this model, resetting within hours
+        assert console.window_full("claude", "sonnet", "runner-t", 0.9)["until"] == resets
+        assert console.window_full("claude", "opus", "runner-t", 0.9) is None       # another model; a weekly one is met as a limit
+        assert console.window_full("claude", "sonnet", "runner-t", 0.95) is None
+        assert signed(client, remote["helper"], "GET", "/api/limits/window?cli=claude&model=sonnet").status_code == 403
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            jid = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t", payload={"instruction": "tidy up", "model": "sonnet"})
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["id"] == str(jid)
+        runner.handle(job, api, "runner-t", 60)
+        assert ran == []
+        with console.S.pool.connection() as c:
+            j = c.execute("select state, extract(epoch from not_before)::bigint as nb, result, attempts, payload from jobs where id = %s",
+                          (jid,)).fetchone()
+        assert j["state"] == "queued" and abs(j["nb"] - resets) <= 1 and j["result"]["held_how"] == "window"
+        assert "no other model is chosen" in j["result"]["held"] and j["payload"]["model"] == "sonnet"
+        assert tool_row(console, "claude", "") is None or tool_row(console, "claude", "")["state"] == "usable"    # the tool can still run
+        # the owner's own message is never kept back: the rest of the window is his
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
+            oid = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={"instruction": "hello", "model": "sonnet"})
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["id"] == str(oid)
+        runner.handle(job, api, "runner-t", 60)
+        assert ran == ["sonnet"]
+        # none: nothing waits; the work meets the limit if it comes, as before
+        settings.change("window_wait_at", 0)
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            jid = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t", payload={"instruction": "tidy up", "model": "sonnet"})
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        assert ran == ["sonnet", "sonnet"]
+        # only the runner holding the job can make it wait, and a review never waits this way (it is chosen again)
+        with console.S.pool.connection() as c:
+            other = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t", payload={"instruction": "x"})
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t' where id = %s", (other,))
+        assert signed(client, remote["runner-u"], "POST", f"/api/jobs/{other}/later", {"until": resets}).json() == {"ok": False}
+        assert signed(client, remote["runner-t"], "POST", f"/api/jobs/{other}/later", {"until": "soon"}).status_code == 400
+        # and the page says "none", never "0 percent"
+        assert console.value_words("window_wait_at", 0) == "none" and console.value_words("window_wait_at", 90) == "90 percent"
+        assert settings.parse("window_wait_at", "none") == 0 and settings.parse("window_wait_at", "95%") == 95
+        with pytest.raises(ValueError):
+            settings.parse("window_wait_at", "20")
+    finally:
+        settings.change("window_wait_at", None)
+        console.WINDOWS.clear()
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+def test_every_runner_chooses_from_the_servers_catalog_without_a_copy_by_hand(site, tmp_path, monkeypatch):
+    """The catalog that says what each model is good at was copied to the laptop by hand, so a change on the server
+    left the laptop choosing from an old one. Now a runner's sync brings the server's catalog, it is what that machine
+    chooses from, and when the server keeps none the copy goes and the machine's own or the shipped one applies."""
+    client, console, remote, root = site
+    from sutradhar_agent import local, routing
+    data = root / "data"
+    mine = {"checked": "2026-12-12", "models": [{"cli": "claude", "model": "sonnet", "tiers": [2], "effort_by_work": {"code": "low"}}]}
+    (data / "models.json").write_text(json.dumps(mine), encoding="utf-8")
+    try:
+        r = signed(client, remote["runner-t"], "GET", "/api/sync")
+        assert r.json()["catalog"] == mine
+
+        class Api:
+            def call(self, method, path, data=None, timeout=30):
+                if path.startswith("/api/sync"):
+                    return signed(client, remote["runner-t"], "GET", path).json()
+                return {"id": "T-0999"}
+        wc = tmp_path / "wc"
+        monkeypatch.setenv("NG_NEXT_SUTRADHAR_WORKING_COPY", str(wc))
+        local.Sync(Api(), wc, tmp_path / "sync.json").pull()
+        assert json.loads((wc / "models.json").read_text(encoding="utf-8")) == mine
+        (data / "models.json").unlink()                                 # what this machine holds is the synced copy alone
+        assert routing.catalog() == mine                                # the synced copy is what this machine chooses from
+        assert routing.pick("claude", 2, work="code")["effort"] == "low"
+        # the server keeps none: the copy goes, and the shipped catalog applies
+        local.Sync(Api(), wc, tmp_path / "sync.json").pull()
+        assert not (wc / "models.json").exists() and routing.catalog()["models"] != mine["models"]
+    finally:
+        (data / "models.json").unlink(missing_ok=True)
 
 
 def test_the_review_reads_the_size_and_the_verdict_and_sed_only_reads(tmp_path):
@@ -4128,7 +4230,8 @@ def test_the_review_chooser_stops_at_high_and_reads_his_rule_for_reviews_as_a_ce
         p = console.choose_reviewer("claude", "opus", ["claude"], ["opus"], tier=3, raise_by=1, ticket="T-0001")
         assert p["effort"] == "medium" and "reviews at medium at most" in p["why"], p
         small = console.choose_reviewer("claude", "opus", ["claude"], ["opus"], tier=1, ticket="T-0001")
-        assert small["effort"] == "low" and small["why"] == "", small       # a ceiling never raises, and says nothing then
+        # the makers' effort for a review (medium), not raised by the ceiling, which says nothing then
+        assert small["effort"] == "medium" and small["why"] == "", small
         # the rule names no tool or model for the chooser: who reviews is decided as before
         assert (p["cli"], p["model"], p["how"]) == tuple(
             console.choose_reviewer("claude", "opus", ["claude"], ["opus"], tier=3, raise_by=1, ticket="T-0002")[k]

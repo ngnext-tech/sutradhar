@@ -776,7 +776,7 @@ ADAPTERS = {"claude": run_claude, "codex": run_codex, "grok": run_grok}
 def helper_text(tool: str, prompt: str, cwd: str, env: dict, timeout: int) -> str:
     """One small call of the chosen CLI for Sutradhar's own work, with the check before commands
     attached as for any run. The answer as text; "" if the call gave none."""
-    from . import routing               # the catalog's light (tier 0) model of the tool, at low effort
+    from . import routing               # the catalog's light (tier 0) model, at the effort its makers give light work
     got = routing.light(tool)
     if got.get("refuse"):
         return ""                       # no model may do it: the message goes to its agent whole

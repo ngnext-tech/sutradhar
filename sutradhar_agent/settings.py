@@ -85,6 +85,10 @@ DEFAULTS: dict = {
     "probe_tools": "yes",               # "yes" or "no"
     # Minutes between those test calls, one after another while the tool stays out; the last repeats.
     "probe_minutes": "15, 30, 60, 120",
+    # Work nobody waits on (not the owner's own message) waits for its model's usage window to reset once the window
+    # is this full, in percent, rather than start and use up the rest; no other model is chosen for it. The rest of
+    # the window is the owner's. 0 (none): never waits (docs/ROUTING.md, "Whether a tool can run now").
+    "window_wait_at": 90,
 }
 
 COPY_ANSWERS = ("all", "none")
@@ -277,8 +281,12 @@ def parse(key: str, text: str):
     if key not in DEFAULTS:
         raise ValueError(f"there is no setting {key!r}")
     t = " ".join(str(text).split())
-    if key in ("job_timeout_seconds", "long_job_minutes") and t.lower() in ("none", "0", "never", "no limit"):
+    if key in ("job_timeout_seconds", "long_job_minutes", "window_wait_at") and t.lower() in ("none", "0", "never", "no limit"):
         return 0
+    if key == "window_wait_at":
+        if not t.rstrip("%").strip().isdigit() or not 50 <= int(t.rstrip("%").strip()) <= 100:
+            raise ValueError("a whole number of percent from 50 to 100, or none")
+        return int(t.rstrip("%").strip())
     if key in WHOLE_NUMBERS:
         if not t.isdigit() or len(t) > 12 or not 1 <= int(t) <= MOST_WHOLE:
             raise ValueError(f"a whole number from 1 to {MOST_WHOLE:,}")

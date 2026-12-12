@@ -976,6 +976,35 @@ def hold_body(res, lim: dict, cli: str) -> dict:
             "reason": (lim.get("said") or res.error or res.text).strip()[-200:]}
 
 
+def kept_for_window(api: Client, job: dict, p: dict, pr, name: str) -> bool:
+    """Work nobody waits on waits for its model's usage window to reset once that window is nearly full
+    (`window_wait_at`), on the same model: a window is a limit on when work runs, never a reason to pick another
+    (docs/ROUTING.md). The owner's own messages, what they were split into, and a step he approved are never kept
+    back: the rest of the window is theirs. True when the job now waits."""
+    try:
+        at = int(settings.get("window_wait_at", name) or 0)
+    except (TypeError, ValueError):
+        return False
+    his = job.get("created_by") == "owner" or p.get("route_as") == "talk" or approved_step(job)
+    if not at or his or job.get("kind") in ("session", "intake", "codereview"):
+        return False
+    try:
+        full = api.call("GET", f"/api/limits/window?cli={urllib.parse.quote(pr.cli)}&model={urllib.parse.quote(pr.model or '')}"
+                               f"&at={at}").get("full")
+        if not full:
+            return False
+        what = f"{pr.cli}{' ' + pr.model if pr.model else ''}"
+        reason = (f"{what} is at {round(float(full['used']) * 100)}% of its {full['window']} usage window on {name}; this "
+                  "work waits for it to reset rather than use up the rest, and no other model is chosen for it")
+        ok = api.call("POST", f"/api/jobs/{job['id']}/later", {"until": full["until"], "cli": pr.cli, "model": pr.model,
+                                                                "window": full["window"], "reason": reason}).get("ok")
+    except (ApiError, Offline, KeyError, TypeError, ValueError):
+        return False                    # the console could not say: the work runs, and meets the limit if it comes
+    if ok:
+        log(f"job {str(job['id'])[:8]} waits until {time.strftime('%H:%M', time.localtime(float(full['until'])))}: {reason}")
+    return bool(ok)
+
+
 def route_job(job: dict, pr, p: dict):
     """The profile to run a job with, and why. Each piece (tool, model, effort) comes from the first that gives it:
     the owner's explicit choice in the message; a routing rule written from his words; the agent's profile; the
@@ -1341,6 +1370,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         moved, p = moved_to(dataclasses.replace(pr, cli=before_route), pr.cli, job)
         pr = dataclasses.replace(pr, mode=moved.mode)
     run = adapters.ADAPTERS[pr.cli]
+    if kept_for_window(api, job, p, pr, name):
+        return
     log(f"job {jid[:8]} runs on {pr.cli}{' ' + pr.model if pr.model else ''}{', effort ' + pr.effort if pr.effort else ''}: {routed}")
     try:
         api.call("POST", f"/api/jobs/{jid}/heartbeat", {"cli": pr.cli, "ran_model": pr.model, "ran_effort": pr.effort,
@@ -1613,9 +1644,10 @@ def probe_once(cli: str, model: str = "") -> dict:
         adapters.find(cli)
     except FileNotFoundError as e:
         return {"outcome": "broken", "said": str(e)}
-    got = {"model": model, "effort": "low"} if model else routing.light(cli)
+    # "reply ok" asks nothing of a model: the test call is at low effort whatever the makers give its light work
+    got = {"model": model} if model else routing.light(cli)
     pr = profiles.Profile(name="probe", cli=cli, model=str(got.get("model") or "") if not got.get("refuse") else "",
-                          effort=str(got.get("effort") or "low"), mode=PROBE_MODES.get(cli, ""))
+                          effort="low", mode=PROBE_MODES.get(cli, ""))
     env = adapters.child_env({"PYTHONPATH": str(REPO), "NG_NEXT_SUTRADHAR_MAX_TURNS": "1"})
     try:
         with tempfile.TemporaryDirectory() as tmp:
