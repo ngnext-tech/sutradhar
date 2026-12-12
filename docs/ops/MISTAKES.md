@@ -879,3 +879,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the & was kept out of bash, but bash's forms (a quoted program alone, NAME=value before it) were still read under PowerShell, which runs neither; and no test failed if the PowerShell stand-in was never made.
 - Wrong model: "the fix was for the & "; the rule was "read a shell's syntax only for that shell", both ways.
 - Rule: when a rule is per shell, test each shell's own forms and the other shell's forms under it, and test that the switch is wired.
+
+## 2026-12-12: a parser patched one shell edge at a time
+
+- Expected: the stand-in's mark means the test command would have run.
+- Happened: each pass found another line a shell would not run that the reading still marked (a program named like python, a path in other letters, &, quoting, NAME=value, comments, wrapper flags), and one fix stopped wrapped commands being read at all.
+- Wrong model: "one more case and the reading is exact"; no reading short of the shell itself is exact.
+- Rule: say what a heuristic is (a best reading) and what it cannot catch, test the forms the system itself issues, and keep the safety elsewhere (here, the first test run and the file the command would make).

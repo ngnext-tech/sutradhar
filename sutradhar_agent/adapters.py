@@ -326,6 +326,19 @@ def starts(parts, j, shell):
 def runs(cmd, depth=0, shell=""):
     if depth > 3 or NONCE not in cmd:       # the code itself may be quoted another way inside a shell's -c
         return False
+    if powershell(shell):
+        # A command PowerShell hands on whole to a shell (powershell -Command "...", bash -lc "..."): its argument, one
+        # level of quotes taken off and PowerShell's escapes undone, is read by that shell's own rules.
+        head, _, rest = cmd.strip().partition(" ")
+        flag, _, arg = rest.strip().partition(" ")
+        prog = name(head[1:].strip() if head.startswith("&") and len(head) > 1 else head).split(".")[0]
+        arg = arg.strip()
+        if prog in SHELLS and flag.lower() in WRAP and arg:
+            if len(arg) > 1 and arg[0] == arg[-1] and arg[0] in (chr(34), chr(39)):
+                arg = arg[1:-1]
+            arg = arg.replace(chr(92) + chr(34), chr(34)).replace(chr(96) + chr(34), chr(34))
+            if runs(arg, depth + 1, prog):
+                return True
     # PowerShell is read only as written, quotes kept (the second split), so a quoted program can be told from a bare one.
     for posix in ((False,) if powershell(shell) else (True, False)):
         try:

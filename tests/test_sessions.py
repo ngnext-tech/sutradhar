@@ -658,7 +658,8 @@ def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_pa
         encoding="utf-8")
     run_win = lambda command: subprocess.run([sys.executable, "-P", "-m", "sutradhar_agent.gate"], input=bash(command),
                                              text=True, capture_output=True, env={**os.environ, "PYTHONPATH": str(win)})
-    run_win("bash -lc " + json.dumps('& "C:\\Py\\python.exe" -c "' + code + '"'))      # & inside bash: an error there
+    wrapped = lambda shell, line: shell + ' "' + line.replace('"', '\\"') + '"'      # as PowerShell hands it on, escaped
+    run_win(wrapped("bash -lc", '& "C:\\Py\\python.exe" -c "' + code + '"'))         # & inside bash: an error there
     assert not reached_win.exists()
     for other in ('"C:\\Py\\python.exe" -c "' + code + '"', 'X=1 "C:\\Py\\python.exe" -c "' + code + '"',
                   'X=1 C:\\Py\\python.exe -c "' + code + '"'):
@@ -668,6 +669,10 @@ def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_pa
     assert reached_win.read_text(encoding="utf-8") == "n0nce42"
     run_win('C:\\Py\\python.exe -c "' + code + '"')                            # a bare program needs no &
     assert reached_win.read_text(encoding="utf-8") == "n0nce42" * 2
+    run_win(wrapped("powershell -Command", adapters.test_line("codex", "C:\\Py\\python.exe", code, windows=True)))
+    assert reached_win.read_text(encoding="utf-8") == "n0nce42" * 3             # handed on whole, escapes undone
+    run_win(wrapped("bash -lc", '"C:\\Py\\python.exe" -c "' + code + '"'))     # read by bash's rules there
+    assert reached_win.read_text(encoding="utf-8") == "n0nce42" * 4
     # Inside pwsh, PowerShell's rules, whatever the shell outside.
     assert hook(bash("pwsh -c " + json.dumps('"/usr/bin/python3" -c "' + code + '"'))) != 0
     assert reached.read_text(encoding="utf-8") == "n0nce42" * 4                 # quoted, no &: nothing runs there
