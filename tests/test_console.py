@@ -4660,3 +4660,18 @@ def test_an_answer_keeps_its_own_job_mode_and_submission(site):
         j = c.execute("select created_by, ticket_id, payload from jobs where id = %s", (uuid.UUID(got["job"]),)).fetchone()
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert j["created_by"] == "owner" and j["ticket_id"] == "T-0861" and j["payload"]["answer"]["seq"] == seq
+
+
+def test_a_binding_on_an_agents_job_does_not_decide_who_gets_his_answer(site):
+    """Last review of 0.9.84, finding 9: a job of an agent's carrying a binding (one made before the upgrade) sent his
+    Answer on that ticket to that agent. Only a chat turn of his own binds a ticket."""
+    client, console, remote, _ = site
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-0848", "ticket.created", {"fields": dict(FIELDS, id="T-0848", title="Bound")})
+        j = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t", payload={"instruction": "x", "bound": [{"id": "T-0848", "title": "Bound"}]})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (j,))
+        assert console.worker_of(c, "T-0848") != "helper"
+        assert console.work_waiting(c, "T-0848", running=True) is None
+        t = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={"thread": "helper", "bound": [{"id": "T-0848", "title": "Bound"}]})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (t,))
+        assert console.worker_of(c, "T-0848") == "helper"      # his own chat reply bound to it: that agent worked it

@@ -725,14 +725,15 @@ ANSWER_ASK = (
 
 
 def worker_of(c: psycopg.Connection, tid: str) -> str:
-    """Who an answer on this ticket goes to: the agent that last worked it (a job on it, or a chat turn his reply was
-    bound to, that a runner took), else the chief. "" when there is neither. A fresh reader's run (marked review) or a
+    """Who an answer on this ticket goes to: the agent that last worked it (a job on it, or a chat turn of his own the
+    console bound to it, that a runner took; a binding on any other job, such as one from before 0.9.84, is not), else the chief. "" when there is neither. A fresh reader's run (marked review) or a
     code review (its own kind), and a job that was never started, are not working it; an ordinary job of the agent
     that also reads or reviews is."""
     agents = profiles.all_profiles()
     r = c.execute("select agent from jobs where agent = any(%s) and kind = any(%s) and claimed_at is not null "
                   "and state in ('claimed', 'done', 'failed') and coalesce(payload->>'review', '') <> 'true' "
-                  "and (ticket_id = %s or payload->'bound' @> %s) order by claimed_at desc limit 1",
+                  "and (ticket_id = %s or (kind = 'talk' and created_by = 'owner' and payload->'bound' @> %s)) "
+                  "order by claimed_at desc limit 1",
                   (sorted(agents), list(WORK_KINDS), tid, Jsonb([{"id": tid}]))).fetchone()
     if r:
         return r["agent"]
@@ -744,7 +745,8 @@ def work_waiting(c: psycopg.Connection, tid: str, but: uuid.UUID | None = None, 
     """Work on this ticket not yet started (and, with running, started and not ended): a job, or a chat turn his reply
     was bound to. A fresh reader's or a reviewer's run is not work on it."""
     return c.execute("select id, agent from jobs where state = any(%s) and kind = any(%s) and id is distinct from %s "
-                     "and coalesce(payload->>'review', '') <> 'true' and (ticket_id = %s or payload->'bound' @> %s) "
+                     "and coalesce(payload->>'review', '') <> 'true' "
+                     "and (ticket_id = %s or (kind = 'talk' and created_by = 'owner' and payload->'bound' @> %s)) "
                      "order by created_at limit 1",
                      (["queued", "claimed"] if running else ["queued"], list(WORK_KINDS), but, tid,
                       Jsonb([{"id": tid}]))).fetchone()

@@ -522,3 +522,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the check for a form sent twice compared his words and whether the last Answer's job was still running, even when the form carried a fresh submission id. A new "Yes" was answered "Already sent; not sent again" and nothing was recorded.
 - Wrong model: "same words while work runs means the same submission"; the words are a guess at identity when the form already carries the identity.
 - Rule: when a request carries its own identity, decide repeats by it alone; a guess from the content is only for requests that carry none.
+
+## 2026-12-12: a rule tightened in two readers and left open in a third
+
+- Expected: once a ticket binding counted only on the owner's own chat reply, no part of the system took one from an agent's job.
+- Happened: the runner and the outcome writer were tightened; the two queries that pick who gets his Answer still read a binding on any job, so a binding left from before the upgrade still routed his approval to that agent.
+- Wrong model: "the field can no longer be written, so it can no longer be read wrongly"; rows written before the change still carry it.
+- Rule: when a field's meaning is narrowed, search every reader of it and apply the same condition in each; old rows keep the old meaning.
