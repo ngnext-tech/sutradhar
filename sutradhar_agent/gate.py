@@ -94,7 +94,16 @@ PROTECTED = re.compile(
 def data_protected() -> re.Pattern | None:
     """The same files under the data folder this installation names (NG_NEXT_SUTRADHAR_DATA), whatever it is called:
     PROTECTED above knows the folder by its usual name only, and an installation may keep it anywhere."""
-    folder = lambda d: r"[\\/]+".join(re.escape(x) for x in re.split(r"[\\/]+", d.strip().rstrip("\\/")) if x)
+    def folder(d: str) -> str:
+        parts = [x for x in re.split(r"[\\/]+", d.strip().rstrip("\\/")) if x]
+        if not parts:
+            return ""
+        one = r"[\\/]+".join(re.escape(x) for x in parts)
+        drive = re.fullmatch(r"([A-Za-z]):", parts[0])
+        if drive:                       # C:\Work also as Git Bash and WSL write it: /c/Work, /mnt/c/Work
+            rest = r"[\\/]+".join(re.escape(x) for x in parts[1:])
+            one = f"(?:{one}|(?:[\\/]+mnt)?[\\/]+{drive.group(1)}[\\/]+{rest})"
+        return one
     owned = r"(rules|agents|routines|tickets|settings-backups|settings\.json|models\.json)(?![\w.-])"
     out = []
     data = folder(os.environ.get("NG_NEXT_SUTRADHAR_DATA", ""))

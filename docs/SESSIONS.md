@@ -11,7 +11,7 @@ A normal job is a one-shot run. A `session` job makes the runner on one machine 
 - `MACHINE` is a name from the `machines` block of `settings.json` in the data folder, or a runner's own name. The job goes to that machine's runner whatever runner the agent's one-shot runs use.
 - The session runs as the agent that asked, or as `--as AGENT`. That agent needs a signing key on the machine.
 - The CLI's bypass mode is the default; `--ask-each-time` starts in the normal mode.
-- When the session is up, the agent tells the owner in its own thread, which also reaches his devices. `--quiet` leaves that out, for practice.
+- When the session is up, the agent tells the owner in its own thread, which also reaches his devices, naming the folder, whether it was marked trusted, and who queued it when that was another agent. `--quiet` leaves that out, for practice, and only for a session he queued himself: one an agent queues is always told (0.9.87). Whether a folder an agent names needs his own word before it is trusted is kept for a later release.
 
 The owner asks an agent in Talk ("open a session on X in folder Y about Z") and the agent runs `sut open`. Agents are told this in the text every run gets.
 

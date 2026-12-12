@@ -893,6 +893,8 @@ NOBODY = ("Nobody can act on an answer to {tid}: no agent has worked this ticket
 ANSWER_JOBS = uuid.UUID("2f7c1e0a-84d4-4c55-9a8e-0b9840000984")      # one job per answer, whoever retries
 # The kinds of job that do work on a ticket: what an answer is sent on to, and what reports its outcome back.
 WORK_KINDS = ("talk", "call")
+ANSWERS_HEAD = ("He answered more than once before any of it was acted on. His answers, oldest first, each marked as "
+                "he gave it:\n\n")
 ANSWER_ASK = (
     "The owner answered on ticket {tid} ({title}) with the Answer button, in his own words:\n\n{text}\n\n"
     "Read the ticket and its log with `sut ticket {tid}`, then do what his answer says, for this ticket only and "
@@ -953,12 +955,25 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
     t = c.execute("select title from tickets where id = %s", (tid,)).fetchone()
     if not t:
         return {}
-    # Each answer keeps its own job: its own words, the version of the ticket it was given on, and its own mode. No
-    # earlier answer's job is replaced or narrowed by a later one: a question that waits would be lost from a job that
-    # sees only the last lines of the log, a go-ahead would be taken over, and work a runner already began would be
-    # done again. Other work waiting on the ticket (an agent's call) keeps its own instruction and does not take it.
-    before = c.execute("select count(*) as n from jobs where state = 'queued' and created_by = 'owner' and ticket_id = %s "
-                       "and payload ? 'answer'", (tid,)).fetchone()["n"]
+    # His answers given before any of them started go in one job, each in his own words and marked as he gave it (a
+    # question is answered only, never acted on), and it stands only while nobody else has changed the ticket since the
+    # earliest of them: run one after the other, the first one's work would change the ticket and the next would be
+    # refused, and a later answer must not carry an earlier approval past a change he never read. A job a runner took,
+    # or one held for a limit, may have done part of its work: it is never replaced, and the new answer gets its own
+    # job (which comes back to him if that work changes the ticket first). Other work waiting on the ticket (an agent's
+    # call) keeps its own instruction and does not take his answer.
+    mine = {"seq": seq, "text": text.strip(), "question": bool(settings.questions_answer_first() and questions.asks(text))}
+    merged = c.execute("update jobs set state = 'cancelled', finished_at = now() where state = 'queued' and created_by = 'owner' "
+                       "and ticket_id = %s and jsonb_typeof(payload->'answers') = 'array' and claimed_at is null "
+                       "and coalesce(attempts, 0) = 0 and not coalesce(result, '{}'::jsonb) ? 'held' "
+                       "returning id, agent, payload", (tid,)).fetchall()
+    answers = sorted([a for m in merged for a in m["payload"]["answers"] if isinstance(a, dict)], key=lambda a: a.get("seq", 0)) + [mine]
+    for m in merged:
+        store.append(c, S.console, tid, "ticket.note", {"text": f"Job {str(m['id'])[:8]} for {m['agent']}, from an earlier "
+                     "answer, had not started: it is replaced by one job that carries each of his answers as he gave it.",
+                     "job": str(m["id"])})
+    before = c.execute("select count(*) as n from jobs where state in ('queued', 'claimed') and created_by = 'owner' "
+                       "and ticket_id = %s and payload ? 'answer'", (tid,)).fetchone()["n"]
     agent = worker_of(c, tid)
     if not agent:
         # Recorded and sent to nobody, the ticket would leave his list with nothing to move it on. Refused instead, in
@@ -966,9 +981,16 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
         raise HTTPException(409, NOBODY.format(tid=tid))
     pr = profiles.all_profiles()[agent]
     jid = uuid.uuid5(ANSWER_JOBS, f"answer:{tid}:{seq}")
-    payload = {"instruction": ANSWER_ASK.format(tid=tid, title=t["title"], text=text.strip()),
+    if len(answers) == 1:
+        said_text = text.strip()
+    else:
+        said_text = ANSWERS_HEAD + "\n\n".join(
+            f"{n}. ({'a question: answer it, never act on it' if a.get('question') else 'to act on'}) {a.get('text', '')}"
+            for n, a in enumerate(answers, 1))
+    payload = {"instruction": ANSWER_ASK.format(tid=tid, title=t["title"], text=said_text),
                "reply_thread": thread_of(agent), "for_owner": True, "answer": {"ticket": tid, "seq": seq},
-               **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) else {})}
+               "answers": answers, "stands_from": min(int(a.get("seq") or seq) for a in answers),
+               **({"answer_only": True} if all(a.get("question") for a in answers) else {})}
     store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid, runner=pr.runner or None, payload=payload, job_id=jid)
     if not answer_job(c, jid, tid, seq):
         # The id was already taken by a job that is not this answer's (a writer may choose its jobs' ids): this answer
@@ -976,8 +998,10 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
         jid = store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid, runner=pr.runner or None, payload=payload)
     store.append(c, S.console, tid, "ticket.note", {"text": f"Answer sent to {agent}, job {str(jid)[:8]}. "
                                                             "The outcome comes back to this ticket.", "job": str(jid)})
-    return {"sent_to": agent, "job": str(jid), "said": f"Sent to {agent}" + ("; work your earlier answer started is also "
-            "still waiting, and each runs on its own" if before else "") + "; the outcome will come back to this ticket."}
+    return {"sent_to": agent, "job": str(jid), "said": f"Sent to {agent}" + (
+        ", with your earlier answer, which had not started; each is given as you wrote it" if merged else
+        "; work an earlier answer started is still under way, and if it changes the ticket first, this answer comes back "
+        "to you to answer again" if before else "") + "; the outcome will come back to this ticket."}
 
 
 def answer_of(job: dict) -> dict:
@@ -3061,7 +3085,9 @@ def api_review_ask(ctx=Depends(signed)):
         context = [f for f in elsewhere if f["head"] != head[0]]           # another commit from this base, still in hand
         earlier = "\n\n".join(f"## Review of {f['base'][:12]}..{f['head'][:12]}"
                               + (f" (on {f['ticket_id']})" if f.get("ticket_id") and f["ticket_id"] != tid else "")
-                              + f" said fix first" + (f" ({f['why']})" if f.get("why") else "") + f"\n\n{f['findings']}"
+                              + f" said fix first" + (f" ({f['why'].split('; ')[-1]})" if "submodule moved" in str(f.get("why") or "")
+                                                       or "without a verdict line" in str(f.get("why") or "") else "")
+                              + f"\n\n{f['findings']}"
                               for f in open_)
         if context:
             earlier += ("\n\n# For context only: another commit from this base, rejected on a ticket not yet closed\n\n"
@@ -3829,6 +3855,10 @@ def api_enqueue(ctx=Depends(signed)):
     if "bound" in payload:  # a reply bound to tickets is his own, bound by the console as it arrives in a chat
         raise HTTPException(400, "bound is set only by the console, for a reply of the owner's in a chat")
     if d.get("kind") == "session":
+        # A session an agent opens is always told to him, with its folder (it is marked trusted at launch): only his
+        # own request may be quiet. Whether a folder needs his own word first is kept for a later release.
+        if who != S.owner.name:
+            payload = {k: v for k, v in payload.items() if k != "quiet"}
         # A session opens on the machine the owner names, whatever machine the agent's
         # one-shot runs go to.
         runner = machines().get(str(payload.get("on", "")).strip().lower())
@@ -3948,7 +3978,8 @@ def api_claim(ctx=Depends(signed)):
             c.execute("update jobs set state = 'failed', finished_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
                       "where id = %s", (Jsonb(why), j["id"]))
             return {"job": None}
-        if j and "route_as" in (j.get("payload") or {}) and not runner_writer(str(j.get("created_by") or "")):
+        if j and "route_as" in (j.get("payload") or {}) and j.get("created_by") != S.owner.name \
+                and not runner_writer(str(j.get("created_by") or "")):
             # an ask split from his message is marked by a runner's intake alone: a mark from any other writer (one
             # queued before 0.9.87 refused it) is taken off, so it gets no treatment of his
             j = c.execute("update jobs set payload = payload - 'route_as' where id = %s returning *", (j["id"],)).fetchone()

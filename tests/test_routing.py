@@ -509,3 +509,5 @@ def test_none_in_the_settings_file_reads_as_none_and_a_catalogs_tiers_are_checke
     settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
     assert settings.get("window_wait_at") == 0 and settings.get("long_job_minutes") == 0
     assert routing.catalog_problem({"models": [{"cli": "claude", "model": "sonnet", "tiers": [2]}], "tiers": []})
+    assert "Medium" in routing.catalog_problem({"models": [], "tiers": {"2": {"effort": "Medium"}}})
+    assert routing.catalog_problem({"models": [{"cli": "claude", "model": "x", "effort_by_work": {"code": "hgih"}}]})

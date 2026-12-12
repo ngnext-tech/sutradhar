@@ -3937,6 +3937,15 @@ def test_work_nobody_waits_on_waits_for_a_nearly_full_window_on_the_same_model_a
         assert runner.kept_for_window(NoLater(), {"id": str(uuid.uuid4()), "kind": "call", "created_by": "helper"},
                                       {"instruction": "x"}, son, "runner-t")
         assert ran == [] and "(0: never)" in console.SETTING_ROWS["window_wait_at"][0]
+        # nor does a window that cannot be read
+        class NoWindow(NoLater):
+            def call(self, method, path, data=None, timeout=30):
+                if "/limits/window" in path:
+                    raise runner.Offline("down")
+                return api.call(method, path, data, timeout)
+        assert runner.kept_for_window(NoWindow(), {"id": str(uuid.uuid4()), "kind": "call", "created_by": "helper"},
+                                      {"instruction": "x"}, son, "runner-t")
+        assert ran == []
         # the owner's own message is never kept back: the rest of the window is his
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
@@ -5110,16 +5119,16 @@ def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_
 
     first, again = answer("Ship it").json(), answer(" Ship  it ").json()          # the response lost, the form sent again
     assert first["sent_to"] == "helper" and again["job"] == first["job"] and again["said"].startswith("Already sent to helper")
-    more = answer("And tell the client").json()          # other words while that work still waits: a job of their own
+    more = answer("And tell the client").json()          # other words while that work still waits: one job for both
     assert more["sent_to"] == "helper" and more["job"] != first["job"]
-    assert Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")["job"]["id"] == first["job"]    # in order
+    claimed = Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")["job"]
+    assert claimed["id"] == more["job"] and "(to act on) Ship it" in claimed["payload"]["instruction"] \
+        and "(to act on) And tell the client" in claimed["payload"]["instruction"]
     with console.S.pool.connection() as c:
         n = c.execute("select count(*) as n from jobs where ticket_id = 'T-0846' and state <> 'cancelled'").fetchone()["n"]
-        kept = c.execute("select state from jobs where id = %s", (uuid.UUID(first["job"]),)).fetchone()["state"]
+        replaced = c.execute("select state from jobs where id = %s", (uuid.UUID(first["job"]),)).fetchone()["state"]
         events = c.execute("select count(*) as n from events where ticket_id = 'T-0846'").fetchone()["n"]
-        c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (uuid.UUID(first["job"]),))
-    assert n == 3 and kept == "claimed"           # the earlier job, and each of his two answers' own
-    assert Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")["job"]["id"] == more["job"]
+    assert n == 2 and replaced == "cancelled"     # the earlier job and the one carrying both answers
     assert answer("And tell the client").json()["said"].startswith("Already sent to helper")   # his last answer, running
     assert answer("Ship it").json()["said"].startswith("Sent to helper")   # other words while work runs: a new job
     # the same words in a new submission (his "Yes" to a new question while that work runs): a new answer, not a repeat
@@ -5381,16 +5390,29 @@ def test_an_answer_keeps_its_own_job_mode_and_submission(site):
     with console.S.pool.connection() as c:
         old = c.execute("select state from jobs where id = %s", (uuid.UUID(q["job"]),)).fetchone()["state"]
         new = c.execute("select payload from jobs where id = %s", (uuid.UUID(go["job"]),)).fetchone()["payload"]
-    assert old == "queued" and "answer_only" not in new          # his question keeps its own job: nothing replaces it
-    # A question after it, while that go-ahead still waits, never takes it back nor rides on it: the go-ahead keeps
-    # its own job and words, and the question gets its own read-only job after it.
+    # Answers given before any of them started go in one job, each as he gave it: his question is answered only, his
+    # go-ahead acted on, and the job stands only while nobody else has changed the ticket since the earliest of them
+    assert old == "cancelled" and "answer_only" not in new and [a["question"] for a in new["answers"]] == [True, False]
+    assert new["stands_from"] == new["answers"][0]["seq"] < new["answer"]["seq"]
+    assert "(a question: answer it, never act on it) Can you change the address?" in new["instruction"]
+    assert "(to act on) Go ahead and change it" in new["instruction"]
     which = answer("Which address will you use? If so, also change the phone number.").json()
     with console.S.pool.connection() as c:
-        kept = c.execute("select state, payload from jobs where id = %s", (uuid.UUID(go["job"]),)).fetchone()
+        kept = c.execute("select state from jobs where id = %s", (uuid.UUID(go["job"]),)).fetchone()
         last = c.execute("select payload from jobs where id = %s", (uuid.UUID(which["job"]),)).fetchone()["payload"]
-    assert kept["state"] == "queued" and "Go ahead and change it" in kept["payload"]["instruction"]
-    assert "phone" not in kept["payload"]["instruction"] and last.get("answer_only") is True
-    assert "Go ahead" not in last["instruction"] and "earlier answer started is also still waiting" in which["said"]
+    assert kept["state"] == "cancelled" and "answer_only" not in last and len(last["answers"]) == 3
+    assert "(a question: answer it, never act on it) Which address will you use? If so, also change the phone number." in last["instruction"]
+    assert "with your earlier answer, which had not started" in which["said"]
+    # it stands from the earliest answer: a change by anyone else since then turns it back to him
+    from sutradhar_agent import runner as runner_mod
+    seen_from = []
+    monkey = runner_mod.ticket_since
+    runner_mod.ticket_since = lambda api, tid, since: seen_from.append(since) or ("open", "")
+    try:
+        assert runner_mod.answer_stands({"created_by": "owner", "ticket_id": "T-0861", "payload": last}, None) == ("", "")
+    finally:
+        runner_mod.ticket_since = monkey
+    assert seen_from == [last["stands_from"]]
     # a job of his a runner took and held may have done part of its work: it is never replaced, even a question's
     with console.S.pool.connection() as c:
         c.execute("update jobs set claimed_at = now() - interval '1 minute', attempts = 0, result = '{\"held\": \"limit\"}' "
@@ -5398,7 +5420,7 @@ def test_an_answer_keeps_its_own_job_mode_and_submission(site):
     again = answer("Go ahead with the address only").json()
     with console.S.pool.connection() as c:
         assert c.execute("select state from jobs where id = %s", (uuid.UUID(which["job"]),)).fetchone()["state"] == "queued"
-    assert again["job"] != which["job"]
+    assert again["job"] != which["job"] and "comes back to you to answer again" in again["said"]
 
     # 5. The same submission sent again after its work has ended starts nothing new.
     with console.S.pool.connection() as c:

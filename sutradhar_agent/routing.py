@@ -104,8 +104,15 @@ def catalog_problem(got) -> str:
                 and all(isinstance(r.get(k, ""), str) for k in ("retires", "never", "fast_model", "replaced_by", "good_at"))
                 and all(isinstance(t, int) for t in r.get("tiers", [])))
     bad = [i for i, r in enumerate(got["models"]) if not fits(r)]
-    return (f"model {bad[0] + 1} is not a model (an object with its cli and model, lists of tiers, roles and efforts, "
-            "and its efforts by kind of work as an object)") if bad else ""
+    if bad:
+        return (f"model {bad[0] + 1} is not a model (an object with its cli and model, lists of tiers, roles and efforts, "
+                "and its efforts by kind of work as an object)")
+    words = [v.get("effort") for v in got.get("tiers", {}).values() if "effort" in v]
+    for r in got["models"]:
+        words += list(r.get("efforts") or []) + list((r.get("effort_by_work") or {}).values())
+        words += [r["default_effort"]] if "default_effort" in r else []
+    bad_word = next((w for w in words if w not in EFFORTS), None)
+    return f"the effort {bad_word!r} in it is not one of {', '.join(EFFORTS)}" if bad_word is not None else ""
 
 
 def catalog_unreadable() -> str:
