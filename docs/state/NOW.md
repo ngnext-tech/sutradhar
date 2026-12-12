@@ -53,7 +53,7 @@ Each part's document has its own "Limits" section. The ones a contributor should
 | Area | Limit | Read |
 |---|---|---|
 | Check before commands | The patterns are a net, not a proof. A script the agent writes and then runs is not seen. A session started by hand is not checked | `docs/GATE.md` |
-| Check, codex | A codex hook that errors lets the call run; everything rests on the hook ending with exit code 2. No full interactive codex session | `docs/GATE.md`, `docs/SESSIONS.md` |
+| Check, codex | A codex hook that errors lets the call run; everything rests on the hook ending with exit code 2 and a reason on standard error (codex 0.177.3 runs a call whose hook exits 2 silently). No full interactive codex session | `docs/GATE.md`, `docs/SESSIONS.md` |
 | Queue | Carrying on after a cut-off works for `claude` only. A plan's limit is recognised from the CLI's wording. Two jobs on one machine share its files. Two messages in one chat thread wait for each other | `docs/SURVIVE.md` |
 | Intake | The split uses a model and can miss a boundary. Lookup matches words, not meaning. Splitting runs for `claude` agents only. The folder choice is a judgement | `docs/INTAKE.md` |
 | Proof | "Answers" is not "is right". A file's existence is checked, not its content | `docs/PROOF.md` |

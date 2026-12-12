@@ -209,7 +209,8 @@ def test_codex_is_started_under_the_check_and_without_its_own_sandbox(monkeypatc
     assert "--dangerously-bypass-approvals-and-sandbox" in a and "--dangerously-bypass-hook-trust" in a and a[-1] == "-"
     hook = a[a.index("-c") + 1]
     assert hook.startswith("hooks.PreToolUse=[{matcher = ") and "-m sutradhar_agent.gate" in hook
-    assert adapters.hook_command("py").endswith("|| exit 2") and "$LASTEXITCODE -ne 0" in adapters.hook_command("py", powershell=True)
+    assert adapters.hook_command("py").endswith("exit 2; }") and "$LASTEXITCODE -ne 0" in adapters.hook_command("py", powershell=True)
+    assert adapters.HOOK_FAILED in adapters.hook_command("py") and adapters.HOOK_FAILED in adapters.hook_command("py", powershell=True)
     b = adapters.codex_argv("workspace-write", "/work", "/tmp/last.txt")              # a profile may still ask for a sandbox
     assert b[b.index("-s") + 1] == "workspace-write" and "--dangerously-bypass-approvals-and-sandbox" not in b
     seen = []
@@ -919,3 +920,31 @@ def test_a_review_whose_tool_is_at_its_limit_in_the_proof_is_held_not_failed(mon
     assert ran == [] and failed == [] and len(held) == 1
     assert held[0]["minutes"] == 120 and held[0]["how"] == "said" and held[0]["cli"] == "codex"
     assert "You've hit your usage limit. Try again in 2 hours." in held[0]["reason"] and "check before commands" in held[0]["reason"]
+
+
+def test_a_check_that_cannot_run_stops_the_call_and_says_why_and_the_checks_own_stop_passes_through(tmp_path):
+    """12 Dec 2026: the codex CLI (0.177.3, through its script tool) ran a call whose hook exited 2 and said nothing;
+    it stops a call only when the hook says why. A check that fails as it starts now always says why, and the check's
+    own stop (exit 2 with its reason) is passed on as it is, with no second line."""
+    import os
+    import subprocess
+    import sys
+    if os.name == "nt":
+        pytest.skip("the sh form is run by sh")
+    from sutradhar_agent import adapters
+    pkg = tmp_path / "sutradhar_agent"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    for body, code, said in (("raise SystemExit(1)", 2, adapters.HOOK_FAILED),            # failed silently: stopped, with a reason
+                             ("import sys; print('BLOCKED by the check', file=sys.stderr); raise SystemExit(2)", 2, None),
+                             ("raise SystemExit(0)", 0, None)):
+        (pkg / "gate.py").write_text(body + "\n", encoding="utf-8")
+        cmd = adapters.hook_command(sys.executable)          # PYTHONPATH still counts under -P: this folder's check is the one run
+        r = subprocess.run(["sh", "-c", cmd], cwd=tmp_path, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(tmp_path)})
+        assert r.returncode == code, (body, r.returncode, r.stderr)
+        if said:
+            assert said in r.stderr
+        else:
+            assert adapters.HOOK_FAILED not in r.stderr, r.stderr
+    r = subprocess.run(["sh", "-c", adapters.hook_command("/no/such/python")], capture_output=True, text=True)
+    assert r.returncode == 2 and adapters.HOOK_FAILED in r.stderr

@@ -191,9 +191,17 @@ def gate_settings() -> dict:
 PROOF_GOOD_FOR, PROOF_RETRY = 24 * 3600, 600
 
 
+HOOK_FAILED = "BLOCKED by Sutradhar: the check before commands could not run, so the call was not run. Report this."
+
+
 def hook_command(python: str = "", powershell: bool = False) -> str:
-    """The command a CLI runs before each tool call. If the check cannot even start, the
-    shell's own complaint and exit 2 stop the call.
+    """The command a CLI runs before each tool call. If the check cannot even start, or ends any way but its own
+    exit 2, the call is stopped: exit 2, with a reason on standard error.
+
+    The reason is needed: the codex CLI (0.177.3, its script tool) lets a call run when its hook exits 2 and says
+    nothing, and stops it only when the hook says why; shown live on 2026-12-12, when a check that failed as it
+    started left the call to run. The check itself always says why when it stops a call, so its own exit 2 passes
+    through with its own words and no second line.
 
     On Windows the codex CLI runs hooks through PowerShell, where `a || b` after a quoted
     program is not valid and a program's exit code 2 is not passed on by itself; shown
@@ -202,8 +210,9 @@ def hook_command(python: str = "", powershell: bool = False) -> str:
     # -P: Python would otherwise put the run's current folder ahead of PYTHONPATH, so a folder holding a package
     # named sutradhar_agent (a review's copy of the code, or one an agent wrote) would be the check (0.9.83).
     if powershell:
-        return f'& "{exe}" -P -m sutradhar_agent.gate; if ($LASTEXITCODE -ne 0) {{ exit 2 }}'
-    return f'"{exe}" -P -m sutradhar_agent.gate || exit 2'
+        return (f'& "{exe}" -P -m sutradhar_agent.gate; if ($LASTEXITCODE -ne 0) {{ '
+                f'if ($LASTEXITCODE -ne 2) {{ [Console]::Error.WriteLine("{HOOK_FAILED}") }}; exit 2 }}')
+    return f'"{exe}" -P -m sutradhar_agent.gate || {{ [ $? -eq 2 ] || echo "{HOOK_FAILED}" >&2; exit 2; }}'
 
 
 GROK_ENV = ("NG_NEXT_SUTRADHAR_", "PYTHONPATH")     # what the check needs to know, carried in the hook itself

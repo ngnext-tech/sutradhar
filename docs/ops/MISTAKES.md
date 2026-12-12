@@ -908,3 +908,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: "the credits case beside it reads the whole output, so the new case may"; the credits words are a tight list, the limit rule is loose by design and safe only on the tool's own words.
 - Rule: before adding a reader of a tool's state, find how the nearest finished path reads the same thing and call that reader; test it with a model answer and a transcript that hold the trigger words; and write "one function" in a document only after counting.
 - Then, the pass after: the words were kept whole for a limit and not for credits beside it, the test with a model answer covered two tools of three, and the reader copied for the third held the model's answer when a line came before its record. The rule above, applied per tool and per twin: one reader per tool, called by the job path and the proof alike, and one test row per tool.
+
+## 2026-12-12: the document said "exit 2 with a reason"; the command said exit 2
+
+- Expected: a check that cannot run stops a codex call, as the document of the check says: codex stops a call only on exit code 2 with a reason, so our command always ends that way when anything is wrong.
+- Happened: the fallback in the hook command was `|| exit 2`, with no reason. Through its script tool (the way codex 0.177.3 runs every shell command), codex ran a call whose hook exited 2 and said nothing; shown by the proof's own stand-in, then by hand with two hooks that differed only in a line on standard error. The proof did its job: it refused codex work on that machine instead of letting it run unchecked. Not shown and not tested: a check that fails with a traceback says something, so it would likely have stopped the call; the silent case is the one the proof models.
+- Wrong model: "exit 2 is the signal"; the document had both halves, and the code had one.
+- Rule: when a document states a condition of more than one part for a safety signal, the test checks every part on the real shell (here: exit 2 and a reason on standard error, for a check that fails silently, one that stops with its own words, and a missing interpreter).
