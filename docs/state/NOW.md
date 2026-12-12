@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.86 (`VERSION`; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+0.9.87 (`VERSION`; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -49,7 +49,7 @@ The state of a particular installation (what runs where, since when, what waits 
   - A job may run with no time limit (`job_timeout_seconds` none); the owner is told when one runs long (`long_job_minutes`), sees a `claude` run's current step on the Activity page, and can stop it there: Stop ends its process tree within half a minute and the ticket says so (`docs/CONSOLE.md`).
   - Model and effort are chosen, where the catalog names the kind of work (`effort_by_work`; an installation's own catalog, the shipped one does not yet), by what the makers say each model is good at, for the kind of work, not by price; a later pass of a review is a fix-check (tier 2 for an ordinary change; a hard change stays tier 3); the catalog check's interval is a setting, `model_catalog_every`, 7 days by default (`docs/ROUTING.md`, `docs/ROUTINES.md`).
   - The check's hook always says why when it stops a call: codex 0.177.3 runs a call whose hook exits 2 silently (`docs/GATE.md`, `docs/ops/MISTAKES.md`).
-- **0.9.87 (being built, not released):**
+- **0.9.87: a pass after fix first reads only what changed since; windows limit when, not which; `sut now`; the standby in the console's frame.**
   - A pass after a fix first is a fix-check: it reads only what changed since the commit the last review read, both ends bound by their hashes, and checks each earlier finding; the tier stays the whole change's; its ship accepts nothing and closes nothing, and the full review of the whole range, once at the end, does (migration 0027, `docs/REVIEW.md`).
   - A usage window is a limit on when, not on which: work nobody waits on waits, on the same model, for a window that is `window_wait_at` full (90%) and resets within 6 hours; the owner's own messages run at once. Every runner that keeps a working copy chooses from the server's model catalog, brought by its sync. The shipped catalog says what each model it offers is good at and the effort its makers give each kind of work, with sources (`docs/ROUTING.md`, `docs/SETTINGS.md`).
   - `sut now` prints what is in flight from the ledger (`/api/now`): each machine's version and the commit it runs from (runners say their commit when they ask for work), open releases, running and held work, reviews and their verdicts, tools that cannot run, what waits on the owner. Agents are told to note their ticket and never edit an installation's `NOW.md` (`docs/INSTALL.md`).

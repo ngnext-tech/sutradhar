@@ -915,3 +915,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the fallback in the hook command was `|| exit 2`, with no reason. Through its script tool (the way codex 0.177.3 runs every shell command), codex ran a call whose hook exited 2 and said nothing; shown by the proof's own stand-in, then by hand with two hooks that differed only in a line on standard error. The proof did its job: it refused codex work on that machine instead of letting it run unchecked. Not shown and not tested: a check that fails with a traceback says something, so it would likely have stopped the call; the silent case is the one the proof models.
 - Wrong model: "exit 2 is the signal"; the document had both halves, and the code had one.
 - Rule: when a document states a condition of more than one part for a safety signal, the test checks every part on the real shell (here: exit 2 and a reason on standard error, for a check that fails silently, one that stops with its own words, and a missing interpreter).
+
+## 2026-12-13: a follow-up replaced queued work and dropped what it replaced
+
+- Expected: a second Answer while the first one's job waits keeps everything he said; a question after "go ahead" asks something more, it does not take the go-ahead back.
+- Happened: the new Answer cancelled the waiting job and queued one for the latest words alone, read-only when they held a question, so the earlier go-ahead waited for yet another word from him; with two go-aheads the new job quoted only the last and was told "nothing wider". The document had it as a known limit for two releases.
+- Wrong model: "the newest message is the whole instruction"; a replacement is a merge of what is replaced and what replaces it.
+- Rule: code that cancels queued work in favour of new work carries the cancelled work's content and its widest permission into the new one, and a test sends a narrower message after a wider one.
+
+## 2026-12-13: each review pass read the whole release again
+
+- Expected: the pass after a fix first checks the fixes.
+- Happened: every pass read the whole range from the accepted base, so each found new rare cases in code earlier passes had already read; one release took more than eighteen passes, the last 0.9.86 nine.
+- Wrong model: "a full read is the safe default for every pass"; the safety comes from one full read that says ship, the speed from checking only what changed between.
+- Rule: a check that repeats after each fix reads the change since its last read, bound like the first, and the full read runs once at the end; the gate accepts only the full read.
