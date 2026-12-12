@@ -144,22 +144,45 @@ def test_the_names_file_claims_the_project_name_and_not_the_bare_word():
     assert 'the name "Sutradhar by NG-NeXT" or NG-NeXT' in names
 
 
+IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp")
+FIRST_MIGRATION_READ = 19          # the migrations before it were applied before the rule below was read there
+
+
+def public_files():
+    """Every text file of the repository a stranger reads, as (path, its name in the repository)."""
+    for path in sorted(REPO.rglob("*")):
+        rel = path.relative_to(REPO).as_posix()
+        if not path.is_file() or path.suffix in IMAGES or rel.startswith((".venv/", ".git/", ".pytest_cache/")) \
+                or "__pycache__" in rel or path.suffix == ".pyc":
+            continue
+        if rel.startswith("db/migrations/") and int(path.name[:4]) < FIRST_MIGRATION_READ:
+            continue
+        yield path, rel
+
+
+def test_the_public_text_rule_reads_the_files_a_review_found_unread():
+    """The rule below read only .md, .py, .html, .cmd and .sh files: a review id put into bin/sut, the console's
+    app.js or a new migration passed it. Each of those is read now."""
+    seen = [rel for _, rel in public_files()]
+    for rel in ("bin/sut", "sutradhar_console/static/app.js", "db/migrations/0023_a_closed_ticket_starts_no_bound_reply.sql"):
+        assert rel in seen, rel
+    assert "db/migrations/0011_connected_jobs.sql" not in seen
+
+
 def test_no_text_points_at_one_installations_tickets_or_reviews():
     """A document, the mistakes log, a code comment or a test's docstring named a ticket of the installation the work
     was done for, or a review run there by its id and finding number: a stranger reading the repository finds neither,
     so the text says nothing to him. It describes the case instead. A review named by its place ("the third review of
-    a version, finding 10") is the same. Read everywhere, the project's own state (docs/state/) included; not read:
-    db/migrations/ (a migration that was applied is not rewritten)."""
+    a version, finding 10") is the same. Read everywhere, the project's own state (docs/state/) included, every text
+    file whatever its kind: the ledger command (bin/sut, which has no suffix), the console's script and styles, the
+    install scripts and units, and each migration from the first one written after this rule (0019); a migration
+    that was applied before it is not rewritten, so it alone is not read. Only images are not read."""
     review = re.compile(r"\b[Rr]eviews? [0-9a-f]{8}\b")
     ticket = re.compile(r"\(T-\d{4}[;) ]|\"\"\"T-\d{4}|\bkept for 0\.\d+\.\d+ \(T-")
     finding = re.compile(r"^- Happened \(#\d|\b[0-9a-f]{8} #\d|\breview of \d+\.\d+\.\d+ ?[,(] ?findings? \d"
                          r"|(?:[Ss]econd-model|[Tt]hird|[Ll]ast|[Ff]inal|[Ff]irst) review of \d+\.\d+\.\d+", re.M)
     found = []
-    for path in sorted(REPO.rglob("*")):
-        rel = path.relative_to(REPO).as_posix()
-        if path.suffix not in (".md", ".py", ".html", ".cmd", ".sh") or not path.is_file() or rel.startswith(
-                ("db/migrations/", ".venv/", ".git/")) or "__pycache__" in rel:
-            continue
+    for path, rel in public_files():
         text = path.read_text(encoding="utf-8", errors="replace")
         for rx in (review, ticket, finding):
             m = rx.search(text)
