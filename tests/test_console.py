@@ -5202,6 +5202,35 @@ def test_a_reply_bound_to_two_tickets_is_not_handed_out_while_one_is_closed(site
     assert runner.outcome_part({**told, "ticket_id": None}, told["payload"]) == ""
 
 
+def test_a_turn_whose_every_bound_ticket_closed_after_the_claim_is_not_run(site, monkeypatch, tmp_path):
+    """A runner took his "yes" bound to one ticket; the ticket closed before the prompt was built. The runner took the
+    binding off and went on with "yes" as an ordinary chat turn, in a session that may already know what it approved.
+    Such a turn is not run: no model starts, his thread is told why, and the job ends."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    from sutradhar_agent import adapters, runner
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0975", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0975", title="Send the quote", status="waiting-owner", waiting_on="owner")})
+        thread = console.thread_of("helper")
+        jid = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={
+            "thread": thread, "text": "yes", "bound": [{"id": "T-0975", "title": "Send the quote"}]})
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    assert got and got["id"] == str(jid)
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.console, "T-0975", "ticket.changed", {"set": {"status": "dropped", "evidence": ["not needed"]}})
+    ran = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda *a, **k: ran.append(a) or adapters.Result(True, "Done.", 0))
+    monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda *a, **k: ran.append(a) or adapters.Result(True, "Done.", 0))
+    runner.handle(got, api, "runner-t", 60)
+    assert ran == []
+    with console.S.pool.connection() as c:
+        j = c.execute("select state, result from jobs where id = %s", (jid,)).fetchone()
+        said = c.execute("select body from messages where thread = %s order by recorded_at desc limit 1", (thread,)).fetchone()["body"]
+    assert j["state"] == "done" and j["result"]["model"] is False and "T-0975" in said and "nothing was done" in said
+
+
 def test_a_length_of_time_over_a_year_is_refused_and_the_settings_document_says_so(site):
     """Known limit, to be lifted in 0.9.85: a count may be up to 100,000,000, but a length of time typed with its unit
     is refused past a year, so "9000 hours" (32,400,000 seconds) is refused. The settings document says so beside the

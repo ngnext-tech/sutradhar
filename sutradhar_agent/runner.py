@@ -995,7 +995,22 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         job = {**job, "payload": {k: v for k, v in job["payload"].items() if k != "bound"}}
         log(f"job {str(job['id'])[:8]}: a ticket binding not made by the console was dropped")
     if (job.get("payload") or {}).get("bound"):
+        was = [str(b.get("id")) for b in job["payload"]["bound"]]
         job = open_bound(job, api)
+        if not job["payload"]["bound"]:
+            # Every ticket his short reply answered was closed after the claim: his words approve nothing open now, and
+            # the turn is not run as a plain chat either (its session may already know what the words were for).
+            said = ("Not started: every ticket your reply was taken as an answer on (" + ", ".join(was)
+                    + ") was closed before this turn began, so nothing was done for it.")
+            thread = job["payload"].get("thread") or job["payload"].get("reply_thread") or ""
+            if thread:
+                try:
+                    api.message("owner", thread, said, message_id=uuid.uuid5(uuid.UUID(job["id"]), "reply"))
+                except (ApiError, Offline):
+                    pass
+            log(f"job {str(job['id'])[:8]}: not run, every ticket it was bound to is closed")
+            api.call("POST", f"/api/jobs/{job['id']}/finish", {"state": "done", "result": {"model": False, "said": said}})
+            return
     jid, agent = job["id"], job.get("agent") or ""
     p = job.get("payload") or {}
     thread = p.get("thread") or p.get("reply_thread") or ""
