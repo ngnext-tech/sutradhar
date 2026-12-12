@@ -94,12 +94,16 @@ PROTECTED = re.compile(
 def data_protected() -> re.Pattern | None:
     """The same files under the data folder this installation names (NG_NEXT_SUTRADHAR_DATA), whatever it is called:
     PROTECTED above knows the folder by its usual name only, and an installation may keep it anywhere."""
-    d = os.environ.get("NG_NEXT_SUTRADHAR_DATA", "").strip().rstrip("\\/")
-    parts = [x for x in re.split(r"[\\/]+", d) if x]
-    if not parts:
-        return None
-    return re.compile(r"[\\/]+".join(re.escape(x) for x in parts) + r"[\\/]+(working-copy[\\/]+)?"
-                      r"(rules|agents|routines|tickets|settings-backups|settings\.json|models\.json)(?![\w.-])", re.I)
+    folder = lambda d: r"[\\/]+".join(re.escape(x) for x in re.split(r"[\\/]+", d.strip().rstrip("\\/")) if x)
+    owned = r"(rules|agents|routines|tickets|settings-backups|settings\.json|models\.json)(?![\w.-])"
+    out = []
+    data = folder(os.environ.get("NG_NEXT_SUTRADHAR_DATA", ""))
+    if data:
+        out.append(data + r"[\\/]+(working-copy[\\/]+)?" + owned)
+    copy = folder(os.environ.get("NG_NEXT_SUTRADHAR_WORKING_COPY", ""))      # a working copy kept elsewhere
+    if copy:
+        out.append(copy + r"[\\/]+" + owned)
+    return re.compile("|".join(out), re.I) if out else None
 
 
 def protected(text: str) -> bool:

@@ -158,7 +158,7 @@ def run_script(script: str, api: Client, name: str, timeout: int, job: str = "")
         raise ScriptFailed(f"it did not finish in {timeout} seconds")
     if r.returncode != 0:
         raise ScriptFailed(f"it ended with code {r.returncode}: {(r.stderr or r.stdout).strip()[-400:]}")
-    return r.stdout.strip()[:6000]
+    return r.stdout.strip()[:200_000]      # whole as the console keeps it: a script may mark what it found as seen
 
 
 def gate_unproven(cli: str = "claude") -> str:
@@ -983,7 +983,7 @@ def kept_model_usable(cli: str, model: str) -> bool:
     from . import routing
     row = routing.row_of(cli, model)
     return not routing.belongs_elsewhere(cli, model) and (routing.usable(row) if row else not routing.catalog_knows(cli)) \
-        and model.lower() not in routing.never_list()
+        and model.lower() not in routing.never_list() and routing.offered_check(cli, model)
 
 
 def kept_for_window(api: Client, job: dict, p: dict, pr, name: str) -> bool:
@@ -1005,9 +1005,22 @@ def kept_for_window(api: Client, job: dict, p: dict, pr, name: str) -> bool:
     ran_script = job.get("kind") == "routine" and bool(p.get("script"))
     if not at or his or ran_script or job.get("kind") in ("session", "intake", "codereview"):
         return False
+    full, asked = None, False
+    for attempt in range(3):
+        try:
+            full = api.call("GET", f"/api/limits/window?cli={urllib.parse.quote(pr.cli)}&model={urllib.parse.quote(pr.model or '')}"
+                                   f"&at={at}").get("full")
+            asked = True
+            break
+        except (ApiError, Offline) as e:
+            log(f"job {str(job['id'])[:8]}: how full {pr.cli}'s window is could not be read ({e})")
+            time.sleep(2 * (attempt + 1))
+    if not asked:
+        # Not known: the work does not start on a window that may be nearly full. The claim is left to lapse; the
+        # console puts the job back by itself, and the next runner to take it asks again.
+        log(f"job {str(job['id'])[:8]} not started: how full the usage window is could not be read")
+        return True
     try:
-        full = api.call("GET", f"/api/limits/window?cli={urllib.parse.quote(pr.cli)}&model={urllib.parse.quote(pr.model or '')}"
-                               f"&at={at}").get("full")
         if not full:
             return False
         what = f"{pr.cli}{' ' + pr.model if pr.model else ''}"
@@ -1292,7 +1305,8 @@ def review_change(job: dict, api: Client, name: str, pr, me, run, timeout: int, 
         except ApiError as e:
             if e.status == 409:                 # recorded already, or not ours any more: never run the review again
                 log(f"job {jid[:8]} review result {'recorded by an earlier try' if 'not running' in e.detail else 'not taken'}: {e}")
-                return finish({"model": True, "review": said or "fix first", "usage": res.usage, "not_taken": str(e)[:200]})
+                # the verdict the console recorded is not known here: none is written on the job, the review's own stands
+                return finish({"model": True, "usage": res.usage, "not_taken": str(e)[:200]})
             if attempt == 3:
                 return failed(f"the result of the review could not be recorded: {e}")
         except Offline as e:
@@ -1374,19 +1388,25 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                         message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
             log(f"job {jid[:8]} routine {p.get('routine')}: the script reported, {len(found)} characters; no model started")
             return finish({"model": False, "script": True, "chars": len(found)})
-        most = int(p.get("max_model_runs_a_day") or 12)
-        used = api.call("GET", f"/api/routines/{p.get('routine')}/model-runs-today")["count"]
-        if used >= most:
-            return fail(f"routine {p.get('routine')} has already started a model {used} times today (its limit is {most}). "
-                        f"What the script found this time:\n{found[:1500]}")
-        try:                                # kept on the job first: a limit met by the model must not lose it
+        # Kept on the job first, before anything else can fail: the script may have marked what it found as seen, so a
+        # retry that ran it again would find nothing.
+        try:
             kept = api.call("POST", f"/api/jobs/{jid}/found", {"text": found}).get("ok")
         except (ApiError, Offline) as e:
             kept = False
             log(f"job {jid[:8]} routine {p.get('routine')}: what the script found could not be kept on the job ({e})")
         if not kept:                        # never run a model on findings a held retry would lose: they go in the failure
             return fail(f"what the script of routine {p.get('routine')} found could not be kept on its job, so no model "
-                        f"was started. What it found:\n{found[:1500]}")
+                        f"was started. What it found:\n{found[:20000]}")
+        most = int(p.get("max_model_runs_a_day") or 12)
+        try:
+            used = api.call("GET", f"/api/routines/{p.get('routine')}/model-runs-today")["count"]
+        except (ApiError, Offline) as e:
+            return fail(f"routine {p.get('routine')}: today's model runs could not be counted ({e}). What the script "
+                        f"found is kept on this job:\n{found[:20000]}")
+        if used >= most:
+            return fail(f"routine {p.get('routine')} has already started a model {used} times today (its limit is {most}). "
+                        f"What the script found this time:\n{found[:20000]}")
         job = {**job, "payload": {**p, "instruction": f"{p['instruction']}\n\n## What the script found\n\n{found}"}}
         p = job["payload"]
 

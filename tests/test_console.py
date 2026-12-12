@@ -3712,6 +3712,14 @@ def test_a_pass_after_fix_first_reads_only_what_changed_since_and_the_full_revie
         # one review of a ticket at a time: a full review asked beside it would clear findings it never had
         r2 = ask(h2)
         assert r2.status_code == 409 and "still waiting or running" in r2.json()["detail"]
+        with console.S.pool.connection() as c:
+            other = c.execute("select next_ticket_id() as t").fetchone()["t"]
+            store.append(c, console.S.owner, other, "ticket.created", {"fields": {**FIELDS, "id": other, "status": "open"}})
+        d = cli.review_request(NS(repo=str(repo), range=f"{h0}..{h2}", ticket=other, author_cli="claude", author_model="opus"))
+        for end in ("base", "head"):
+            d[f"{end}_archive"] = up(f"{other}-{end}.tar.gz", d.pop(f"{end}_tree"))
+        r3 = signed(client, remote["helper"], "POST", "/api/reviews", d)
+        assert r3.status_code == 409 and f"(on {tid})" in r3.json()["detail"]
         job = api.call("POST", "/api/jobs/claim")["job"]
         rv = job["payload"]["review"]
         assert rv["tier"] == 3 and rv["changed"] == ["notes.py"]    # bin/ in the whole change: still a hard change
@@ -3900,6 +3908,18 @@ def test_work_nobody_waits_on_waits_for_a_nearly_full_window_on_the_same_model_a
             pl = c.execute("select payload from jobs where id = %s", (rid,)).fetchone()["payload"]
             c.execute("update jobs set state = 'cancelled' where id = %s", (rid,))
         assert pl["found"] == "2 new mails"
+        # a routine a writer queued (before 0.9.87 refused it) is never handed out; a route_as no runner set is taken off
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            forged = store.enqueue_job(c, "helper", "routine", agent="helper", runner="runner-t", payload={"script": "x.py"})
+        assert api.call("POST", "/api/jobs/claim")["job"] is None
+        with console.S.pool.connection() as c:
+            assert c.execute("select state from jobs where id = %s", (forged,)).fetchone()["state"] == "failed"
+            marked = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t", payload={"instruction": "x", "route_as": "talk"})
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["id"] == str(marked) and "route_as" not in job["payload"]
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where id = %s", (marked,))
         # a model left empty is no model: the one the picker chose is kept through the wait
         with console.S.pool.connection() as c:
             empty = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t", payload={"instruction": "x", "model": ""})
@@ -4056,7 +4076,7 @@ def test_sut_now_prints_what_is_in_flight_from_the_ledger_so_no_job_edits_now_md
         run = store.enqueue_job(c, "helper", "call", agent="helper", ticket=tid, runner="runner-t", payload={"instruction": "go"})
         wait = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t", payload={"instruction": "later"})
         c.execute("update jobs set state = 'queued', not_before = now() + interval '2 hours', result = %s where id = %s",
-                  (console.Jsonb({"held": "claude sonnet is at 93% of its 5-hour usage window", "held_how": "window"}), wait))
+                  (console.Jsonb({"waits_window": "claude sonnet is at 93% of its 5-hour usage window", "window_cli": "claude"}), wait))
         c.execute("insert into code_reviews (id, ticket_id, state, kind, verdict, head, base, since, tool, model, done_at) "
                   "values (%s, %s, 'done', 'fix-check', 'ship', %s, %s, %s, 'codex', 'gpt-6.2-sol', now())",
                   (uuid.uuid4(), tid, "cd" * 20, "ef" * 20, "12" * 20))

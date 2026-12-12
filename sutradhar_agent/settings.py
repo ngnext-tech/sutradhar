@@ -188,6 +188,9 @@ def get(key: str, runner: str = ""):
                   data.get(key)):
         if found is None or found == "":
             continue
+        if key in ("job_timeout_seconds", "long_job_minutes", "window_wait_at") \
+                and str(found).strip().lower() in ("none", "never", "no limit"):
+            return 0                    # the words the page and this file take for "no limit", read as the parser reads them
         try:
             return type(default)(found)
         except (TypeError, ValueError):

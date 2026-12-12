@@ -1910,6 +1910,15 @@ async def signed(request: Request) -> tuple[str, dict]:
 RUNNERS: dict[str, bool] = {}       # writer name -> is a runner (a script writer named runner-...)
 
 
+def runner_writer(who: str) -> bool:
+    """Whether a writer is a runner: its name says so and it is registered as a script, not an agent."""
+    try:
+        runner_only(who)
+        return True
+    except HTTPException:
+        return False
+
+
 def runner_only(who: str) -> str:
     if not who.startswith("runner-"):
         raise HTTPException(403, "only a runner may do this")
@@ -2007,6 +2016,7 @@ def api_event(ctx=Depends(signed)):
             judged = proof.judge(new, exists, S.fetch)
             if judged["failed"]:
                 raise HTTPException(400, f"{tid}: {proof.refusal(judged)}")
+            lock_ticket(c, tid)             # a review asked at this moment is seen, never passed over
             blocked = review_blocks_closing(c, tid, list(change.get("evidence") or []) + had)
             if blocked:
                 raise HTTPException(400, f"{tid} is not closed: {blocked}")
@@ -2528,8 +2538,9 @@ def tool_can_run(cli: str, model: str = "", runner: str = "") -> tuple[bool, flo
         if out:
             return False, until             # out of credits or broken (None: tested again by itself), or at its limit
         held = c.execute("select min(not_before) as until from jobs where state = 'queued' and not_before > now() "
-                         "and result->>'held_cli' = %s and (%s = '' or lower(coalesce(result->>'held_model', '')) in ('', lower(%s)))",
-                         (cli, model, model)).fetchone()["until"]
+                         "and result->>'held_cli' = %s and (%s = '' or lower(coalesce(result->>'held_model', '')) in ('', lower(%s))) "
+                         "and (%s = '' or result->>'held_by' = %s)",
+                         (cli, model, model, runner, runner)).fetchone()["until"]
     if held:
         return False, held.timestamp()
     full = [w for (r, c_, m, win), w in WINDOWS.items() if c_ == cli and (not runner or r == runner)
@@ -2802,7 +2813,7 @@ def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None
     # finished last stands (found by the product's own review of 0.9.78: a ship asked later but finished first
     # cleared a fix first that came in after it).
     if c.execute("select 1 from code_reviews where ticket_id = %s and state in ('waiting', 'running') limit 1", (tid,)).fetchone():
-        return "its review has not finished; close it when the review has said ship"
+        return "its review has not finished; close it when a full review has said ship"
     r = c.execute("select state, verdict, head, kind, base from code_reviews where ticket_id = %s and state <> 'not-reviewed' "
                   "order by coalesce(done_at, created_at) desc, created_at desc limit 1", (tid,)).fetchone()
     if not r:
@@ -2998,8 +3009,15 @@ def api_review_ask(ctx=Depends(signed)):
         # while another is still running (a full review asked beside a fix-check would clear findings it never had).
         # The ticket's lock is taken first, so two asks at the same moment cannot both find none running.
         lock_ticket(c, tid)
+        c.execute("select pg_advisory_xact_lock(hashtextextended(%s, 0))", ("review-base:" + base[0],))
         if c.execute("select 1 from code_reviews where ticket_id = %s and state in ('waiting', 'running')", (tid,)).fetchone():
             raise HTTPException(409, f"a review of {tid} is still waiting or running; ask for the next one when it has ended")
+        # nor beside a review of any ticket from the same base: a ship of one clears what the other rejects
+        other = c.execute("select ticket_id from code_reviews where base = %s and state in ('waiting', 'running') limit 1",
+                          (base[0],)).fetchone()
+        if other:
+            raise HTTPException(409, f"a review from {base[0][:12]} (on {other['ticket_id']}) is still waiting or running; "
+                                     "ask for this one when it has ended")
         # 1: a ship covers the change it read. After a ticket's first review, a review starts where the ticket's
         # reviews started, or where a shipped one ended, so nothing slips in below the base the caller picks.
         if not accepted_commit(c, base[0]):
@@ -3043,7 +3061,8 @@ def api_review_ask(ctx=Depends(signed)):
         context = [f for f in elsewhere if f["head"] != head[0]]           # another commit from this base, still in hand
         earlier = "\n\n".join(f"## Review of {f['base'][:12]}..{f['head'][:12]}"
                               + (f" (on {f['ticket_id']})" if f.get("ticket_id") and f["ticket_id"] != tid else "")
-                              + f" said fix first\n\n{f['findings']}" for f in open_)
+                              + f" said fix first" + (f" ({f['why']})" if f.get("why") else "") + f"\n\n{f['findings']}"
+                              for f in open_)
         if context:
             earlier += ("\n\n# For context only: another commit from this base, rejected on a ticket not yet closed\n\n"
                         "These are not findings on this change. Read them only to see whether this change repeats them.\n\n"
@@ -3921,6 +3940,18 @@ def api_claim(ctx=Depends(signed)):
                       "where id = %s", (Jsonb(why), j["id"]))
             bring_back(c, j["id"], "failed", why)
             return {"job": None}
+        if j and j["kind"] in ("routine", "intake") and j.get("created_by") not in (S.console.name, S.owner.name):
+            # Only the console makes these (a routine's script runs under the runner's name), or the owner himself. One
+            # another writer queued before 0.9.87 refused it is never handed out: it fails, with the reason.
+            why = {"error": f"a {j['kind']} job is made by the console only; {j.get('created_by')} queued this one, so it "
+                            "was not run"}
+            c.execute("update jobs set state = 'failed', finished_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
+                      "where id = %s", (Jsonb(why), j["id"]))
+            return {"job": None}
+        if j and "route_as" in (j.get("payload") or {}) and not runner_writer(str(j.get("created_by") or "")):
+            # an ask split from his message is marked by a runner's intake alone: a mark from any other writer (one
+            # queued before 0.9.87 refused it) is taken off, so it gets no treatment of his
+            j = c.execute("update jobs set payload = payload - 'route_as' where id = %s returning *", (j["id"],)).fetchone()
         if j and any(k in (j.get("result") or {}) for k in ATTEMPT_MARKS):
             # What an earlier attempt was doing, and whether he was told it ran long, is not this attempt's.
             j = c.execute("update jobs set result = result - %s::text[] where id = %s returning *",

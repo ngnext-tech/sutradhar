@@ -93,6 +93,10 @@ def catalog_problem(got) -> str:
     model. One that cannot is passed over for the next, never read as a catalog with nothing in it."""
     if not isinstance(got, dict) or not isinstance(got.get("models"), list):
         return "it is not a catalog (an object with a list of models)"
+    if not isinstance(got.get("tiers", {}), dict) or not all(isinstance(v, dict) for v in got.get("tiers", {}).values()):
+        return "its tiers are not an object of tiers"
+    if not isinstance(got.get("sources", {}), dict) or not isinstance(got.get("efforts", []), list):
+        return "its sources or efforts are not what a catalog holds"
     def fits(r) -> bool:
         return (isinstance(r, dict) and isinstance(r.get("cli"), str) and isinstance(r.get("model"), str)
                 and all(isinstance(r.get(k, []), list) for k in ("tiers", "roles", "efforts"))

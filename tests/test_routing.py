@@ -495,3 +495,17 @@ def test_the_owners_files_are_protected_wherever_the_data_folder_is(monkeypatch)
         assert gate.protected(path), path
     assert not gate.protected(r"C:\Work\TeamData\notes\today.md") and not gate.protected(r"C:\Work\Other\models.json")
     assert gate.protected(r"D:\x\sutradhar-data\models.json")           # the usual name still counts
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_WORKING_COPY", r"C:\Work\Mirror")      # a working copy kept elsewhere
+    assert gate.protected(r"C:\Work\Mirror\models.json") and gate.protected(r"C:\Work\Mirror\tickets\T-0001.md")
+
+
+def test_none_in_the_settings_file_reads_as_none_and_a_catalogs_tiers_are_checked(tmp_path, monkeypatch):
+    """"none" in the file, which the document allows for window_wait_at, was read as no value and the default (90)
+    applied; and a catalog whose tiers were a list passed the checks and broke the picker."""
+    import json as _json
+    from sutradhar_agent import routing, settings
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    (tmp_path / "settings.json").write_text(_json.dumps({"window_wait_at": "none", "long_job_minutes": "never"}), encoding="utf-8")
+    settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
+    assert settings.get("window_wait_at") == 0 and settings.get("long_job_minutes") == 0
+    assert routing.catalog_problem({"models": [{"cli": "claude", "model": "sonnet", "tiers": [2]}], "tiers": []})

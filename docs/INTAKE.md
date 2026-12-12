@@ -90,9 +90,9 @@ with the reason. What this rests on: the standby shows him the working copy and 
 signs with his key kept there. A process on that machine that could write those files, or read his key, could put a
 question before him, or sign an answer, that he never saw; what stands in the way is the check before commands, which
 protects the working copy's tickets and the state folder (named by its path or by `LOCALAPPDATA` and `XDG_STATE_HOME`),
-and only for an agent's tool calls. It does not see a folder moved by `NG_NEXT_SUTRADHAR_STATE` or
-`NG_NEXT_SUTRADHAR_WORKING_COPY`, a data folder not named `sutradhar-data`, or a script that writes there without naming
-the path (`docs/GATE.md`, limits).
+and only for an agent's tool calls. It sees the data folder and a working copy wherever `NG_NEXT_SUTRADHAR_DATA` and
+`NG_NEXT_SUTRADHAR_WORKING_COPY` put them (0.9.87); it does not see a state folder moved by `NG_NEXT_SUTRADHAR_STATE`,
+or a script that writes there without naming the path (`docs/GATE.md`, limits).
 
 The same submission sent again (its response lost, the button pressed twice) starts nothing, on either console, while
 the page's script runs; on the standby it is then one signed write, whatever is retried. <!-- limit:plain-forms --> With the script off (known
