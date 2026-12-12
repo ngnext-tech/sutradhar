@@ -691,11 +691,13 @@ def waiting(request: Request, _: str = Depends(owner)):
 
 def lock_ticket(c: psycopg.Connection, tid: str) -> None:
     """One change to a ticket's state at a time, until the transaction ends: his answer and a job's outcome
-    coming back cannot cross (a ticket he has just closed is never put back on his list)."""
-    c.execute("select pg_advisory_xact_lock(hashtext('sutradhar.ticket:' || %s))", (tid,))
+    coming back cannot cross (a ticket he has just closed is never put back on his list). It is the very lock the
+    ledger takes for every event on the ticket (append_event), so a signed closing from anywhere waits for it too,
+    and there is one lock, never two taken in opposite orders."""
+    c.execute("select pg_advisory_xact_lock(hashtextextended(%s, 0))", (tid,))
 
 
-def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str) -> dict:
+def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub: str = "") -> dict:
     """Record the owner's answer in the owner's words, signed as the owner."""
     lock_ticket(c, tid)
     t = c.execute("select fields, status from tickets where id = %s", (tid,)).fetchone()
@@ -707,6 +709,8 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str) -> d
         kind, payload = decisions.owner_change(t["fields"], action, text)
     except ValueError as err:
         raise HTTPException(400, str(err))
+    if sub and payload.get("via") == "answer":
+        payload["sub"] = sub        # which submission of the form this was: the same one sent again starts nothing
     return store.append(c, S.owner, tid, kind, payload)
 
 
@@ -757,11 +761,13 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
     t = c.execute("select title from tickets where id = %s", (tid,)).fetchone()
     if not t:
         return {}
-    queued = work_waiting(c, tid)
-    if queued:
-        store.append(c, S.console, tid, "ticket.note", {"text": f"Answer added to the work already waiting for "
-                     f"{queued['agent']} (job {str(queued['id'])[:8]}): it reads this log when it starts. Nothing new was sent."})
-        return {"said": f"Added to the work already waiting for {queued['agent']}; the outcome will come back to this ticket."}
+    # An earlier answer's job not yet started carries his earlier words and their mode (a question answered only, or
+    # work to do): it is replaced by this one, which reads the whole log, never left to stand for it. Other work
+    # waiting on the ticket (an agent's call) keeps its own instruction and permissions and does not take his answer.
+    for old in c.execute("update jobs set state = 'cancelled' where state = 'queued' and created_by = 'owner' "
+                         "and ticket_id = %s and payload ? 'answer' returning id, agent", (tid,)).fetchall():
+        store.append(c, S.console, tid, "ticket.note", {"text": f"Job {str(old['id'])[:8]} for {old['agent']}, from an "
+                     "earlier answer, had not started: it is replaced by the job for this answer.", "job": str(old["id"])})
     agent = worker_of(c, tid)
     if not agent:
         store.append(c, S.console, tid, "ticket.note", {"text": "Answer recorded. Nobody was sent: no agent has worked "
@@ -773,6 +779,10 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
                "reply_thread": thread_of(agent), "for_owner": True, "answer": {"ticket": tid, "seq": seq},
                **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) else {})}
     store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid, runner=pr.runner or None, payload=payload, job_id=jid)
+    if not answer_job(c, jid, tid, seq):
+        # The id was already taken by a job that is not this answer's (a writer may choose its jobs' ids): this answer
+        # gets a fresh id, so it is never reported sent with no job of its own behind it.
+        jid = store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid, runner=pr.runner or None, payload=payload)
     store.append(c, S.console, tid, "ticket.note", {"text": f"Answer sent to {agent}, job {str(jid)[:8]}. "
                                                             "The outcome comes back to this ticket.", "job": str(jid)})
     return {"sent_to": agent, "job": str(jid), "said": f"Sent to {agent}; the outcome will come back to this ticket."}
@@ -851,6 +861,32 @@ def bring_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) 
     return True
 
 
+def answer_job(c: psycopg.Connection, jid: uuid.UUID, tid: str, seq: int) -> bool:
+    """True when that job is the one the console made for his answer at seq on this ticket."""
+    return bool(c.execute("select 1 from jobs where id = %s and created_by = 'owner' and ticket_id = %s "
+                          "and payload->'answer' = %s", (jid, tid, Jsonb({"ticket": tid, "seq": seq}))).fetchone())
+
+
+SUBMISSION = re.compile(r"[A-Za-z0-9-]{8,64}")
+
+
+def resubmitted(c: psycopg.Connection, tid: str, sub: str) -> tuple[dict, dict] | None:
+    """The same submission of the Answer form arriving again (its response was lost and the page sent it again, even
+    after the work it started has ended): what the first did, and nothing new. Each submission carries its own id."""
+    if not SUBMISSION.fullmatch(sub or ""):
+        return None
+    lock_ticket(c, tid)
+    e = c.execute("select seq from events where ticket_id = %s and writer = %s and kind = 'ticket.changed' "
+                  "and payload->>'sub' = %s order by seq desc limit 1", (tid, S.owner.name, sub)).fetchone()
+    if not e:
+        return None
+    j = c.execute("select id, agent from jobs where created_by = 'owner' and ticket_id = %s and payload->'answer' = %s "
+                  "order by created_at desc limit 1", (tid, Jsonb({"ticket": tid, "seq": e["seq"]}))).fetchone()
+    return {"seq": e["seq"]}, ({"sent_to": j["agent"], "job": str(j["id"]), "said": f"Already sent to {j['agent']}; "
+                               "not sent again. The outcome comes back to this ticket."} if j else
+                              {"said": "Already recorded; not recorded or sent again."})
+
+
 def repeated_answer(c: psycopg.Connection, tid: str, text: str) -> tuple[dict, dict] | None:
     """The same answer sent again while the work his last answer started has not ended (a response lost on the way
     and the form sent again, a second tab): what the first one did, and nothing new. A new answer in other words, or
@@ -861,8 +897,8 @@ def repeated_answer(c: psycopg.Connection, tid: str, text: str) -> tuple[dict, d
     p = (last or {}).get("payload") or {}
     if not last or p.get("via") != "answer" or " ".join(str(p.get("note") or "").split()) != " ".join(text.split()):
         return None
-    j = c.execute("select id, agent from jobs where id = %s and state in ('queued', 'claimed')",
-                  (uuid.uuid5(ANSWER_JOBS, f"answer:{tid}:{last['seq']}"),)).fetchone()
+    j = c.execute("select id, agent from jobs where created_by = 'owner' and ticket_id = %s and payload->'answer' = %s "
+                  "and state in ('queued', 'claimed')", (tid, Jsonb({"ticket": tid, "seq": last["seq"]}))).fetchone()
     if not j:
         return None
     return {"seq": last["seq"]}, {"sent_to": j["agent"], "job": str(j["id"]),
@@ -870,16 +906,16 @@ def repeated_answer(c: psycopg.Connection, tid: str, text: str) -> tuple[dict, d
 
 
 @app.post("/ticket/{tid}/answer")
-def answer(request: Request, tid: str, action: str = Form(...), text: str = Form(""),
+def answer(request: Request, tid: str, action: str = Form(...), text: str = Form(""), sub: str = Form(""),
            _: str = Depends(owner)):
     sent = {}
     with S.pool.connection() as c:      # his answer and the work it starts are stored together, or neither is
         try:
-            again = repeated_answer(c, tid, text) if action == "answer" else None
+            again = (resubmitted(c, tid, sub) or repeated_answer(c, tid, text)) if action == "answer" else None
             if again:
                 e, sent = again
             else:
-                e = owner_decision(c, tid, action, text)
+                e = owner_decision(c, tid, action, text, sub if SUBMISSION.fullmatch(sub or "") else "")
                 if action == "answer":
                     sent = answer_starts_work(c, tid, e["seq"], text)
         except psycopg.Error as err:
@@ -1568,11 +1604,24 @@ def api_event(ctx=Depends(signed)):
             if blocked:
                 raise HTTPException(400, f"{tid} is not closed: {blocked}")
         try:
+            answered = writer == "owner" and b.get("kind") == "ticket.changed" and p.get("via") == "answer"
+            replay = False
+            if answered:
+                # His answer from the standby: the ticket's lock first (the one the ledger takes); a replay of an answer
+                # already stored starts nothing (its first arrival did what it does, whatever the setting says now);
+                # an answer to a ticket closed since is refused, as the ticket page refuses it.
+                lock_ticket(c, tid)
+                replay = bool(c.execute("select 1 from event_index where id::text = %s",
+                                        (str(b.get("id") or ""),)).fetchone())
+                st = c.execute("select status from tickets where id = %s", (tid,)).fetchone()
+                if not replay and st and st["status"] in ("done", "dropped"):
+                    raise HTTPException(409, f"{tid} is {st['status']}: this answer from the standby was not applied. "
+                                             "Open the ticket; a note can still be added.")
             e = store.relay_event(c, d["body"], base64.b64decode(d["sig"]), d["key_id"])
             # An answer he gave on the standby console while the server could not be reached arrives here, signed by
             # him: it starts work as one given on the ticket page does, in the same transaction, so a failure leaves
             # it in the standby's outbox to be sent again instead of stored with nobody sent.
-            if e["writer"] == "owner" and b.get("kind") == "ticket.changed" and p.get("via") == "answer":
+            if answered and not replay:
                 answer_starts_work(c, e["ticket_id"], e["seq"], str(p.get("note") or ""))
         except psycopg.Error as err:
             raise db_error(err)

@@ -4293,7 +4293,28 @@ def test_an_answer_on_a_ticket_starts_work_and_the_outcome_comes_back_to_it(site
     with console.S.pool.connection() as c:
         j = c.execute("select agent, payload from jobs where ticket_id = 'T-0841' and state = 'queued'").fetchall()
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        jobs = c.execute("select count(*) as n from jobs where ticket_id = 'T-0841'").fetchone()["n"]
     assert [x["agent"] for x in j] == ["helper"] and "From the standby: ship it" in j[0]["payload"]["instruction"]
+
+    # 7. The same signed answer sent again (its response lost) starts nothing, whatever the setting says by then.
+    def standby(tid: str, words: str, body: str | None = None):
+        if body is None:
+            k, pl = decisions.owner_change({"status": "waiting-owner"}, "answer", words)
+            body = signing.make_body(console.S.owner.name, tid, k, pl)
+        return body, signed(client, remote["runner-t"], "POST", "/api/events", {
+            "body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id})
+    again = standby("T-0841", "", body)[1]
+    assert again.status_code == 200 and again.json()["seq"] == stored.json()["seq"]
+    with console.S.pool.connection() as c:
+        assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0841'").fetchone()["n"] == jobs
+
+    # 8. An answer from the standby to a ticket dropped since is refused, as the ticket page refuses it.
+    assert client.post("/ticket/T-0841/answer", data={"action": "drop", "text": "not needed"}, headers=fetch).status_code == 200
+    late = standby("T-0841", "Ship it after all")[1]
+    assert late.status_code == 409 and "dropped" in late.text
+    with console.S.pool.connection() as c:
+        assert c.execute("select status from tickets where id = 'T-0841'").fetchone()["status"] == "dropped"
+        assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0841'").fetchone()["n"] == jobs
 
 
 def test_a_reply_bound_in_a_chat_reaches_its_ticket_and_the_last_job_brings_it_back(site, monkeypatch):
@@ -4402,15 +4423,16 @@ def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_
 
     first, again = answer("Ship it").json(), answer(" Ship  it ").json()          # the response lost, the form sent again
     assert first["sent_to"] == "helper" and again["job"] == first["job"] and again["said"].startswith("Already sent to helper")
-    more = answer("And tell the client").json()                                 # other words while that work still waits
-    assert "sent_to" not in more and more["said"].startswith("Added to the work already waiting")
-    assert Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")["job"]["id"] == first["job"]
+    more = answer("And tell the client").json()          # other words while that work still waits: they replace it
+    assert more["sent_to"] == "helper" and more["job"] != first["job"]
+    assert Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")["job"]["id"] == more["job"]
     with console.S.pool.connection() as c:
-        n = c.execute("select count(*) as n from jobs where ticket_id = 'T-0846'").fetchone()["n"]
+        n = c.execute("select count(*) as n from jobs where ticket_id = 'T-0846' and state <> 'cancelled'").fetchone()["n"]
+        replaced = c.execute("select state from jobs where id = %s", (uuid.UUID(first["job"]),)).fetchone()["state"]
         events = c.execute("select count(*) as n from events where ticket_id = 'T-0846'").fetchone()["n"]
-    assert n == 2      # the earlier job and his first answer's, nothing more
-    assert answer("And tell the client").json()["said"].startswith("Sent to helper")   # not his last answer: a new one
-    assert answer("Ship it").json()["said"].startswith("Added to the work already waiting")  # not his last answer either
+    assert n == 2 and replaced == "cancelled"     # the earlier job and his last answer's; the first answer's replaced
+    assert answer("And tell the client").json()["said"].startswith("Already sent to helper")   # his last answer, running
+    assert answer("Ship it").json()["said"].startswith("Sent to helper")   # other words while work runs: a new job
     with console.S.pool.connection() as c:
         assert c.execute("select count(*) as n from events where ticket_id = 'T-0846'").fetchone()["n"] > events
         c.execute("update jobs set state = 'cancelled' where ticket_id = 'T-0846' and state in ('queued', 'claimed')")
@@ -4516,3 +4538,65 @@ def test_a_review_asked_from_inside_a_job_does_not_wait_for_that_job(site):
     finally:
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+def test_an_answer_keeps_its_own_job_mode_and_submission(site):
+    """Third review of 0.9.84 (findings 2, 5, 6): an Answer was absorbed by an agent's queued call and kept that call's
+    write access and words; the same form submission sent again after its work had ended started the work again; and
+    a job id already taken by a writer's job left the Answer reported sent with no job of its own."""
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    fetch = {"X-Requested-With": "fetch"}
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0861", "ticket.created", {"fields": dict(FIELDS, id="T-0861", title="Address")})
+        done = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0861", runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (done,))
+        call = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0861", payload={"instruction": "change the address"})
+
+    def answer(text: str, sub: str = ""):
+        return client.post("/ticket/T-0861/answer", data={"action": "answer", "text": text, "sub": sub}, headers=fetch)
+
+    # 2. His question is not absorbed by the agent's queued call: it gets its own job, read-only, and the call is untouched.
+    q = answer("Can you change the address?").json()
+    assert q["sent_to"] == "helper"
+    with console.S.pool.connection() as c:
+        mine = c.execute("select payload from jobs where id = %s", (uuid.UUID(q["job"]),)).fetchone()["payload"]
+        theirs = c.execute("select state, payload from jobs where id = %s", (call,)).fetchone()
+    assert mine.get("answer_only") is True and "Can you change the address?" in mine["instruction"]
+    assert theirs["state"] == "queued" and theirs["payload"] == {"instruction": "change the address"}
+    # His next answer, work to do, replaces the queued read-only one and is not read-only.
+    go = answer("Go ahead and change it").json()
+    with console.S.pool.connection() as c:
+        old = c.execute("select state from jobs where id = %s", (uuid.UUID(q["job"]),)).fetchone()["state"]
+        new = c.execute("select payload from jobs where id = %s", (uuid.UUID(go["job"]),)).fetchone()["payload"]
+    assert old == "cancelled" and "answer_only" not in new
+
+    # 5. The same submission sent again after its work has ended starts nothing new.
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where ticket_id = 'T-0861' and state in ('queued', 'claimed')")
+        store.append(c, console.S.console, "T-0861", "ticket.changed",
+                     {"set": {"status": "waiting-owner", "waiting_on": "owner"}})
+    first = answer("Ship the change", sub="sub-0861-aaaa").json()
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (uuid.UUID(first["job"]),))
+        before = c.execute("select count(*) as n from jobs where ticket_id = 'T-0861'").fetchone()["n"]
+        events = c.execute("select count(*) as n from events where ticket_id = 'T-0861'").fetchone()["n"]
+    again = answer("Ship the change", sub="sub-0861-aaaa").json()
+    assert again["job"] == first["job"] and again["said"].startswith("Already sent")
+    with console.S.pool.connection() as c:
+        assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0861'").fetchone()["n"] == before
+        assert c.execute("select count(*) as n from events where ticket_id = 'T-0861'").fetchone()["n"] == events
+
+    # 6. The job id his answer would take is already a writer's job: his answer gets its own job all the same.
+    with console.S.pool.connection() as c:
+        seq = c.execute("select max(seq) as s from events where ticket_id = 'T-0861'").fetchone()["s"] + 1
+        taken = uuid.uuid5(console.ANSWER_JOBS, f"answer:T-0861:{seq}")
+        store.enqueue_job(c, "helper", "call", agent="helper", payload={"instruction": "something else"}, job_id=taken)
+        c.execute("update jobs set state = 'done' where id = %s", (taken,))
+    got = answer("And the billing address").json()
+    assert got["job"] != str(taken)
+    with console.S.pool.connection() as c:
+        j = c.execute("select created_by, ticket_id, payload from jobs where id = %s", (uuid.UUID(got["job"]),)).fetchone()
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert j["created_by"] == "owner" and j["ticket_id"] == "T-0861" and j["payload"]["answer"]["seq"] == seq

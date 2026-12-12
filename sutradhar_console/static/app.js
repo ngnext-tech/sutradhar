@@ -201,7 +201,16 @@
       if (given.busy()) { out.hidden = false; out.classList.add("bad"); out.textContent = "A file is still being sent. Wait for it, then press again."; return; }
       var buttons = form.querySelectorAll(".acts > button");
       buttons.forEach(function (b) { b.disabled = true; });
-      post(form.getAttribute("action"), { action: action, text: withFiles(text.value, given) }).then(function (j) {
+      // One id per submission, kept until it is saved: pressing again after a lost response sends the same one, and
+      // the server then starts nothing new, even when the work the first one started has ended.
+      var words_now = withFiles(text.value, given);
+      if (!form.dataset.sub || form.dataset.subText !== action + "\n" + words_now) {
+        form.dataset.sub = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+          : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+        form.dataset.subText = action + "\n" + words_now;
+      }
+      post(form.getAttribute("action"), { action: action, text: words_now, sub: form.dataset.sub }).then(function (j) {
+        delete form.dataset.sub; delete form.dataset.subText;
         given.clear();
         out.hidden = false; out.classList.remove("bad");
         out.textContent = j.queued ? "Kept on this machine. It is stored when " + server + " is back."

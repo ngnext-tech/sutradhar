@@ -493,3 +493,11 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the rule was in the file and the function that reads rules returned it for a review, but a review never reaches the code that asks that function: the runner hands a review to its own handler before routing, and the review's effort comes from the console's chooser, which did not read the rules. And a rule's effort was a fixed value, so the same rule would have raised a small review to `high`.
 - Wrong model: "the rule is found, so it applies"; the check stopped at the lookup instead of following one piece of work of that kind to the value it runs with.
 - Rule: a rule is proven by the value the work runs with, for each kind of work it names, not by the lookup. A limit the owner states ("no more than") is built as a ceiling that never raises.
+
+## 2026-12-12: an Answer could be taken by other work, replayed into work, or re-run by a retry
+
+- Expected: each Answer he gives starts exactly one job of its own, in the mode his words ask for, and nothing else starts it again.
+- Happened: an Answer that found any queued job on the ticket was folded into it, so it kept that job's write access or its read-only mode and its old words. A standby Answer sent again ran the dispatch again even though the ledger returned the stored event, and one for a ticket dropped meanwhile was applied and started work. A form sent again after its first job had ended started a second job, since the check only looked at running work. A job id chosen from the answer could already belong to a writer's job, and the console still said "sent". The console's ticket lock and the ledger's per-ticket lock were two locks, taken in opposite orders on two paths, so a closing could slip between the console's read and its write.
+- Wrong model: "the same words, or work already waiting, means the same intent"; "an id I derive is mine"; "replay is safe because the database is idempotent" (the database was, the step after it was not).
+- Rule: an owner action carries its own identity (a submission id, the event id) and every step after the store checks that identity, not the words or the queue. A derived job id is checked to be the job made, before saying it was made. A process takes the one lock the database takes, never a second lock of its own for the same thing.
+
