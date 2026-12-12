@@ -182,7 +182,8 @@ def limit_text(cli: str, runner: str, jobs: int, until: dt.datetime, model: str 
     at = when_words(until)
     return (f"{tool_words(cli, model)} has reached its {window + ' ' if window else ''}usage limit on {runner or 'a runner'}. "
             f"{jobs} job{'' if jobs == 1 else 's'} wait{'s' if jobs == 1 else ''} for it and start{'s' if jobs == 1 else ''} again "
-            f"by {'itself' if jobs == 1 else 'themselves'} at about {at}.")
+            f"by {'itself' if jobs == 1 else 'themselves'} at about {at} (one your answer started that already changed its ticket comes "
+            "back to you instead).")
 
 
 def sweep(c, now: float) -> dict:
@@ -1010,9 +1011,11 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
                             (tid, j["agent"] or "", since, after if made_for.get("ticket") == tid else 0)).fetchone()
             read = [said] if said and (put or only) else []
             for h in c.execute("select id, kind, agent, ticket_id, payload, created_at, claimed_at, created_by, state, result "
-                               "from jobs where id <> %s and state = 'done' and result->'outcome_waits' ? %s "
+                               "from jobs where id <> %s and state in ('done', 'failed') and result->'outcome_waits' ? %s "
                                "order by finished_at", (jid, tid)).fetchall():
-                h_said, h_noted = final_answer(c, tid, h, h["result"] or {})
+                # A failed one's reason is on the ticket already; this outcome decides the ticket, so its mark goes too
+                # (else the sweep would later pull back a ticket this work parked on purpose).
+                h_said, h_noted = final_answer(c, tid, h, h["result"] or {}) if h["state"] == "done" else ("", True)
                 if h_said:
                     read.append(h_said)
                     if not h_noted:
@@ -1030,11 +1033,16 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
         else:
             text = (f"Job {short} ({who}) ended without writing its outcome to this ticket. "
                     + ("Its answer is the note above." if noted or not said else f"Its answer: {said[:1500]}"))
-        # A failed job his answer was for (his Answer, or his chat reply bound to it) brings the ticket back whatever
-        # its earlier attempt left it as (waiting-outside, for one): his instruction is otherwise lost with nobody told.
+        # A failed job his answer was for (his Answer, or his chat reply bound to it), this one or one held for this
+        # ticket, brings it back whatever its earlier attempt left it as (waiting-outside, for one), now or when the other
+        # work on it ends: his instruction is otherwise lost with nobody told.
         his = made_for.get("ticket") == tid or (mine and tid in tids[1 if j["ticket_id"] else 0:])
-        if (t["status"] == "open" or (state == "failed" and his and t["status"] not in ("done", "dropped", "waiting-owner"))) \
-                and not heard and not busy:
+        owed = (state == "failed" and his) or bool(c.execute(
+            "select 1 from jobs where id <> %s and state = 'failed' and created_by = 'owner' and result->'outcome_waits' ? %s "
+            "and (payload->'answer'->>'ticket' = %s or (kind = 'talk' and payload->'bound' @> %s)) limit 1",
+            (jid, tid, tid, Jsonb([{"id": tid}]))).fetchone())
+        returns = t["status"] == "open" or (owed and t["status"] not in ("done", "dropped", "waiting-owner"))
+        if returns and not heard and not busy:
             # The answers of other jobs that ended on it while this one was going are read with this one, and the
             # owner reads those the ticket does not already hold.
             held = c.execute("select id, kind, agent, ticket_id, payload, created_at, claimed_at, created_by, state, result "
@@ -1061,7 +1069,7 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
                 ask_review(c, reviewer, {"ticket_id": tid, "seq": e["seq"]},
                            proof.REVIEW_OUTBOUND.format(tid=tid, who=who))
             continue
-        if t["status"] == "open" and not heard and busy:
+        if returns and not heard and busy:
             waits_on(c, jid, tid, True)         # the ticket comes back when that work ends, or stops moving
         else:
             waits_on(c, jid, tid, False)

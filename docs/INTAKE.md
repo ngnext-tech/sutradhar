@@ -106,7 +106,8 @@ agent's final answer is put on the ticket, and on each ticket his reply was boun
 anyone but the console, since it started, moving the ticket's status to another than it had (a status set to what it already was, evidence alone, new or
 old, a changed next step or another field alone
 is progress, not an outcome; a decision on a ticket is its status: done, in his hands, dropped), the console puts the
-reason it failed there, and a ticket still open goes back on
+reason it failed there, and a ticket still open goes back on (one his answer was for goes back from any status but
+done, dropped or already his, once no other work on it is moving, unless that work decided it meanwhile)
 his Waiting list with the next step "Read the outcome of job ID and say what next". "Since it started" is by the server's clock, and his own Answer that
 made the job never counts as the job having reported, so a job given up after three attempts (its runner's machine
 kept stopping) brings the ticket back too. While other work on the same ticket is still queued or running, the last of

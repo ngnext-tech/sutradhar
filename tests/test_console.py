@@ -5549,6 +5549,76 @@ def test_a_reply_bound_to_two_tickets_is_stopped_alike_whenever_one_closes_and_h
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
 
+def test_a_failed_answer_brings_its_ticket_back_after_other_work_and_not_over_a_decision(site, monkeypatch):
+    """His Answer's job failed (its earlier attempt had set the ticket waiting on someone outside) while another job on
+    the ticket was queued: it was not brought back then, nor marked to come back, so it stayed off his list for good.
+    And a failed Answer job's mark outlived a later job that parked the ticket on purpose, so the sweep pulled it back.
+    Now it comes back when the other work ends without deciding, and a decision clears the mark. A different writer's
+    change, and a bound turn changed by two writers, are each named as what they are."""
+    client, console, remote, _ = site
+    helper = Via(client, remote["helper"])
+    api = Via(client, remote["runner-t"])
+    from sutradhar_agent import adapters, runner
+
+    def setup(tid: str, status: str) -> tuple:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(
+                FIELDS, id=tid, title="Vendor", status="waiting-owner", waiting_on="owner", next_step="Send the form?")})
+            e = store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "open", "waiting_on": ""},
+                                                                        "note": "Send it, then update the price list", "via": "answer"})
+            j1 = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, payload={
+                "instruction": "act", "answer": {"ticket": tid, "seq": e["seq"]}})
+            j2 = store.enqueue_job(c, "helper", "call", agent="helper", ticket=tid, payload={"instruction": "other work"})
+            c.execute("update jobs set state = 'claimed', claimed_at = now() - interval '2 minutes' where id = %s", (j1,))
+        if status != "open":
+            helper.event(tid, "ticket.changed", {"set": {"status": status, "waiting_on": "the vendor", "next_step": "Form sent"}})
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'failed', finished_at = now() where id = %s", (j1,))
+            assert console.outcome_back(c, j1, "failed", {"error": "does not carry on by itself"}) == []   # other work waits
+            assert "outcome_waits" in c.execute("select result from jobs where id = %s", (j1,)).fetchone()["result"]
+            c.execute("update jobs set state = 'claimed', claimed_at = now() where id = %s", (j2,))
+        return j1, j2
+
+    def status(tid: str) -> str:
+        with console.S.pool.connection() as c:
+            return c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"]
+    # A: left waiting on the vendor; the other job ends without deciding: the ticket comes back to him.
+    j1, j2 = setup("T-0939", "waiting-outside")
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (j2,))
+        assert console.outcome_back(c, j2, "done", {"said": "Checked the logs."}) == ["T-0939"]
+    assert status("T-0939") == "waiting-owner"
+    # B: open when his job failed; the other job then parks it with the vendor: that decision stands.
+    j1, j2 = setup("T-0938", "open")
+    helper.event("T-0938", "ticket.changed", {"set": {"status": "waiting-outside", "waiting_on": "the vendor"}})
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (j2,))
+        console.outcome_back(c, j2, "done", {"said": "Sent; waiting on the vendor."})
+        assert "outcome_waits" not in (c.execute("select result from jobs where id = %s", (j1,)).fetchone()["result"] or {})
+        console.release_waits(c)
+    assert status("T-0938") == "waiting-outside"
+    # A different writer's change after his Answer is named as such; a bound turn changed by two writers is not
+    # called its own agent's.
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0937", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0937", title="Which", status="waiting-owner", waiting_on="owner", next_step="Use staging?")})
+        e = store.append(c, console.S.owner, "T-0937", "ticket.changed", {"set": {"status": "open"}, "note": "Yes", "via": "answer"})
+        store.append(c, console.S.console, "T-0937", "ticket.changed", {"set": {"next_step": "Use production?"}})
+    job = {"id": str(uuid.uuid4()), "kind": "call", "created_by": "owner", "agent": "helper", "ticket_id": "T-0937",
+           "attempts": 1, "payload": {"answer": {"ticket": "T-0937", "seq": e["seq"]}}}
+    what, why = runner.answer_stands(job, api)
+    assert what == "changed" and "changed by console" in why and "own agent" not in why
+    with console.S.pool.connection() as c:
+        f = store.append(c, console.S.owner, "T-0936", "ticket.created", {"fields": dict(FIELDS, id="T-0936", title="Two", status="open")})
+    helper.event("T-0936", "ticket.changed", {"set": {"next_step": "x"}})
+    turn = {"id": str(uuid.uuid4()), "kind": "talk", "created_by": "owner", "agent": "helper", "payload": {"bound": [
+        {"id": "T-0937", "title": "Which", "seq": e["seq"]}, {"id": "T-0936", "title": "Two", "seq": f["seq"]}]}}
+    told = runner.bound_stops(runner.open_bound(turn, api))
+    assert "someone else" in told and "own agent" not in told
+
+
 def test_a_job_taken_back_while_its_check_was_proven_is_not_run(site, monkeypatch):
     """The proof of the check can take minutes; nothing said the job was alive meanwhile, the sweep put it back, another
     runner could take it, and the first went on and ran it too: the same approved work twice. The claim is kept alive

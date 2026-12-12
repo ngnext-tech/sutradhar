@@ -546,7 +546,7 @@ def open_bound(job: dict, api: Client) -> dict:
             gone.append(b)
         elif by:
             changed.append(f"{b.get('id')} (by {by})")
-            own = own or by == job.get("agent")
+            own = (own if changed[:-1] else True) and by == job.get("agent")      # only when every change is its own
         else:
             keep.append(b)
     if unread or changed:

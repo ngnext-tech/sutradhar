@@ -809,3 +809,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: it named every queued write of others, an import included, which the page does not apply.
 - Wrong model: "queued on this machine means shown"; only what was applied was shown.
 - Rule: name as seen only what the reader was actually shown.
+
+## 2026-12-12: a retry told by its attempt number
+
+- Expected: a job that was held for a usage limit, then run again, is known as a later run of the same job.
+- Happened: the true reason ("its own agent changed it; it does not carry on by itself") was given only above attempt one, but a hold gives the attempt back, so a held job said "nothing was done" after half the work.
+- Wrong model: "attempts counts runs"; it counts claims the console did not give back.
+- Rule: read what a counter counts in every place that changes it before testing against it; here, say what is true for any attempt.
+
+## 2026-12-12: a rule widened in one branch and not in its twin
+
+- Expected: a failed job his answer was for brings its ticket back whatever it was left as.
+- Happened: the bring-back branch was widened, but its twin (mark the ticket to come back when other work ends) still asked for an open ticket, so with other work queued it never came back; and a later decision did not clear the failed job's mark, so the sweep pulled a parked ticket back.
+- Wrong model: "the condition is in one place"; the same condition guarded now-and-later, and the mark had its own clearing rule.
+- Rule: when a condition changes, find each branch that tests it and each place that clears what it set.
