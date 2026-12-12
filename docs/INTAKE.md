@@ -70,7 +70,10 @@ standby keeps it aside in its list of refused writes, with the reason. The stand
 writes queued on that machine already applied (an agent's question asked while the server was away), and its Answer
 names those writes: they reach the server first, and are not counted as changed after he read the ticket. A write
 queued after the page was drawn is not named, and still refuses it. His own changes (a note, an answer in another
-tab) do not count. Not guaranteed yet (known limit, to be lifted in 0.9.85): a write the standby's Answer names that the
+tab) do not count. The same is asked again as the job starts: when anyone but him changed the ticket after his Answer
+(the job waited for a runner, and an agent changed the question meanwhile), nothing is done, and the ticket comes back
+to him with the reason; when it was closed after the job was claimed, the job ends unrun; and when the ticket cannot
+be read to know, nothing is done either. A chat reply bound to tickets that cannot all be read is not acted on. Not guaranteed yet (known limit, to be lifted in 0.9.85): a write the standby's Answer names that the
 server then refuses (its writer's key retired while that machine was away, for one) is still left out of the check, so
 that Answer can be taken against the question before it.
 

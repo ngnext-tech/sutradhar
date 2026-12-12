@@ -1956,11 +1956,17 @@ def api_tickets(status: str = "", lane: str = "", ctx=Depends(signed)):
 
 
 @app.get("/api/tickets/{tid}")
-def api_ticket(tid: str, log: int = 8, ctx=Depends(signed)):
+def api_ticket(tid: str, log: int = 8, since: int | None = None, but: str = "", ctx=Depends(signed)):
+    """A ticket, its last log lines, and with `since` (an event number) who last changed it after that event, other
+    than the owner and the writer `but` ("" when nobody did): a runner asks it before acting on his Answer, given at
+    that event, so a question changed since is not taken as answered."""
     with S.pool.connection() as c:
         t = c.execute("select id, fields, last_seq, updated_at from tickets where id = %s", (tid,)).fetchone()
         if not t:
             raise HTTPException(404, "no such ticket")
+        after = c.execute("select writer from events where ticket_id = %s and seq > %s and kind in "
+                          "('ticket.changed', 'ticket.imported') and writer <> %s and writer <> %s order by seq desc limit 1",
+                          (tid, since, S.owner.name, but)).fetchone() if since is not None else None
         ev = c.execute("select seq, at, writer, kind, payload from events where ticket_id = %s "
                        "order by seq desc limit %s", (tid, max(1, min(log, 50)))).fetchall()
     lines = []
@@ -1971,7 +1977,8 @@ def api_ticket(tid: str, log: int = 8, ctx=Depends(signed)):
         else:
             lines.append({"seq": e["seq"], "writer": e["writer"], "at": e["at"].isoformat(),
                           "text": describe(e)})
-    return {"id": t["id"], "fields": t["fields"], "last_seq": t["last_seq"], "log": lines}
+    return {"id": t["id"], "fields": t["fields"], "last_seq": t["last_seq"], "log": lines,
+            **({"changed_by": after["writer"] if after else ""} if since is not None else {})}
 
 
 @app.get("/api/pending")

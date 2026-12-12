@@ -5237,6 +5237,73 @@ def test_a_reply_bound_to_two_tickets_is_not_handed_out_while_one_is_closed(site
     assert runner.outcome_part({**told, "ticket_id": None}, told["payload"]) == ""
 
 
+def test_an_answer_is_not_acted_on_when_its_ticket_changed_or_closed_before_the_job_began(site, monkeypatch):
+    """He answered Yes to "Use staging?" while the runner was away; before it took the job, another agent changed the
+    question to "Use production?". The runner loaded the ticket as it stood and acted on his Yes. And a ticket he closed
+    after a runner had claimed his Answer's job still had it run. As the job starts, the runner asks whether anyone but
+    him changed the ticket after his Answer, and whether it is closed: a changed ticket comes back to him with the
+    reason and nothing is done; a closed one ends the job unrun. A reply bound to a ticket that cannot be read is not
+    acted on either."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    other = Via(client, remote["helper"])
+    from sutradhar_agent import adapters, runner
+    from sutradhar_agent.client import ApiError
+    ran = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda *a, **k: ran.append(a) or adapters.Result(True, "Done.", 0))
+
+    def answered(tid: str) -> tuple[str, dict]:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(
+                FIELDS, id=tid, title="Which server", status="waiting-owner", waiting_on="owner", next_step="Use staging?")})
+            e = store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "open", "waiting_on": ""},
+                                                                        "note": "Yes", "via": "answer"})
+            jid = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, runner="runner-t",
+                                    payload={"instruction": "act on his answer", "answer": {"ticket": tid, "seq": e["seq"]}})
+        got = api.call("POST", "/api/jobs/claim")["job"]
+        assert got and got["id"] == str(jid)
+        return str(jid), got
+
+    def state(jid: str) -> tuple[str, str]:
+        with console.S.pool.connection() as c:
+            j = c.execute("select state, result from jobs where id = %s", (jid,)).fetchone()
+            return j["state"], json.dumps(j["result"])
+
+    jid, got = answered("T-0957")
+    other.event("T-0957", "ticket.changed", {"set": {"next_step": "Use production?"}})
+    runner.handle(got, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        t = c.execute("select status from tickets where id = 'T-0957'").fetchone()
+    assert ran == [] and state(jid)[0] == "failed" and "changed by helper" in state(jid)[1] and t["status"] == "waiting-owner"
+    jid, got = answered("T-0958")
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-0958", "ticket.changed", {"set": {"status": "dropped", "evidence": ["not needed"]}})
+    runner.handle(got, api, "runner-t", 60)
+    assert ran == [] and state(jid)[0] == "done" and "was closed" in state(jid)[1]
+    jid, got = answered("T-0959")          # nothing changed: it runs
+    runner.handle(got, api, "runner-t", 60)
+    assert len(ran) == 1
+    # A bound reply whose ticket cannot be read now is not acted on.
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        bid = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={
+            "thread": console.thread_of("helper"), "text": "yes", "bound": [{"id": "T-0959", "title": "Which server"}]})
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    real = api.call
+
+    def flaky(method, path, *a, **k):
+        if method == "GET" and path.startswith("/api/tickets/T-0959"):
+            raise ApiError(503, "the database is restarting")
+        return real(method, path, *a, **k)
+    api.call = flaky
+    runner.handle(got, api, "runner-t", 60)
+    api.call = real
+    assert len(ran) == 1 and state(str(bid))[0] == "failed" and "could not all be read" in state(str(bid))[1]
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_a_job_taken_back_while_its_check_was_proven_is_not_run(site, monkeypatch):
     """The proof of the check can take minutes; nothing said the job was alive meanwhile, the sweep put it back, another
     runner could take it, and the first went on and ran it too: the same approved work twice. The claim is kept alive
