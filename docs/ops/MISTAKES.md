@@ -627,3 +627,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the standby wrote the submission's key (the receipt that stops a second write) before the write itself; with a nearly full disk the key was kept and the write failed, so pressing Answer again found the key and reported a kept answer that was never kept. A failed write could also leave half an envelope in the outbox.
 - Wrong model: "two small writes, either order"; the second one is the reason the first may be trusted.
 - Rule: write the thing first, whole (to a temporary name, then rename), and the record that it exists after; make a repeat harmless rather than impossible.
+
+## 2026-12-12: a guard fixed on the platform the tests do not run on
+
+- Expected: the Windows ledger command (`bin/sut.cmd`) keeps a relative PYTHONPATH entry out, and a test fails if it stops doing so.
+- Happened: the filter was added to `sut.cmd`, but the only tests of the rule ran `bin/sut` with sh and skipped on Windows; nothing ran the `.cmd`, so removing its comparison left every suite green.
+- Wrong model: "the shell wrapper is tested, and the .cmd does the same thing"; two files carrying one rule are two things to test.
+- Rule: every copy of a security rule has a test that runs that copy, on the platform it runs on; one that can only run there says so and is run there before a release.

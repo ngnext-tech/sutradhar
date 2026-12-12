@@ -410,6 +410,36 @@ def test_the_sut_wrapper_never_imports_from_the_folder_it_is_run_in(tmp_path):
     assert r.returncode == 0 and "hostile" not in r.stdout + r.stderr, r.stdout + r.stderr
 
 
+def test_the_windows_wrapper_carries_only_absolute_entries_of_the_python_path(tmp_path):
+    """`bin/sut.cmd` drops an empty or relative entry of PYTHONPATH (".", "rel"), which Python reads as the folder it is
+    run in even under -P, and keeps an absolute one. Nothing ran the .cmd: removing its comparison left the suite green,
+    and a project folder's own json.py would have been imported by the ledger command. Run by cmd, so on Windows only."""
+    import os
+    import subprocess
+    import sys
+    if os.name != "nt":
+        pytest.skip("sut.cmd is run by cmd, on Windows")
+    repo = Path(__file__).resolve().parent.parent
+    wrapper = repo / "bin" / "sut.cmd"
+    keep = tmp_path / "kept"
+    keep.mkdir()
+    (tmp_path / "rel").mkdir()
+    for d in (tmp_path, tmp_path / "rel"):
+        (d / "json.py").write_text("raise SystemExit('hostile json imported')\n", encoding="utf-8")
+    given = f".;;rel;{keep}"
+    # 1. A stand-in for Python that prints the path it was handed: exactly the repository, then the absolute entry.
+    shim = tmp_path / "shim" / "py.cmd"
+    shim.parent.mkdir()
+    shim.write_text("@echo off\r\necho PATH=[%PYTHONPATH%]\r\n", encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": given, "NG_NEXT_SUTRADHAR_PYTHON": str(shim)}
+    r = subprocess.run(["cmd", "/d", "/c", str(wrapper), "--version"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.stdout.strip() == f"PATH=[{wrapper.parent}\\..;{keep}]", r.stdout + r.stderr
+    # 2. The real Python, run in a folder holding a json.py of its own: the ledger command does not import it.
+    env = {**os.environ, "PYTHONPATH": given, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable}
+    r = subprocess.run(["cmd", "/d", "/c", str(wrapper), "--version"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and "hostile" not in r.stdout + r.stderr, r.stdout + r.stderr
+
+
 def test_a_windows_spelling_in_the_python_path_is_not_a_folder_of_the_job_on_linux(tmp_path):
     """Review 2038ed37 #12: `bin/sut` kept a UNC entry (\\\\fileserver\\tools) and a drive entry (C:\\x) on Linux, where
     Python reads each as a folder name relative to the job's current folder: a checkout holding such a folder supplied
