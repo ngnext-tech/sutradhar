@@ -98,10 +98,13 @@ The same submission sent again (its response lost, the button pressed twice) sta
 the page's script runs; on the standby it is then one signed write, whatever is retried. <!-- limit:plain-forms --> With the script off (known
 limit, to be lifted in a later release) the forms carry no submission id, on either console: the same form sent again after a
 lost response is a second write, and can start a second job (on the main console, once the first job has ended with the
-ticket still open; on the standby, once a runner has taken the first). A new Answer while the job of his earlier one is waiting to run (not started yet, held for a limit, or put back)
-replaces that job with one that carries every answer of his not yet acted on, oldest first in its own words; it is
-work to do if any of them was, so a question never takes back a go-ahead that has not started (0.9.87). The ticket's
-log says which job it replaced, and the page says it went with the earlier answer. Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
+ticket still open; on the standby, once a runner has taken the first). Each Answer keeps its own job: its own words, the version of the ticket it was given on, and its own mode. A new
+Answer while the job of his earlier one waits replaces it only when that job was to answer a question of his,
+read-only, and no runner ever took it; the new job is shown the ticket's last eight log lines, which hold that
+question. A go-ahead that waits is never replaced or narrowed: a later Answer, a question included, gets its own job,
+which runs after it (0.9.87), and a job a runner took and held, which may have done part of its work, is never
+replaced. The ticket's log says which job was replaced, and the page says when the new one runs after earlier work.
+Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
 begun cancels that job, and the ticket says so; a runner never takes such a job. The same holds for the other way
 his answer starts work, a short reply in an agent's chat bound to tickets before a runner took the turn: a ticket
 closed in the meantime is taken off that turn, with a note on the ticket, and a turn left bound to nothing open is

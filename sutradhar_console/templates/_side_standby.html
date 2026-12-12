@@ -8,11 +8,18 @@
 <a class="row waitrow{{ ' on' if tab == 'waiting' }}" href="/waiting" title="Waiting on you"><span class="glyph"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 13h4l2 3h4l2-3h4"/><path d="M5 13l2-7h10l2 7v6H5z"/></svg></span><span class="nm">Waiting on you</span>{% if waiting_count %}<b class="n">{{ waiting_count }}</b>{% endif %}</a>
 <p class="lbl"><span>{{ "In the main console" if home_up else "Needs " ~ server_name }}</span></p>
 <nav class="agents" aria-label="Pages of the main console">
+{% set glyphs = {
+  "/talk": '<path d="M4 5h16v11H8l-4 4z"/>',
+  "/search": '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+  "/activity": '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+  "/routines": '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+  "/settings": '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>'} %}
 {% for path, name in (("/talk", "Agents and threads"), ("/search", "Search"), ("/activity", "Activity"), ("/routines", "Routines"), ("/settings", "Settings")) %}
-{% if home_up %}<a class="row" href="{{ home_url.rstrip('/') }}{{ path }}" title="{{ name }}, in the main console"><span class="nm">{{ name }}</span></a>
-{% else %}<span class="row off" aria-disabled="true" title="{{ name }} needs {{ server_name }}; this standby serves Waiting and tickets only"><span class="nm">{{ name }}</span><small>needs {{ server_name }}</small></span>
+{% set glyph %}<span class="glyph"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">{{ glyphs[path] | safe }}</svg></span>{% endset %}
+{% if home_up %}<a class="row" href="{{ home_url.rstrip('/') }}{{ path }}" title="{{ name }}, in the main console">{{ glyph }}<span class="nm">{{ name }}</span></a>
+{% else %}<span class="row off" aria-disabled="true" title="{{ name }} needs {{ server_name }}; this standby serves Waiting and tickets only">{{ glyph }}<span class="nm">{{ name }}</span><small>needs {{ server_name }}</small></span>
 {% endif %}{% endfor %}
 </nav>
 <div class="foot">
-  <form method="post" action="/logout"><button class="row quiet" type="submit">Sign out</button></form>
+  <form method="post" action="/logout"><button class="row quiet" type="submit" title="Sign out"><span class="glyph"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></svg></span><span class="nm">Sign out</span></button></form>
 </div>

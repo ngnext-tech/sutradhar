@@ -439,6 +439,11 @@ def test_the_standby_is_drawn_in_the_consoles_own_frame_with_the_pages_it_cannot
         assert f'<span class="row off" aria-disabled="true" title="{name} needs the server;' in page, name
     assert 'href="/settings"' not in page and 'href="/activity"' not in page      # nothing here leads to a page it lacks
     assert 'action="/logout"' in page
+    side = page.split('id="side"')[1].split("</aside>")[0]
+    assert side.count('<span class="glyph">') >= 7        # every row keeps a glyph when the sidebar is narrowed
+    from pathlib import Path
+    js = (Path(standby.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert 'document.body.classList.contains("standby")' in js and 'class="standby"' in page
     assert "<b>Standby</b> · T-0007" in client.get("/ticket/T-0007").text
     monkeypatch.setattr(standby, "home_reachable", lambda: True)
     page = client.get("/waiting").text

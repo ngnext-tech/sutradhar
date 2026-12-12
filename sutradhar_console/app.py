@@ -892,7 +892,6 @@ NOBODY = ("Nobody can act on an answer to {tid}: no agent has worked this ticket
 ANSWER_JOBS = uuid.UUID("2f7c1e0a-84d4-4c55-9a8e-0b9840000984")      # one job per answer, whoever retries
 # The kinds of job that do work on a ticket: what an answer is sent on to, and what reports its outcome back.
 WORK_KINDS = ("talk", "call")
-ANSWER_EARLIER = "His answers on this ticket, oldest first; none of them had been acted on yet:\n\n"
 ANSWER_ASK = (
     "The owner answered on ticket {tid} ({title}) with the Answer button, in his own words:\n\n{text}\n\n"
     "Read the ticket and its log with `sut ticket {tid}`, then do what his answer says, for this ticket only and "
@@ -952,22 +951,22 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
     t = c.execute("select title from tickets where id = %s", (tid,)).fetchone()
     if not t:
         return {}
-    # An earlier answer's job not yet started is replaced by one job for every answer not yet acted on: it carries
-    # each of his answers in order, and stays work to do if any of them was (a later question never takes back a
-    # go-ahead that has not started). Other work waiting on the ticket (an agent's call) keeps its own instruction and
-    # permissions and does not take his answer.
-    earlier, was_work = [], False
+    # Each answer keeps its own job: its own words, the version of the ticket it was given on, and its own mode. An
+    # earlier answer's job is replaced only when it was a question answered read-only that never started (no runner
+    # ever took it): the new job is shown the ticket's log, which holds that question. A go-ahead that waits is never
+    # replaced or narrowed: a later answer, a question included, gets a job of its own after it (both carry the ticket,
+    # so they run one after the other), and a job a runner took and held may have done part of its work, so it is never
+    # replaced by one that would do it again. Other work waiting on the ticket (an agent's call) keeps its own
+    # instruction and permissions and does not take his answer.
     for old in c.execute("update jobs set state = 'cancelled' where state = 'queued' and created_by = 'owner' "
-                         "and ticket_id = %s and payload ? 'answer' returning id, agent, payload, created_at",
-                         (tid,)).fetchall():
-        p = old["payload"] or {}
-        said = p.get("words") if isinstance(p.get("words"), list) else [str(p.get("instruction") or "")]
-        earlier.append((old["created_at"], [str(w) for w in said if str(w).strip()]))
-        was_work = was_work or not p.get("answer_only")
-        store.append(c, S.console, tid, "ticket.note", {"text": f"Job {str(old['id'])[:8]} for {old['agent']}, from an "
-                     "earlier answer, was waiting to run: it is replaced by the job for this answer, which carries both "
-                     "answers.", "job": str(old["id"])})
-    words = [w for _, ws in sorted(earlier, key=lambda x: x[0]) for w in ws] + [text.strip()]
+                         "and ticket_id = %s and payload ? 'answer' and coalesce((payload->>'answer_only')::boolean, false) "
+                         "and claimed_at is null and coalesce(attempts, 0) = 0 and not coalesce(result, '{}'::jsonb) ? 'held' "
+                         "returning id, agent", (tid,)).fetchall():
+        store.append(c, S.console, tid, "ticket.note", {"text": f"Job {str(old['id'])[:8]} for {old['agent']}, which was "
+                     "to answer an earlier question of his, had not started: it is replaced by the job for this answer.",
+                     "job": str(old["id"])})
+    before = c.execute("select count(*) as n from jobs where state = 'queued' and created_by = 'owner' and ticket_id = %s "
+                       "and payload ? 'answer'", (tid,)).fetchone()["n"]
     agent = worker_of(c, tid)
     if not agent:
         # Recorded and sent to nobody, the ticket would leave his list with nothing to move it on. Refused instead, in
@@ -975,10 +974,9 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
         raise HTTPException(409, NOBODY.format(tid=tid))
     pr = profiles.all_profiles()[agent]
     jid = uuid.uuid5(ANSWER_JOBS, f"answer:{tid}:{seq}")
-    said = text.strip() if len(words) == 1 else ANSWER_EARLIER + "\n\n".join(f"{n}. {w}" for n, w in enumerate(words, 1))
-    payload = {"instruction": ANSWER_ASK.format(tid=tid, title=t["title"], text=said), "words": words,
+    payload = {"instruction": ANSWER_ASK.format(tid=tid, title=t["title"], text=text.strip()),
                "reply_thread": thread_of(agent), "for_owner": True, "answer": {"ticket": tid, "seq": seq},
-               **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) and not was_work else {})}
+               **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) else {})}
     store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid, runner=pr.runner or None, payload=payload, job_id=jid)
     if not answer_job(c, jid, tid, seq):
         # The id was already taken by a job that is not this answer's (a writer may choose its jobs' ids): this answer
@@ -986,8 +984,8 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
         jid = store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid, runner=pr.runner or None, payload=payload)
     store.append(c, S.console, tid, "ticket.note", {"text": f"Answer sent to {agent}, job {str(jid)[:8]}. "
                                                             "The outcome comes back to this ticket.", "job": str(jid)})
-    return {"sent_to": agent, "job": str(jid), "said": f"Sent to {agent}" + (", with your earlier answer, which had not "
-            "started yet" if len(words) > 1 else "") + "; the outcome will come back to this ticket."}
+    return {"sent_to": agent, "job": str(jid), "said": f"Sent to {agent}" + (", after the work your earlier answer "
+            "started, which has not run yet" if before else "") + "; the outcome will come back to this ticket."}
 
 
 def answer_of(job: dict) -> dict:
@@ -1383,6 +1381,7 @@ def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
     """Every job of this agent that has not ended, of every kind: the running ones first."""
     return c.execute("select id, state, claimed_by, kind, ticket_id, not_before > now() as held, result->>'cwd' as folder, "
                      "claimed_at, heartbeat_at, not_before, result->>'held_cli' as held_cli, result->>'held_by' as held_by, "
+                     "result->>'waits_window' as waits_window, "
                      "payload->>'routine' as routine, payload ? 'approval' as approved, "
                      "nullif(concat_ws(' · ', payload->>'cli', payload->>'model'), '') as with_tool, "
                      "payload ? 'review' as review, left(payload->>'instruction', 200) as instruction, "
@@ -1514,6 +1513,10 @@ def waiting_parts(jobs: list[dict], home: str = "", now: dt.datetime | None = No
             at = when_words(min(j["not_before"] for j in queued if j.get("not_before")))
             return [(f"On hold: {limited['held_cli']} has reached its usage limit on {limited.get('held_by') or 'its runner'}. "
                      f"It starts again by itself at about {at}…", "")]
+        window = next((j for j in queued if j.get("waits_window") and j.get("not_before")), None)
+        if window:
+            return [(f"Waiting for a usage window: {window['waits_window']}. It starts by itself at about "
+                     f"{when_words(window['not_before'])}…", "")]
         return [("On hold. It starts again by itself…", "")]
     return [("Queued. Waiting for a runner to pick it up…", "")]
 
@@ -2548,11 +2551,13 @@ WINDOW_WAIT_HOURS = 6       # only a window that resets within this keeps work b
 
 def window_full(cli: str, model: str, runner: str, at: float) -> dict | None:
     """The usage window that keeps new work nobody waits on from this tool's model on a runner: stopped, or `at` or
-    more of it used, resetting within WINDOW_WAIT_HOURS. The one that resets last, so the work starts once all have.
-    None when there is none (docs/ROUTING.md, "Whether a tool can run now")."""
+    more of it used, resetting within WINDOW_WAIT_HOURS, and never a weekly one (work meets that as a limit). A 5-hour
+    window is the account's (claude's and codex's alike), so it holds every model of the tool whichever model's run
+    reported it; any other window holds the model it was reported for. The one that resets last, so the work starts
+    once all have. None when there is none (docs/ROUTING.md, "Whether a tool can run now")."""
     now = time.time()
-    full = [(w, win) for (r, c_, m, win), w in list(WINDOWS.items()) if r == runner and c_ == cli
-            and (not model or not m or availability.short(m) == availability.short(model))
+    full = [(w, win) for (r, c_, m, win), w in list(WINDOWS.items()) if r == runner and c_ == cli and win != "weekly"
+            and (win == "5-hour" or not model or not m or availability.short(m) == availability.short(model))
             and now < w["resets_at"] <= now + WINDOW_WAIT_HOURS * 3600 and (w["stopped"] or w["used"] >= at)]
     if not full:
         return None
@@ -2579,13 +2584,18 @@ def api_later(jid: uuid.UUID, ctx=Depends(signed)):
     until = max(time.time(), min(until, time.time() + WINDOW_WAIT_HOURS * 3600))
     reason = " ".join(str(d.get("reason") or "").split())[:300]
     with S.pool.connection() as c:
+        # Marked as a wait for a window, never as a hold for a limit: no page says the tool reached its limit and the
+        # reviewer chooser does not pass the tool over for it. The model it waited for is kept on the job, so the same
+        # model runs it after the reset, whatever the catalog says by then.
+        model = str(d.get("model") or "")[:40]
         j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
-                      "not_before = to_timestamp(%s), result = (coalesce(result, '{}'::jsonb) - %s::text[]) || %s "
+                      "not_before = to_timestamp(%s), result = (coalesce(result, '{}'::jsonb) - %s::text[]) || %s, "
+                      "payload = case when %s = '' or payload ? 'model' then payload else payload || jsonb_build_object('keep_model', %s::text) end "
                       "where id = %s and claimed_by = %s and state = 'claimed' and kind <> 'codereview' returning id",
-                      (until, list(ATTEMPT_MARKS), Jsonb({"held": reason, "held_cli": str(d.get("cli") or "")[:20], "held_by": who,
-                                                          "held_model": str(d.get("model") or "")[:40],
-                                                          "held_window": str(d.get("window") or "")[:20], "held_how": "window"}),
-                       jid, who)).fetchone()
+                      (until, list(ATTEMPT_MARKS), Jsonb({"waits_window": reason, "window_cli": str(d.get("cli") or "")[:20],
+                                                          "window_by": who, "window_model": model,
+                                                          "window_name": str(d.get("window") or "")[:20]}),
+                       model, model, jid, who)).fetchone()
     return {"ok": bool(j)}
 
 
@@ -2787,7 +2797,7 @@ def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None
     if r["state"] == "failed":
         return "its review did not finish; ask for it again (sut review)"
     if r["verdict"] == "fix first":
-        return "its last review said fix first; fix, ask for the second pass (sut review), and close it when that says ship"
+        return "its last review said fix first; fix, ask for the next pass (sut review), and close it when the full review says ship"
     if r["kind"] == "fix-check":
         return (f"its fixes checked out, but a fix-check reads only what changed since the last review; the full review "
                 f"from {r['base'][:12]} must say ship: ask for it (sut review)")
@@ -3090,7 +3100,10 @@ def api_review_choose(rid: uuid.UUID, ctx=Depends(signed)):
             worked = [str(t) for t in (kept.get("worked") or [])]
     pick = unrecorded_label(choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked,
                                             worked_models, tier=int(kept.get("tier") or 2),
-                                            raise_by=1 if int(kept.get("pass") or 1) > 1 else 0,
+                                            # a fix-check is read as one; the full review at the end as a first pass,
+                                            # whatever its pass number (a review asked before 0.9.87 has no kind)
+                                            raise_by=1 if kept.get("kind") == "fix-check" or (
+                                                not kept.get("kind") and int(kept.get("pass") or 1) > 1) else 0,
                                             ticket=str((row or {}).get("ticket_id") or "")), bool(kept.get("unrecorded")))
     with S.pool.connection() as c:
         if "wait" not in pick:
@@ -3121,12 +3134,19 @@ def api_review_wait(rid: uuid.UUID, ctx=Depends(signed)):
     return {"ok": True}
 
 
+REVIEW_MOST_CHARS = 1_000_000         # what the record keeps of a review's answer, whole (migration 0027)
+
+
 @app.post("/api/reviews/{rid}/result")
 def api_review_result(rid: uuid.UUID, ctx=Depends(signed)):
     """The runner reports what a review said. The verdict line goes on the ticket."""
     who = runner_only(ctx[0])
     d = ctx[1] or {}
     text = str(d.get("text") or "")
+    if len(text) > REVIEW_MOST_CHARS and not d.get("failed"):
+        # Never cut: a finding past the cut would not be in the next pass's earlier findings, and so never checked.
+        d = {"failed": f"the review's answer is {len(text):,} characters, more than the record keeps "
+                       f"({REVIEW_MOST_CHARS:,}); ask for it again in smaller ranges"}
     said = review.read_verdict(text)
     verdict = said or "fix first"
     note = "" if said else "the review ended without a verdict line, so it counts as fix first"
@@ -3150,7 +3170,7 @@ def api_review_result(rid: uuid.UUID, ctx=Depends(signed)):
         r = c.execute("update code_reviews set state = 'done', verdict = %s, findings = %s, tokens = %s, done_at = now(), "
                       "why = case when %s <> '' then why || case when why = '' then '' else '; ' end || %s else why end "
                       "where id = %s and state = 'running' returning *",
-                      (verdict, text[:60000], int(d.get("tokens") or 0), note, note[:200], rid)).fetchone()
+                      (verdict, text, int(d.get("tokens") or 0), note, note[:200], rid)).fetchone()
         if not r:
             raise HTTPException(409, "that review is not running")
         _, line = ticket_reviews(c, r["ticket_id"])
@@ -4217,25 +4237,29 @@ def api_probe_result(ctx=Depends(signed)):
 def api_now(ctx=Depends(signed)):
     """What is in flight, from the ledger and what the runners said: `sut now` prints it, and the in-flight part of an
     installation's NOW.md is made from it, so it is never written by hand by two writers at once."""
-    utc = lambda v: v.isoformat() if isinstance(v, dt.datetime) else None
+    utc = lambda v: v.astimezone(dt.timezone.utc).isoformat() if isinstance(v, dt.datetime) else None
     machines = sorted(set(SEEN) | set(RUNNER_VERSIONS) | set(runner_names()))
     with S.pool.connection() as c:
         running = c.execute("select id, agent, kind, ticket_id, claimed_by, claimed_at, result->>'step' as step, "
                             "result->>'ran_model' as model from jobs where state = 'claimed' order by claimed_at").fetchall()
-        held = c.execute("select id, agent, kind, ticket_id, not_before, result->>'held' as why, result->>'held_how' as how "
-                         "from jobs where state = 'queued' and not_before > now() order by not_before").fetchall()
+        # held for a limit or credits, or waiting for a usage window; a reminder set for later is not held
+        held = c.execute("select id, agent, kind, ticket_id, not_before, coalesce(result->>'held', result->>'waits_window') as why, "
+                         "case when result ? 'waits_window' then 'window' else result->>'held_how' end as how "
+                         "from jobs where state = 'queued' and not_before > now() and (result ? 'held' or result ? 'waits_window') "
+                         "order by not_before").fetchall()
         reviews = c.execute("select ticket_id, base, head, since, kind, state, verdict, tool, model, "
                             "coalesce(done_at, created_at) as at from code_reviews where state in ('waiting', 'running') "
                             "or coalesce(done_at, created_at) > now() - interval '3 days' order by at").fetchall()
+        # as routing acts on it: a limit past its reset keeps nothing back (as /api/tools says)
         tools = c.execute("select runner, cli, model, state, until from tool_state where state <> 'usable' "
-                          "order by runner, cli, model").fetchall()
+                          "and not (state = 'limited' and coalesce(until, now()) <= now()) order by runner, cli, model").fetchall()
         approvals = c.execute("select id, requested_by, summary from approvals where state = 'pending' "
                               "order by requested_at").fetchall()
         waiting = c.execute("select count(*) as n from tickets where status = 'waiting-owner'").fetchone()["n"]
         recent = c.execute("select id, title from tickets where status = 'waiting-owner' and updated_at > now() - "
                            "interval '7 days' order by updated_at desc limit 10").fetchall()
         releases = c.execute("select id, title, status from tickets where status not in ('done', 'dropped') "
-                             "and title ~ '\\(\\d+\\.\\d+\\.\\d+\\)' order by id").fetchall()
+                             "and title ~ '\\m\\d+\\.\\d+\\.\\d+\\M' order by id").fetchall()
     return {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "console": {"version": about.VERSION, "commit": about.commit()},
             "machines": [{"runner": m, "version": RUNNER_VERSIONS.get(m, ""), "commit": RUNNER_COMMITS.get(m, ""),
@@ -4329,12 +4353,19 @@ def api_sync(since: str = "", ctx=Depends(signed)):
                 files.append({"path": f"{folder}/{f.name}", "text": f.read_text(encoding="utf-8")})
     with S.pool.connection() as c:
         gate = {r["action_type"]: r["treatment"] for r in c.execute("select action_type, treatment from risk_rules")}
-    try:                                # the installation's model catalog: every runner chooses from the same one
-        catalog = json.loads((data / "models.json").read_text(encoding="utf-8"))
-        catalog = catalog if isinstance(catalog, dict) and isinstance(catalog.get("models"), list) else None
-    except (OSError, ValueError):
-        catalog = None
+    # The installation's model catalog, so every runner chooses from the same one: None when the server keeps none
+    # (a runner then uses its own or the shipped one), and a reason when it keeps one that cannot be read, so a runner
+    # keeps the copy it has rather than taking a broken file for "none".
+    catalog, catalog_bad = None, ""
+    if (data / "models.json").exists():
+        try:
+            catalog = json.loads((data / "models.json").read_text(encoding="utf-8"))
+            if not (isinstance(catalog, dict) and isinstance(catalog.get("models"), list)):
+                catalog, catalog_bad = None, "it is not a catalog (an object with a list of models)"
+        except (OSError, ValueError) as e:
+            catalog, catalog_bad = None, f"it cannot be read ({str(e)[:120]})"
     return {"cursor": cursor.isoformat() if cursor else "", "ids": ids, "files": files, "gate": gate, "catalog": catalog,
+            **({"catalog_unreadable": catalog_bad} if catalog_bad else {}),
             "settings": {"runner": ctx[0], "values": settings.for_runner(ctx[0])},
             "tickets": [{"id": r["id"], "last_seq": r["last_seq"], "text": r["text"]} for r in rows]}
 

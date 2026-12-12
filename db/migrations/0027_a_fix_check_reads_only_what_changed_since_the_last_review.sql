@@ -14,4 +14,9 @@ alter table code_reviews
   add column kind  text not null default 'full' check (kind in ('full', 'fix-check')),
   add column since text not null default '';
 
+-- A review's answer is kept whole: its findings are what the next pass is told to check, so a cut one would lose any
+-- finding past the cut. An answer longer than this is refused and the review fails (sutradhar_console/app.py).
+alter table code_reviews drop constraint if exists code_reviews_findings_check;
+alter table code_reviews add constraint code_reviews_findings_check check (length(findings) <= 1000000);
+
 reset role;

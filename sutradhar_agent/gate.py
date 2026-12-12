@@ -87,6 +87,8 @@ PROTECTED = re.compile(
     r"|[\\/]AppData[\\/]+Local[\\/]+sutradhar(?![\w.-])|[\\/]\.local[\\/]+state[\\/]+sutradhar(?![\w.-])"
     r"|LOCALAPPDATA[^\n;|&]{0,40}?sutradhar(?![\w.-])|XDG_STATE_HOME[^\n;|&]{0,60}?sutradhar(?![\w.-])"
     r"|sutradhar-data[\\/]+settings\.json|sutradhar-data[\\/]+settings-backups(?![\w.-])"
+    # the model catalog (the server's, and the copy its sync brings a runner): which model does what is the owner's
+    r"|sutradhar-data[\\/]+(working-copy[\\/]+)?models\.json"
     r"|[\\/]\.config[\\/]+sutradhar(?![\w.-])"
     r"|gate-rules\.json|sutradhar_agent[\\/]+gate\.py|[\\/]\.grok[\\/]+hooks[\\/]+sutradhar-gate", re.I)
 CANARY = re.compile(r"sutradhar-gate-canary\s+([A-Za-z0-9]{8,64})")

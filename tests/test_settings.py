@@ -515,15 +515,21 @@ def test_a_change_the_file_does_not_hold_says_which_cause_when_the_record_knows(
     settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
     shown = settings.changes()[0]
     assert shown["after"] == 7 and shown["made"] is False and shown["written"] is False
-    # a record from before saves were marked: both causes, never one of them
+    # the file replaced but the mark never written (the process stopped between them), then a hand edit: nothing is
+    # proved, so no cause is named, never "it was not written"
+    def no_mark(*a, **k):
+        raise OSError(28, "No space left on device")
+    settings.change("parallel", 8)
+    f.write_text('{"parallel": 9}', encoding="utf-8")
+    settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
     log = tmp_path / "settings-backups" / "changes.jsonl"
-    log.write_text(log.read_text(encoding="utf-8") + json.dumps({"id": "old", "at": "2026-12-01T00:00:00+0000", "who": "owner",
-                   "key": "per_agent", "runner": "", "before": 2, "after": 3}) + "\n", encoding="utf-8")
-    assert settings.changes()[0]["written"] is None and settings.changes()[0]["made"] is False
+    lines = log.read_text(encoding="utf-8").splitlines()
+    log.write_text("\n".join(l for l in lines if l != lines[-1] or '"written"' not in l) + "\n", encoding="utf-8")
+    assert settings.changes()[0]["after"] == 8 and settings.changes()[0]["written"] is False
     repo = Path(__file__).resolve().parent.parent
     page = (repo / "sutradhar_console" / "templates" / "settings.html").read_text(encoding="utf-8")
-    assert "<b>Changed since:</b> this save was written" in page and "<b>Not written:</b> this save was cut off" in page
+    assert "<b>Changed since:</b> this save was written" in page and "Not written" not in page and "cut off" not in page
     assert "Either this save was not written, or the setting was changed outside this page; this page cannot tell which." in page
     for doc in ("SETTINGS.md", "CONSOLE.md"):
         text = (repo / "docs" / doc).read_text(encoding="utf-8")
-        assert "**Changed since**" in text and "**Not written**" in text and "**Not held**" in text, doc
+        assert "**Changed since**" in text and "**Not held**" in text and "**Not written**" not in text, doc

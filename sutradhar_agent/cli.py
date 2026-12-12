@@ -232,7 +232,7 @@ def now_text(n: dict) -> str:
                    + (f", last asked for work {short(m['seen'])} UTC" if m.get("seen") else ", not heard from since the console started"))
     def block(title, rows, line):
         out.extend(["", f"{title}:"] + ([line(r) for r in rows] or ["- none"]))
-    block("Releases open", n.get("releases") or [], lambda r: f"- {r['id']} ({r['status']}): {r['title']}")
+    block("Releases open (tickets named with a version)", n.get("releases") or [], lambda r: f"- {r['id']} ({r['status']}): {r['title']}")
     block("Running", n.get("running") or [], lambda r: f"- {r['id'][:8]} {r['agent']} {r['kind']}"
           + (f" on {r['ticket']}" if r["ticket"] else "") + f", {r['runner']}" + (f", {r['model']}" if r["model"] else "")
           + f", since {short(r['since'])} UTC" + (f": {r['step']}" if r["step"] else ""))

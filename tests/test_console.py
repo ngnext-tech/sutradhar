@@ -3730,7 +3730,14 @@ def test_a_pass_after_fix_first_reads_only_what_changed_since_and_the_full_revie
         assert since_now() == ""
         r = ask(h2)
         assert r.status_code == 200 and r.json()["kind"] == "full" and r.json()["pass"] == 2
+        # chosen again as it starts, the full review at the end is a first pass's read, not a fix-check's
         job = api.call("POST", "/api/jobs/claim")["job"]
+        seen_raise = []
+        real_choose = console.choose_reviewer
+        monkeypatch.setattr(console, "choose_reviewer", lambda *a, **k: seen_raise.append(k.get("raise_by")) or real_choose(*a, **k))
+        assert signed(client, remote["runner-t"], "POST", f"/api/reviews/{r.json()['id']}/choose", {}).status_code == 200
+        monkeypatch.setattr(console, "choose_reviewer", real_choose)
+        assert seen_raise == [0]
         assert job["payload"]["review"]["changed"] == ["README.md", "bin/tool.py", "notes.py"]
         reviewer("No findings.\nverdict: ship")
         runner.handle(job, api, "runner-t", 60)
@@ -3752,6 +3759,24 @@ def test_a_pass_after_fix_first_reads_only_what_changed_since_and_the_full_revie
         runner.handle(job, api, "runner-t", 60)
         with console.S.pool.connection() as c:
             assert c.execute("select state from code_reviews where id = %s", (job["id"],)).fetchone()["state"] == "failed"
+        # nor without the diff it reads, or the files as they were at the commit it starts from
+        for gone in ("diff", "base_archive"):
+            r = ask(h4, since=h3)
+            job = api.call("POST", "/api/jobs/claim")["job"]
+            held = pathlib.Path(job["payload"]["review"][gone])
+            kept = held.read_bytes(); held.unlink()
+            runner.handle(job, api, "runner-t", 60)
+            held.write_bytes(kept)
+            with console.S.pool.connection() as c:
+                assert c.execute("select state from code_reviews where id = %s", (job["id"],)).fetchone()["state"] == "failed", gone
+        # an answer longer than the record keeps fails the review; it is never cut, losing the findings past the cut
+        r = ask(h4, since=h3)
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        api.call("POST", f"/api/reviews/{job['id']}/result", {"text": "1. x\n" * 300_000 + "verdict: fix first"})
+        with console.S.pool.connection() as c:
+            row = c.execute("select state, why from code_reviews where id = %s", (job["id"],)).fetchone()
+            c.execute("update jobs set state = 'cancelled' where id = %s", (job["id"],))
+        assert row["state"] == "failed" and "more than the record keeps" in row["why"]
         # --full reads the whole range even after a fix first; sut review sends no third end then
         d = {"head": h4}
         assert cli.add_since(NS(repo=str(repo), full=True), d, h3) == "" and "since" not in d
@@ -3771,7 +3796,7 @@ def test_work_nobody_waits_on_waits_for_a_nearly_full_window_on_the_same_model_a
     found the tool out. Now such work waits for the reset, on the same model, and the tool's record is not changed;
     the owner's own message runs at once; with the setting at none nothing waits."""
     client, console, remote, root = site
-    from sutradhar_agent import adapters, runner, settings
+    from sutradhar_agent import adapters, profiles, runner, settings
     api = Via(client, remote["runner-t"])
     ran = []
     monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: ran.append(pr.model) or adapters.Result(True, "Done.", 0))
@@ -3783,8 +3808,15 @@ def test_work_nobody_waits_on_waits_for_a_nearly_full_window_on_the_same_model_a
     try:
         # the console says which window keeps work back: this runner's, for this model, resetting within hours
         assert console.window_full("claude", "sonnet", "runner-t", 0.9)["until"] == resets
-        assert console.window_full("claude", "opus", "runner-t", 0.9) is None       # another model; a weekly one is met as a limit
+        # the 5-hour window is the account's: a Sonnet run reported it, and an Opus job waits for it as well
+        assert console.window_full("claude", "opus", "runner-t", 0.9)["until"] == resets
         assert console.window_full("claude", "sonnet", "runner-t", 0.95) is None
+        # a weekly window never keeps work back, even near its reset; another model's own window holds only that model
+        console.WINDOWS[("runner-t", "claude", "", "weekly")] = {"used": 0.99, "resets_at": resets - 1800, "stopped": False}
+        console.WINDOWS[("runner-t", "codex", "gpt-6.3-astra", "1-hour")] = {"used": 0.99, "resets_at": resets, "stopped": False}
+        assert console.window_full("claude", "opus", "runner-t", 0.995) is None
+        assert console.window_full("codex", "gpt-6.2-sol", "runner-t", 0.9) is None
+        assert console.window_full("codex", "gpt-6.3-astra", "runner-t", 0.9)["window"] == "1-hour"
         assert signed(client, remote["helper"], "GET", "/api/limits/window?cli=claude&model=sonnet").status_code == 403
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
@@ -3796,9 +3828,37 @@ def test_work_nobody_waits_on_waits_for_a_nearly_full_window_on_the_same_model_a
         with console.S.pool.connection() as c:
             j = c.execute("select state, extract(epoch from not_before)::bigint as nb, result, attempts, payload from jobs where id = %s",
                           (jid,)).fetchone()
-        assert j["state"] == "queued" and abs(j["nb"] - resets) <= 1 and j["result"]["held_how"] == "window"
-        assert "no other model is chosen" in j["result"]["held"] and j["payload"]["model"] == "sonnet"
+        assert j["state"] == "queued" and abs(j["nb"] - resets) <= 1 and "no other model is chosen" in j["result"]["waits_window"]
+        assert "held_cli" not in j["result"] and j["payload"]["model"] == "sonnet"   # not a limit: no page says one was reached
         assert tool_row(console, "claude", "") is None or tool_row(console, "claude", "")["state"] == "usable"    # the tool can still run
+        with console.S.pool.connection() as c:
+            assert not [l for l in console.limits_now(c) if l.get("cli") == "claude"]       # no "reached its limit" line
+            words = console.waiting_parts(console.waiting_jobs(c, "helper"))
+        assert "Waiting for a usage window" in "".join(t for t, _ in words)
+        # a job the picker chose a model for keeps that model through the wait
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
+            picked = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t", payload={"instruction": "tidy"})
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            pl = c.execute("select payload from jobs where id = %s", (picked,)).fetchone()["payload"]
+        assert pl.get("keep_model") and ran == []
+        got, why = runner.route_job({"kind": "call", "agent": "helper", "created_by": "helper", "attempts": 1},
+                                    profiles.Profile(name="helper", cli="claude"), pl)
+        assert got.model == pl["keep_model"] and "the model it waited for" in why
+        # an agent cannot claim the owner's exemption by marking its own call as his split message
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where id = %s", (picked,))
+            fake = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t",
+                                     payload={"instruction": "x", "model": "sonnet", "route_as": "talk"})
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        assert ran == []
+        with console.S.pool.connection() as c:
+            assert c.execute("select state from jobs where id = %s", (fake,)).fetchone()["state"] == "queued"
+            c.execute("update jobs set state = 'cancelled' where id = %s", (fake,))
+            # a routine whose script has run is not kept back: what the script found lives only in this run
+            assert not runner.kept_for_window(api, {"id": str(uuid.uuid4()), "kind": "routine", "created_by": "console"},
+                                              {"script": "check.py"}, profiles.Profile(name="helper", cli="claude", model="sonnet"), "runner-t")
         # the owner's own message is never kept back: the rest of the window is his
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
@@ -3857,6 +3917,13 @@ def test_every_runner_chooses_from_the_servers_catalog_without_a_copy_by_hand(si
         (data / "models.json").unlink()                                 # what this machine holds is the synced copy alone
         assert routing.catalog() == mine                                # the synced copy is what this machine chooses from
         assert routing.pick("claude", 2, work="code")["effort"] == "low"
+        # the server's catalog is broken (a stray comma): it is said, and the copy here is kept
+        (data / "models.json").write_text('{"models": [],}', encoding="utf-8")
+        assert "cannot be read" in signed(client, remote["runner-t"], "GET", "/api/sync").json()["catalog_unreadable"]
+        sync = local.Sync(Api(), wc, tmp_path / "sync.json")
+        sync.pull()
+        assert json.loads((wc / "models.json").read_text(encoding="utf-8")) == mine and "the copy here is kept" in sync.state["catalog_problem"]
+        (data / "models.json").unlink()
         # the server keeps none: the copy goes, and the shipped catalog applies
         local.Sync(Api(), wc, tmp_path / "sync.json").pull()
         assert not (wc / "models.json").exists() and routing.catalog()["models"] != mine["models"]
@@ -3900,6 +3967,23 @@ def test_sut_now_prints_what_is_in_flight_from_the_ledger_so_no_job_edits_now_md
     assert text.startswith("## In flight (from the ledger, ") and f"- runner-t: 9.8.7 at {sha[:12]}" in text
     assert f"- {str(run)[:8]} helper call on {tid}, runner-t" in text and ": Reading app.py" in text
     assert f"- {tid} 1212121..cdcdcdc fix-check by codex gpt-6.2-sol: ship" in text and "Waiting on the owner: " in text
+    with console.S.pool.connection() as c:
+        later = store.enqueue_job(c, "owner", "reminder", agent="helper", payload={"text": "tomorrow"})
+        c.execute("update jobs set not_before = now() + interval '1 day' where id = %s", (later,))
+        from sutradhar_console import availability
+        availability.went_out(c, "runner-t", "grok", "x-old", "said", 60, "test", "5-hour", "")
+        c.execute("update tool_state set until = now() - interval '1 day' where cli = 'grok' and model = 'x-old'")
+        rel = c.execute("select next_ticket_id() as t").fetchone()["t"]
+        store.append(c, console.S.owner, rel, "ticket.created", {"fields": dict(FIELDS, id=rel, status="open", title="Release 9.8.7")})
+        c.execute("set timezone = 'Asia/Kolkata'")
+    now = signed(client, remote["helper"], "GET", "/api/now").json()
+    assert str(later) not in [r["id"] for r in now["held"]]
+    assert not [t for t in now["tools"] if t["model"] == "x-old"]
+    assert rel in [r["id"] for r in now["releases"]]
+    assert all(r["since"].endswith("+00:00") for r in now["running"])
+    with console.S.pool.connection() as c:
+        c.execute("update tool_state set state = 'usable', until = null where model = 'x-old'")
+        c.execute("update jobs set state = 'cancelled' where id = %s", (later,))
     # a commit that is not one is not shown as one; a runner that says none is shown without one
     signed(client, remote["runner-t"], "POST", "/api/jobs/claim", {"version": "9.8.7", "commit": "; rm -rf /"})
     now = signed(client, remote["helper"], "GET", "/api/now").json()
@@ -4881,14 +4965,16 @@ def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_
 
     first, again = answer("Ship it").json(), answer(" Ship  it ").json()          # the response lost, the form sent again
     assert first["sent_to"] == "helper" and again["job"] == first["job"] and again["said"].startswith("Already sent to helper")
-    more = answer("And tell the client").json()          # other words while that work still waits: they replace it
+    more = answer("And tell the client").json()          # other words while that work still waits: a job of their own
     assert more["sent_to"] == "helper" and more["job"] != first["job"]
-    assert Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")["job"]["id"] == more["job"]
+    assert Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")["job"]["id"] == first["job"]    # in order
     with console.S.pool.connection() as c:
         n = c.execute("select count(*) as n from jobs where ticket_id = 'T-0846' and state <> 'cancelled'").fetchone()["n"]
-        replaced = c.execute("select state from jobs where id = %s", (uuid.UUID(first["job"]),)).fetchone()["state"]
+        kept = c.execute("select state from jobs where id = %s", (uuid.UUID(first["job"]),)).fetchone()["state"]
         events = c.execute("select count(*) as n from events where ticket_id = 'T-0846'").fetchone()["n"]
-    assert n == 2 and replaced == "cancelled"     # the earlier job and his last answer's; the first answer's replaced
+        c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (uuid.UUID(first["job"]),))
+    assert n == 3 and kept == "claimed"           # the earlier job, and each of his two answers' own
+    assert Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")["job"]["id"] == more["job"]
     assert answer("And tell the client").json()["said"].startswith("Already sent to helper")   # his last answer, running
     assert answer("Ship it").json()["said"].startswith("Sent to helper")   # other words while work runs: a new job
     # the same words in a new submission (his "Yes" to a new question while that work runs): a new answer, not a repeat
@@ -5151,17 +5237,23 @@ def test_an_answer_keeps_its_own_job_mode_and_submission(site):
         old = c.execute("select state from jobs where id = %s", (uuid.UUID(q["job"]),)).fetchone()["state"]
         new = c.execute("select payload from jobs where id = %s", (uuid.UUID(go["job"]),)).fetchone()["payload"]
     assert old == "cancelled" and "answer_only" not in new
-    assert new["words"] == ["Can you change the address?", "Go ahead and change it"]
-    # A question after it, while that go-ahead still waits, never takes it back: the one job carries every answer in
-    # order and stays work to do, and the page says it went with the earlier answer.
-    which = answer("Which address will you use?").json()
+    # A question after it, while that go-ahead still waits, never takes it back nor rides on it: the go-ahead keeps
+    # its own job and words, and the question gets its own read-only job after it.
+    which = answer("Which address will you use? If so, also change the phone number.").json()
     with console.S.pool.connection() as c:
-        gone = c.execute("select state from jobs where id = %s", (uuid.UUID(go["job"]),)).fetchone()["state"]
+        kept = c.execute("select state, payload from jobs where id = %s", (uuid.UUID(go["job"]),)).fetchone()
         last = c.execute("select payload from jobs where id = %s", (uuid.UUID(which["job"]),)).fetchone()["payload"]
-    assert gone == "cancelled" and "answer_only" not in last
-    assert last["words"] == ["Can you change the address?", "Go ahead and change it", "Which address will you use?"]
-    assert "1. Can you change the address?\n\n2. Go ahead and change it\n\n3. Which address will you use?" in last["instruction"]
-    assert "with your earlier answer, which had not started yet" in which["said"]
+    assert kept["state"] == "queued" and "Go ahead and change it" in kept["payload"]["instruction"]
+    assert "phone" not in kept["payload"]["instruction"] and last.get("answer_only") is True
+    assert "Go ahead" not in last["instruction"] and "after the work your earlier answer started" in which["said"]
+    # a job of his a runner took and held may have done part of its work: it is never replaced, even a question's
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set claimed_at = now() - interval '1 minute', attempts = 0, result = '{\"held\": \"limit\"}' "
+                  "where id = %s", (uuid.UUID(which["job"]),))
+    again = answer("Go ahead with the address only").json()
+    with console.S.pool.connection() as c:
+        assert c.execute("select state from jobs where id = %s", (uuid.UUID(which["job"]),)).fetchone()["state"] == "queued"
+    assert again["job"] != which["job"]
 
     # 5. The same submission sent again after its work has ended starts nothing new.
     with console.S.pool.connection() as c:

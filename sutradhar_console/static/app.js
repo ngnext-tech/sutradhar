@@ -509,7 +509,7 @@
     b.textContent = n;
   }
   function counts() {
-    if (document.hidden || !side) { return; }
+    if (document.hidden || !side || document.body.classList.contains("standby")) { return; }     // the standby serves no counts
     fetch("/side/counts", { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
       if (!j) { return; }
       var w = side.querySelector(".waitrow"); if (w) { badge(w, j.waiting); }

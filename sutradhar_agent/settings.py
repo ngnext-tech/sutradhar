@@ -504,10 +504,11 @@ def changes(n: int | None = 15) -> list[dict]:
             written.add(str(r["written"]))
         elif isinstance(r, dict):
             out.append(r)
-    # Whether its save was written: True (the file held it), False (cut off before the file was written), or None for
-    # a change recorded before saves were marked (0.9.87), which cannot be told.
+    # Whether the record proves its save was written (the mark after the file was replaced). Without the mark nothing
+    # is proved either way: the save may have been cut off, or the mark itself (the process stopped between the file
+    # and the mark, or the mark could not be written); so only a proved save names its cause.
     for r in out:
-        r["written"] = (str(r.get("id")) in written) if r.get("marks") else None
+        r["written"] = str(r.get("id")) in written
     # Whether each change is held: the next change of the same setting started from it (later), or, for the last one,
     # the file holds it now. One that is not is shown as not held, never as a change in force. Why is not known here:
     # its save may have been cut off before the file was replaced, or the file changed outside the page (a hand edit)

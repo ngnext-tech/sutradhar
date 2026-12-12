@@ -212,7 +212,10 @@ class Sync:
                     if old.name not in names:
                         old.unlink()
                         changed += 1
-        if "catalog" in r:                         # the server's model catalog, or none: then this machine's own or the shipped one
+        if r.get("catalog_unreadable"):            # the server's catalog is broken: keep the copy this machine has
+            self.state["catalog_problem"] = f"the server's model catalog {r['catalog_unreadable']}; the copy here is kept"
+        elif "catalog" in r:                       # the server's model catalog, or none: then this machine's own or the shipped one
+            self.state.pop("catalog_problem", None)
             mine = self.dir / "models.json"
             if isinstance(r["catalog"], dict):
                 changed += _write_if_changed(mine, json.dumps(r["catalog"], indent=1, ensure_ascii=False) + "\n")

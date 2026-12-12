@@ -28,7 +28,7 @@ An author reviews the paths they thought of. On one day of releases, a second mo
      (`before/`). A file that is not valid UTF-8, or has a null anywhere, is binary: it shows in the diff by its size
      and the SHA-1 of each version, never as text with replaced bytes; the reviewer compares its two versions and is told to
      say fix first for one it cannot judge. An executable file is never documents and never a small change.
-   - A review starts at an **accepted commit**: one a review already said ship for, or a baseline set in Settings
+   - A review starts at an **accepted commit**: one a full review already said ship for (a fix-check's ship accepts nothing), or a baseline set in Settings
      (`review_baselines`). The diff from an accepted tree to the head shows everything new, whatever happened between,
      so nothing can slip in below a base the caller picks. Nothing else is accepted: before an installation's first
      ship, the owner names in `review_baselines` the commit he trusts (the one running, say), and until then every

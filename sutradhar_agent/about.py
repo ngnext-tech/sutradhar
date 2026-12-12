@@ -27,8 +27,8 @@ _COMMIT: list = []
 
 
 def commit() -> str:
-    """The git commit this copy runs from, when it runs from a git checkout; "" otherwise. Read once, when first asked,
-    which is as the process starts: a checkout moved later is not what runs until a restart."""
+    """The git commit this copy runs from, when it runs from a git checkout; "" otherwise. Read once, when this module
+    is first imported, as the process starts: a checkout moved later is not what runs until a restart."""
     if not _COMMIT:
         import subprocess
         try:
@@ -39,6 +39,9 @@ def commit() -> str:
         import re
         _COMMIT.append(out if re.fullmatch(r"[0-9a-f]{40}", out) else "")
     return _COMMIT[0]
+
+
+commit()                                # as the process starts, before anything can move the checkout under it
 
 
 def line() -> str:

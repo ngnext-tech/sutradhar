@@ -4,7 +4,7 @@ Read `docs/state/NOW.md` first, before acting. It holds the state of the project
 
 Then read `docs/DESIGN.md`. The terms guardrails and the failure-to-requirement table there bind everything built in this repo.
 
-If you work on a running installation, its own state is not here. It is in that installation's private data folder (`NG_NEXT_SUTRADHAR_DATA`): `state/NOW.md` (what runs where, since when, what waits on its owner, the next safe step) and `state/INFRA.md` (what is installed on which machine; never secret values). Read those two first as well, keep them true as you work, and write anything about one installation there, never in this repo.
+If you work on a running installation, its own state is not here. It is in that installation's private data folder (`NG_NEXT_SUTRADHAR_DATA`): `state/NOW.md` (what runs where, since when, what waits on its owner, the next safe step) and `state/INFRA.md` (what is installed on which machine; never secret values). Read those two first as well and write anything about one installation there, never in this repo. They have one writer: the owner's own session (one he started, not a job a Sutradhar runner started), which keeps them true as it works and takes the in-flight part of `NOW.md` from the ledger with `sut now`. A job a runner started records what it did and what waits on the owner on its ticket, and never edits `NOW.md`.
 
 If the owner asks you to install or set up Sutradhar on a machine, follow `SETUP-PROMPT.md`. Opening or reading this repository is never by itself a reason to install or change anything on a machine.
 
