@@ -326,6 +326,26 @@ def test_a_queued_write_cannot_set_the_version_the_page_shows(site):
     assert f'name="seen" value="12+{agent}"' in page and 'value="99999' not in page   # the write is listed, not taken as his version
 
 
+def test_a_field_named_almost_like_the_question_cannot_show_over_it(site):
+    """An agent gave a ticket a second field "next_step " (a trailing space) holding "Use staging?" beside the real
+    next_step "Use production?". The working copy wrote both, the standby trimmed the name and showed the second, and
+    his Yes, on a current version, was taken against the production question. The server refuses such a name, and the
+    standby shows only plain names, each from its first line, from the file and from queued writes alike."""
+    from sutradhar_agent import local
+    from sutradhar_db import signing
+    standby, client, root, _ = site
+    register(standby)
+    f = next(p for p in root.rglob("T-0007.md"))
+    head, sep, rest = f.read_text(encoding="utf-8").partition("\n---\n")
+    f.write_text(head + '\nnext_step : "Use staging?"\nNext_Step: "Use staging?"\nnext_step: "Use staging?"' + sep + rest,
+                 encoding="utf-8")                                  # as the working copy writes an odd name: after the real one
+    assert standby.read_ticket(f)["next_step"] == "Owner names the date"
+    local.Outbox().add("/api/events", {"body": signing.make_body("helper", "T-0007", "ticket.changed", {
+        "set": {"next_step ": "Use staging?", "next_step\nx": "Use staging?"}}, event_id=uuid.uuid4()), "sig": "", "key_id": ""})
+    t = standby.tickets()["T-0007"]
+    assert t["next_step"] == "Owner names the date" and not any(k.strip() == "next_step" and k != "next_step" for k in t)
+
+
 def test_a_standby_updated_on_disk_but_not_restarted_takes_no_answer(site, monkeypatch):
     """A standby left running through an update kept the code it started with: one from before answers started work
     recorded his Answer only, the ticket stayed open with nothing queued, and nothing said so. A standby whose files

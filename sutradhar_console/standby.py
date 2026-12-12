@@ -150,6 +150,9 @@ def key_registered() -> bool:
 FRONT = re.compile(r"^---\n(.*?)\n---\n?(.*)$", re.S)
 
 
+FIELD_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")      # as the server takes them (app.FIELD_NAME)
+
+
 def read_ticket(path: Path) -> dict | None:
     m = FRONT.match(path.read_text(encoding="utf-8").replace("\r\n", "\n"))
     if not m:
@@ -160,10 +163,12 @@ def read_ticket(path: Path) -> dict | None:
             continue
         k, _, v = line.partition(":")
         v = v.strip()
+        if not FIELD_NAME.fullmatch(k) or k in f:
+            continue            # only a plain name, as written, and only its first line: nothing shows over a field
         try:
-            f[k.strip()] = json.loads(v) if v[:1] in ('"', "[") else v
+            f[k] = json.loads(v) if v[:1] in ('"', "[") else v
         except ValueError:
-            f[k.strip()] = v
+            f[k] = v
     f["_log"] = m.group(2).partition("## Log")[2].strip()
     f["_queued"] = []
     return f
@@ -207,9 +212,10 @@ def tickets() -> dict[str, dict]:
         elif t is None:
             continue
         elif e["kind"] == "ticket.changed":
-            # A field of the ticket, never this page's own marks: a queued `sut set T-x _seq=99999` would otherwise
-            # make the page, and the Answer given on it, claim a version of the ticket he never read.
-            t.update({k: v for k, v in (e["payload"].get("set") or {}).items() if not str(k).startswith("_")})
+            # A plain field of the ticket, never this page's own marks: a queued `sut set T-x _seq=99999` would
+            # otherwise make the page, and the Answer given on it, claim a version of the ticket he never read; and a
+            # name the server refuses ("next_step " with a space) would show beside, or over, the real field.
+            t.update({k: v for k, v in (e["payload"].get("set") or {}).items() if FIELD_NAME.fullmatch(str(k))})
         t["_queued"].append(e)
     for t in out.values():
         # What this page shows, said in its Answer: the event number of the last refresh, and the queued writes of

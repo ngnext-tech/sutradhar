@@ -1835,6 +1835,9 @@ def api_whoami(ctx=Depends(signed)):
     return {"writer": ctx[0]}
 
 
+FIELD_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
 @app.post("/api/events")
 def api_event(ctx=Depends(signed)):
     _, d = ctx
@@ -1847,6 +1850,14 @@ def api_event(ctx=Depends(signed)):
     if b.get("kind") == "ticket.imported" and isinstance(p.get("fields"), dict):
         change = p["fields"]            # an import that rewrites a ticket's fields is judged like a change
     writer, tid = str(b.get("writer", "")), str(b.get("ticket", ""))
+    # A field's name is plain (lowercase letters, digits, _): "next_step " with a space, or a name with a line break,
+    # is written to the working copy beside the real field, and a reader that trims names shows the owner its value
+    # as the question he answers.
+    named = [*change, *(p.get("fields") if b.get("kind") == "ticket.created" and isinstance(p.get("fields"), dict) else {})]
+    odd = [k for k in named if not FIELD_NAME.fullmatch(str(k))]
+    if odd:
+        raise HTTPException(400, f"{tid}: a field's name is lowercase letters, digits and _ only; refused: "
+                                 + ", ".join(repr(str(k))[:40] for k in odd[:5]))
     with S.pool.connection() as c:
         # What stands behind "done": an agent's closing is checked by rule before it is stored.
         judged = None

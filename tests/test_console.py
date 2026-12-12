@@ -5325,6 +5325,22 @@ def test_an_answer_is_not_acted_on_when_its_ticket_changed_or_closed_before_the_
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
 
+def test_a_field_name_that_is_not_plain_is_refused(site):
+    """A change naming a field "next_step " (a trailing space) or with a line break in its name was stored, written to
+    the working copy beside the real field, and shown by a reader that trims names as the question he answers."""
+    client, console, remote, _ = site
+    helper = Via(client, remote["helper"])
+    from sutradhar_agent.client import ApiError
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-0956", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0956", title="Which server", status="waiting-owner", next_step="Use production?")})
+    for odd in ("next_step ", "next_step\nnext_step", "Next_Step", "_seq"):
+        with pytest.raises(ApiError) as e:
+            helper.event("T-0956", "ticket.changed", {"set": {odd: "Use staging?"}})
+        assert e.value.status == 400 and "lowercase letters" in str(e.value.detail), odd
+    helper.event("T-0956", "ticket.changed", {"set": {"next_step": "Use production, as agreed?"}})
+
+
 def test_a_job_taken_back_while_its_check_was_proven_is_not_run(site, monkeypatch):
     """The proof of the check can take minutes; nothing said the job was alive meanwhile, the sweep put it back, another
     runner could take it, and the first went on and ran it too: the same approved work twice. The claim is kept alive
