@@ -911,7 +911,10 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
     sent = {}
     with S.pool.connection() as c:      # his answer and the work it starts are stored together, or neither is
         try:
-            again = (resubmitted(c, tid, sub) or repeated_answer(c, tid, text)) if action == "answer" else None
+            # A form with a submission id says itself whether it was sent before; the words are compared only
+            # for a form without one (a page from before 0.9.84): the same "Yes" to a new question is a new answer.
+            again = (resubmitted(c, tid, sub) or (None if SUBMISSION.fullmatch(sub or "") else repeated_answer(c, tid, text))
+                     ) if action == "answer" else None
             if again:
                 e, sent = again
             else:

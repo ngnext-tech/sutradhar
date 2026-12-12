@@ -515,3 +515,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: "the database hands it out, so it runs"; whether anything asks is the runner's loop, not the query.
 - Rule: a fix to who gets work is tested through the runner's own loop, with its real limits (one place, one runner), not only through the claim call.
 
+
+## 2026-12-12: the same words in a new Answer were taken for a repeat
+
+- Expected: his "Yes" to a new question is a new answer, even while the work his last "Yes" started still runs.
+- Happened: the check for a form sent twice compared his words and whether the last Answer's job was still running, even when the form carried a fresh submission id. A new "Yes" was answered "Already sent; not sent again" and nothing was recorded.
+- Wrong model: "same words while work runs means the same submission"; the words are a guess at identity when the form already carries the identity.
+- Rule: when a request carries its own identity, decide repeats by it alone; a guess from the content is only for requests that carry none.

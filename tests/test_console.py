@@ -4433,6 +4433,13 @@ def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_
     assert n == 2 and replaced == "cancelled"     # the earlier job and his last answer's; the first answer's replaced
     assert answer("And tell the client").json()["said"].startswith("Already sent to helper")   # his last answer, running
     assert answer("Ship it").json()["said"].startswith("Sent to helper")   # other words while work runs: a new job
+    # the same words in a new submission (his "Yes" to a new question while that work runs): a new answer, not a repeat
+    def answer_sub(text: str, sub: str):
+        return client.post("/ticket/T-0846/answer", data={"action": "answer", "text": text, "sub": sub}, headers=fetch).json()
+    a1 = answer_sub("Yes", "a" * 32)
+    a2 = answer_sub("Yes", "b" * 32)
+    assert a1["said"].startswith("Sent to helper") and a2["said"].startswith("Sent to helper") and a2["job"] != a1["job"], (a1, a2)
+    assert answer_sub("Yes", "b" * 32)["job"] == a2["job"]       # that same submission sent again: nothing new
     with console.S.pool.connection() as c:
         assert c.execute("select count(*) as n from events where ticket_id = 'T-0846'").fetchone()["n"] > events
         c.execute("update jobs set state = 'cancelled' where ticket_id = 'T-0846' and state in ('queued', 'claimed')")
