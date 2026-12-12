@@ -648,3 +648,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the "a job's age" fix kept a second test, "no held mark in its result", but a hold's mark stays in the result after the hold ends; such a job counted as not moving, and its ticket went to the owner just before it started.
 - Wrong model: "a held mark means held"; it means "was held once". The present state (its time still ahead) was already in not_before.
 - Rule: decide the present from the field that changes with it, never from a record of history left beside it.
+
+## 2026-12-12: a required field sent only by the script
+
+- Expected: every part of the console works without its script (CONSOLE.md says so).
+- Happened: the Answer form's version of the ticket lived in an attribute the script reads; with the script off the form posted no version, and the server refused every Answer as from an old page, which a reload did not change. Every test posted the version by hand, so the suite passed with the plain form unable to answer.
+- Wrong model: "the form is what the script sends"; the form is what the browser sends with nothing added.
+- Rule: a field the server requires is a field of the form; a test of a form reads its fields from the page and posts only those.

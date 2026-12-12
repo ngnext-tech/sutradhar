@@ -16,6 +16,7 @@
 </dl>
 <article class="card" data-ticket="{{ tid }}">
   <form class="answer" method="post" action="/ticket/{{ tid }}/answer" data-seen="{{ t._seq if t._seq is not none else '' }}">
+    <input type="hidden" name="seen" value="{{ t._seq if t._seq is not none else '' }}">
     <fieldset class="plainset" {{ "disabled" if home_up or not registered }}>
     <textarea name="text" rows="3" placeholder="Your answer or note, in your words" aria-label="Answer"></textarea>
     <div class="acts">

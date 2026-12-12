@@ -20,6 +20,7 @@
 </dl>
 <article class="card" data-ticket="{{ t.id }}">
   <form class="answer" method="post" action="/ticket/{{ t.id }}/answer" data-seen="{{ t.last_seq }}">
+    <input type="hidden" name="seen" value="{{ t.last_seq }}">
     <textarea name="text" rows="3" placeholder="Your answer or note, in your words" aria-label="Answer"></textarea>
     <ul class="given" hidden></ul>
     <div class="acts">

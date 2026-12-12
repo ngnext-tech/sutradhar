@@ -203,6 +203,9 @@ def test_an_answer_says_which_version_of_the_ticket_it_was_given_on(site):
     (root / "state").mkdir(exist_ok=True)
     (root / "state" / "sync.json").write_text(json.dumps({"cursor": "", "reserved": [], "seqs": {"T-0007": 12}}), encoding="utf-8")
     assert 'data-seen="12"' in client.get("/ticket/T-0007").text and 'data-seen="12"' in client.get("/waiting").text
+    # a browser with the script off posts the form's own fields: the version is one of them
+    assert '<input type="hidden" name="seen" value="12">' in client.get("/ticket/T-0007").text
+    assert '<input type="hidden" name="seen" value="12">' in client.get("/waiting").text
     r = client.post("/ticket/T-0007/answer", data={"action": "answer", "text": "Launch on the tenth"}, headers={"x-requested-with": "fetch"})
     assert r.status_code == 409 and "which version" in r.json()["detail"]
     assert not (root / "state" / "outbox").exists()

@@ -5135,3 +5135,33 @@ def test_a_length_of_time_over_a_year_is_refused_and_the_settings_document_says_
     doc = (pathlib.Path(__file__).resolve().parent.parent / "docs" / "SETTINGS.md").read_text(encoding="utf-8")
     assert '"9000 hours" is refused as over a year' in doc and "the two bounds are not yet one" in doc
 
+
+def test_an_answer_through_the_plain_form_carries_the_version_it_was_given_on(site):
+    """The Answer forms said which version of the ticket they showed only in an attribute the page's script reads. A
+    browser with the script off posted the text alone, and the server refused every such Answer as from a page opened
+    before an update, which a reload did not change. Each form now holds the version as a field of its own; posted as
+    the browser posts it, with nothing added, the Answer is taken and starts the work."""
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        for tid in ("T-0986", "T-0987"):
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(
+                FIELDS, id=tid, title="Plain form", status="waiting-owner", waiting_on="owner")})
+            old = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, runner="runner-t", payload={"instruction": "look"})
+            c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+
+    def form_fields(page: str, tid: str) -> dict:
+        form = re.search(r'<form class="answer"[^>]*action="/ticket/' + tid + r'/answer"[^>]*>(.*?)</form>', page, re.S)
+        assert form, tid
+        return dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form.group(1)))
+
+    for tid, page in (("T-0986", client.get("/ticket/T-0986").text), ("T-0987", client.get("/waiting").text)):
+        fields = form_fields(page, tid)
+        assert fields.get("seen", "").isdigit(), (tid, fields)
+        r = client.post(f"/ticket/{tid}/answer", data={**fields, "action": "answer", "text": "Ship it"}, follow_redirects=False)
+        assert r.status_code == 303, (tid, r.status_code, r.text[:200])
+        with console.S.pool.connection() as c:
+            assert c.execute("select count(*) as n from jobs where ticket_id = %s and state = 'queued' "
+                             "and payload ? 'answer'", (tid,)).fetchone()["n"] == 1, tid
+
