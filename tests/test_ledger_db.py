@@ -171,3 +171,16 @@ def test_tampered_event_is_detected(env, conn):
         "alter table sutradhar.events enable trigger user;", db)
     _, problems = store.verify_ledger(conn)
     assert f"{tid} #1: columns do not match the signed body" in problems
+
+
+def test_an_imported_ticket_is_written_from_its_fields_not_its_file_text():
+    """A signed import carried "Use production?" in its fields and "Use staging?" in its file's text; the working copy
+    wrote the file's text as it came, so the standby showed staging while the ledger held production, and his Yes on a
+    current version was taken against production. The working copy is written from the fields; the file's log is kept."""
+    import datetime as dt
+    from sutradhar_db import export
+    text = "---\nid: T-0001\nnext_step: \"Use staging?\"\n---\n\n## Log\n- 2026-12-01 opened\n"
+    e = {"kind": "ticket.imported", "at": dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc), "writer": "helper",
+         "payload": {"fields": {"id": "T-0001", "next_step": "Use production?"}, "file": {"text": text}}}
+    out = export.render({"id": "T-0001", "next_step": "Use production?"}, [e])
+    assert 'next_step: "Use production?"' in out and "Use staging?" not in out and "2026-12-01 opened" in out

@@ -47,8 +47,9 @@ def render(fields: dict, events: list[dict]) -> str:
             base, later = e, []
         else:
             later.append(e)
-    if base is not None and not later:
-        return base["payload"]["file"]["text"]
+    # Always written from the stored fields, never the imported file's own text as it came: an import's file text can
+    # say another question than its fields, and the working copy (which the standby shows him) must say what the
+    # ledger holds. The file's own log is kept below.
     lines = ["---"]
     keys = [k for k in ORDER if k in fields] + sorted(k for k in fields if k not in ORDER)
     lines += [f"{k}: {_value(fields[k])}" for k in keys]
