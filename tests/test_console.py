@@ -6164,3 +6164,39 @@ def test_try_now_and_sut_tools_read_the_same_record(site, monkeypatch):
     assert row["state"] == "limited" and row["source"] == "owner" and row["next_probe_at"] is None
     with console.S.pool.connection() as c:                   # no longer kept back: the next run decides
         assert console.availability.blocks(c, "grok", "", "runner-t")[0] is False
+
+
+def test_a_request_from_work_whose_ticket_is_closed_starts_nothing_when_tapped(site):
+    """12 Dec 2026: after a release had shipped and its ticket was closed, taps on requests its job had left each
+    started a step again (a bundle remade, the ticket reopened and closed, a question about a version already
+    running). A request of work on a closed ticket is withdrawn, and a tap on it is refused with the reason."""
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    tid = "T-0931"
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
+        job = store.enqueue_job(c, "runner-t", "call", agent="helper", ticket=tid, payload={"instruction": "release"})
+        c.execute("update jobs set state = 'done' where id = %s", (job,))
+        live, swept = uuid.uuid4(), uuid.uuid4()
+        for aid, fp in ((live, "c" * 64), (swept, "d" * 64)):
+            c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, first_of_type, "
+                      "needed) values (%s, 'post.code', %s, 'push', '{}', 'helper', %s, false, 1)", (aid, fp, job))
+        store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "done", "evidence": ["shipped"]}})
+    r = client.post(f"/approval/{live}", data={"action": "approve", "text": "", "treat": ""}, headers={"X-Requested-With": "fetch"})
+    assert r.status_code == 409 and f"its ticket {tid} was closed" in r.json()["detail"], r.text
+    with console.S.pool.connection() as c:
+        assert c.execute("select state from approvals where id = %s", (live,)).fetchone()["state"] == "withdrawn"
+        assert not c.execute("select 1 from jobs where payload->>'approval' = %s", (str(live),)).fetchone()
+        assert console.sweep(c, __import__("time").time())["stale"] == 1          # the other one, by the sweep
+        a = c.execute("select state, answer from approvals where id = %s", (swept,)).fetchone()
+    assert a["state"] == "withdrawn" and tid in a["answer"]
+    # refusing it is still allowed while it is open; a request of an open ticket is untouched
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-0932", "ticket.created", {"fields": {**FIELDS, "id": "T-0932", "status": "open"}})
+        other = store.enqueue_job(c, "runner-t", "call", agent="helper", ticket="T-0932", payload={"instruction": "x"})
+        c.execute("update jobs set state = 'done' where id = %s", (other,))
+        keep = uuid.uuid4()
+        c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, first_of_type, "
+                  "needed) values (%s, 'post.code', %s, 'push', '{}', 'helper', %s, false, 1)", (keep, "e" * 64, other))
+        assert console.stale_approvals(c) == 0
+        c.execute("update approvals set state = 'withdrawn' where id = %s", (keep,))

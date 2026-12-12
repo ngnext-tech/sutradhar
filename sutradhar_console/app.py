@@ -202,6 +202,9 @@ def sweep(c, now: float) -> dict:
         did["gave_up"] += 1
     # His Answer's job not yet started on a ticket closed since by a way that did not stop it: stopped now.
     did["stopped"] = closed_stops_answers(c)
+    # A request for his word about a step of work on a ticket that has been closed since: withdrawn, so a tap on it
+    # later starts nothing (the work it was part of is over).
+    did["stale"] = stale_approvals(c)
     # An ended job whose ticket could not hear of it then: tried again now.
     for j in c.execute("select id, state, result from jobs where result->>'outcome_due' = 'true' "
                        "and state in ('done', 'failed')").fetchall():
@@ -245,6 +248,19 @@ def said_repeat(c, who: str, jid, error: str) -> None:
                    f"a usage limit Sutradhar knows: {error[:200]} . The jobs are marked failed and are not tried again. If this is a limit, "
                    "say so and its words are added; meanwhile another model or tool can be picked for a message.",
                    title=f"{cli or 'A model CLI'} keeps failing on {who}", tag=f"repeat-{who}-{cli}", urgent=True)
+
+
+STALE_WHY = "withdrawn: its ticket {tid} was closed before it was answered, so the step it asked for is not started"
+
+
+def stale_approvals(c, aid: uuid.UUID | None = None) -> int:
+    """Open requests whose job belongs to a ticket that is done or dropped: the work they were part of is over, so
+    each is withdrawn with the reason, and a tap on its card starts nothing. One request (`aid`), or every one."""
+    return c.execute(
+        "update approvals a set state = 'withdrawn', decided_at = now(), answer = replace(%s, '{tid}', t.id) "
+        "from jobs j join tickets t on t.id = j.ticket_id "
+        "where a.state = 'pending' and a.job_id = j.id and t.status in ('done', 'dropped') and (%s::uuid is null or a.id = %s::uuid)",
+        (STALE_WHY, aid, aid)).rowcount
 
 
 def device_gone(label: str) -> None:
@@ -4133,6 +4149,13 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
     thread: the same record, so the two places cannot disagree."""
     text = text.strip()
     back = back if re.fullmatch(r"/talk/[A-Za-z0-9_.-]+(\?t=[0-9a-f]{8})?", back) else "/waiting"
+    if action == "approve":
+        with S.pool.connection() as c:              # the work it was part of is over: withdrawn, and nothing starts
+            gone = stale_approvals(c, aid)
+        if gone:
+            with S.pool.connection() as c:
+                why = c.execute("select answer from approvals where id = %s", (aid,)).fetchone()["answer"]
+            raise HTTPException(409, why[0].upper() + why[1:])
     with S.pool.connection() as c:
         a = c.execute("select * from approvals where id = %s for update", (aid,)).fetchone()
         if not a or a["state"] != "pending":
