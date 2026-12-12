@@ -98,12 +98,11 @@ The same submission sent again (its response lost, the button pressed twice) sta
 the page's script runs; on the standby it is then one signed write, whatever is retried. <!-- limit:plain-forms --> With the script off (known
 limit, to be lifted in a later release) the forms carry no submission id, on either console: the same form sent again after a
 lost response is a second write, and can start a second job (on the main console, once the first job has ended with the
-ticket still open; on the standby, once a runner has taken the first). Each Answer keeps its own job: its own words, the version of the ticket it was given on, and its own mode. A new
-Answer while the job of his earlier one waits replaces it only when that job was to answer a question of his,
-read-only, and no runner ever took it; the new job is shown the ticket's last eight log lines, which hold that
-question. A go-ahead that waits is never replaced or narrowed: a later Answer, a question included, gets its own job,
-which runs after it (0.9.87), and a job a runner took and held, which may have done part of its work, is never
-replaced. The ticket's log says which job was replaced, and the page says when the new one runs after earlier work.
+ticket still open; on the standby, once a runner has taken the first). Each Answer keeps its own job: its own words, the version of the ticket it was given on, and its own mode. No
+earlier Answer's job is replaced or narrowed by a later one (0.9.87): a question gets its own read-only job, a
+go-ahead its own job, and a job a runner took and held is never replaced by one that would do its work again. Jobs on
+one ticket wait for each other, except one held for a limit or waiting for a usage window, which waits by itself: a
+later Answer can then run first. The page says when work an earlier Answer started is still waiting.
 Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
 begun cancels that job, and the ticket says so; a runner never takes such a job. The same holds for the other way
 his answer starts work, a short reply in an agent's chat bound to tickets before a runner took the turn: a ticket

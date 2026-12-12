@@ -80,10 +80,33 @@ def catalog() -> dict:
     own = profiles.data_dir() / "models.json"
     for p in (synced_catalog(), own, PACKAGE_CATALOG):
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
+            got = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
+        if not catalog_problem(got):
+            return got
     return {"models": [], "tiers": {}}
+
+
+def catalog_problem(got) -> str:
+    """Why a catalog cannot be used, "" when it can: an object whose models are each an object naming its tool and
+    model. One that cannot is passed over for the next, never read as a catalog with nothing in it."""
+    if not isinstance(got, dict) or not isinstance(got.get("models"), list):
+        return "it is not a catalog (an object with a list of models)"
+    bad = [i for i, r in enumerate(got["models"]) if not (isinstance(r, dict) and isinstance(r.get("cli"), str)
+                                                         and isinstance(r.get("model"), str))]
+    return f"model {bad[0] + 1} is not a model (an object with its cli and model)" if bad else ""
+
+
+def catalog_unreadable() -> str:
+    """Why the installation's own catalog on this machine cannot be used, "" when it can or there is none."""
+    own = profiles.data_dir() / "models.json"
+    if not own.exists():
+        return ""
+    try:
+        return catalog_problem(json.loads(own.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as e:
+        return f"it cannot be read ({str(e)[:120]})"
 
 
 def retired(row: dict, today: dt.date | None = None) -> bool:

@@ -429,6 +429,7 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
     return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(),
                                                       "limits": held, "warnings": warnings_now(), "carrying": carrying,
                                                       "settings_broken": settings.unreadable(), "zone_bad": routines.zone_problem(),
+                                                      "catalog_bad": routing.catalog_unreadable(),
                                                       "broken_on": broken_files(),
                                                       "tools_offered": TOOLS_OFFERED, "side": side, "usage": usage_now(), **ctx})
 
@@ -951,20 +952,10 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
     t = c.execute("select title from tickets where id = %s", (tid,)).fetchone()
     if not t:
         return {}
-    # Each answer keeps its own job: its own words, the version of the ticket it was given on, and its own mode. An
-    # earlier answer's job is replaced only when it was a question answered read-only that never started (no runner
-    # ever took it): the new job is shown the ticket's log, which holds that question. A go-ahead that waits is never
-    # replaced or narrowed: a later answer, a question included, gets a job of its own after it (both carry the ticket,
-    # so they run one after the other), and a job a runner took and held may have done part of its work, so it is never
-    # replaced by one that would do it again. Other work waiting on the ticket (an agent's call) keeps its own
-    # instruction and permissions and does not take his answer.
-    for old in c.execute("update jobs set state = 'cancelled' where state = 'queued' and created_by = 'owner' "
-                         "and ticket_id = %s and payload ? 'answer' and coalesce((payload->>'answer_only')::boolean, false) "
-                         "and claimed_at is null and coalesce(attempts, 0) = 0 and not coalesce(result, '{}'::jsonb) ? 'held' "
-                         "returning id, agent", (tid,)).fetchall():
-        store.append(c, S.console, tid, "ticket.note", {"text": f"Job {str(old['id'])[:8]} for {old['agent']}, which was "
-                     "to answer an earlier question of his, had not started: it is replaced by the job for this answer.",
-                     "job": str(old["id"])})
+    # Each answer keeps its own job: its own words, the version of the ticket it was given on, and its own mode. No
+    # earlier answer's job is replaced or narrowed by a later one: a question that waits would be lost from a job that
+    # sees only the last lines of the log, a go-ahead would be taken over, and work a runner already began would be
+    # done again. Other work waiting on the ticket (an agent's call) keeps its own instruction and does not take it.
     before = c.execute("select count(*) as n from jobs where state = 'queued' and created_by = 'owner' and ticket_id = %s "
                        "and payload ? 'answer'", (tid,)).fetchone()["n"]
     agent = worker_of(c, tid)
@@ -984,8 +975,8 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
         jid = store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid, runner=pr.runner or None, payload=payload)
     store.append(c, S.console, tid, "ticket.note", {"text": f"Answer sent to {agent}, job {str(jid)[:8]}. "
                                                             "The outcome comes back to this ticket.", "job": str(jid)})
-    return {"sent_to": agent, "job": str(jid), "said": f"Sent to {agent}" + (", after the work your earlier answer "
-            "started, which has not run yet" if before else "") + "; the outcome will come back to this ticket."}
+    return {"sent_to": agent, "job": str(jid), "said": f"Sent to {agent}" + ("; work your earlier answer started is also "
+            "still waiting, and each runs on its own" if before else "") + "; the outcome will come back to this ticket."}
 
 
 def answer_of(job: dict) -> dict:
@@ -1800,7 +1791,8 @@ def activity(request: Request, _: str = Depends(owner)):
         jobs = c.execute(
             "select j.id, j.kind, j.agent, j.ticket_id, j.runner, j.state, j.created_at, j.claimed_by, j.claimed_at, "
             "j.finished_at, j.attempts, j.result->>'error' as error, j.payload->>'routine' as routine, "
-            "j.result->>'step' as step, j.result ? 'stop_asked' as stop_asked, "
+            "j.result->>'step' as step, j.result ? 'stop_asked' as stop_asked, j.not_before, "
+            "case when j.state = 'queued' and j.not_before > now() then coalesce(j.result->>'waits_window', j.result->>'held') end as waits_why, "
             "(select r.summary from runs r where r.job_id = j.id order by r.started_at desc limit 1) as summary "
             "from jobs j where j.state = 'claimed' or j.id in (select id from jobs order by created_at desc limit 40) "
             "order by j.created_at desc").fetchall()
@@ -2549,6 +2541,12 @@ def tool_can_run(cli: str, model: str = "", runner: str = "") -> tuple[bool, flo
 WINDOW_WAIT_HOURS = 6       # only a window that resets within this keeps work back; a weekly one is met as a limit
 
 
+def account_window(cli: str, window: str) -> bool:
+    """Whether a usage window holds every model of the tool: every codex window is its account's, and claude's 5-hour
+    one (sutradhar_agent/limits.py). Any other names one model's own."""
+    return cli == "codex" or window == "5-hour"
+
+
 def window_full(cli: str, model: str, runner: str, at: float) -> dict | None:
     """The usage window that keeps new work nobody waits on from this tool's model on a runner: stopped, or `at` or
     more of it used, resetting within WINDOW_WAIT_HOURS, and never a weekly one (work meets that as a limit). A 5-hour
@@ -2557,12 +2555,24 @@ def window_full(cli: str, model: str, runner: str, at: float) -> dict | None:
     once all have. None when there is none (docs/ROUTING.md, "Whether a tool can run now")."""
     now = time.time()
     full = [(w, win) for (r, c_, m, win), w in list(WINDOWS.items()) if r == runner and c_ == cli and win != "weekly"
-            and (win == "5-hour" or not model or not m or availability.short(m) == availability.short(model))
+            and (account_window(cli, win) or not model or not m or availability.short(m) == availability.short(model))
             and now < w["resets_at"] <= now + WINDOW_WAIT_HOURS * 3600 and (w["stopped"] or w["used"] >= at)]
     if not full:
         return None
     w, win = max(full, key=lambda x: x[0]["resets_at"])
     return {"until": w["resets_at"], "window": win, "used": w["used"]}
+
+
+@app.post("/api/jobs/{jid}/found")
+def api_found(jid: uuid.UUID, ctx=Depends(signed)):
+    """The runner holding a routine keeps what its script found on the job before a model runs on it: if the model
+    meets a limit and the job is held, the next try uses this and does not run the script again."""
+    who, d = runner_only(ctx[0]), ctx[1] or {}
+    text = str(d.get("text") or "")[:200_000]
+    with S.pool.connection() as c:
+        j = c.execute("update jobs set payload = payload || jsonb_build_object('found', %s::text) where id = %s "
+                      "and kind = 'routine' and state = 'claimed' and claimed_by = %s returning id", (text, jid, who)).fetchone()
+    return {"ok": bool(j)}
 
 
 @app.get("/api/limits/window")
@@ -2592,7 +2602,7 @@ def api_later(jid: uuid.UUID, ctx=Depends(signed)):
                       "not_before = to_timestamp(%s), result = (coalesce(result, '{}'::jsonb) - %s::text[]) || %s, "
                       "payload = case when %s = '' or payload ? 'model' then payload else payload || jsonb_build_object('keep_model', %s::text) end "
                       "where id = %s and claimed_by = %s and state = 'claimed' and kind <> 'codereview' returning id",
-                      (until, list(ATTEMPT_MARKS), Jsonb({"waits_window": reason, "window_cli": str(d.get("cli") or "")[:20],
+                      (until, list(ATTEMPT_MARKS + HOLD_MARKS), Jsonb({"waits_window": reason, "window_cli": str(d.get("cli") or "")[:20],
                                                           "window_by": who, "window_model": model,
                                                           "window_name": str(d.get("window") or "")[:20]}),
                        model, model, jid, who)).fetchone()
@@ -2980,6 +2990,10 @@ def api_review_ask(ctx=Depends(signed)):
     changed, lines, diff, special = whole
     rid = uuid.uuid4()
     with S.pool.connection() as c:
+        # One review of a ticket at a time: a pass is told the findings of every pass before it, which it could not be
+        # while another is still running (a full review asked beside a fix-check would clear findings it never had).
+        if c.execute("select 1 from code_reviews where ticket_id = %s and state in ('waiting', 'running')", (tid,)).fetchone():
+            raise HTTPException(409, f"a review of {tid} is still waiting or running; ask for the next one when it has ended")
         # 1: a ship covers the change it read. After a ticket's first review, a review starts where the ticket's
         # reviews started, or where a shipped one ended, so nothing slips in below the base the caller picks.
         if not accepted_commit(c, base[0]):
@@ -3166,7 +3180,8 @@ def api_review_result(rid: uuid.UUID, ctx=Depends(signed)):
             if r:
                 store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": f"The review did not finish: {str(d['failed'])[:300]}. "
                              "Ask for it again with sut review."})
-            return {"ok": bool(r)}
+            # a runner that sent an answer and is told it failed ends the job as failed, never as a verdict
+            return {"ok": bool(r), **({"failed": str(d["failed"])[:300]} if "text" in (ctx[1] or {}) else {})}
         r = c.execute("update code_reviews set state = 'done', verdict = %s, findings = %s, tokens = %s, done_at = now(), "
                       "why = case when %s <> '' then why || case when why = '' then '' else '; ' end || %s else why end "
                       "where id = %s and state = 'running' returning *",
@@ -3174,7 +3189,10 @@ def api_review_result(rid: uuid.UUID, ctx=Depends(signed)):
         if not r:
             raise HTTPException(409, "that review is not running")
         _, line = ticket_reviews(c, r["ticket_id"])
-        store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": line + "\n\n" + str(d.get("text") or "")[:20000]})
+        whole = str(d.get("text") or "")
+        store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": line + "\n\n" + whole[:20000] + (
+            f"\n\n(The first 20,000 of {len(whole):,} characters; the whole answer is kept with the review, under the "
+            "review line at the top of this ticket's page.)" if len(whole) > 20000 else "")})
     return {"ok": True, "line": line}
 
 
@@ -3764,14 +3782,18 @@ def api_enqueue(ctx=Depends(signed)):
         raise HTTPException(400, "work is handed on only by the chief, with sut handoff")
     if d.get("kind") == "codereview" or "review" in payload:
         raise HTTPException(400, "a review is asked for with sut review")
+    # Other kinds are made by the console itself (a routine with its script, intake, a turn of his chat): a writer that
+    # could queue one would run a script under the runner's name, or work exempt from what calls are held to.
+    if d.get("kind", "call") not in ("call", "session", "remind"):
+        raise HTTPException(400, "a writer queues a call, a session or a reminder; the console makes every other kind of job")
     tool = str(payload.get("cli") or pr.cli).lower()
     if payload.get("model") and routing.belongs_elsewhere(tool, str(payload["model"])):
         # refused here, so the caller is never told it was queued on a model that would not run
         raise HTTPException(400, f"{payload['model']} is a model of another tool than {tool}: name the tool with "
                                  f"--tool, or a model of {tool}")
-    reserved = sorted({"approval", "resume_session", "beside"} & set(payload))
+    reserved = sorted({"approval", "resume_session", "beside", "keep_model", "script", "routine", "found"} & set(payload))
     if reserved:            # only the console queues these, for a step the owner approved (docs/GATE.md)
-        raise HTTPException(400, f"{', '.join(reserved)} is set only by the console, for a step the owner approved")
+        raise HTTPException(400, f"{', '.join(reserved)} is set only by the console or a runner, not by a caller")
     if "answer" in payload:  # the job made for his Answer on a ticket, and only that one, carries it (docs/INTAKE.md)
         raise HTTPException(400, "answer is set only by the console, for the owner's Answer on a ticket")
     if "bound" in payload:  # a reply bound to tickets is his own, bound by the console as it arrives in a chat
@@ -3896,6 +3918,10 @@ def api_claim(ctx=Depends(signed)):
 
 
 ATTEMPT_MARKS = ("step", "step_at", "long_told")      # true of one attempt of a job only
+# What a hold for a limit leaves, and what a wait for a window leaves: each clears the other's, so a page never gives
+# an old one as the reason for the new.
+HOLD_MARKS = ("held", "held_cli", "held_by", "held_model", "held_window", "held_how")
+WAIT_MARKS = ("waits_window", "window_cli", "window_by", "window_model", "window_name")
 
 
 @app.get("/api/jobs/alongside")
@@ -3982,7 +4008,7 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
                       "not_before = now() + make_interval(mins => %s), "
                       "result = (coalesce(result, '{}'::jsonb) - %s::text[]) || %s where id = %s and claimed_by = %s "
                       "and state = 'claimed' returning agent, ticket_id, not_before",
-                      (0 if review else 8 * 1440 if credits else minutes, list(ATTEMPT_MARKS),
+                      (0 if review else 8 * 1440 if credits else minutes, list(ATTEMPT_MARKS + WAIT_MARKS),
                        Jsonb({"held": reason, "held_cli": cli, "held_by": who, "held_model": model, "held_window": window,
                                        "held_how": str(d.get("how") or "")[:10]}), jid, who)).fetchone()
         if not j:
@@ -4356,14 +4382,9 @@ def api_sync(since: str = "", ctx=Depends(signed)):
     # The installation's model catalog, so every runner chooses from the same one: None when the server keeps none
     # (a runner then uses its own or the shipped one), and a reason when it keeps one that cannot be read, so a runner
     # keeps the copy it has rather than taking a broken file for "none".
-    catalog, catalog_bad = None, ""
-    if (data / "models.json").exists():
-        try:
-            catalog = json.loads((data / "models.json").read_text(encoding="utf-8"))
-            if not (isinstance(catalog, dict) and isinstance(catalog.get("models"), list)):
-                catalog, catalog_bad = None, "it is not a catalog (an object with a list of models)"
-        except (OSError, ValueError) as e:
-            catalog, catalog_bad = None, f"it cannot be read ({str(e)[:120]})"
+    catalog, catalog_bad = None, routing.catalog_unreadable()
+    if (data / "models.json").exists() and not catalog_bad:
+        catalog = json.loads((data / "models.json").read_text(encoding="utf-8"))
     return {"cursor": cursor.isoformat() if cursor else "", "ids": ids, "files": files, "gate": gate, "catalog": catalog,
             **({"catalog_unreadable": catalog_bad} if catalog_bad else {}),
             "settings": {"runner": ctx[0], "values": settings.for_runner(ctx[0])},

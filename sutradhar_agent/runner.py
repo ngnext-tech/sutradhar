@@ -979,6 +979,13 @@ def hold_body(res, lim: dict, cli: str) -> dict:
             "reason": (lim.get("said") or res.error or res.text).strip()[-200:]}
 
 
+def kept_model_usable(cli: str, model: str) -> bool:
+    from . import routing
+    row = routing.row_of(cli, model)
+    return not routing.belongs_elsewhere(cli, model) and (routing.usable(row) if row else not routing.catalog_knows(cli)) \
+        and model.lower() not in routing.never_list()
+
+
 def kept_for_window(api: Client, job: dict, p: dict, pr, name: str) -> bool:
     """Work nobody waits on waits for its model's usage window to reset once that window is nearly full
     (`window_wait_at`), on the same model: a window is a limit on when work runs, never a reason to pick another
@@ -1053,8 +1060,9 @@ def route_job(job: dict, pr, p: dict):
         model, src = use["model"], f"model {use['why']}"
     elif pr.model and cli == pr.cli and not routing.belongs_elsewhere(cli, pr.model):
         model, src = pr.model, "the model its profile names"
-    elif p.get("keep_model") and not p.get("cli") and not routing.belongs_elsewhere(cli, str(p["keep_model"])):
-        # it waited for this model's usage window: the same model runs it, whatever the catalog says by now
+    elif p.get("keep_model") and (not p.get("cli") or str(p["cli"]).lower() == cli) and kept_model_usable(cli, str(p["keep_model"])):
+        # it waited for this model's usage window: the same model runs it, whatever order the catalog has by now, as
+        # long as the picker may still choose it (not retired, never, or on his never list since)
         model, src = str(p["keep_model"]), "the model it waited for"
     else:
         got = routing.pick(cli, tier, raise_by=raise_by, can_run=routing.offered_check, work=work)
@@ -1187,16 +1195,16 @@ def review_change(job: dict, api: Client, name: str, pr, me, run, timeout: int, 
     except (tarfile.TarError, OSError, ValueError) as e:
         return failed(f"the files of the review could not be unpacked: {e}")
     diff = Path(str(rv.get("diff") or ""))
-    if diff.is_file() and diff.parent == archive.parent.parent / diff.parent.name and diff.suffix == ".diff":
-        (folder / "changes.diff").write_bytes(diff.read_bytes())
+    for stale in ("changes.diff", "whole.diff", "earlier-findings.md"):     # an earlier try of this job left them
+        (folder / stale).unlink(missing_ok=True)
     kind = "fix-check" if rv.get("kind") == "fix-check" else "full"
+    # Every review reads its diff, and the files as they were where it starts: without them it would judge blind.
+    if not (diff.is_file() and diff.parent == archive.parent.parent / diff.parent.name and diff.suffix == ".diff"):
+        return failed(f"the diff this review reads is not on this machine ({diff.name})")
+    (folder / "changes.diff").write_bytes(diff.read_bytes())
+    if touched and not (base_archive.is_file() and base_archive.parent.parent == archive.parent.parent):
+        return failed(f"the files of the commit this review starts from are not on this machine ({base_archive.name})")
     if kind == "fix-check":
-        # It reads only what changed since: without that diff, or the files as they were at the commit it starts from,
-        # it would judge the fixes blind. It fails instead.
-        if not (folder / "changes.diff").is_file():
-            return failed(f"the diff this fix-check reads is not on this machine ({diff.name})")
-        if not (base_archive.is_file() and base_archive.parent.parent == archive.parent.parent):
-            return failed(f"the files of the commit this fix-check starts from are not on this machine ({base_archive.name})")
         whole = Path(str(rv.get("whole_diff") or ""))
         if not (whole.is_file() and whole.parent == archive.parent.parent / whole.parent.name and whole.suffix == ".diff"):
             return failed(f"the whole change this fix-check refers to is not on this machine ({whole.name})")
@@ -1263,6 +1271,9 @@ def review_change(job: dict, api: Client, name: str, pr, me, run, timeout: int, 
     for attempt in range(4):
         try:
             out = api.call("POST", f"/api/reviews/{jid}/result", {"text": res.text, "tokens": tokens})
+            if out.get("failed"):           # the console did not take the answer (too long to keep whole): not a verdict
+                log(f"job {jid[:8]} review not recorded: {out['failed']}")
+                return fail(f"the review did not finish: {out['failed']}")
             break
         except ApiError as e:
             if e.status == 409:                 # recorded already, or not ours any more: never run the review again
@@ -1326,7 +1337,11 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
 
     # A routine with a script: the script decides whether a model is needed at all.
     found = ""
-    if job.get("kind") == "routine" and p.get("script"):
+    if job.get("kind") == "routine" and p.get("script") and p.get("found"):
+        # its script ran on an earlier try and found this: the model runs on it, the script is not run again (it may
+        # have marked what it found as seen)
+        job = {**job, "payload": {**p, "instruction": f"{p['instruction']}\n\n## What the script found\n\n{p['found']}"}}
+    elif job.get("kind") == "routine" and p.get("script"):
         try:
             found = run_script(p["script"], api, name, min(timeout or 600, 600), str(job["id"]))     # "none" (0) is no limit for a model, not 0 s
         except ScriptFailed as e:
@@ -1344,6 +1359,10 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         if used >= most:
             return fail(f"routine {p.get('routine')} has already started a model {used} times today (its limit is {most}). "
                         f"What the script found this time:\n{found[:1500]}")
+        try:                                # kept on the job first: a limit met by the model must not lose it
+            api.call("POST", f"/api/jobs/{jid}/found", {"text": found})
+        except (ApiError, Offline) as e:
+            log(f"job {jid[:8]} routine {p.get('routine')}: what the script found could not be kept on the job ({e})")
         job = {**job, "payload": {**p, "instruction": f"{p['instruction']}\n\n## What the script found\n\n{found}"}}
         p = job["payload"]
 

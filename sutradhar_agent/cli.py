@@ -224,29 +224,30 @@ def add_since(a, d: dict, since: str) -> str:
 def now_text(n: dict) -> str:
     """What `sut now` prints: the in-flight part of an installation's NOW.md, as the ledger has it now, in Markdown."""
     short = lambda s: (s or "")[:16].replace("T", " ")
+    one = lambda s: " ".join(str(s or "").split()).replace("<", "&lt;")      # one line: never a heading or markup
     out = [f"## In flight (from the ledger, {short(n['at'])} UTC)", "", "Machines:"]
     con = n.get("console") or {}
     out.append(f"- console: {con.get('version') or '?'}" + (f" at {con['commit'][:12]}" if con.get("commit") else ""))
     for m in n.get("machines") or []:
-        out.append(f"- {m['runner']}: " + (m["version"] or "version not said") + (f" at {m['commit'][:12]}" if m["commit"] else "")
+        out.append(f"- {one(m['runner'])}: " + (m["version"] or "version not said") + (f" at {m['commit'][:12]}" if m["commit"] else "")
                    + (f", last asked for work {short(m['seen'])} UTC" if m.get("seen") else ", not heard from since the console started"))
     def block(title, rows, line):
         out.extend(["", f"{title}:"] + ([line(r) for r in rows] or ["- none"]))
-    block("Releases open (tickets named with a version)", n.get("releases") or [], lambda r: f"- {r['id']} ({r['status']}): {r['title']}")
-    block("Running", n.get("running") or [], lambda r: f"- {r['id'][:8]} {r['agent']} {r['kind']}"
-          + (f" on {r['ticket']}" if r["ticket"] else "") + f", {r['runner']}" + (f", {r['model']}" if r["model"] else "")
-          + f", since {short(r['since'])} UTC" + (f": {r['step']}" if r["step"] else ""))
-    block("Held", n.get("held") or [], lambda r: f"- {r['id'][:8]} {r['agent']} {r['kind']}"
-          + (f" on {r['ticket']}" if r["ticket"] else "") + f", until {short(r['until'])} UTC" + (f": {r['why']}" if r["why"] else ""))
-    block("Reviews (in hand, or finished in the last 3 days)", n.get("reviews") or [], lambda r: f"- {r['ticket']} {r['range']}"
+    block("Releases open (tickets named with a version)", n.get("releases") or [], lambda r: f"- {r['id']} ({one(r['status'])}): {one(r['title'])}")
+    block("Running", n.get("running") or [], lambda r: f"- {r['id'][:8]} {one(r['agent'])} {one(r['kind'])}"
+          + (f" on {one(r['ticket'])}" if r["ticket"] else "") + f", {one(r['runner'])}" + (f", {one(r['model'])}" if r["model"] else "")
+          + f", since {short(r['since'])} UTC" + (f": {one(r['step'])}" if r["step"] else ""))
+    block("Held", n.get("held") or [], lambda r: f"- {r['id'][:8]} {one(r['agent'])} {one(r['kind'])}"
+          + (f" on {one(r['ticket'])}" if r["ticket"] else "") + f", until {short(r['until'])} UTC" + (f": {one(r['why'])}" if r["why"] else ""))
+    block("Reviews (in hand, or finished in the last 3 days)", n.get("reviews") or [], lambda r: f"- {one(r['ticket'])} {r['range']}"
           + (" fix-check" if r["kind"] == "fix-check" else "") + f" by {r['by'] or 'a reviewer to be picked'}: "
           + (r["verdict"] if r["state"] == "done" else r["state"]) + f" ({short(r['at'])} UTC)")
-    block("Tools that cannot run now", n.get("tools") or [], lambda r: f"- {r['runner']} {r['cli']}" + (f" {r['model']}" if r["model"] else "")
-          + f": {r['state']}" + (f" until {short(r['until'])} UTC" if r["until"] else ""))
+    block("Tools that cannot run now", n.get("tools") or [], lambda r: f"- {one(r['runner'])} {one(r['cli'])}" + (f" {one(r['model'])}" if r["model"] else "")
+          + f": {one(r['state'])}" + (f" until {short(r['until'])} UTC" if r["until"] else ""))
     own = n.get("owner") or {}
-    block("Waiting on the owner: approvals", own.get("approvals") or [], lambda r: f"- {r['id'][:8]} from {r['by']}: {r['summary']}")
+    block("Waiting on the owner: approvals", own.get("approvals") or [], lambda r: f"- {r['id'][:8]} from {one(r['by'])}: {one(r['summary'])}")
     out.extend(["", f"Waiting on the owner: {own.get('waiting', 0)} ticket(s); changed in the last 7 days:"]
-               + ([f"- {r['id']}: {r['title']}" for r in own.get("recent") or []] or ["- none"]))
+               + ([f"- {r['id']}: {one(r['title'])}" for r in own.get("recent") or []] or ["- none"]))
     return "\n".join(out)
 
 

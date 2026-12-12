@@ -24,5 +24,5 @@ A second session may track the build from outside and answer the owner's questio
 - Keep the "In flight" part of the state files true at all times: the step in hand, the last thing finished, the next safe step.
 - Commit after every finished step, with a message that says what now works and how it was verified.
 - Anything installed or changed on a machine is written to the installation's `state/INFRA.md` at the same time (machines by role, ports, paths, service names; never secret values).
-- A question or decision for the owner is asked in the session and also recorded in the installation's `state/NOW.md` under "Waiting on the owner" until answered.
+- A question or decision for the owner is asked in the session and also recorded in the installation's `state/NOW.md` under "Waiting on the owner" until answered, by the owner's own session (the file's one writer). A build a Sutradhar runner started records it on its ticket (`status=waiting-owner`) instead.
 - The tracking session does not edit this working tree while a build is in flight. If it must change code, it uses its own git worktree and branch.

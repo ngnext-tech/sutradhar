@@ -18,7 +18,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-from . import profiles, settings
+from . import profiles, routing, settings
 from .shipper import WHOLE, state_dir
 
 KEEP_DUMPS = 14
@@ -212,7 +212,9 @@ class Sync:
                     if old.name not in names:
                         old.unlink()
                         changed += 1
-        if r.get("catalog_unreadable"):            # the server's catalog is broken: keep the copy this machine has
+        if r.get("catalog_unreadable") or (isinstance(r.get("catalog"), dict) and routing.catalog_problem(r["catalog"])):
+            r = {**r, "catalog_unreadable": r.get("catalog_unreadable") or routing.catalog_problem(r["catalog"])}
+            # the server's catalog is broken: keep the copy this machine has
             self.state["catalog_problem"] = f"the server's model catalog {r['catalog_unreadable']}; the copy here is kept"
         elif "catalog" in r:                       # the server's model catalog, or none: then this machine's own or the shipped one
             self.state.pop("catalog_problem", None)
@@ -331,9 +333,12 @@ def run_forever(api, snapshots: Path | None, log=print, every: float = 180.0) ->
             if note and time.time() >= told_held:
                 log(note)
                 told_held = time.time() + 600       # said again every ten minutes while it lasts
+            told_catalog = sync.state.get("catalog_problem", "")
             n = sync.pull()
             if n:
                 log(f"working copy: {n} file(s) updated")
+            if sync.state.get("catalog_problem", "") != told_catalog and sync.state.get("catalog_problem"):
+                log(sync.state["catalog_problem"])          # said once when it starts, not on every pass
             if snapshots:
                 name = fetch_dump(api, snapshots)
                 if time.time() - last_mirror > 1800:

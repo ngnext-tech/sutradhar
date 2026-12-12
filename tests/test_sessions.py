@@ -880,7 +880,11 @@ def review_job(tmp_path):
         info = tarfile.TarInfo("a.txt")
         info.size = 2
         tf.addfile(info, io.BytesIO(b"a\n"))
-    return {"id": str(uuid.uuid4()), "attempts": 1, "payload": {"review": {"archive": str(arc), "ticket": "T-9", "pass": 1}}}
+    (tmp_path / "files").mkdir(exist_ok=True)       # every review reads its diff, kept beside the trees
+    diff = tmp_path / "files" / "T-9-changes.diff"
+    diff.write_text("Every path this change touches (1):\n  added: a.txt\n", encoding="utf-8")
+    return {"id": str(uuid.uuid4()), "attempts": 1, "payload": {"review": {"archive": str(arc), "ticket": "T-9", "pass": 1,
+                                                                            "diff": str(diff)}}}
 
 
 def test_a_review_keeps_its_claim_while_the_check_is_proven_and_asks_before_the_reviewer_starts(monkeypatch, tmp_path):

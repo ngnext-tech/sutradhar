@@ -77,13 +77,19 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
    - A tool out of credits or broken with no work held for it (a review moved on, say) still has its line at the top of every page with Try now, so with `probe_tools = no` it comes back when he presses it.
    - A review held because its tool cannot run, for any reason, is chosen again at once: it moves to a tool that can run now, or waits, as a review, for the first that frees up. A review's line says why each tool was passed over.
    - When the owner carries a tool's work on with another, he is still told if its account needs a refill.
-   - **A usage window is a limit on when, not on which (0.9.87).** Work nobody waits on (an agent's call, a routine,
-     work handed on) does not start on a model whose window on that machine is `window_wait_at` full (90% by default)
-     and resets within 6 hours: the runner asks the console (`/api/limits/window`), and the job waits on the same
-     model until the reset (`/api/jobs/{id}/later`; Activity shows why). No other model is chosen for it, and the
-     tool's record is not changed, since the tool can still run: the rest of the window is the owner's. His own
-     message, what it was split into, and a step he approved run at once. A weekly window is not waited for: work
-     meets it as a limit and is held as above. A review is chosen by the console and is not kept back this way.
+   - **A usage window is a limit on when, not on which (0.9.87).** Work nobody waits on (an agent's call, a routine
+     with no script, work handed on) does not start on a model whose window on that machine is `window_wait_at` full
+     (90% by default) and resets within 6 hours: the runner asks the console (`/api/limits/window`), and the job waits
+     until the reset (`/api/jobs/{id}/later`; Activity and the agent's line say why and until when). It runs on the
+     model it waited for, unless that model was put on the never list or retired meanwhile. Every codex window, and
+     claude's 5-hour one, is the account's, so it holds every model of the tool; another window holds its own model.
+     No other model is chosen for it, and the tool's record is not changed, since the tool can still run: the rest of
+     the window is the owner's. His own message, what it was split into (only a runner's intake or the console marks
+     that), and a step he approved run at once; a writer can queue only calls, sessions and reminders. A routine whose
+     script has run is not kept back, and what its script found is kept on the job before the model runs, so a limit
+     met then does not lose it. A weekly window is not waited for: work meets it as a limit and is held as above. A
+     job waiting so keeps no other job on its ticket waiting behind it (migration 0027). A review is chosen by the
+     console and is not kept back this way.
 
 7. **What the machine offers.** Each runner reads its CLIs' own model lists (Codex's model cache, `grok models`) and logs them at start. The picker uses only models the machine has. Claude's CLI has no model list: for it, and for a CLI whose list cannot be read, the catalog's word is taken, and a new Claude model is found by the watch's reading of the maker's pages.
 
