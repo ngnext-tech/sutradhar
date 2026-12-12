@@ -485,26 +485,32 @@ def reviews(pr: profiles.Profile) -> bool:
     return bool(re.search(r"verdict:\s*(ship|fix first)", pr.brief or "", re.I))
 
 
+def ticket_since(api: Client, tid: str, seq: int) -> tuple[str | None, str | None]:
+    """(status, who changed it after event `seq` other than the owner, "" for nobody); (None, None) when it cannot be
+    read, or the server does not say."""
+    try:
+        t = api.call("GET", f"/api/tickets/{tid}?log=1&since={int(seq)}")
+        return t["fields"].get("status"), t.get("changed_by")
+    except (ApiError, Offline, KeyError, TypeError, ValueError):
+        return None, None
+
+
 def answer_stands(job: dict, api: Client) -> tuple[str, str]:
-    """Whether a job his Answer started may act on it now, as it starts: ("", "") when it may, else (what, why) with
-    what "closed" (the ticket was closed after the claim: nothing to do), "changed" (someone but him changed the
-    ticket after his Answer: his words may answer a question no longer asked) or "unread" (the ticket could not be
-    read to know). Only a job the console made for his Answer is asked; on a later attempt the job's own agent's
-    changes are its work from the earlier attempt, not a new question."""
+    """Whether a job his Answer started may act on it now: ("", "") when it may, else (what, why) with what "closed"
+    (the ticket was closed after his Answer: nothing to do), "changed" (anyone but him changed the ticket after his
+    Answer, the job's own agent on an earlier attempt included, since that change cannot be told apart from another
+    session's: his words may answer a question no longer asked) or "unread" (the ticket could not be read to know).
+    Asked as the job starts and again just before the model starts (the proof of the check can take minutes). Only a
+    job the console made for his Answer is asked."""
     a = (job.get("payload") or {}).get("answer")
     tid = job.get("ticket_id")
     if job.get("created_by") != "owner" or not isinstance(a, dict) or not isinstance(a.get("seq"), int) or not tid:
         return "", ""
-    but = str(job.get("agent") or "") if int(job.get("attempts") or 1) > 1 else ""
-    try:
-        t = api.call("GET", f"/api/tickets/{tid}?log=1&since={a['seq']}&but={urllib.parse.quote(but)}")
-        status, by = t["fields"].get("status"), t.get("changed_by")
-    except (ApiError, Offline, KeyError, TypeError) as e:
-        return "unread", f"{tid} could not be read to check that it still stands as he answered it ({e}); not acted on"
+    status, by = ticket_since(api, tid, a["seq"])
+    if status is None or by is None:
+        return "unread", f"{tid} could not be read to check that it still stands as he answered it; not acted on"
     if status in ("done", "dropped"):
         return "closed", f"Not started: {tid} was closed ({status}) after his Answer and before this job began."
-    if by is None:
-        return "unread", f"the server did not say whether {tid} changed after his Answer; not acted on"
     if by:
         return "changed", (f"{tid} was changed by {by} after his Answer, so his words may answer a question no longer "
                            "asked; nothing was done. Answer the question as it stands now.")
@@ -513,24 +519,59 @@ def answer_stands(job: dict, api: Client) -> tuple[str, str]:
 
 def open_bound(job: dict, api: Client) -> dict:
     """The turn, bound only to the tickets his reply was bound to that are not closed as it starts. The claim refuses a
-    turn while any of them is done or dropped, and the console takes a closed one off; this is the last guard, for one
-    closed between the claim and the prompt: the agent is never told to act on his answer on a ticket he has closed.
-    A ticket that cannot be read now is kept: the claim has just shown it was not closed."""
+    turn while any of them is done or dropped, and the console takes a closed one off; this is the guard for one closed
+    between the claim and the prompt: the agent is never told to act on his answer on a ticket he has closed. A bound
+    ticket that cannot be read, or that anyone but him changed after his reply was taken as his answer there (the
+    binding keeps that event's number), is not acted on at all: the turn is marked and not run."""
     p = job.get("payload") or {}
-    keep, gone, unread = [], [], []
+    keep, gone, unread, changed = [], [], [], []
     for b in p.get("bound") or []:
-        try:
-            status = api.call("GET", f"/api/tickets/{b['id']}?log=1")["fields"].get("status")
-        except (ApiError, Offline, KeyError, TypeError):
-            status = None
-        (unread if status is None else gone if status in ("done", "dropped") else keep).append(b)
-    if unread:
-        # Not known to be open: his short reply approves nothing it cannot be shown to answer. The turn is not run.
-        return {**job, "payload": {**p, "bound_unread": [str(b.get("id")) for b in unread]}}
+        status, by = ticket_since(api, str(b.get("id")), b["seq"]) if isinstance(b.get("seq"), int) else (None, "")
+        if not isinstance(b.get("seq"), int):      # bound before the binding kept its number: closed or not only
+            try:
+                status = api.call("GET", f"/api/tickets/{b['id']}?log=1")["fields"].get("status")
+            except (ApiError, Offline, KeyError, TypeError):
+                status = None
+        if status is None or by is None:
+            unread.append(b)
+        elif status in ("done", "dropped"):
+            gone.append(b)
+        elif by:
+            changed.append(f"{b.get('id')} (by {by})")
+        else:
+            keep.append(b)
+    if unread or changed:
+        # Not known to answer what it answered: his short reply approves nothing it cannot be shown to answer.
+        return {**job, "payload": {**p, "bound_unread": [str(b.get("id")) for b in unread], "bound_changed": changed}}
     if not gone:
         return job
     log(f"job {str(job['id'])[:8]}: not told to act on closed " + ", ".join(str(b.get("id")) for b in gone))
     return {**job, "payload": {**p, "bound": keep}}
+
+
+def bound_stops(job: dict) -> str:
+    """Why a turn bound to tickets is not run (open_bound marked it), or ""."""
+    p = job.get("payload") or {}
+    if p.get("bound_changed"):
+        return ("tickets his reply was taken as an answer on were changed by someone else after it ("
+                + ", ".join(p["bound_changed"]) + "), so his words may answer a question no longer asked; not acted on")
+    if p.get("bound_unread"):
+        return ("the tickets his reply was bound to could not all be read to check they are still open ("
+                + ", ".join(p["bound_unread"]) + "); not acted on")
+    return ""
+
+
+def still_stands(job: dict, api: Client) -> tuple[str, str]:
+    """Asked just before the model starts: his Answer, and each ticket his reply is bound to, as they are now."""
+    what, why = answer_stands(job, api)
+    if what or not (job.get("payload") or {}).get("bound"):
+        return what, why
+    again = open_bound(job, api)
+    if bound_stops(again):
+        return "changed", bound_stops(again)
+    if len(again["payload"]["bound"]) < len(job["payload"]["bound"]):
+        return "closed", "Not started: a ticket his reply was bound to was closed before the turn began."
+    return "", ""
 
 
 def bound_part(p: dict) -> str:
@@ -1037,9 +1078,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     if (job.get("payload") or {}).get("bound"):
         was = [str(b.get("id")) for b in job["payload"]["bound"]]
         job = open_bound(job, api)
-        if job["payload"].get("bound_unread"):
-            why = ("the tickets his reply was bound to could not all be read to check they are still open ("
-                   + ", ".join(job["payload"]["bound_unread"]) + "); not acted on")
+        if bound_stops(job):
+            why = bound_stops(job)
             log(f"job {str(job['id'])[:8]}: {why}")
             api.call("POST", f"/api/jobs/{job['id']}/finish", {"state": "failed", "result": {"error": why}})
             return
@@ -1303,12 +1343,23 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     try:
         mine = api.call("POST", f"/api/jobs/{jid}/heartbeat", {"cwd": cwd})
     except (ApiError, Offline):
-        mine = None             # not known: the server cannot be asked, and the work goes on as before
-    if isinstance(mine, dict) and mine.get("ok") is False:
-        # The server no longer counts this job as claimed by this runner (put back after a heartbeat went missing,
-        # cancelled, or taken by another runner): running it now could do the same work twice.
+        mine = None
+    if not (isinstance(mine, dict) and mine.get("ok") is True
+            and int(mine.get("attempts") or 0) in (0, int(job.get("attempts") or 0))):
+        # Not shown to be this runner's claim of this attempt (put back after a heartbeat went missing, cancelled,
+        # taken again, by this runner too, or the server could not say): running it now could do the same work twice.
+        # Left as it is: the server puts a job back whose heartbeat stops, and an attempt it holds runs then.
         stop.set()
-        log(f"job {jid[:8]} is no longer this runner's claim; not run")
+        log(f"job {jid[:8]} is not shown to be this runner's claim of attempt {job.get('attempts')}; not run")
+        return
+    what, why = still_stands(job, api)
+    if what:
+        # Asked again here: the proof of the check, and the folder and prompt, can take minutes after the first ask.
+        stop.set()
+        log(f"job {jid[:8]}: his answer is not acted on: {why}")
+        api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done" if what == "closed" else "failed",
+                                                     "result": {"model": False, "said": why} if what == "closed"
+                                                     else {"error": why[:1000]}})
         return
     log(f"job {jid[:8]} {job['kind']} for {agent} via {pr.cli} in {cwd}" + (f" ({why})" if cwd != home else ""))
     try:

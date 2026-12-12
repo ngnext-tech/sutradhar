@@ -1630,10 +1630,10 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
             return RedirectResponse(thread_page(thread), status_code=303)
         if how == "bind":
             items = [p for p in pending if p["id"] in ids]
-            for p in items:
-                owner_decision(c, p["id"], "answer", text)
+            seqs = {p["id"]: owner_decision(c, p["id"], "answer", text)["seq"] for p in items}
             store.say(c, S.console, "owner", thread, intake.bound_text(text, items))
-            payload["bound"] = [{"id": p["id"], "title": p["title"]} for p in items]
+            # Each with the number of his answer's event there: the runner acts on it only if nobody changed it after.
+            payload["bound"] = [{"id": p["id"], "title": p["title"], "seq": seqs[p["id"]]} for p in items]
         store.enqueue_job(c, "owner", "talk", agent=agent, runner=pr.runner or None, payload=payload, job_id=mid)
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"id": str(mid)})
@@ -1971,17 +1971,17 @@ def api_tickets(status: str = "", lane: str = "", ctx=Depends(signed)):
 
 
 @app.get("/api/tickets/{tid}")
-def api_ticket(tid: str, log: int = 8, since: int | None = None, but: str = "", ctx=Depends(signed)):
+def api_ticket(tid: str, log: int = 8, since: int | None = None, ctx=Depends(signed)):
     """A ticket, its last log lines, and with `since` (an event number) who last changed it after that event, other
-    than the owner and the writer `but` ("" when nobody did): a runner asks it before acting on his Answer, given at
-    that event, so a question changed since is not taken as answered."""
+    than the owner ("" when nobody did): a runner asks it before acting on his Answer, given at that event, so a
+    question changed since is not taken as answered."""
     with S.pool.connection() as c:
         t = c.execute("select id, fields, last_seq, updated_at from tickets where id = %s", (tid,)).fetchone()
         if not t:
             raise HTTPException(404, "no such ticket")
         after = c.execute("select writer from events where ticket_id = %s and seq > %s and kind in "
-                          "('ticket.changed', 'ticket.imported') and writer <> %s and writer <> %s order by seq desc limit 1",
-                          (tid, since, S.owner.name, but)).fetchone() if since is not None else None
+                          "('ticket.changed', 'ticket.imported') and writer <> %s order by seq desc limit 1",
+                          (tid, since, S.owner.name)).fetchone() if since is not None else None
         ev = c.execute("select seq, at, writer, kind, payload from events where ticket_id = %s "
                        "order by seq desc limit %s", (tid, max(1, min(log, 50)))).fetchall()
     lines = []
@@ -3605,7 +3605,7 @@ def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
     extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd", "routing", "ran_model", "ran_effort")} if isinstance(ctx[1], dict) else {}
     with S.pool.connection() as c:
         j = c.execute("update jobs set heartbeat_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
-                      "where id = %s and claimed_by = %s and state = 'claimed' returning agent", (Jsonb(extra), jid, who)).fetchone()
+                      "where id = %s and claimed_by = %s and state = 'claimed' returning agent, attempts", (Jsonb(extra), jid, who)).fetchone()
         # The project folder a job turned out to work in connects it to other work in that
         # folder. The agent's own folder connects nothing: it is where unplaced work starts.
         if j and extra.get("cwd"):
@@ -3614,7 +3614,7 @@ def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
             if not pr or same(pr.cwd) != same(extra["cwd"]):
                 c.execute("update jobs set links = array_append(links, folder_link(%s)) "
                           "where id = %s and not (folder_link(%s) = any(links))", (extra["cwd"], jid, extra["cwd"]))
-    return {"ok": bool(j)}
+    return {"ok": bool(j), "attempts": j["attempts"] if j else 0}
 
 
 @app.post("/api/jobs/{jid}/hold")

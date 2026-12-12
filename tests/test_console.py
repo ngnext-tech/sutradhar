@@ -2257,7 +2257,7 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
         c.execute("update jobs set state = 'cancelled' where id = %s", (three,))
 
     # 2. The session is recorded as the run starts; a job put back keeps it and is marked interrupted.
-    assert api.call("POST", f"/api/jobs/{one}/heartbeat", {"session": "abc-123", "cli": "claude"}) == {"ok": True}
+    assert api.call("POST", f"/api/jobs/{one}/heartbeat", {"session": "abc-123", "cli": "claude"}) == {"ok": True, "attempts": 1}
     with console.S.pool.connection() as c:
         c.execute("update jobs set heartbeat_at = now() - interval '10 minutes' where id = %s", (one,))
         assert console.sweep(c, time.time())["requeued"] == 1
@@ -5339,6 +5339,100 @@ def test_a_field_name_that_is_not_plain_is_refused(site):
             helper.event("T-0956", "ticket.changed", {"set": {odd: "Use staging?"}})
         assert e.value.status == 400 and "lowercase letters" in str(e.value.detail), odd
     helper.event("T-0956", "ticket.changed", {"set": {"next_step": "Use production, as agreed?"}})
+
+
+def test_an_approval_is_asked_again_just_before_the_model_starts(site, monkeypatch):
+    """His Answer was checked as the job began, then the proof of the check ran for minutes; the question changed (or
+    the ticket was dropped) meanwhile, and the model started on the changed ticket. A retry also trusted every change
+    made under the job's own agent's name. A short chat reply bound to a pending ticket had no version kept at all. And
+    a runner went on when the server could not confirm its claim, or confirmed it for a later attempt. Each is asked
+    again just before the model starts, and nothing is run that is not shown to stand."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    other = Via(client, remote["helper"])
+    from sutradhar_agent import adapters, runner
+    from sutradhar_agent.client import Offline
+    ran = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda *a, **k: ran.append(a) or adapters.Result(True, "Done.", 0))
+
+    def answered(tid: str, attempts: int = 1) -> tuple[str, dict]:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(
+                FIELDS, id=tid, title="Which server", status="waiting-owner", waiting_on="owner", next_step="Use staging?")})
+            e = store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "open", "waiting_on": ""},
+                                                                        "note": "Yes", "via": "answer"})
+            jid = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, runner="runner-t",
+                                    payload={"instruction": "act on his answer", "answer": {"ticket": tid, "seq": e["seq"]}})
+            c.execute("update jobs set attempts = %s where id = %s", (attempts - 1, jid))
+        got = api.call("POST", "/api/jobs/claim")["job"]
+        assert got and got["id"] == str(jid)
+        return str(jid), got
+
+    def ended(jid: str) -> tuple[str, str]:
+        with console.S.pool.connection() as c:
+            j = c.execute("select state, result from jobs where id = %s", (jid,)).fetchone()
+            return j["state"], json.dumps(j["result"])
+
+    # 3: the question changes while the check is proven.
+    jid, got = answered("T-0951")
+
+    def changed_meanwhile(cli):
+        other.event("T-0951", "ticket.changed", {"set": {"next_step": "Use production?"}})
+        return ""
+    monkeypatch.setattr(runner, "gate_unproven", changed_meanwhile)
+    runner.handle(got, api, "runner-t", 60)
+    assert ran == [] and ended(jid)[0] == "failed" and "changed by helper" in ended(jid)[1]
+    # 3: the ticket is dropped while the check is proven.
+    jid, got = answered("T-0952")
+
+    def dropped_meanwhile(cli):
+        with console.S.pool.connection() as c:
+            store.append(c, console.S.owner, "T-0952", "ticket.changed", {"set": {"status": "dropped", "evidence": ["x"]}})
+        return ""
+    monkeypatch.setattr(runner, "gate_unproven", dropped_meanwhile)
+    runner.handle(got, api, "runner-t", 60)
+    assert ran == [] and ended(jid)[0] == "done" and "was closed" in ended(jid)[1]
+    monkeypatch.setattr(runner, "gate_unproven", lambda cli: "")
+    # 4: a later attempt does not trust a change made under the job's own agent's name.
+    jid, got = answered("T-0953", attempts=2)
+    other.event("T-0953", "ticket.changed", {"set": {"next_step": "Use production?"}})
+    runner.handle(got, api, "runner-t", 60)
+    assert ran == [] and ended(jid)[0] == "failed"
+    # 5: a short chat reply bound to a pending ticket keeps its answer's number; a change after it stops the turn.
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0954", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0954", title="Which server", status="waiting-owner", waiting_on="owner", next_step="Use staging?")})
+        e = store.append(c, console.S.owner, "T-0954", "ticket.changed", {"set": {"status": "open"}, "note": "yes", "via": "answer"})
+        bid = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={
+            "thread": console.thread_of("helper"), "text": "yes",
+            "bound": [{"id": "T-0954", "title": "Which server", "seq": e["seq"]}]})
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    other.event("T-0954", "ticket.changed", {"set": {"next_step": "Use production?"}})
+    runner.handle(got, api, "runner-t", 60)
+    assert ran == [] and ended(str(bid))[0] == "failed" and "changed by someone else" in ended(str(bid))[1]
+    # 7: the claim not confirmed (no answer from the server), or confirmed for another attempt: not run.
+    for reply in ("offline", "later"):
+        jid, got = answered("T-0955" if reply == "offline" else "T-0950")
+        real = api.call
+
+        def unsure(method, path, data=None, *a, **k):
+            if path.endswith("/heartbeat") and isinstance(data, dict) and "cwd" in data:
+                if reply == "offline":
+                    raise Offline("no route")
+                return {"ok": True, "attempts": int(got.get("attempts") or 1) + 1}
+            return real(method, path, data, *a, **k)
+        api.call = unsure
+        runner.handle(got, api, "runner-t", 60)
+        api.call = real
+        assert ran == [] and ended(jid)[0] == "claimed", reply      # left for the server to put back
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    # Nothing in the way: it runs.
+    jid, got = answered("T-0949")
+    runner.handle(got, api, "runner-t", 60)
+    assert len(ran) == 1
 
 
 def test_a_job_taken_back_while_its_check_was_proven_is_not_run(site, monkeypatch):
