@@ -199,6 +199,8 @@ def sweep(c, now: float) -> dict:
         c.execute("update jobs set result = result || '{\"told\": true}'::jsonb where id = %s", (j["id"],))
         bring_back(c, j["id"], "failed", {"error": "the runner stopped answering three times while working on it"})
         did["gave_up"] += 1
+    # His Answer's job not yet started on a ticket closed since by a way that did not stop it: stopped now.
+    did["stopped"] = closed_stops_answers(c)
     # An ended job whose ticket could not hear of it then: tried again now.
     for j in c.execute("select id, state, result from jobs where result->>'outcome_due' = 'true' "
                        "and state in ('done', 'failed')").fetchall():
@@ -711,7 +713,25 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
         raise HTTPException(400, str(err))
     if sub and payload.get("via") == "answer":
         payload["sub"] = sub        # which submission of the form this was: the same one sent again starts nothing
-    return store.append(c, S.owner, tid, kind, payload)
+    e = store.append(c, S.owner, tid, kind, payload)
+    if payload.get("set", {}).get("status") in ("done", "dropped"):
+        closed_stops_answers(c, tid)
+    return e
+
+
+def closed_stops_answers(c: psycopg.Connection, tid: str | None = None) -> int:
+    """A ticket closed (Already done, Drop, or anyone's signed closing) while the job his Answer started has not
+    begun: that job is cancelled, and the ticket says so. It would otherwise start later, on a ticket he has closed,
+    told that he approved the work. tid None: every closed ticket (the sweep). The claim refuses such a job too
+    (migration 0021), for the moments between the closing and this. Returns how many were stopped."""
+    rows = c.execute("update jobs j set state = 'cancelled', finished_at = now() from tickets t "
+                     "where j.state = 'queued' and j.created_by = 'owner' and j.payload ? 'answer' and t.id = j.ticket_id "
+                     "and t.status in ('done', 'dropped') and (%s::text is null or j.ticket_id = %s) "
+                     "returning j.id, j.agent, j.ticket_id, t.status", (tid, tid)).fetchall()
+    for r in rows:
+        store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": f"Job {str(r['id'])[:8]} for {r['agent']}, from "
+                     f"his answer, had not started and will not: the ticket is {r['status']}.", "job": str(r["id"])})
+    return len(rows)
 
 
 ANSWER_JOBS = uuid.UUID("2f7c1e0a-84d4-4c55-9a8e-0b9840000984")      # one job per answer, whoever retries
@@ -1657,6 +1677,8 @@ def api_event(ctx=Depends(signed)):
             # it in the standby's outbox to be sent again instead of stored with nobody sent.
             if answered and not replay:
                 answer_starts_work(c, e["ticket_id"], e["seq"], str(p.get("note") or ""))
+            if change.get("status") in ("done", "dropped"):
+                closed_stops_answers(c, e["ticket_id"])
         except psycopg.Error as err:
             raise db_error(err)
         try:

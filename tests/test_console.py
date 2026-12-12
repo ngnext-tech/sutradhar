@@ -4809,3 +4809,54 @@ def test_an_answer_field_in_an_ordinary_job_is_refused_and_never_stops_its_outco
             t = c.execute("select status, fields->>'next_step' as n from tickets where id = 'T-0872'").fetchone()
             assert t["status"] == "waiting-owner" and str(jid)[:8] in t["n"], (answer, t)
             c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
+
+
+def test_closing_a_ticket_stops_the_job_his_answer_started(site):
+    """Review 2038ed37 #3: Answer while the runner was offline, then Drop or Already done: the ticket closed, but the
+    queued job stayed, and when the runner came back it started a model told that the owner approved the work."""
+    client, console, remote, _ = site
+    fetch = {"X-Requested-With": "fetch"}
+    client.post("/login", data={"password": "a long password"})
+    api, helper = Via(client, remote["runner-t"]), Via(client, remote["helper"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0873", "ticket.created", {"fields": dict(FIELDS, id="T-0873", title="Closed while queued")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0873", runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+
+    def answer() -> str:
+        with console.S.pool.connection() as c:
+            if c.execute("select status from tickets where id = 'T-0873'").fetchone()["status"] != "waiting-owner":
+                store.append(c, console.S.owner, "T-0873", "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner"}})
+            seen = c.execute("select last_seq from tickets where id = 'T-0873'").fetchone()["last_seq"]
+        r = client.post("/ticket/T-0873/answer", data={"action": "answer", "text": "Make the change", "seen": seen}, headers=fetch)
+        assert r.status_code == 200 and r.json()["sent_to"] == "helper", r.text
+        return r.json()["job"]
+
+    def state(jid: str) -> str:
+        with console.S.pool.connection() as c:
+            return c.execute("select state from jobs where id = %s", (uuid.UUID(jid),)).fetchone()["state"]
+
+    def last_note() -> str:
+        with console.S.pool.connection() as c:
+            return c.execute("select payload->>'text' as t from events where ticket_id = 'T-0873' and kind = 'ticket.note' "
+                             "order by seq desc limit 1").fetchone()["t"]
+
+    for action, word in (("drop", "dropped"), ("done", "done")):
+        jid = answer()
+        r = client.post("/ticket/T-0873/answer", data={"action": action, "text": "no longer needed"}, headers=fetch)
+        assert r.status_code == 200, r.text
+        assert state(jid) == "cancelled" and f"will not: the ticket is {word}" in last_note()
+        assert api.call("POST", "/api/jobs/claim")["job"] is None              # the runner back: nothing starts
+    # An agent's signed closing stops it too.
+    jid = answer()
+    helper.event("T-0873", "ticket.changed", {"set": {"status": "dropped"}, "note": "superseded by T-0874"})
+    assert state(jid) == "cancelled"
+    # A closing the console did not see as it happened: the claim hands nothing out, and the sweep stops it.
+    jid = answer()
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.console, "T-0873", "ticket.changed", {"set": {"status": "dropped"}})
+    assert state(jid) == "queued" and api.call("POST", "/api/jobs/claim")["job"] is None
+    with console.S.pool.connection() as c:
+        assert console.sweep(c, time.time())["stopped"] == 1
+    assert state(jid) == "cancelled"
