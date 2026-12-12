@@ -436,7 +436,7 @@ def test_a_write_the_server_keeps_failing_on_holds_only_its_own_ticket_and_is_lo
     assert [json.loads(k["envelope"]["body"])["payload"]["text"] for k in kept] == ["answer", "after the answer"]
     assert "permission denied" in kept[0]["failing"] and kept[0]["failing_since"] > 0
     note = held_note(box.held, "the server")
-    assert "1 write(s) kept" in note and "permission denied" in note and "other tickets" in note
+    assert "1 write(s) kept, on T-0001;" in note and "permission denied" in note and "other tickets" in note   # names it
     assert box.waits(lane_of(env("T-0001", "x"))) and not box.waits(lane_of(env("T-0002", "x")))
 
 

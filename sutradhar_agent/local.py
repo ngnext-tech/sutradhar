@@ -62,7 +62,9 @@ def held_note(held: list[dict], server: str) -> str:
         return ""
     first = min(held, key=lambda h: h["since"])
     since = dt.datetime.fromtimestamp(first["since"]).strftime("%d %b %H:%M")
-    return (f"outbox: {len(held)} write(s) kept, {server} keeps failing on them (since {since}): {first['why']}. "
+    # Which ticket or thread each waits on, so he can tell what is held ("ticket:T-0042" read as "T-0042").
+    where = ", ".join(dict.fromkeys(str(h.get("lane") or "*").split(":", 1)[-1] for h in held))
+    return (f"outbox: {len(held)} write(s) kept, on {where}; {server} keeps failing on them (since {since}): {first['why']}. "
             "They are sent again each round; writes on other tickets and threads go on.")
 
 
