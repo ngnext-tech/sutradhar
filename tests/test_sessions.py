@@ -199,7 +199,7 @@ def test_no_work_starts_unless_the_check_is_shown_to_be_called(monkeypatch, tmp_
     assert adapters.prove_gate({}, state, now=1000 + 26 * 3600 + 60) == why            # not retried for some minutes
     monkeypatch.setattr(adapters, "run_process", fails_open)
     assert "still ran the call" in adapters.prove_gate({}, tmp_path / "other.json", now=1000)
-    assert '|| exit 2' in adapters.gate_settings()["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert adapters.HOOK_FAILED in adapters.gate_settings()["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
 
 
 def test_codex_is_started_under_the_check_and_without_its_own_sandbox(monkeypatch, tmp_path):
