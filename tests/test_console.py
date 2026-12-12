@@ -3932,6 +3932,36 @@ def test_a_review_never_runs_a_known_tool_bare_and_honours_pins_and_carries(site
     assert p.get("cli") == "claude" and p.get("how") != "the same model in a fresh session", p
 
 
+def test_the_review_chooser_stops_at_high_and_reads_his_rule_for_reviews_as_a_ceiling(site, monkeypatch, tmp_path):
+    """The owner, 12 Dec 2026: a review at xhigh uses about twice the window of one at high and does not need it. His
+    rule for reviews did nothing: a review's effort comes from this chooser, which never read the rules."""
+    from sutradhar_agent import profiles as profiles_mod
+    _, console, _, _ = site
+    monkeypatch.setattr(console, "tool_can_run", lambda cli, model, runner="": (True, None))
+    # a later pass of a hard review: high, where it was xhigh
+    p = console.choose_reviewer("claude", "opus", ["claude"], ["opus"], tier=3, raise_by=1, ticket="T-0001")
+    assert p["effort"] == "high" and "by the owner's word" not in p["why"], p
+    rules = profiles_mod.data_dir() / "routing-rules.json"
+    try:
+        rules.write_text(json.dumps([{"scope": {"kind": "codereview"}, "use": {"effort": "medium"},
+                                      "owner_words": "reviews at medium at most"}]), encoding="utf-8")
+        p = console.choose_reviewer("claude", "opus", ["claude"], ["opus"], tier=3, raise_by=1, ticket="T-0001")
+        assert p["effort"] == "medium" and "reviews at medium at most" in p["why"], p
+        small = console.choose_reviewer("claude", "opus", ["claude"], ["opus"], tier=1, ticket="T-0001")
+        assert small["effort"] == "low" and small["why"] == "", small       # a ceiling never raises, and says nothing then
+        # the rule names no tool or model for the chooser: who reviews is decided as before
+        assert (p["cli"], p["model"], p["how"]) == tuple(
+            console.choose_reviewer("claude", "opus", ["claude"], ["opus"], tier=3, raise_by=1, ticket="T-0002")[k]
+            for k in ("cli", "model", "how")), p
+        # scoped to one ticket: only that ticket's review
+        rules.write_text(json.dumps([{"scope": {"kind": "codereview", "ticket": "T-0001"}, "use": {"effort": "low"},
+                                      "owner_words": "this one quickly"}]), encoding="utf-8")
+        assert console.choose_reviewer("claude", "opus", ["claude"], ["opus"], tier=3, ticket="T-0001")["effort"] == "low"
+        assert console.choose_reviewer("claude", "opus", ["claude"], ["opus"], tier=3, ticket="T-0002")["effort"] == "high"
+    finally:
+        rules.unlink(missing_ok=True)
+
+
 def test_every_way_in_checks_a_setting_and_every_review_checks_the_documents(site):
     """settings.change() checks a value as the Settings page does: a short commit id in review_baselines would match
     no commit and stop every review. And the review brief asks for the documents a change touches (0.9.78)."""

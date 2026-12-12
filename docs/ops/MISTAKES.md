@@ -486,3 +486,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the answer and the job it started were stored in two transactions, as were a job's end and its outcome, so a failure between them left a ticket open with nobody working it, and a retried form queued a second job. A job that failed while other work on its ticket was queued left no trace. A test copy sent to the server with `git archive` from a Windows clone with `core.autocrlf=true` had CRLF line ends, so the shell wrapper failed there although the commit was right.
 - Wrong model: "the first write is the one that matters, the follow-up is best effort"; and "an archive of a tree is the tree's bytes".
 - Rule: a state change and the step it promises are stored in one transaction, or the step is marked as due and retried by the sweep; a failure is always written where the owner looks. Copies for testing are made with `git -c core.autocrlf=false archive`.
+
+## 2026-12-12: a rule of the owner's for reviews was written, read back correctly, and changed nothing
+
+- Expected: a routing rule for reviews ("no higher than high") lowers the effort of the next review.
+- Happened: the rule was in the file and the function that reads rules returned it for a review, but a review never reaches the code that asks that function: the runner hands a review to its own handler before routing, and the review's effort comes from the console's chooser, which did not read the rules. And a rule's effort was a fixed value, so the same rule would have raised a small review to `high`.
+- Wrong model: "the rule is found, so it applies"; the check stopped at the lookup instead of following one piece of work of that kind to the value it runs with.
+- Rule: a rule is proven by the value the work runs with, for each kind of work it names, not by the lookup. A limit the owner states ("no more than") is built as a ceiling that never raises.

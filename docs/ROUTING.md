@@ -10,7 +10,7 @@ Status: built in 0.9.80; 0.9.81 closed its edges (another tool's model, split me
 
 Settings: `model_never`, `fast_when` (`docs/SETTINGS.md`); an agent profile may name `model` and `effort`.
 
-Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_credits_is_passed_over_until_a_run_on_it_succeeds`.
+Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_credits_is_passed_over_until_a_run_on_it_succeeds` and `test_the_review_chooser_stops_at_high_and_reads_his_rule_for_reviews_as_a_ceiling`.
 
 ## Why
 
@@ -41,7 +41,9 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
 
 3. **Effort.**
    - Each tier sets an effort: low, low, medium, high.
-   - It rises one step for a retried job or a second pass of a review, at most to `high`, or to `xhigh` on tier 3.
+   - It rises one step for a retried job or a later pass of a review, at most to `high`, or to `xhigh` on tier 3.
+   - A review is never read above `high`, whatever its tier or pass: a later pass of a tier 3 review stays at `high` (0.9.84). A review at `xhigh` used about twice the plan's window of one at `high`.
+   - For a review, an effort in a routing rule of the owner's (section 5; scope kind `codereview`, or a rule with no kind) is a ceiling, not a fixed value: a review that would be read above it is read at it, a review below it stays where it is, and no rule lifts a review above `high`. When a rule lowered a review, the review's line on its ticket says so, with his words.
    - `max` is used only when the owner names it.
    - Each CLI is given its effort in its own words:
      - Claude: `--effort`;
@@ -57,6 +59,8 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
    4. the picker; a tool named with no model gets the picker's model for that tool, never its bare default.
 
    So an effort chosen alone keeps the rule's or the picker's model, and a tool chosen for a message is not replaced by a rule.
+
+   A review is not routed this way: who reviews is chosen by the console (`choose_reviewer`), by the tool and the models that wrote the change and by `review_with`. Of a routing rule that covers a review, the chooser reads the effort only, as a ceiling (section 3); a tool or a model in such a rule is not used for the review.
 
    The run's reason says which applied ("model chosen by you", "effort chosen by you", "by the owner's word: ...", "the model its profile names", "the cheapest ... that can run now").
 

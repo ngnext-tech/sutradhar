@@ -56,6 +56,50 @@ def test_effort_follows_the_tier_and_rises_only_on_evidence(data):
     assert routing.effort_for(3, grok, raise_by=9) == "xhigh"
 
 
+def test_a_review_is_never_read_above_high_and_his_rule_for_reviews_is_a_ceiling(data):
+    """A later pass of a tier 3 review rose to xhigh, which uses about twice the window of high. And a rule of the
+    owner's for reviews was never read, since a review does not pass through route_job."""
+    from sutradhar_agent import routing
+    sonnet = routing.row_of("claude", "sonnet")
+    assert routing.effort_for(3, sonnet, raise_by=1) == "xhigh"                 # other hard work still rises
+    assert routing.review_effort(3, sonnet, raise_by=1) == ("high", "")         # a review's later pass does not
+    assert routing.review_effort(3, sonnet, raise_by=9) == ("high", "")
+    assert routing.review_effort(1, sonnet) == ("low", "") and routing.review_effort(2, sonnet) == ("medium", "")
+    rules = data / "routing-rules.json"
+    write = lambda *rows: rules.write_text(json.dumps(list(rows)), encoding="utf-8")
+    words = "reviews do not need more than medium"
+    write({"scope": {"kind": "codereview"}, "use": {"effort": "medium"}, "owner_words": words})
+    got, why = routing.review_effort(3, sonnet, raise_by=1, agent="reviewer", ticket="T-0001")
+    assert got == "medium" and "no higher than medium" in why and words in why, (got, why)
+    # a ceiling only lowers: a small review stays at low, and nothing is said about the rule
+    assert routing.review_effort(1, sonnet, agent="reviewer") == ("low", "")
+    assert routing.review_effort(2, sonnet, agent="reviewer") == ("medium", "")
+    # a rule cannot lift a review above high, whatever it names
+    for named in ("xhigh", "max"):
+        write({"scope": {"kind": "codereview"}, "use": {"effort": named}, "owner_words": words})
+        assert routing.review_effort(3, sonnet, raise_by=1, agent="reviewer") == ("high", ""), named
+    # his rule at high is the same as the built-in stop
+    write({"scope": {"kind": "codereview"}, "use": {"effort": "high"}, "owner_words": words})
+    assert routing.review_effort(3, sonnet, raise_by=1, agent="reviewer") == ("high", "")
+    # not applied: a rule without his words, one for other work, one for another agent or ticket, one that has ended,
+    # and a word that is not an effort
+    for row in ({"scope": {"kind": "codereview"}, "use": {"effort": "low"}},
+                {"scope": {"kind": "talk"}, "use": {"effort": "low"}, "owner_words": words},
+                {"scope": {"kind": "codereview", "agent": "someone-else"}, "use": {"effort": "low"}, "owner_words": words},
+                {"scope": {"kind": "codereview", "ticket": "T-0002"}, "use": {"effort": "low"}, "owner_words": words},
+                {"scope": {"kind": "codereview", "until": "2020-01-01"}, "use": {"effort": "low"}, "owner_words": words},
+                {"scope": {"kind": "codereview"}, "use": {"effort": "lowest"}, "owner_words": words}):
+        write(row)
+        assert routing.review_effort(3, sonnet, raise_by=1, agent="reviewer", ticket="T-0001") == ("high", ""), row
+    # a rule with no kind covers every kind of work, reviews too; one scoped to this ticket covers its review
+    write({"scope": {"ticket": "T-0001"}, "use": {"effort": "low"}, "owner_words": words})
+    assert routing.review_effort(3, sonnet, raise_by=1, agent="reviewer", ticket="T-0001")[0] == "low"
+    # a model that does not offer the ceiling gets the nearest effort below it
+    assert routing.review_effort(3, {**sonnet, "efforts": ["low", "high"]}, agent="reviewer", ticket="T-0001")[0] == "low"
+    write({"scope": {"kind": "codereview"}, "use": {"effort": "medium"}, "owner_words": words})
+    assert routing.review_effort(3, {**sonnet, "efforts": ["low", "high"]}, agent="reviewer")[0] == "low"
+
+
 def test_the_owners_word_comes_first_and_a_rule_needs_his_words(data):
     from sutradhar_agent import profiles, routing, runner
     pr = profiles.Profile(name="helper", cli="claude")

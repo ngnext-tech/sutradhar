@@ -136,14 +136,34 @@ def tier_for(kind: str, *, answer_only: bool = False, lines: int = 0, special: b
     return 2, "work on a ticket or a message"
 
 
-def effort_for(tier: int, row: dict | None, *, raise_by: int = 0) -> str:
-    """The tier's effort, raised a step for each sign the work is harder than it looked, within what the model offers."""
+def effort_for(tier: int, row: dict | None, *, raise_by: int = 0, ceiling: str = "") -> str:
+    """The tier's effort, raised a step for each sign the work is harder than it looked, within what the model offers.
+    A ceiling only ever lowers: the effort is the tier's or the ceiling, whichever is less."""
     base = str((catalog().get("tiers", {}).get(str(tier)) or {}).get("effort") or "medium")
-    i = min(EFFORTS.index(base) + max(0, raise_by), EFFORTS.index("xhigh" if tier >= 3 else "high"))
+    top = EFFORTS.index("xhigh" if tier >= 3 else "high")
+    if ceiling in EFFORTS:
+        top = min(top, EFFORTS.index(ceiling))
+    i = min(EFFORTS.index(base) + max(0, raise_by), top)
     offered = (row or {}).get("efforts") or list(EFFORTS)
     while i > 0 and EFFORTS[i] not in offered:
         i -= 1
     return EFFORTS[i]
+
+
+def review_effort(tier: int, row: dict | None, *, raise_by: int = 0, agent: str = "", ticket: str = "",
+                  today: dt.date | None = None) -> tuple[str, str]:
+    """A review's effort, and what to say when the owner's word lowered it. A review never reads above `high`, whatever
+    its tier or pass. An effort in a routing rule of his for reviews (scope kind `codereview`) is a ceiling, not a
+    fixed value: it lowers a review that would have been read above it, and never raises one below it."""
+    plain = effort_for(tier, row, raise_by=raise_by, ceiling="high")
+    rule = owner_rule(agent, "codereview", ticket, today) or {}
+    cap = str((rule.get("use") or {}).get("effort") or "").strip().lower()
+    if cap not in EFFORTS:
+        return plain, ""
+    got = effort_for(tier, row, raise_by=raise_by, ceiling=EFFORTS[min(EFFORTS.index(cap), EFFORTS.index("high"))])
+    if got == plain:
+        return got, ""
+    return got, f"effort no higher than {cap}, by the owner's word: \"{str(rule.get('owner_words'))[:120]}\""
 
 
 def candidates(cli: str, tier: int, role: str = "", today: dt.date | None = None) -> list[dict]:

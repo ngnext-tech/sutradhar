@@ -2063,10 +2063,11 @@ def tool_can_run(cli: str, model: str = "", runner: str = "") -> tuple[bool, flo
 
 
 def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None = None, worked_models: list | None = None,
-                    tier: int = 2, raise_by: int = 0) -> dict:
+                    tier: int = 2, raise_by: int = 0, ticket: str = "") -> dict:
     """Who reviews a change written with author_cli/author_model: {"cli", "model", "effort", "how", "why"}, or
     {"wait": time, "why"} when every allowed choice is at its limit or near it. Inside each step the cheapest catalog
-    model that fits the review's tier (docs/ROUTING.md); grok only as a second opinion on a hard change."""
+    model that fits the review's tier (docs/ROUTING.md); grok only as a second opinion on a hard change. The effort is
+    never above `high`, and an effort in a routing rule of the owner's for reviews is a ceiling on it."""
     want = settings.get("review_with")
     # The ticket's own runs say which model wrote it; what the caller says only adds to the models left out.
     told = short_model(author_model)
@@ -2123,9 +2124,10 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
     for cli, model, how in cands:
         ok, free = tool_can_run(cli, model, agent.runner if agent else "")
         if ok:
-            why = "; ".join(([below] if below else []) + passed)
-            return {"cli": cli, "model": model, "how": REVIEW_HOW[how], "why": why,
-                    "effort": routing.effort_for(tier, routing.row_of(cli, model), raise_by=raise_by)}
+            effort, capped = routing.review_effort(tier, routing.row_of(cli, model), raise_by=raise_by,
+                                                   agent=agent.name if agent else "", ticket=ticket)
+            why = "; ".join(([below] if below else []) + passed + ([capped] if capped else []))
+            return {"cli": cli, "model": model, "how": REVIEW_HOW[how], "why": why, "effort": effort}
         passed.append(f"{tool_words(cli, model)} " + (f"at or near its limit until {when_words(dt.datetime.fromtimestamp(free, dt.timezone.utc))}"
                                                      if free else "out of credits until a run succeeds or you press Try now"
                                                      if cli in CREDITS_OUT else "not run here lately"))
@@ -2450,7 +2452,7 @@ def api_review_ask(ctx=Depends(signed)):
                                          "not an agent; say which tool wrote it (sut review --author-cli)")
         tier, tier_why = routing.tier_for("codereview", lines=lines, special=special, paths=changed)
         pick = unrecorded_label(choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked,
-                                                worked_models, tier=tier, raise_by=1 if second else 0), unrecorded)
+                                                worked_models, tier=tier, raise_by=1 if second else 0, ticket=tid), unrecorded)
         small = lines < settings.get("review_small_lines") and not special and tier < 3     # a hard change: the whole list
         moved = sorted(head[2][p][1].hex() for p in changed if p in head[2] and head[2][p][0] == b"160000")
         review = {"ticket": tid, "archive": str(head[1]), "base_archive": str(base[1]), "changed": changed,
@@ -2492,7 +2494,8 @@ def api_review_choose(rid: uuid.UUID, ctx=Depends(signed)):
             worked = [str(t) for t in (kept.get("worked") or [])]
     pick = unrecorded_label(choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked,
                                             worked_models, tier=int(kept.get("tier") or 2),
-                                            raise_by=1 if int(kept.get("pass") or 1) > 1 else 0), bool(kept.get("unrecorded")))
+                                            raise_by=1 if int(kept.get("pass") or 1) > 1 else 0,
+                                            ticket=str((row or {}).get("ticket_id") or "")), bool(kept.get("unrecorded")))
     with S.pool.connection() as c:
         if "wait" not in pick:
             c.execute("update code_reviews set state = 'running', tool = %s, model = %s, how = %s, why = %s "
