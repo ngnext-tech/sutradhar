@@ -676,3 +676,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the update steps restarted the console and the runners but not a standby console, which keeps running the code it started with; one from before this release records an Answer without starting work, the very failure the release fixes, and nothing said so. The warning to empty its outbox first stood only in the standby section, not where someone updating reads.
 - Wrong model: "the update steps cover the services"; every long-running process is a service, whether systemd or a scheduled task starts it.
 - Rule: the update steps name every process that runs the code, and a process that can tell its files changed under it refuses the work that would differ.
+
+## 2026-12-12: a guard that skipped the place it was written for
+
+- Expected: the new test keeps installation tickets and review ids out of every public text.
+- Happened: it skipped `docs/state/` as "one installation's own state", but that file is the project's state, read first from the README, and it held six limits named only by numbers; its patterns also missed a review named by its place ("third review of a version, finding 10").
+- Wrong model: "exclude what looks private"; an exclusion in a guard is a claim about the repository that needs the same proof as the rule.
+- Rule: a guard reads everything a stranger reads, and each exclusion names why that file can never hold the thing guarded.

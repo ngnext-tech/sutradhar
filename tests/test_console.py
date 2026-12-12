@@ -4355,7 +4355,7 @@ def test_a_reply_bound_in_a_chat_reaches_its_ticket_and_the_last_job_brings_it_b
 
 
 def test_a_binding_an_agent_put_on_its_own_call_is_not_taken_as_the_owners_answer(site, monkeypatch):
-    """Second-model review of 0.9.84: a call queued by an agent before the upgrade, carrying a ticket binding of its
+    """A call queued by an agent before the upgrade, carrying a ticket binding of its
     own making, was told the owner had answered that ticket, and its answer was copied there. Only a binding the
     console made on his own chat reply counts."""
     client, console, remote, _ = site
@@ -4379,7 +4379,7 @@ def test_a_binding_an_agent_put_on_its_own_call_is_not_taken_as_the_owners_answe
 
 
 def test_a_progress_note_is_not_taken_for_the_answer_and_the_answer_is_read_for_outbound(site):
-    """Second-model review of 0.9.84: when the agent had written a progress note and its final note never reached the
+    """When the agent had written a progress note and its final note never reached the
     ticket, the ticket said "Its answer is the note above" over the progress note; and an answer saying to email a
     draft went to Waiting without a fresh reader, because only that pointer line was read for something outbound."""
     client, console, remote, _ = site
@@ -4514,7 +4514,7 @@ def test_a_job_whose_hold_has_ended_is_about_to_start_not_stuck(site):
 
 
 def test_the_agent_that_reads_for_others_still_counts_as_the_worker_of_its_own_work(site):
-    """Second-model review of 0.9.84: the agent set as fresh reader did ordinary work on a ticket, and an Answer there
+    """The agent set as fresh reader did ordinary work on a ticket, and an Answer there
     skipped it as if it had only read, telling the owner nobody had worked the ticket. Only its reading runs are skipped."""
     client, console, remote, _ = site
     with console.S.pool.connection() as c:
@@ -4527,7 +4527,7 @@ def test_the_agent_that_reads_for_others_still_counts_as_the_worker_of_its_own_w
 
 
 def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_reaches_its_ticket(site):
-    """Second-model review of 0.9.84: the same Answer sent twice (a lost response, a second tab) queued two jobs; an
+    """The same Answer sent twice (a lost response, a second tab) queued two jobs; an
     old Answer form reopened a ticket he had dropped; a caller could bind any ticket to its call; and a job that failed
     while other work on its ticket was queued left no trace on the ticket."""
     client, console, remote, _ = site
@@ -4590,7 +4590,7 @@ def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_
 
 
 def test_an_outcome_that_cannot_be_written_when_a_job_ends_is_written_by_the_sweep(site, monkeypatch):
-    """Second-model review of 0.9.84: the outcome was written after the job's end was stored, in a transaction of its
+    """The outcome was written after the job's end was stored, in a transaction of its
     own, so a failure there lost it for good. It is written with the end; when it cannot be, the job's end still stands
     and the sweep writes the outcome later."""
     import time
@@ -4669,7 +4669,7 @@ def test_a_review_asked_from_inside_a_job_does_not_wait_for_that_job(site):
 
 
 def test_a_runner_with_every_place_taken_still_takes_the_review_its_builder_waits_for(site, monkeypatch):
-    """Third review of 0.9.84 (finding 10): on the only runner, with one place, a builder that asked for its review
+    """On the only runner, with one place, a builder that asked for its review
     held the place, the runner stopped asking for work, and the review was never claimed. A full runner now asks for
     one code review only, and the console hands it a review and nothing else."""
     client, console, remote, _ = site
@@ -4722,7 +4722,7 @@ def test_a_runner_with_every_place_taken_still_takes_the_review_its_builder_wait
 
 
 def test_an_answer_keeps_its_own_job_mode_and_submission(site):
-    """Third review of 0.9.84 (findings 2, 5, 6): an Answer was absorbed by an agent's queued call and kept that call's
+    """An Answer was absorbed by an agent's queued call and kept that call's
     write access and words; the same form submission sent again after its work had ended started the work again; and
     a job id already taken by a writer's job left the Answer reported sent with no job of its own."""
     client, console, remote, _ = site
@@ -4784,7 +4784,7 @@ def test_an_answer_keeps_its_own_job_mode_and_submission(site):
 
 
 def test_a_binding_on_an_agents_job_does_not_decide_who_gets_his_answer(site):
-    """Last review of 0.9.84, finding 9: a job of an agent's carrying a binding (one made before the upgrade) sent his
+    """A job of an agent's carrying a binding (one made before the upgrade) sent his
     Answer on that ticket to that agent. Only a chat turn of his own binds a ticket."""
     client, console, remote, _ = site
     with console.S.pool.connection() as c:
@@ -4799,7 +4799,7 @@ def test_a_binding_on_an_agents_job_does_not_decide_who_gets_his_answer(site):
 
 
 def test_a_failure_of_the_database_itself_is_503_so_the_standby_sends_again(site):
-    """Last review of 0.9.84, finding 3: every database error was a 400, and the standby outbox sets a 400 aside
+    """Every database error was a 400, and the standby outbox sets a 400 aside
     as refused, so an Answer replayed during a restart or a deadlock was never sent again."""
     _, console, _, _ = site
     import psycopg

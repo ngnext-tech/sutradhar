@@ -147,15 +147,18 @@ def test_the_names_file_claims_the_project_name_and_not_the_bare_word():
 def test_no_text_points_at_one_installations_tickets_or_reviews():
     """A document, the mistakes log, a code comment or a test's docstring named a ticket of the installation the work
     was done for, or a review run there by its id and finding number: a stranger reading the repository finds neither,
-    so the text says nothing to him. It describes the case instead. Not read: docs/state/ (one installation's own state) and db/migrations/."""
+    so the text says nothing to him. It describes the case instead. A review named by its place ("the third review of
+    a version, finding 10") is the same. Read everywhere, the project's own state (docs/state/) included; not read:
+    db/migrations/ (a migration that was applied is not rewritten)."""
     review = re.compile(r"\b[Rr]eviews? [0-9a-f]{8}\b")
     ticket = re.compile(r"\(T-\d{4}[;) ]|\"\"\"T-\d{4}|\bkept for 0\.\d+\.\d+ \(T-")
-    finding = re.compile(r"^- Happened \(#\d", re.M)
+    finding = re.compile(r"^- Happened \(#\d|\b[0-9a-f]{8} #\d|\breview of \d+\.\d+\.\d+ ?[,(] ?findings? \d"
+                         r"|(?:[Ss]econd-model|[Tt]hird|[Ll]ast|[Ff]inal|[Ff]irst) review of \d+\.\d+\.\d+", re.M)
     found = []
     for path in sorted(REPO.rglob("*")):
         rel = path.relative_to(REPO).as_posix()
         if path.suffix not in (".md", ".py", ".html", ".cmd", ".sh") or not path.is_file() or rel.startswith(
-                ("docs/state/", "db/migrations/", ".venv/", ".git/")) or "__pycache__" in rel:
+                ("db/migrations/", ".venv/", ".git/")) or "__pycache__" in rel:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         for rx in (review, ticket, finding):
@@ -163,4 +166,27 @@ def test_no_text_points_at_one_installations_tickets_or_reviews():
             if m:
                 found.append(f"{rel}:{text.count(chr(10), 0, m.start()) + 1}: {m.group(0)}")
     assert not found, "describe the case instead of naming a ticket or review of one installation: " + "; ".join(found)
+
+
+def test_the_database_document_names_what_an_answer_carries():
+    """An owner-signed change marked as his Answer starts work and is refused without the version of the ticket it was
+    given on, yet DATABASE.md gave a change only its fields and a note: the keys that decide it were in the code alone."""
+    import ast
+    doc = (REPO / "docs" / "DATABASE.md").read_text(encoding="utf-8")
+    read = set()
+    for name in ("sutradhar_console/app.py", "sutradhar_console/decisions.py", "sutradhar_console/standby.py"):
+        for node in ast.walk(ast.parse((REPO / name).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id in ("payload", "p"):
+                key = node.slice.value if isinstance(node.slice, ast.Constant) else None
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get" \
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id in ("payload", "p") \
+                    and node.args and isinstance(node.args[0], ast.Constant):
+                key = node.args[0].value
+            else:
+                continue
+            if key in ("via", "seen", "sub", "seen_writes"):
+                read.add(key)
+    assert read >= {"via", "seen", "sub", "seen_writes"}, read
+    missing = [k for k in sorted(read) if f"`payload.{k}`" not in doc]
+    assert not missing, f"DATABASE.md does not name: {missing}"
 

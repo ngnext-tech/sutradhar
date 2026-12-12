@@ -449,7 +449,7 @@ def test_the_answer_setting_is_yes_or_no():
 
 
 def test_a_save_cut_off_before_the_file_is_replaced_is_not_shown_as_made_and_leaves_no_copy(tmp_path, monkeypatch):
-    """Third review of 0.9.84 (finding 17): a stop between writing the record and replacing the file left Changes
+    """A stop between writing the record and replacing the file left Changes
     saying a value was saved that the file never held; and each refused save after its copy left that copy behind."""
     import pytest
     from sutradhar_agent import settings
