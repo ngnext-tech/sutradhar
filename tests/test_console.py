@@ -5500,6 +5500,49 @@ def test_an_approval_is_asked_again_just_before_the_model_starts(site, monkeypat
     assert len(ran) == 1
 
 
+def test_a_reply_bound_to_two_tickets_is_stopped_alike_whenever_one_closes_and_his_chat_hears_it(site, monkeypatch):
+    """"Yes to both", bound to A and B. A closed before the first ask: the turn ran on B. A closed while the check was
+    proven: the turn stopped, B (open, unchanged) was not acted on, his chat said nothing, and B's line did not name A.
+    Both asks now stop the turn alike; his chat names the closed ticket and B comes back to his Waiting list."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    from sutradhar_agent import adapters, runner
+    ran = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda *a, **k: ran.append(a) or adapters.Result(True, "Done.", 0))
+    thread = console.thread_of("helper")
+    for when, (a, b) in (("before", ("T-0945", "T-0944")), ("during", ("T-0943", "T-0942"))):
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            seqs = {}
+            for tid in (a, b):
+                store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(
+                    FIELDS, id=tid, title="Room", status="waiting-owner", waiting_on="owner")})
+                seqs[tid] = store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "open"}, "note": "yes",
+                                                                                     "via": "answer"})["seq"]
+            jid = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={
+                "thread": thread, "text": "yes to both",
+                "bound": [{"id": t, "title": "Room", "seq": seqs[t]} for t in (a, b)]})
+        got = api.call("POST", "/api/jobs/claim")["job"]
+        assert got and got["id"] == str(jid)
+
+        def close_a(cli="", tid=a):
+            with console.S.pool.connection() as c:
+                store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["x"]}})
+            return ""
+        if when == "before":
+            close_a()
+            monkeypatch.setattr(runner, "gate_unproven", lambda cli: "")
+        else:
+            monkeypatch.setattr(runner, "gate_unproven", close_a)
+        runner.handle(got, api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            said = c.execute("select body from messages where thread = %s order by recorded_at desc limit 1", (thread,)).fetchone()["body"]
+            back = c.execute("select status from tickets where id = %s", (b,)).fetchone()["status"]
+        assert ran == [] and a in said and b in said and back == "waiting-owner", (when, said, back)
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_a_job_taken_back_while_its_check_was_proven_is_not_run(site, monkeypatch):
     """The proof of the check can take minutes; nothing said the job was alive meanwhile, the sweep put it back, another
     runner could take it, and the first went on and ran it too: the same approved work twice. The claim is kept alive

@@ -98,8 +98,9 @@ his answer starts work, a short reply in an agent's chat bound to tickets before
 closed in the meantime is taken off that turn, with a note on the ticket, and a turn left bound to nothing open is
 cancelled and its chat says so. Until the console has taken a closed ticket off (when it closes through the console,
 or at the next minute's sweep when it was closed some other way), no runner is given the turn at all while any ticket
-it is bound to is closed; and a runner that finds one closed as the turn starts does not name it to the agent. When it finds every one closed,
-the turn is not run at all: no model starts, the thread says so, and the job ends.
+it is bound to is closed; and a runner that finds any of them closed, as the turn starts or just before the model starts, does not run the turn:
+no model starts, his chat names the closed ticket and says the others are back on his Waiting list, and they come back
+there with that line.
 
 A job that carries a ticket (a call or a chat turn, his reply bound to tickets included) is told to write its outcome
 to the ticket before it finishes: done with evidence, or in his hands with one clear question. Whatever it does, the

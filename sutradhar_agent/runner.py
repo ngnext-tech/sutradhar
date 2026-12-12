@@ -562,17 +562,44 @@ def bound_stops(job: dict) -> str:
     return ""
 
 
-def still_stands(job: dict, api: Client) -> tuple[str, str]:
-    """Asked just before the model starts: his Answer, and each ticket his reply is bound to, as they are now."""
+def stands(job: dict, api: Client) -> tuple[str, str]:
+    """Whether his answer may be acted on now, asked as the job starts and again just before the model starts: his
+    Answer (answer_stands), and each ticket his chat reply is bound to (open_bound). ("", "") when it may; else (what,
+    why): "closed" when a ticket it answers was closed (nothing to do for his reply, the others come back to him), or
+    "changed" when one was changed by someone else after it or cannot be read. The same at both asks."""
     what, why = answer_stands(job, api)
-    if what or not (job.get("payload") or {}).get("bound"):
+    bound = (job.get("payload") or {}).get("bound") or []
+    if what or not bound:
         return what, why
-    again = open_bound(job, api)
-    if bound_stops(again):
-        return "changed", bound_stops(again)
-    if len(again["payload"]["bound"]) < len(job["payload"]["bound"]):
-        return "closed", "Not started: a ticket his reply was bound to was closed before the turn began."
+    now = open_bound(job, api)
+    if bound_stops(now):
+        return "changed", bound_stops(now)
+    kept = {str(b.get("id")) for b in now["payload"]["bound"]}
+    closed = [str(b.get("id")) for b in bound if str(b.get("id")) not in kept]
+    if closed:
+        rest = sorted(kept)
+        return "closed", ("Not started: " + ", ".join(closed) + (" was" if len(closed) == 1 else " were")
+                          + " closed after your reply was taken as your answer there, so nothing was done for it"
+                          + (f"; {', '.join(rest)} {'is' if len(rest) == 1 else 'are'} back on your Waiting list." if rest
+                             else "."))
     return "", ""
+
+
+def not_run(job: dict, api: Client, what: str, why: str) -> None:
+    """His answer is not acted on: his chat hears why (for a chat turn), and the job ends: done when a ticket it was for
+    was closed (nothing to do), else failed; either way each open ticket it was for comes back to his list, with why."""
+    jid = str(job["id"])
+    log(f"job {jid[:8]}: his answer is not acted on: {why}")
+    p = job.get("payload") or {}
+    thread = p.get("thread") or p.get("reply_thread") or ""
+    if job.get("kind") == "talk" and thread:
+        try:
+            api.message("owner", thread, why if what == "closed" else f"Not acted on: {why}",
+                        message_id=uuid.uuid5(uuid.UUID(jid), "reply"))
+        except (ApiError, Offline):
+            pass
+    api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {"model": False, "said": why}} if what == "closed"
+             else {"state": "failed", "result": {"error": why[:1000]}})
 
 
 def bound_part(p: dict) -> str:
@@ -1068,36 +1095,9 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     if (job.get("payload") or {}).get("bound") and not owner_bound(job):
         job = {**job, "payload": {k: v for k, v in job["payload"].items() if k != "bound"}}
         log(f"job {str(job['id'])[:8]}: a ticket binding not made by the console was dropped")
-    what, why = answer_stands(job, api)
+    what, why = stands(job, api)
     if what:
-        log(f"job {str(job['id'])[:8]}: his Answer is not acted on: {why}")
-        if what == "closed":
-            api.call("POST", f"/api/jobs/{job['id']}/finish", {"state": "done", "result": {"model": False, "said": why}})
-        else:       # changed, or not known: the ticket comes back to him with the reason (the job's failure)
-            api.call("POST", f"/api/jobs/{job['id']}/finish", {"state": "failed", "result": {"error": why[:1000]}})
-        return
-    if (job.get("payload") or {}).get("bound"):
-        was = [str(b.get("id")) for b in job["payload"]["bound"]]
-        job = open_bound(job, api)
-        if bound_stops(job):
-            why = bound_stops(job)
-            log(f"job {str(job['id'])[:8]}: {why}")
-            api.call("POST", f"/api/jobs/{job['id']}/finish", {"state": "failed", "result": {"error": why}})
-            return
-        if not job["payload"]["bound"]:
-            # Every ticket his short reply answered was closed after the claim: his words approve nothing open now, and
-            # the turn is not run as a plain chat either (its session may already know what the words were for).
-            said = ("Not started: every ticket your reply was taken as an answer on (" + ", ".join(was)
-                    + ") was closed before this turn began, so nothing was done for it.")
-            thread = job["payload"].get("thread") or job["payload"].get("reply_thread") or ""
-            if thread:
-                try:
-                    api.message("owner", thread, said, message_id=uuid.uuid5(uuid.UUID(job["id"]), "reply"))
-                except (ApiError, Offline):
-                    pass
-            log(f"job {str(job['id'])[:8]}: not run, every ticket it was bound to is closed")
-            api.call("POST", f"/api/jobs/{job['id']}/finish", {"state": "done", "result": {"model": False, "said": said}})
-            return
+        return not_run(job, api, what, why)
     jid, agent = job["id"], job.get("agent") or ""
     p = job.get("payload") or {}
     thread = p.get("thread") or p.get("reply_thread") or ""
@@ -1353,15 +1353,11 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         stop.set()
         log(f"job {jid[:8]} is not shown to be this runner's claim of attempt {job.get('attempts')}; not run")
         return
-    what, why = still_stands(job, api)
+    what, why = stands(job, api)
     if what:
         # Asked again here: the proof of the check, and the folder and prompt, can take minutes after the first ask.
         stop.set()
-        log(f"job {jid[:8]}: his answer is not acted on: {why}")
-        api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done" if what == "closed" else "failed",
-                                                     "result": {"model": False, "said": why} if what == "closed"
-                                                     else {"error": why[:1000]}})
-        return
+        return not_run(job, api, what, why)
     log(f"job {jid[:8]} {job['kind']} for {agent} via {pr.cli} in {cwd}" + (f" ({why})" if cwd != home else ""))
     try:
         res = run(pr, prompt, cwd, env, timeout)
