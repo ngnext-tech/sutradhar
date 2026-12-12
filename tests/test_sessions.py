@@ -758,6 +758,54 @@ def test_a_test_run_refused_for_a_limit_that_resets_is_not_blamed_on_the_check(m
     assert adapters.proof_at_limit("") is None and adapters.proof_at_limit(adapters.credits_reason("codex", "1", "x")) is None
 
 
+def test_a_limit_in_the_proof_is_read_only_from_the_tools_own_report_and_its_words_are_kept(monkeypatch, tmp_path):
+    """Found by the review of 0.9.85: the proof's first run read a limit from everything the test run printed. A claude
+    record always holds the word "usage" and the model's answer, so with hooks not loading (what the proof exists to
+    catch) an answer of "not found, I did not retry" was told as a usage limit and "the check is not at fault"; so was
+    a codex transcript ending in its token count. And for a real limit the reason carried the tail of a JSON record,
+    not the CLI's words. A limit is read from the CLI's own report only, as for any job, and its words are kept."""
+    from sutradhar_agent import adapters
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+    out = {}
+    monkeypatch.setattr(adapters, "run_process", lambda *a: out["now"])
+    record = {"type": "result", "subtype": "success", "is_error": False, "duration_api_ms": 429, "num_turns": 2,
+              "result": "The command was not found. I did not retry; try again if you wish. DONE",
+              "usage": {"input_tokens": 3, "output_tokens": 9}, "modelUsage": {}, "permission_denials": [], "uuid": "u"}
+    out["now"] = (0, json.dumps(record), "")
+    why = adapters.prove_gate({}, tmp_path / "a.json", now=1000)
+    assert "was not called" in why and adapters.proof_at_limit(why) is None       # the model's words are not the tool's
+    out["now"] = (0, "", "command not found\nI will not retry.\ntokens used\n12,429\n")
+    why = adapters.prove_gate({}, tmp_path / "b.json", now=1000, cli="codex")
+    assert "was not called" in why and adapters.proof_at_limit(why) is None       # nor is a token count a 429
+    said = "You've hit your session limit. Your limit resets in 3 hours."
+    out["now"] = (1, json.dumps({**record, "is_error": True, "result": said}), "")
+    why = adapters.prove_gate({}, tmp_path / "c.json", now=1000)
+    assert adapters.proof_at_limit(why) == 180 and said in why and "modelUsage" not in why
+    assert adapters.limit_words(why) == said and adapters.limit_words("the check was not called") == ""
+    out["now"] = (1, "", "warming up\nERROR: You've hit your usage limit. Try again in 2 hours.\ntokens used\n1,204\n")
+    why = adapters.prove_gate({}, tmp_path / "d.json", now=1000, cli="codex")
+    assert adapters.proof_at_limit(why) == 120 and adapters.limit_words(why) == "ERROR: You've hit your usage limit. Try again in 2 hours."
+
+
+def test_one_function_keeps_a_claim_alive_for_the_proof_the_review_and_the_run():
+    """Found by the review of 0.9.85: the state file said the keep-alive was one shared function, while the runner
+    held three copies of the loop. There is one (`keep_claim`), and nothing else in the runner posts a bare heartbeat
+    on a timer."""
+    import ast
+    from sutradhar_agent import runner
+    tree = ast.parse(Path(runner.__file__).read_text(encoding="utf-8"))
+    loops = [fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+             and any(isinstance(n, ast.While) and "BEAT_SECONDS" in ast.dump(n.test) for n in ast.walk(fn))
+             and not any(isinstance(inner, ast.FunctionDef) and inner is not fn
+                         and any(isinstance(n, ast.While) and "BEAT_SECONDS" in ast.dump(n.test) for n in ast.walk(inner))
+                         for inner in ast.walk(fn))]
+    assert loops == ["beat"], loops
+    users = {fn.name for fn in tree.body if isinstance(fn, ast.FunctionDef)
+             and any(isinstance(c, ast.Call) and getattr(c.func, "id", "") == "keep_claim" for c in ast.walk(fn))}
+    assert users == {"proven_keeping_claim", "handle_codereview", "handle"}, users
+
+
 class ReviewApi:
     """The console as a review job's runner sees it, without a database: what was asked, and whose the claim is."""
     url = "http://x"
@@ -831,3 +879,4 @@ def test_a_review_whose_tool_is_at_its_limit_in_the_proof_is_held_not_failed(mon
     held = [d for name, d in api.asked if name == "hold"]
     assert ran == [] and failed == [] and len(held) == 1
     assert held[0]["minutes"] == 120 and held[0]["how"] == "said" and held[0]["cli"] == "codex"
+    assert "You've hit your usage limit. Try again in 2 hours." in held[0]["reason"] and "check before commands" in held[0]["reason"]

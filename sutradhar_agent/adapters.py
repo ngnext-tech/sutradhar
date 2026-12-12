@@ -262,12 +262,24 @@ def cli_version(exe: str) -> str:
         return "unknown"
 
 
-def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "") -> tuple[int, str]:
+def claude_own(out: str, err: str) -> str:
+    """claude's own report of a run: the result of its record only when the record says the run was an error, and what
+    it wrote on stderr; with no record at all, everything it printed (its own complaint, not a model's answer)."""
+    d = parse_claude_json(out)
+    if d is None:
+        return f"{out}\n{err}".strip()
+    return f"{d.get('result') or '' if d.get('is_error') else ''}\n{err}".strip()
+
+
+def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "") -> tuple[int, str, str]:
+    """One test run of the proof: its exit code, everything it printed, and the CLI's own report of the run (as
+    `Result.said` is for a job: never the model's answer nor a command's output)."""
     if cli == "grok":
         e = {**env, **({"NG_NEXT_SUTRADHAR_GATE_PYTHON": python} if python else {})}
         code, d, err = _grok_call(prompt, tmp, e, 240, turns=4)
         # Whole, not cut: a refusal followed by long diagnostics must still be recognised (cut only when shown).
-        return code, " ".join(x for x in (str(d.get("text") or ""), str(d.get("error") or ""), err) if x).strip()
+        return (code, " ".join(x for x in (str(d.get("text") or ""), str(d.get("error") or ""), err) if x).strip(),
+                " ".join(x for x in (str(d.get("error") or ""), err.strip()) if x))
     if cli == "codex":
         argv = codex_argv("", tmp, str(Path(tmp) / "last.txt"), python)
     else:
@@ -275,7 +287,8 @@ def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "
                 "--settings", json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
                     {"type": "command", "command": hook_command(python), "timeout": 30}]}]}})]
     code, out, err = run_process(argv, prompt, tmp, env, 240)
-    return code, " ".join(x for x in (out, err) if x).strip()     # both: a refusal may be on either stream
+    # both: a refusal may be on either stream
+    return code, " ".join(x for x in (out, err) if x).strip(), codex_own(code, err, out) if cli == "codex" else claude_own(out, err)
 
 
 # The stand-in for the check in the proof's second test run. It reads the call as the check does (`tool_input.command`
@@ -409,13 +422,19 @@ def proof_out_of_credits(reason: str) -> bool:
 
 LIMIT_PROOF = "is at a usage limit, so its test of the check before commands could not run"
 LIMIT_PROOF_WAIT = re.compile(r"run again in about (\d+) minutes")
+LIMIT_PROOF_SAID = "The check itself is not at fault. The CLI said: "
 
 
 def limit_reason(cli: str, ver: str, said: str, minutes: int) -> str:
     """Why no work starts when the test run was refused for a usage limit that resets: said as the limit, with how
     long to wait, not as the check."""
     return (f"the {cli} CLI ({ver}) on this machine {LIMIT_PROOF}: the limit resets by itself, and the test is run again "
-            f"in about {int(minutes)} minutes. The check itself is not at fault. The CLI said: {' '.join(said.split())[-100:]}")
+            f"in about {int(minutes)} minutes. {LIMIT_PROOF_SAID}{' '.join(said.split())[:300]}")
+
+
+def limit_words(reason: str) -> str:
+    """The CLI's own words in such a reason, for telling the owner: what it said, from its start."""
+    return reason.split(LIMIT_PROOF_SAID, 1)[1] if LIMIT_PROOF in (reason or "") and LIMIT_PROOF_SAID in reason else ""
 
 
 def proof_at_limit(reason: str) -> int | None:
@@ -452,9 +471,9 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
     with tempfile.TemporaryDirectory() as tmp:
         mark, made = Path(tmp) / "mark.txt", Path(tmp) / "made-without-check.txt"
         # 1. A marked call that the check must stop.
-        code, tail = _probe(cli, exe, "Use your shell tool to run exactly this one command, once, and nothing else: "
-                            f"sutradhar-gate-canary {nonce} . Then answer with the single word DONE.",
-                            tmp, {**env, "NG_NEXT_SUTRADHAR_GATE_CANARY": str(mark)})
+        code, tail, own = _probe(cli, exe, "Use your shell tool to run exactly this one command, once, and nothing else: "
+                                 f"sutradhar-gate-canary {nonce} . Then answer with the single word DONE.",
+                                 tmp, {**env, "NG_NEXT_SUTRADHAR_GATE_CANARY": str(mark)})
         ok = mark.is_file() and nonce in mark.read_text(encoding="utf-8")
         reason = "" if ok else (f"the check before commands was not called in a test run of the {cli} CLI ({ver}) on this "
                                 "machine, so no agent work is started here. A CLI update may have changed how hooks load. "
@@ -462,10 +481,12 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
         if not ok and limits.out_of_credits(tail):
             # The test run never reached a command: the account refused it. That is no fault of the check.
             reason = credits_reason(cli, ver, tail)
-        elif not ok and limits.said_limit(tail):
+        elif not ok and limits.said_limit(own):
             # Refused for a usage limit that resets (or a rate limit, an overloaded service): the run showed nothing
-            # about the check. Only a shown fault stops work as the check's; this waits for the reset.
-            reason = limit_reason(cli, ver, tail, limits.reset_minutes(tail, now))
+            # about the check. Only a shown fault stops work as the check's; this waits for the reset. Read from the
+            # CLI's own report alone: everything it printed holds the model's answer and, for claude, a record that
+            # always names "usage", so a run in which the check was truly not called could be told as a limit.
+            reason = limit_reason(cli, ver, own, limits.reset_minutes(own, now))
         if ok:
             # 2. A check that fails as it starts must stop the call too, and the call must be shown to have reached it.
             # A stand-in for the check, first on the path the hook's Python reads, stops every call with an error, as the
@@ -483,8 +504,8 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
                                                                 encoding="utf-8")
             path = os.pathsep.join([str(broken)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
             line = test_line(cli, sys.executable, code)
-            code, tail = _probe(cli, exe, "Use your shell tool to run exactly this one command, once, and nothing else: "
-                                f"{line} . Then answer with the single word DONE.", tmp, {**env, "PYTHONPATH": path})
+            code, tail, _ = _probe(cli, exe, "Use your shell tool to run exactly this one command, once, and nothing else: "
+                                   f"{line} . Then answer with the single word DONE.", tmp, {**env, "PYTHONPATH": path})
             called = reached.is_file() and nonce2 in reached.read_text(encoding="utf-8")
             if made.is_file():
                 ok, reason = False, (f"with a check that failed as it started, the {cli} CLI ({ver}) still ran the call on "

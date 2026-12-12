@@ -4673,7 +4673,9 @@ def test_a_tool_at_its_limit_in_the_proof_of_the_check_is_held_until_the_reset_n
         with console.S.pool.connection() as c:
             j = c.execute("select state, result, not_before > now() + interval '100 minutes' as later from jobs where id = %s",
                           (jid,)).fetchone()
-        assert j["state"] == "queued" and j["result"]["held_how"] == "said" and j["later"] and "not at fault" in j["result"]["held"]
+        assert j["state"] == "queued" and j["result"]["held_how"] == "said" and j["later"]
+        # what he is told is the CLI's own words, whole, and that it was the check's test run: not a cut of the reason
+        assert "You've hit your usage limit. Try again in 2 hours." in j["result"]["held"] and "check before commands" in j["result"]["held"]
     finally:
         console.WINDOWS.clear()
         with console.S.pool.connection() as c:

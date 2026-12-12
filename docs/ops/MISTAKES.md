@@ -900,3 +900,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the proof's second run had the three outcomes (stops the call, ran the call, showed nothing). The first run had two and a special case for credits: a refusal for a usage limit that resets was read as "the check was not called", kept for ten minutes, and failed every job for that tool until the reset, sending the owner after a hook-loading change that had not happened.
 - Wrong model: "credits is the one refusal that is not the check's"; any refusal before the command shows nothing about the check.
 - Rule: when one step of a check gets a "showed nothing" outcome, give every step of it the same three, and decide for each what showing nothing does there (here: the first run holds the job, the second lets it go on).
+
+## 2026-12-12: the fix for that read the tool's state from text that carries the work
+
+- Expected: a usage limit in the proof's first run is read as ordinary jobs read one, from the CLI's own report.
+- Happened: the fix ran the general word rule over everything the test run printed. For claude that is a record that always holds "usage" and the model's answer, so with hooks not loading an answer of "not found, I did not retry" read as a limit and "the check is not at fault": the proof's one job, hidden. The reason and the notification carried the tail of a JSON record, and the state file called three copies of a loop "one shared function". This log already held the rule (a signal about the tool is read only from the tool's own report); it was not read before the fix was written.
+- Wrong model: "the credits case beside it reads the whole output, so the new case may"; the credits words are a tight list, the limit rule is loose by design and safe only on the tool's own words.
+- Rule: before adding a reader of a tool's state, find how the nearest finished path reads the same thing and call that reader; test it with a model answer and a transcript that hold the trigger words; and write "one function" in a document only after counting.

@@ -179,8 +179,11 @@ def held_for_limit(api: Client, jid: str, cli: str, model: str, unproven: str) -
     minutes = adapters.proof_at_limit(unproven)
     if minutes is None:
         return False
-    held = api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": minutes, "cli": cli, "model": model, "how": "said",
-                                                      "reason": unproven[-200:]})
+    # What he is told: that it was the check's test run, and the CLI's own words from their start (not a cut of the
+    # reason, whose end is all the console would show).
+    held = api.call("POST", f"/api/jobs/{jid}/hold", {
+        "minutes": minutes, "cli": cli, "model": model, "how": "said",
+        "reason": f"(in the test run of the check before commands) {adapters.limit_words(unproven)}"[:300]})
     if held.get("ok"):
         log(f"job {jid[:8]} held for {minutes} minutes: {cli} is at a usage limit, so the check could not be tested; "
             "the check is not at fault")
@@ -193,22 +196,30 @@ def held_not_failed(api: Client, jid: str, cli: str, model: str, unproven: str) 
     return held_for_credits(api, jid, cli, model, unproven) or held_for_limit(api, jid, cli, model, unproven)
 
 
-def proven_keeping_claim(api: Client, jid: str, cli: str) -> str:
-    """`gate_unproven` for a claimed job, its claim kept alive meanwhile: the proof's test runs can take minutes, longer
-    than the time after which the sweep puts a silent job back and another runner takes it."""
-    proving = threading.Event()
+def keep_claim(api: Client, jid: str) -> threading.Event:
+    """Says every BEAT_SECONDS that a claimed job is alive, so the sweep does not put it back and hand it to another
+    runner, until the event it returns is set. The one place this is done: the proof of the check, a review from its
+    first step to its last, and a model's run all call it."""
+    stop = threading.Event()
 
-    def keep_claim() -> None:
-        while not proving.wait(BEAT_SECONDS):
+    def beat() -> None:
+        while not stop.wait(BEAT_SECONDS):
             try:
                 api.call("POST", f"/api/jobs/{jid}/heartbeat")
             except (ApiError, Offline):
                 pass
-    threading.Thread(target=keep_claim, daemon=True).start()
+    threading.Thread(target=beat, daemon=True).start()
+    return stop
+
+
+def proven_keeping_claim(api: Client, jid: str, cli: str) -> str:
+    """`gate_unproven` for a claimed job, its claim kept alive meanwhile: the proof's test runs can take minutes, longer
+    than the time after which the sweep puts a silent job back and another runner takes it."""
+    proved = keep_claim(api, jid)
     try:
         return gate_unproven(cli)
     finally:
-        proving.set()
+        proved.set()
 
 
 def still_mine(api: Client, job: dict, data: dict | None = None) -> bool:
@@ -1006,16 +1017,7 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
     """A review of a change (docs/REVIEW.md), its claim kept alive from the first step to the last: choosing the
     reviewer, proving the check for its tool (minutes), unpacking and the reviewer's run. Until 0.9.85 it was alive
     only once the reviewer ran, so a long proof had the sweep hand the review to a runner a second time."""
-    stop = threading.Event()
-
-    def beat() -> None:                 # alive, so the review is not handed to another runner as stale
-        while not stop.wait(BEAT_SECONDS):
-            try:
-                api.call("POST", f"/api/jobs/{job['id']}/heartbeat")
-            except (ApiError, Offline):
-                pass
-
-    threading.Thread(target=beat, daemon=True).start()
+    stop = keep_claim(api, job["id"])   # alive, so the review is not handed to another runner as stale
     try:
         return review_change(job, api, name, pr, me, run, timeout, fail, finish)
     finally:
@@ -1344,16 +1346,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     rid = str(uuid.uuid4())
     api.call("POST", "/api/runs", {"id": rid, "job_id": jid, "ticket": job.get("ticket_id"), "agent": agent,
                                    "cli": pr.cli, "model": pr.model, "cwd": cwd})
-    stop = threading.Event()
-
-    def beat() -> None:
-        while not stop.wait(BEAT_SECONDS):
-            try:
-                api.call("POST", f"/api/jobs/{jid}/heartbeat")
-            except (ApiError, Offline):
-                pass
-
-    threading.Thread(target=beat, daemon=True).start()
+    stop = keep_claim(api, jid)
     env = adapters.child_env({
         "NG_NEXT_SUTRADHAR_WRITER": agent, "NG_NEXT_SUTRADHAR_URL": api.url, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable,
         "NG_NEXT_SUTRADHAR_JOB": jid, "NG_NEXT_SUTRADHAR_RUN": rid, "NG_NEXT_SUTRADHAR_THREAD": str(p.get("thread") or ""),
