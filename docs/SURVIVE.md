@@ -65,7 +65,8 @@ What follows from running at once:
 
 ## Limits
 
-- A ticket taken off a queued chat turn's binding stays among that turn's links (`jobs.links`, set when the turn was queued), so new work on it waits for the turn, even while the turn's runner is away. Known limit, to be lifted in 0.9.85.
+- <!-- limit:bare-402 --> A refusal for credits that is a bare HTTP 402 with no words about credits or balance (a claude error record with `api_error_status` 402 and nothing else) is not read as out of credits: the job fails instead of being held. Known limit, to be lifted in 0.9.85.
+- <!-- limit:stale-links --> A ticket taken off a queued chat turn's binding stays among that turn's links (`jobs.links`, set when the turn was queued), so new work on it waits for the turn, even while the turn's runner is away. Known limit, to be lifted in 0.9.85.
 
 - Carrying on depends on the session's transcript being on that machine. If it is gone, the job starts again.
 - A job that was half way through an action outside the ledger (a file half written, a command half run) carries on from the model's memory of it. It is told to check before repeating; that is an instruction, not a guarantee. Outbound actions get a key against repeating in the outbound step.

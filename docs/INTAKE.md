@@ -80,17 +80,17 @@ it was closed, the job ends unrun; and when the ticket cannot be read to know, n
 work in an earlier attempt (it was cut off, or held for a usage limit, and carries on) does not count: every change
 written from inside a job carries that job's id (`payload.job`). A short chat
 reply bound to pending tickets keeps, for each, the number of the event that recorded it as his answer there, and is
-asked the same: a bound ticket that anyone but him changed after that, or that cannot be read, stops the turn. Not guaranteed yet (known limit, to be lifted in 0.9.85): a write the standby's Answer names that the
+asked the same: a bound ticket that anyone but him changed after that, or that cannot be read, stops the turn. <!-- limit:refused-named-write --> Not guaranteed yet (known limit, to be lifted in 0.9.85): a write the standby's Answer names that the
 server then refuses (its writer's key retired while that machine was away, for one) is still left out of the check, so
 that Answer can be taken against the question before it.
 
 The same submission sent again (its response lost, the button pressed twice) starts nothing, on either console, while
-the page's script runs; on the standby it is then one signed write, whatever is retried. With the script off (known
+the page's script runs; on the standby it is then one signed write, whatever is retried. <!-- limit:plain-forms --> With the script off (known
 limit, to be lifted in 0.9.85) the forms carry no submission id, on either console: the same form sent again after a
 lost response is a second write, and can start a second job (on the main console, once the first job has ended with the
 ticket still open; on the standby, once a runner has taken the first). A new Answer while the job of his earlier one has not started
 replaces that job; the new job is shown the ticket's last eight log lines, which hold his earlier words unless more
-than eight entries came after them (it can read the rest with `sut ticket`), and is not told them otherwise. Known limit, to be lifted in 0.9.85:
+than eight entries came after them (it can read the rest with `sut ticket`), and is not told them otherwise. <!-- limit:question-replaces-go-ahead --> Known limit, to be lifted in 0.9.85:
 when the new Answer is a question, the replacing job only answers it, so the earlier go-ahead waits for his
 next word. Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
 begun cancels that job, and the ticket says so; a runner never takes such a job. The same holds for the other way
@@ -125,7 +125,7 @@ work on a ticket in this sense.
 
 The answer read for all this is the runner's note of it on the ticket, or, when that note could not be written even
 after three tries (the server's own trouble), the whole answer the runner kept in the job's result; the runner's
-1,500-character cut only when neither exists. Not guaranteed yet (known limit, to be lifted in 0.9.85): when the
+1,500-character cut only when neither exists. <!-- limit:long-answer-in-part --> Not guaranteed yet (known limit, to be lifted in 0.9.85): when the
 runner's machine has no network as it writes the note, the note waits in its outbox and the job counts it as written,
 so the console reads only the 1,500-character cut, and does not read the note for something outbound when it arrives
 later. When all three tries failed, the console reads the whole kept answer but puts only its first 1,500 characters on
@@ -140,13 +140,13 @@ for days.
 
 - An answer goes to the agent that last worked the ticket, which may not be the best one for what he now asks. He can
   name another in a chat.
-- A job his Answer started whose agent's runner is away waits for that runner; until it takes the job, the ticket
+- <!-- limit:away-runner-answer --> A job his Answer started whose agent's runner is away waits for that runner; until it takes the job, the ticket
   stays open and off his Waiting list, and nothing brings it back sooner. The sweep brings a ticket back only for a
   job that has ended while other work on the ticket was not moving. Known limit, to be lifted in 0.9.85.
-- Who "last worked" a ticket counts a job that was claimed and failed before its model started: a call another
+- <!-- limit:failed-claim-worker --> Who "last worked" a ticket counts a job that was claimed and failed before its model started: a call another
   writer queued on the ticket for agent B, failing at once, makes his next Answer go to B. Known limit, to be lifted
   in 0.9.85.
-- On the main console, a Yes to a new question sent while the job of his previous Yes still runs can be answered
+- <!-- limit:already-sent --> On the main console, a Yes to a new question sent while the job of his previous Yes still runs can be answered
   "Already sent" before the new version is checked. Known limit, to be lifted in 0.9.85.
 - A ticket taken off a queued chat turn's binding stays among that turn's links (set when it was queued), so new work on
   the ticket waits for the turn, even while the turn's runner is away. Known limit, to be lifted in 0.9.85.

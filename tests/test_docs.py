@@ -215,15 +215,25 @@ def test_the_database_document_names_what_an_answer_carries():
 
 
 def test_each_known_limit_the_state_file_names_is_stated_where_it_points():
-    """The state file pointed a limit left for 0.9.85 at a document that did not hold it. Each document its
-    known-limits sentence names must state a limit to be lifted in that version."""
+    """The state file pointed a limit left for 0.9.85 at a document that did not hold it; and the check passed while
+    the named limit's own sentence was gone, if any other sentence of the document named the version. Each limit in
+    the state file carries a mark, and each document it names holds that mark at the sentence that states it."""
     now = (REPO / "docs" / "state" / "NOW.md").read_text(encoding="utf-8")
     m = re.search(r"Known limits, to be lifted in (\d+\.\d+\.\d+): (.*?)\. (?:Then|Release|Found)", now, re.S)
     assert m, "NOW.md has no known-limits sentence"
     version, text = m.group(1), m.group(2)
     for part in text.split("; "):
-        for doc in re.findall(r"`(docs/[A-Z]+\.md)`", part):
-            assert f"to be lifted in {version}" in (REPO / doc).read_text(encoding="utf-8"), f"{doc} does not state: {part[:80]}"
+        docs = re.findall(r"`(docs/[A-Z]+\.md)`", part)
+        keys = re.findall(r"<!-- limit:([a-z0-9-]+) -->", part)
+        assert docs and keys, f"each limit names its document and carries its mark: {part[:80]}"
+        for doc in docs:
+            body = (REPO / doc).read_text(encoding="utf-8")
+            for key in keys:
+                # The same mark in the document, at the sentence that states this limit, and that sentence says when
+                # it is lifted: removing the sentence (or its "to be lifted") fails here, whatever else the document says.
+                at = body.find(f"<!-- limit:{key} -->")
+                assert at >= 0, f"{doc} does not state the limit {key}: {part[:80]}"
+                assert version in body[at:at + 700], f"{doc}: the limit {key} does not say it is lifted in {version}"
 
 
 def test_the_set_up_ticket_asks_for_what_the_set_up_says_to_do():
