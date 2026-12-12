@@ -1250,16 +1250,14 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         said = said or "(The answer held only the thread's notes.)"
     # The agent that did the work reports it, under its own name: on its ticket, and on each ticket his reply was
     # bound to, so a ticket never waits on an answer that was given only in a chat.
+    # A note that cannot be put there even after a few tries leaves the whole answer in the job's result (unnoted),
+    # where the console reads it, so nothing in it is lost to the check for something outbound (docs/PROOF.md).
+    unnoted = False
     if job.get("ticket_id"):
-        api.event(job["ticket_id"], "ticket.note", {"text": said, "job": jid}, signer=me,
-                  event_id=uuid.uuid5(uuid.UUID(jid), "note"))
+        unnoted |= not note_answer(api, me, jid, job["ticket_id"], said, uuid.uuid5(uuid.UUID(jid), "note"))
     for b in p.get("bound") or []:
         if b.get("id") and b["id"] != job.get("ticket_id"):
-            try:
-                api.event(b["id"], "ticket.note", {"text": said, "job": jid}, signer=me,
-                          event_id=uuid.uuid5(uuid.UUID(jid), f"note:{b['id']}"))
-            except ApiError as e:
-                log(f"job {jid[:8]}: its answer could not be put on {b['id']}: {e}")
+            unnoted |= not note_answer(api, me, jid, b["id"], said, uuid.uuid5(uuid.UUID(jid), f"note:{b['id']}"))
     nothing = job.get("kind") == "routine" and said.strip().strip(".").upper() == "NOTHING"
     if thread and not nothing:
         api.message(to, thread, said, job.get("ticket_id") or "", signer=me,
@@ -1268,9 +1266,35 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         relay(api, me, job, said)
     finish({"session_id": res.session_id, "chars": len(res.text), "model": True, "cli": pr.cli, "said": said[:1500],
             "ran_model": pr.model, "ran_effort": pr.effort,
-            "script": bool(found), **({"usage": res.usage} if res.usage else {})})
+            "script": bool(found), **({"usage": res.usage} if res.usage else {}),
+            **({"unnoted": said[:UNNOTED_MOST]} if unnoted else {})})
     log(f"job {jid[:8]} done, {len(res.text)} characters"
         + (f", {res.usage.get('turns', '?')} turns" if res.usage else ""))
+
+
+NOTE_TRIES, NOTE_PAUSE = 3, 5.0          # a final note refused by the server's own trouble is tried again
+UNNOTED_MOST = 100_000                   # the whole answer, kept in the result when its note could not be written
+
+
+def note_answer(api: Client, me, jid: str, tid: str, said: str, event_id: uuid.UUID) -> bool:
+    """Put the job's final answer on a ticket, under the agent's name. The note has a fixed id, so trying again never
+    writes it twice. Tried again after a temporary failure (no network, the server's 5xx or 429); a refusal of what
+    was sent (4xx) is not. False, said in the log, when it is not on the ticket."""
+    err: Exception | None = None
+    for n in range(NOTE_TRIES):
+        try:
+            api.event(tid, "ticket.note", {"text": said, "job": jid}, signer=me, event_id=event_id)
+            return True
+        except Offline as e:
+            err = e
+        except ApiError as e:
+            err = e
+            if not (e.status >= 500 or e.status == 429):
+                break
+        if n + 1 < NOTE_TRIES:
+            time.sleep(NOTE_PAUSE)
+    log(f"job {jid[:8]}: its answer could not be put on {tid}: {err}")
+    return False
 
 
 def work(job: dict, api: Client, name: str, timeout: int) -> None:

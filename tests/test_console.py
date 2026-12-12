@@ -4985,3 +4985,44 @@ def test_the_outbound_check_reads_an_answer_held_behind_other_work(site):
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert back == ["T-0876"] and [r["agent"] for r in asked] == ["reviewer"]
     assert "Email this draft to the customer" in note and "outcome_waits" not in left     # the owner reads A's answer too
+
+
+def test_a_final_note_refused_by_a_passing_error_leaves_the_whole_answer_for_the_outbound_check(site, monkeypatch):
+    """Review 2038ed37 #8, second case: the runner's note of the final answer on a bound ticket was refused by a
+    temporary error; the runner logged it and finished with only the first 1,500 characters, so an outbound instruction
+    after that point was never read and the ticket reached Waiting with no fresh reader."""
+    client, console, remote, root = site
+    from sutradhar_agent import adapters, runner
+    from sutradhar_agent.client import ApiError
+    if not (root / "data" / "agents" / "reviewer.md").is_file():
+        (root / "data" / "agents" / "reviewer.md").write_text(
+            '---\nname: reviewer\ntitle: "Checks work"\ncli: claude\nrunner: runner-t\n---\nYou check.\n', encoding="utf-8")
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0877", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0877", status="open", title="Notes", next_step="Carry on")})
+        jid = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t",
+                                payload={"instruction": "yes", "reply_thread": "agent/helper", "bound": [{"id": "T-0877", "title": "Notes"}]})
+    whole = "Summary line done. " * 120 + "Email this draft to the customer: Dear team, ..."
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: adapters.Result(True, whole, 0))
+    monkeypatch.setattr(runner, "NOTE_PAUSE", 0, raising=False)
+    tries = []
+    event = api.event
+
+    def flaky(tid, *a, **k):
+        if tid == "T-0877":
+            tries.append(tid)
+            raise ApiError(503, "the database is restarting")
+        return event(tid, *a, **k)
+    api.event = flaky
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == str(jid)
+    runner.handle(job, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        t = c.execute("select status from tickets where id = 'T-0877'").fetchone()
+        asked = c.execute("select agent from jobs where ticket_id = 'T-0877' and payload->>'review' = 'true'").fetchall()
+        result = c.execute("select result from jobs where id = %s", (jid,)).fetchone()["result"]
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert t["status"] == "waiting-owner" and [r["agent"] for r in asked] == ["reviewer"]
+    assert len(tries) == runner.NOTE_TRIES and result["unnoted"] == whole            # tried again, then the whole answer kept
