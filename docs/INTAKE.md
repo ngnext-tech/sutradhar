@@ -63,7 +63,10 @@ the ticket's event number as the page showed it; if anyone but him changed the t
 status, any field), the Answer is refused and the page asks him to reload and answer the question as it stands. A page
 opened before this check existed is refused the same way. On the standby console the number is the one of that
 machine's last refresh; an Answer given there and sent later is refused by the server for the same reason, and the
-standby keeps it aside in its list of refused writes, with the reason. His own changes (a note, an answer in another
+standby keeps it aside in its list of refused writes, with the reason. The standby's page shows a ticket with the
+writes queued on that machine already applied (an agent's question asked while the server was away), and its Answer
+names those writes: they reach the server first, and are not counted as changed after he read the ticket. A write
+queued after the page was drawn is not named, and still refuses it. His own changes (a note, an answer in another
 tab) do not count.
 
 The same submission sent again (its response lost, the button pressed twice) starts nothing, on either console: on the

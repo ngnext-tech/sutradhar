@@ -655,3 +655,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the Answer form's version of the ticket lived in an attribute the script reads; with the script off the form posted no version, and the server refused every Answer as from an old page, which a reload did not change. Every test posted the version by hand, so the suite passed with the plain form unable to answer.
 - Wrong model: "the form is what the script sends"; the form is what the browser sends with nothing added.
 - Rule: a field the server requires is a field of the form; a test of a form reads its fields from the page and posts only those.
+
+## 2026-12-12: "what he saw" was the server's version, not the page's
+
+- Expected: his Answer on the standby is refused only when the ticket changed after he read it.
+- Happened: the standby page shows each ticket with the writes queued on that machine applied, an agent's offline question included, but its Answer said only the server's event number from before them. Replayed in order, the agent's change landed first and his Answer to that very question was refused.
+- Wrong model: "the version a page shows is the server's last version"; a page that merges local, unsent changes shows a version the server never numbered.
+- Rule: an approval names exactly what the page showed, local parts included; the check compares against that, not against the nearest number at hand.

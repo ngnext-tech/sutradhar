@@ -281,3 +281,28 @@ def test_a_submission_whose_write_failed_is_kept_when_sent_again(site, monkeypat
     assert len(files) == 1
     body = json.loads(json.loads(files[0].read_text(encoding="utf-8"))["envelope"]["body"])
     assert body["id"] == str(uuid.uuid5(standby.STANDBY_WRITES, "T-0007:" + "c" * 32))
+
+
+def test_an_answer_names_the_queued_writes_its_page_showed(site):
+    """While the server was away an agent on this machine asked "Deploy?" (queued in the outbox); the standby page
+    showed that question, he answered "Yes", and the server, getting the agent's change first, refused his answer as
+    given before a change he had in fact read. The page's version names the queued writes of others it showed, and
+    his Answer carries them."""
+    from sutradhar_agent import local
+    from sutradhar_db import signing
+    standby, client, root, _ = site
+    register(standby)
+    (root / "state").mkdir(exist_ok=True)
+    (root / "state" / "sync.json").write_text(json.dumps({"cursor": "", "reserved": [], "seqs": {"T-0007": 12}}), encoding="utf-8")
+    agent = uuid.uuid4()
+    local.Outbox().add("/api/events", {"body": signing.make_body("helper", "T-0007", "ticket.changed", {
+        "set": {"next_step": "Deploy?"}}, event_id=agent), "sig": "", "key_id": ""})
+    page = client.get("/ticket/T-0007").text
+    assert "Deploy?" in page and f'data-seen="12+{agent}"' in page and f'name="seen" value="12+{agent}"' in page
+    assert f'data-seen="12+{agent}"' in client.get("/waiting").text
+    assert fetch(client, "T-0007", "answer", "Yes", seen=f"12+{agent}").status_code == 200
+    item = json.loads(sorted((root / "state" / "outbox").glob("*.json"))[-1].read_text(encoding="utf-8"))
+    body = json.loads(item["envelope"]["body"])
+    assert body["payload"]["seen"] == 12 and body["payload"]["seen_writes"] == [str(agent)]
+    assert fetch(client, "T-0007", "answer", "Yes", seen="12+not-an-id").status_code == 409     # not a write's id
+

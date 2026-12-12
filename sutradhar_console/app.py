@@ -701,12 +701,15 @@ def lock_ticket(c: psycopg.Connection, tid: str) -> None:
     c.execute("select pg_advisory_xact_lock(hashtextextended(%s, 0))", (tid,))
 
 
-def changed_since(c: psycopg.Connection, tid: str, seen: int) -> str:
+def changed_since(c: psycopg.Connection, tid: str, seen: int, shown: list[str] | None = None) -> str:
     """Why an Answer given on a page that showed the ticket at event `seen` is not taken, or "": someone other than
     the owner has changed the ticket since (its question, its status, its fields), so his words may answer a question
-    that is no longer the one asked. His own changes (a note, an answer in another tab) do not count."""
+    that is no longer the one asked. His own changes (a note, an answer in another tab) do not count, nor do the
+    writes `shown`: the standby's page showed them applied (writes queued on that machine while the server was away,
+    which reach it before his answer), so he read the ticket as they left it."""
     r = c.execute("select writer from events where ticket_id = %s and seq > %s and kind in ('ticket.changed', 'ticket.imported') "
-                  "and writer <> %s order by seq desc limit 1", (tid, seen, S.owner.name)).fetchone()
+                  "and writer <> %s and not (id::text = any(%s)) order by seq desc limit 1",
+                  (tid, seen, S.owner.name, list(shown or []))).fetchone()
     return (f"{tid} was changed by {r['writer']} after this page was opened, so the question may not be the one you read. "
             "Your answer was not taken: reload the page and answer the question as it stands now.") if r else ""
 
@@ -1834,7 +1837,9 @@ def api_event(ctx=Depends(signed)):
                 # someone else changed the ticket after that, as the ticket page refuses it (the standby keeps it aside,
                 # in its list of refused writes, with this reason).
                 shown = seen_of(p.get("seen"))
-                stale = "" if replay else (NO_SEEN.format(tid=tid) if shown is None else changed_since(c, tid, shown))
+                writes = [str(w) for w in p.get("seen_writes") or [] if isinstance(w, str)] \
+                    if isinstance(p.get("seen_writes"), list) else []
+                stale = "" if replay else (NO_SEEN.format(tid=tid) if shown is None else changed_since(c, tid, shown, writes))
                 if stale:
                     raise HTTPException(409, f"From the standby console: {stale}")
             e = store.relay_event(c, d["body"], base64.b64decode(d["sig"]), d["key_id"])

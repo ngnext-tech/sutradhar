@@ -49,6 +49,7 @@ HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
 BLOCK = "access_standby"
 SUBMISSION = re.compile(r"[A-Za-z0-9-]{8,64}")                           # as the main console reads it
+UUID_TEXT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")     # a write's id, as signed
 STANDBY_WRITES = uuid.UUID("5b0d6a1e-3c2f-4e8b-9a71-0984c0ffee04")      # a write's id from its form submission
 LOOPBACK = ("127.0.0.1", "::1")
 # How the web server is run. proxy_headers off: the tunnel program adds the visitor's
@@ -208,6 +209,12 @@ def tickets() -> dict[str, dict]:
         elif e["kind"] == "ticket.changed":
             t.update(e["payload"]["set"])
         t["_queued"].append(e)
+    for t in out.values():
+        # What this page shows, said in its Answer: the event number of the last refresh, and the queued writes of
+        # others it already applied ("12+id,id"). The server does not count those as changed after he read it; a
+        # write queued after the page was drawn is not in the list, and still refuses his answer.
+        ids = [str(e.get("id")) for e in t.get("_queued", []) if e.get("writer") != "owner" and e.get("id")]
+        t["_seen"] = (str(t["_seq"]) + ("+" + ",".join(ids) if ids else "")) if t.get("_seq") is not None else None
     return out
 
 
@@ -282,7 +289,7 @@ def home(_: str = Depends(owner)):
 @app.get("/waiting", response_class=HTMLResponse)
 def waiting(request: Request, _: str = Depends(owner)):
     rows = [{"id": i, "title": t.get("title", ""), "lane": t.get("lane", ""), "priority": t.get("priority", ""),
-             "needs": t.get("next_step", ""), "seen": t.get("_seq")}
+             "needs": t.get("next_step", ""), "seen": t.get("_seen")}
             for i, t in tickets().items() if t.get("status") == "waiting-owner"]
     urgent = [r for r in rows if r["priority"] == "urgent"]
     lanes: dict[str, list] = {}
@@ -318,11 +325,14 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
     if payload.get("via") == "answer":
         # An Answer is his approval of what he read: which version of the ticket that was goes with his words, and
         # the server refuses it if someone else changed the ticket after that (it is then kept aside here, with why).
-        shown = seen.strip()
-        if not shown.isdigit():
+        shown, _, writes = seen.strip().partition("+")
+        ids = [w for w in writes.split(",") if w] if writes else []
+        if not shown.isdigit() or not all(UUID_TEXT.fullmatch(w) for w in ids):
             raise HTTPException(409, f"This page does not say which version of {tid} it showed. Your answer was not "
                                      "taken: reload the page and answer again.")
         payload["seen"] = int(shown)
+        if ids:
+            payload["seen_writes"] = ids        # the queued writes of others his page showed applied
     w = owner_key()
     if SUBMISSION.fullmatch(sub or ""):
         # One submission of the form, one signed write, whatever is retried: the page sends the same id again when

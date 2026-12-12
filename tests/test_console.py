@@ -5165,3 +5165,36 @@ def test_an_answer_through_the_plain_form_carries_the_version_it_was_given_on(si
             assert c.execute("select count(*) as n from jobs where ticket_id = %s and state = 'queued' "
                              "and payload ? 'answer'", (tid,)).fetchone()["n"] == 1, tid
 
+
+def test_a_standby_answer_is_taken_after_the_queued_change_its_page_showed(site):
+    """A change an agent queued on the standby's machine reaches the server before the owner's Answer given on the
+    standby to the question it asked. His Answer names that change as shown on his page, so it is not counted as made
+    after he read the ticket; any other change since still refuses it."""
+    client, console, remote, _ = site
+    from sutradhar_console import decisions
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0988", "ticket.created", {"fields": dict(FIELDS, id="T-0988", title="Deploy", status="open")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0988", runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+    seen = seen_now(console, "T-0988")                   # the standby's last refresh
+    Via(client, remote["helper"]).event("T-0988", "ticket.changed", {"set": {
+        "status": "waiting-owner", "waiting_on": "owner", "next_step": "Deploy?"}})          # queued there, sent first
+    with console.S.pool.connection() as c:
+        agent = c.execute("select id from events where ticket_id = 'T-0988' and writer = 'helper' order by seq desc limit 1").fetchone()["id"]
+
+    def answer(**extra):
+        kind, payload = decisions.owner_change({"status": "waiting-owner"}, "answer", "Yes")
+        body = signing.make_body(console.S.owner.name, "T-0988", kind, {**payload, "seen": seen, **extra})
+        env = {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id}
+        return signed(client, remote["runner-t"], "POST", "/api/events", env)
+    r = answer()
+    assert r.status_code == 409 and "changed by helper" in r.text                       # without it: refused, as before
+    assert answer(seen_writes=[str(uuid.uuid4())]).status_code == 409                   # a write he did not see: refused
+    r = answer(seen_writes=[str(agent)])
+    assert r.status_code == 200, r.text
+    with console.S.pool.connection() as c:
+        assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0988' and state = 'queued' "
+                         "and payload ? 'answer'").fetchone()["n"] == 1
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
