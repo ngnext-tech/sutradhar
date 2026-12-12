@@ -485,6 +485,25 @@ def reviews(pr: profiles.Profile) -> bool:
     return bool(re.search(r"verdict:\s*(ship|fix first)", pr.brief or "", re.I))
 
 
+def open_bound(job: dict, api: Client) -> dict:
+    """The turn, bound only to the tickets his reply was bound to that are not closed as it starts. The claim refuses a
+    turn while any of them is done or dropped, and the console takes a closed one off; this is the last guard, for one
+    closed between the claim and the prompt: the agent is never told to act on his answer on a ticket he has closed.
+    A ticket that cannot be read now is kept: the claim has just shown it was not closed."""
+    p = job.get("payload") or {}
+    keep, gone = [], []
+    for b in p.get("bound") or []:
+        try:
+            status = api.call("GET", f"/api/tickets/{b['id']}?log=1")["fields"].get("status")
+        except (ApiError, Offline, KeyError, TypeError):
+            status = ""
+        (gone if status in ("done", "dropped") else keep).append(b)
+    if not gone:
+        return job
+    log(f"job {str(job['id'])[:8]}: not told to act on closed " + ", ".join(str(b.get("id")) for b in gone))
+    return {**job, "payload": {**p, "bound": keep}}
+
+
 def bound_part(p: dict) -> str:
     """What a turn is told when his short reply was bound to tickets before it started."""
     if not p.get("bound"):
@@ -975,6 +994,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     if (job.get("payload") or {}).get("bound") and not owner_bound(job):
         job = {**job, "payload": {k: v for k, v in job["payload"].items() if k != "bound"}}
         log(f"job {str(job['id'])[:8]}: a ticket binding not made by the console was dropped")
+    if (job.get("payload") or {}).get("bound"):
+        job = open_bound(job, api)
     jid, agent = job["id"], job.get("agent") or ""
     p = job.get("payload") or {}
     thread = p.get("thread") or p.get("reply_thread") or ""

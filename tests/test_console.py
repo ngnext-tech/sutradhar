@@ -5138,6 +5138,37 @@ def test_closing_a_ticket_stops_a_chat_reply_bound_to_it(site):
     assert "T-0984" in said and "nothing was started" in said
 
 
+def test_a_reply_bound_to_two_tickets_is_not_handed_out_while_one_is_closed(site):
+    """"Yes to both", bound to two tickets; one closed by a signed ledger write outside the console, then the turn
+    claimed before the sweep: the claim refused a turn only when every bound ticket was closed, so it was handed out
+    bound to both and told to act on his answer on the one he had closed. It waits while any is closed; the sweep
+    takes that one off, and the turn is then handed out bound only to the open one. The runner names no closed ticket."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        for tid, title in (("T-0973", "Send the quote"), ("T-0974", "Book the room")):
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(
+                FIELDS, id=tid, title=title, status="waiting-owner", waiting_on="owner")})
+        jid = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={
+            "thread": console.thread_of("helper"), "text": "yes to both",
+            "bound": [{"id": "T-0973", "title": "Send the quote"}, {"id": "T-0974", "title": "Book the room"}]})
+        store.append(c, console.S.console, "T-0974", "ticket.changed", {"set": {"status": "dropped", "evidence": ["booked by phone"]}})
+    assert api.call("POST", "/api/jobs/claim")["job"] is None          # one of the two is closed: not handed out
+    with console.S.pool.connection() as c:
+        console.sweep(c, time.time())
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    assert got and got["id"] == str(jid) and [b["id"] for b in got["payload"]["bound"]] == ["T-0973"]
+    # Closed between the claim and the prompt: the runner does not tell the agent to act there.
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.console, "T-0973", "ticket.changed", {"set": {"status": "done", "evidence": ["sent"]}})
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    from sutradhar_agent import runner
+    told = runner.open_bound(got, api)
+    assert told["payload"]["bound"] == [] and runner.bound_part(told["payload"]) == ""
+    assert runner.outcome_part({**told, "ticket_id": None}, told["payload"]) == ""
+
+
 def test_a_length_of_time_over_a_year_is_refused_and_the_settings_document_says_so(site):
     """Known limit, to be lifted in 0.9.85: a count may be up to 100,000,000, but a length of time typed with its unit
     is refused past a year, so "9000 hours" (32,400,000 seconds) is refused. The settings document says so beside the

@@ -80,7 +80,9 @@ next word. Closing the ticket (**Drop**, **Already done**, or anyone's closing) 
 begun cancels that job, and the ticket says so; a runner never takes such a job. The same holds for the other way
 his answer starts work, a short reply in an agent's chat bound to tickets before a runner took the turn: a ticket
 closed in the meantime is taken off that turn, with a note on the ticket, and a turn left bound to nothing open is
-cancelled and its chat says so.
+cancelled and its chat says so. Until the console has taken a closed ticket off (when it closes through the console,
+or at the next minute's sweep when it was closed some other way), no runner is given the turn at all while any ticket
+it is bound to is closed; and a runner that finds one closed as the turn starts does not name it to the agent.
 
 A job that carries a ticket (a call or a chat turn, his reply bound to tickets included) is told to write its outcome
 to the ticket before it finishes: done with evidence, or in his hands with one clear question. Whatever it does, the
