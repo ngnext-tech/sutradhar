@@ -660,13 +660,46 @@ def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_pa
                                              text=True, capture_output=True, env={**os.environ, "PYTHONPATH": str(win)})
     run_win("bash -lc " + json.dumps('& "C:\\Py\\python.exe" -c "' + code + '"'))      # & inside bash: an error there
     assert not reached_win.exists()
+    for other in ('"C:\\Py\\python.exe" -c "' + code + '"', 'X=1 "C:\\Py\\python.exe" -c "' + code + '"',
+                  'X=1 C:\\Py\\python.exe -c "' + code + '"'):
+        run_win(other)                                                          # PowerShell runs none of these
+        assert not reached_win.exists(), other
     run_win(adapters.test_line("codex", "c:/py/PYTHON.EXE", code, windows=True))
     assert reached_win.read_text(encoding="utf-8") == "n0nce42"
-    run_win("powershell -Command " + json.dumps(adapters.test_line("codex", "C:\\Py\\python.exe", code, windows=True)))
+    run_win('C:\\Py\\python.exe -c "' + code + '"')                            # a bare program needs no &
     assert reached_win.read_text(encoding="utf-8") == "n0nce42" * 2
+    # Inside pwsh, PowerShell's rules, whatever the shell outside.
+    assert hook(bash("pwsh -c " + json.dumps('"/usr/bin/python3" -c "' + code + '"'))) != 0
+    assert reached.read_text(encoding="utf-8") == "n0nce42" * 4                 # quoted, no &: nothing runs there
+    assert hook(bash("pwsh -c " + json.dumps('& "/usr/bin/python3" -c "' + code + '"'))) != 0
+    assert reached.read_text(encoding="utf-8") == "n0nce42" * 5
     assert adapters.test_line("codex", "C:\\Py\\python.exe", code, windows=True).startswith('& "C:\\Py\\python.exe" -c ')
     assert not adapters.test_line("claude", "C:\\Py\\python.exe", code, windows=True).startswith("&")
     assert not adapters.test_line("codex", "/usr/bin/python3", code, windows=False).startswith("&")
+
+
+def test_the_proof_gives_codex_on_windows_a_powershell_stand_in_and_command(monkeypatch, tmp_path):
+    """The wiring: deleting the PowerShell flag where the proof makes its stand-in left every test green, though codex on
+    Windows could then never earn the proof. A CLI taken to run PowerShell gets the & command and a stand-in that reads it."""
+    from sutradhar_agent import adapters
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+    monkeypatch.setattr(adapters, "powershell_cli", lambda cli, windows=None: cli == "codex")
+    made, prompts = [], []
+    real = adapters.stand_in
+    monkeypatch.setattr(adapters, "stand_in", lambda *a, **k: made.append(k.get("powershell")) or real(*a, **k))
+
+    def run(argv, prompt, cwd, env, timeout):
+        prompts.append(prompt)
+        if "sutradhar-gate-canary " in prompt:
+            Path(env["NG_NEXT_SUTRADHAR_GATE_CANARY"]).write_text(prompt.split("sutradhar-gate-canary ")[1].split()[0], encoding="utf-8")
+        return 0, "DONE", ""
+    monkeypatch.setattr(adapters, "run_process", run)
+    monkeypatch.setattr(adapters, "_grok_call", lambda *a, **k: (0, {}, ""))
+    adapters.prove_gate({}, tmp_path / "codex.json", now=1000, cli="codex")
+    adapters.prove_gate({}, tmp_path / "claude.json", now=1000, cli="claude")
+    assert made == [True, False]
+    assert "nothing else: & " in prompts[1] and "nothing else: & " not in prompts[3]
 
 
 def test_a_proof_run_that_shows_nothing_is_said_once_in_the_log(monkeypatch, tmp_path, capsys):

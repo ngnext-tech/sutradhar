@@ -872,3 +872,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: a test ran the check in the test process; the check's 22-second time limit then ended the whole process, so later runs stopped part way with no summary, and a run whose output was cut short looked like one with nothing to report.
 - Wrong model: "no failure shown means none"; a test run is read by its summary line, and a missing one is a failure of its own.
 - Rule: read the suite's summary and exit code, never the dots; a guard that ends its process is never started inside the test process without a limit set for it.
+
+## 2026-12-12: a shell's rule made one way and not its mirror
+
+- Expected: each shell's stand-in reads only what that shell would run.
+- Happened: the & was kept out of bash, but bash's forms (a quoted program alone, NAME=value before it) were still read under PowerShell, which runs neither; and no test failed if the PowerShell stand-in was never made.
+- Wrong model: "the fix was for the & "; the rule was "read a shell's syntax only for that shell", both ways.
+- Rule: when a rule is per shell, test each shell's own forms and the other shell's forms under it, and test that the switch is wired.

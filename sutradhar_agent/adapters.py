@@ -308,18 +308,26 @@ def split(cmd, posix):
     lx.whitespace_split = True
     return list(lx)
 
+def powershell(shell):
+    # the command is given to PowerShell: at the top of a stand-in made for a PowerShell shell, or inside powershell/pwsh
+    return shell in ("powershell", "pwsh") or (shell == "" and POWERSHELL)
+
 def starts(parts, j, shell):
-    # parts[j] is the program of the first command: nothing before it but NAME=value settings, or, where the command
-    # is given to PowerShell, its call operator alone (& "C:/.../python.exe" -c ...); bash reads that & as a syntax
-    # error and runs nothing. A command after another (true || CMD, false && CMD, CMD2 | ..., a list) may be skipped
-    # by the shell, so it shows nothing.
-    amp = POWERSHELL and shell in ("", "powershell", "pwsh")
-    return (amp and parts[:j] == ["&"]) or all(ASSIGN.match(p) for p in parts[:j])
+    # parts[j] is the program of the first command. For bash and its kin: nothing before it but NAME=value settings
+    # (bash reads a leading & as a syntax error and runs nothing). For PowerShell: a quoted program only after its call
+    # operator & (without it PowerShell stops at a parse error), an unquoted one alone or after &, and never after
+    # NAME=value, which is no PowerShell. A command after another (true || CMD, false && CMD, CMD2 | ..., a list) may
+    # be skipped by the shell, so it shows nothing.
+    if powershell(shell):
+        quoted = parts[j][:1] in (chr(34), chr(39))
+        return parts[:j] == ["&"] or (not quoted and parts[:j] == [])
+    return all(ASSIGN.match(p) for p in parts[:j])
 
 def runs(cmd, depth=0, shell=""):
     if depth > 3 or NONCE not in cmd:       # the code itself may be quoted another way inside a shell's -c
         return False
-    for posix in (True, False):
+    # PowerShell is read only as written, quotes kept (the second split), so a quoted program can be told from a bare one.
+    for posix in ((False,) if powershell(shell) else (True, False)):
         try:
             parts = split(cmd, posix)
         except ValueError:
