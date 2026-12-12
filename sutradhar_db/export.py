@@ -3,9 +3,9 @@
 
 """Tickets as files again: the readable copy of what the database holds.
 
-A ticket that has not changed since it was imported comes out as the exact text of its
-file. A ticket that has changed gets its front matter from the current fields and its log
-from the file's old log followed by one line per later event, each naming its writer.
+Every ticket gets its front matter from the current fields (since 0.9.84 an imported one too,
+never its file's own text, which can say other than its fields) and its log from the file's old
+log, if it was imported, followed by one line per later event, each naming its writer.
 The output is valid ledger format (docs/LEDGER-FORMAT.md) and passes `sutradhar.py check`.
 """
 from __future__ import annotations
