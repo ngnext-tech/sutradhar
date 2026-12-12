@@ -98,10 +98,20 @@ def test_waiting_list_and_answer_in_the_owners_name(site):
     page = client.get("/waiting")
     assert page.status_code == 200 and "Pick the launch date" in page.text
     assert client.post("/ticket/T-0001/answer", data={"action": "answer", "text": "  ", "seen": seen_now(console, "T-0001")}).status_code == 400
+    # No agent has worked it and there is no chief: an Answer would go to nobody and take the ticket off his list,
+    # so it is refused and nothing is recorded.
     r = client.post("/ticket/T-0001/answer", data={"action": "answer", "text": "Launch on the 12th", "seen": seen_now(console, "T-0001")},
                     headers={"X-Requested-With": "fetch"})
-    assert r.json() == {"ticket": "T-0001", "seq": 2, "status": "open",     # no agent has worked it and there is no chief
-                        "said": "Answered. Nobody was sent: no agent has worked this ticket and there is no chief."}
+    assert r.status_code == 409 and "Nobody can act on an answer to T-0001" in r.json()["detail"]
+    assert seen_now(console, "T-0001") == 1
+    from sutradhar_agent import settings
+    settings.change("answer_starts_work", "no")          # answers only recorded: his Answer is stored in his name
+    try:
+        r = client.post("/ticket/T-0001/answer", data={"action": "answer", "text": "Launch on the 12th", "seen": 1},
+                        headers={"X-Requested-With": "fetch"})
+    finally:
+        settings.change("answer_starts_work", None)
+    assert r.json() == {"ticket": "T-0001", "seq": 2, "status": "open"}
     with console.S.pool.connection() as c:
         e = c.execute("select writer, kind, payload from events where ticket_id = 'T-0001' and seq = 2").fetchone()
         _, problems = store.verify_ledger(c)
@@ -4283,11 +4293,14 @@ def test_an_answer_on_a_ticket_starts_work_and_the_outcome_comes_back_to_it(site
     with console.S.pool.connection() as c:
         assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0841'").fetchone()["n"] == n
 
-    # 5. Nobody has worked a ticket and there is no chief: recorded, and he is told nobody was sent.
+    # 5. Nobody has worked a ticket and there is no chief: the Answer is refused, the ticket stays on his list as it was.
     with console.S.pool.connection() as c:
         store.append(c, console.S.owner, "T-0842", "ticket.created", {"fields": dict(FIELDS, id="T-0842", title="Untouched")})
-    r = client.post("/ticket/T-0842/answer", data={"action": "answer", "text": "Do it", "seen": seen_now(console, "T-0842")}, headers=fetch).json()
-    assert "sent_to" not in r and r["said"].startswith("Answered. Nobody was sent")
+    r = client.post("/ticket/T-0842/answer", data={"action": "answer", "text": "Do it", "seen": seen_now(console, "T-0842")}, headers=fetch)
+    assert r.status_code == 409 and "set a chief" in r.json()["detail"]
+    with console.S.pool.connection() as c:
+        t = c.execute("select status, last_seq from tickets where id = 'T-0842'").fetchone()
+    assert (t["status"], t["last_seq"]) == ("waiting-owner", 1)
 
     # 6. An answer given on the standby console arrives later through a runner, signed by him: it starts work too.
     from sutradhar_console import decisions

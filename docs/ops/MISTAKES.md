@@ -690,3 +690,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: an agent set only the next step ("Deploying") and then its job failed; any change by anyone but the console counted as the job having reported, so the ticket stayed open, nobody working it, off his list.
 - Wrong model: "a change on the ticket is an outcome"; progress is not a decision, and a failed job has decided nothing.
 - Rule: a job has reported only when it decided where the ticket stands (its status or evidence); a failure never counts as reporting.
+
+## 2026-12-12: an answer recorded for nobody
+
+- Expected: once he answers, the ticket is either being worked or still on his list.
+- Happened: with no agent on the ticket and no chief, his Answer was recorded, the ticket went to open, and the page said "Nobody was sent"; nothing ever looked at the ticket again, and with the script off he saw no word at all.
+- Wrong model: "telling him is enough"; a message on a page he may not see does not move a ticket on.
+- Rule: an action that cannot be carried out is refused before anything is recorded, so the state stays where someone will see it.

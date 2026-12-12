@@ -806,6 +806,8 @@ def closed_unbinds_replies(c: psycopg.Connection, tid: str | None = None) -> int
     return n
 
 
+NOBODY = ("Nobody can act on an answer to {tid}: no agent has worked this ticket and no chief is set. Your answer was "
+          "not taken. Send your words to an agent on Talk, or set a chief; Note only, Already done and Drop still work.")
 ANSWER_JOBS = uuid.UUID("2f7c1e0a-84d4-4c55-9a8e-0b9840000984")      # one job per answer, whoever retries
 # The kinds of job that do work on a ticket: what an answer is sent on to, and what reports its outcome back.
 WORK_KINDS = ("talk", "call")
@@ -877,9 +879,9 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
                      "earlier answer, had not started: it is replaced by the job for this answer.", "job": str(old["id"])})
     agent = worker_of(c, tid)
     if not agent:
-        store.append(c, S.console, tid, "ticket.note", {"text": "Answer recorded. Nobody was sent: no agent has worked "
-                                                                "this ticket and there is no chief."})
-        return {"said": "Answered. Nobody was sent: no agent has worked this ticket and there is no chief."}
+        # Recorded and sent to nobody, the ticket would leave his list with nothing to move it on. Refused instead, in
+        # the transaction that would have recorded it: the ticket stays as it was, on his list, and his words in the box.
+        raise HTTPException(409, NOBODY.format(tid=tid))
     pr = profiles.all_profiles()[agent]
     jid = uuid.uuid5(ANSWER_JOBS, f"answer:{tid}:{seq}")
     payload = {"instruction": ANSWER_ASK.format(tid=tid, title=t["title"], text=text.strip()),

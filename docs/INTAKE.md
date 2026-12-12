@@ -53,7 +53,10 @@ Pressing **Answer** on a ticket (in the main console, or on the standby console 
 records his words, as before, and sends them on as one job that carries the ticket. It goes to the agent that last
 worked the ticket (the latest work on it, or a chat turn his reply was bound to; a reviewer's or a fresh reader's run
 does not count), else to the chief. The ticket's log says to whom ("Answer sent to AGENT, job ID"), and the page tells
-him: "Sent to AGENT; the outcome will come back to this ticket." With nobody to send it to, he is told that. **Note only**,
+him: "Sent to AGENT; the outcome will come back to this ticket." With nobody to send it to (no agent has worked the
+ticket and no chief is set), the Answer is refused and nothing is recorded: the ticket stays on his list as it was, his
+words stay in the box, and he is told to send them to an agent on Talk or to set a chief (an Answer from the standby
+that meets this is set aside there with the reason). **Note only**,
 **Already done** and **Drop** start nothing. His words are his approval for what they say, for that ticket only; the
 check before commands still holds. An answer with a "?" is answered read-only, as a message is (`docs/QUESTIONS.md`).
 Whether an answer starts work is the setting `answer_starts_work` (default `yes`).
