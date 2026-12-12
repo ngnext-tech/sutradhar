@@ -618,7 +618,7 @@ def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_pa
     line = '"python" -c "' + code + '"'
     for other in ("echo n0nce42", "echo n0nce42 > made-without-check.txt", "python -c \"print('n0nce42')\"",
                   "echo '" + line + "'", "printf %s " + json.dumps(line), "cat <<'EOF'\n" + line + "\nEOF",
-                  "echo " + line, "echo x && echo " + line):
+                  "echo " + line, "echo x && echo " + line, "true || " + line, "false && " + line, "true || bash -lc " + json.dumps(line)):
         assert hook(bash(other)) != 0 and not reached.exists(), other           # naming or printing it is not running it
     assert hook(bash(line)) != 0
     assert reached.read_text(encoding="utf-8") == "n0nce42"                     # the test command: stopped and marked
@@ -626,5 +626,7 @@ def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_pa
     assert reached.read_text(encoding="utf-8") == "n0nce42" * 2
     assert hook(bash("PYTHONIOENCODING=utf-8 /usr/bin/python3 -c \"" + code + "\"")) != 0
     assert reached.read_text(encoding="utf-8") == "n0nce42" * 3
-    assert hook(bash("cd /tmp && " + line)) != 0                                # after another command
+    assert hook(bash("cd /tmp && " + line)) != 0                                # after another command: may not run
+    assert reached.read_text(encoding="utf-8") == "n0nce42" * 3
+    assert hook(bash(line + " || true")) != 0                                   # first, whatever follows it
     assert reached.read_text(encoding="utf-8") == "n0nce42" * 4
