@@ -1928,9 +1928,20 @@ def api_event(ctx=Depends(signed)):
 def ask_review(c: psycopg.Connection, reviewer: str, e: dict, instruction: str) -> None:
     """Queue one fresh-context review of this change. Once per event, whoever retries."""
     pr = profiles.all_profiles()[reviewer]
-    jid = uuid.uuid5(uuid.UUID("6f1c0c7e-5a43-4b0e-9d43-3f1d5a8f2b12"), f"review:{e['ticket_id']}:{e['seq']}")
+    payload = {"instruction": instruction, "reply_thread": f"agent/{reviewer}", "review": True}
+    # The id is derived, so a retry queues it once; but a writer may choose its own jobs' ids, and one that took this
+    # id first would leave the fresh reading unqueued. Only the console's own reading of this ticket counts as it; when
+    # the id is taken by anything else, the next derived id is tried (still once per event, whoever retries).
+    for n in range(8):
+        jid = uuid.uuid5(uuid.UUID("6f1c0c7e-5a43-4b0e-9d43-3f1d5a8f2b12"),
+                         f"review:{e['ticket_id']}:{e['seq']}" + (f":{n}" if n else ""))
+        store.enqueue_job(c, S.console.name, "call", agent=reviewer, ticket=e["ticket_id"], runner=pr.runner or None,
+                          payload=payload, job_id=jid)
+        if c.execute("select 1 from jobs where id = %s and created_by = %s and agent = %s and ticket_id = %s "
+                     "and payload->>'review' = 'true'", (jid, S.console.name, reviewer, e["ticket_id"])).fetchone():
+            return
     store.enqueue_job(c, S.console.name, "call", agent=reviewer, ticket=e["ticket_id"], runner=pr.runner or None,
-                      payload={"instruction": instruction, "reply_thread": f"agent/{reviewer}", "review": True}, job_id=jid)
+                      payload=payload)
 
 
 @app.post("/api/messages")

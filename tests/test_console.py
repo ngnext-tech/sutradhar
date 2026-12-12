@@ -5184,6 +5184,27 @@ def test_a_draft_in_the_final_answer_is_read_when_the_agent_put_the_ticket_in_hi
     assert [r["agent"] for r in asked] == ["reviewer"]
 
 
+def test_a_job_under_the_fresh_readers_id_does_not_stop_the_reading(site):
+    """The fresh reader's job id is derived from the ticket and event, so a retry queues it once; a signed writer that
+    queued an unrelated job under that id first left the reading unqueued, and the console never checked."""
+    client, console, remote, root = site
+    if not (root / "data" / "agents" / "reviewer.md").is_file():
+        (root / "data" / "agents" / "reviewer.md").write_text(
+            '---\nname: reviewer\ntitle: "Checks work"\ncli: claude\nrunner: runner-t\n---\nYou check.\n', encoding="utf-8")
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0948", "ticket.created", {"fields": dict(FIELDS, id="T-0948", title="Mail", status="open")})
+        e = {"ticket_id": "T-0948", "seq": 5}
+        taken = uuid.uuid5(uuid.UUID("6f1c0c7e-5a43-4b0e-9d43-3f1d5a8f2b12"), "review:T-0948:5")
+        store.enqueue_job(c, "helper", "call", agent="helper", payload={"instruction": "unrelated"}, job_id=taken)
+        console.ask_review(c, "reviewer", e, "read it")
+        console.ask_review(c, "reviewer", e, "read it")          # a retry queues nothing more
+        rows = c.execute("select id from jobs where ticket_id = 'T-0948' and agent = 'reviewer' "
+                         "and payload->>'review' = 'true'").fetchall()
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert len(rows) == 1 and rows[0]["id"] != taken
+
+
 def test_closing_a_ticket_stops_a_chat_reply_bound_to_it(site):
     """His Answer's job was stopped when its ticket closed, but the other way his answer queues work was not: a short
     reply in an agent's chat, bound to the ticket before a runner took the turn. Drop the ticket while the runner is
