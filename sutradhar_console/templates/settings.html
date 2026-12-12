@@ -105,7 +105,7 @@
   <h2>Changes</h2>
   {% if change_rows %}<div class="setcard">{% for c in change_rows %}
     <form class="setrow" method="post" action="/settings/undo"><input type="hidden" name="at" value="{{ c.undo_id }}"><input type="hidden" name="key" value="{{ c.key }}"><input type="hidden" name="where" value="{{ c.runner or '' }}"><input type="hidden" name="shown" value="{{ c.shown }}"><input type="hidden" name="on" value="{{ on }}">
-      <p class="help">{{ c.who_words }} changed “{{ c.label }}”{% if c.on %} on {{ c.on }}{% endif %} from {{ c.before_words }} to {{ c.after_words }}.{% if c.made is sameas false %} <b>Not in force:</b> this save was cut off before the file was written, so the file never held it.{% endif %} {% if c.iso %}<time datetime="{{ c.iso }}">{{ c.when }}</time>{% else %}{{ c.when }}{% endif %}.</p>
+      <p class="help">{{ c.who_words }} changed “{{ c.label }}”{% if c.on %} on {{ c.on }}{% endif %} from {{ c.before_words }} to {{ c.after_words }}.{% if c.made is sameas false %} <b>Not held:</b> the file {% if c.later %}held another value when the next change here was made{% else %}does not hold this value now{% endif %}. Either this save was not written, or the setting was changed outside this page; this page cannot tell which.{% endif %} {% if c.iso %}<time datetime="{{ c.iso }}">{{ c.when }}</time>{% else %}{{ c.when }}{% endif %}.</p>
       <button type="submit" class="quiet">Undo</button></form>
   {% endfor %}</div>{% else %}<p class="hint">None yet.</p>{% endif %}
   <p class="hint"><a href="/routines">Routines</a>: what runs by itself, for which agent, how often and how.</p>

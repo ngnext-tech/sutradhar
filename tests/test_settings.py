@@ -484,10 +484,11 @@ def test_a_save_cut_off_before_the_file_is_replaced_is_not_shown_as_made_and_lea
     assert [c["after"] for c in shown[:3]] == [6, 4, 3] and [c["made"] for c in shown[:3]] == [True, False, True]
 
 
-def test_a_save_replaced_by_a_hand_edit_is_marked_not_in_force_and_the_documents_say_so(tmp_path, monkeypatch):
-    """Known limit, to be lifted in 0.9.85: a save made on the page and later replaced by a hand edit of the file is
-    marked Not in force, with the reason that its save was cut off, which is then wrong. The settings and console
-    documents say so; when the limit is lifted, the test and that text change together."""
+def test_a_change_the_file_does_not_hold_is_said_without_a_cause_the_page_cannot_know(tmp_path, monkeypatch):
+    """A save made on the page and later replaced by a hand edit of the file was marked Not in force, "this save was
+    cut off before the file was written, so the file never held it": false, the file held it and the hand edit
+    replaced it. The record of a cut-off save and of a later hand edit is the same, so the page says both causes and
+    names neither as the one."""
     from pathlib import Path
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
     f = tmp_path / "settings.json"
@@ -496,10 +497,17 @@ def test_a_save_replaced_by_a_hand_edit_is_marked_not_in_force_and_the_documents
     assert settings.change("parallel", 3)
     f.write_text('{"parallel": 4}', encoding="utf-8")                  # the owner's hand edit, after the save
     settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
-    assert settings.changes()[0]["after"] == 3 and settings.changes()[0]["made"] is False
-    docs = Path(__file__).resolve().parent.parent / "docs"
-    assert "to be lifted in 0.9.85: the same mark is put on the last change of a key when the file was later edited " \
-           "by hand" in (docs / "SETTINGS.md").read_text(encoding="utf-8")
-    assert "to be lifted in 0.9.85: a save that was made and later replaced by a hand edit of the file" in \
-           (docs / "CONSOLE.md").read_text(encoding="utf-8")
-
+    last = settings.changes()[0]
+    assert last["after"] == 3 and last["made"] is False and last["later"] is False
+    assert settings.change("parallel", 5)
+    earlier = settings.changes()[1]
+    assert earlier["after"] == 3 and earlier["made"] is False and earlier["later"] is True
+    repo = Path(__file__).resolve().parent.parent
+    page = (repo / "sutradhar_console" / "templates" / "settings.html").read_text(encoding="utf-8")
+    assert "cut off" not in page and "never held" not in page
+    assert "Either this save was not written, or the setting was changed outside this page; this page cannot tell which." in page
+    for doc in ("SETTINGS.md", "CONSOLE.md"):
+        text = (repo / "docs" / doc).read_text(encoding="utf-8")
+        assert "**Not held**" in text and "this page cannot tell which" in text, doc
+        assert "cut off before the file was written" not in text and "edited by hand" not in text \
+            and "replaced by a hand edit of the file gets" not in text, doc

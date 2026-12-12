@@ -458,9 +458,10 @@ def changes(n: int | None = 15) -> list[dict]:
             continue
         if isinstance(r, dict):
             out.append(r)
-    # Whether each change took effect: the next change of the same setting started from it, or, for the last one, the
-    # file holds it now. A record whose save was cut off before the file was replaced (the machine stopped between
-    # the two) is shown as not made, never as a change in force.
+    # Whether each change is held: the next change of the same setting started from it (later), or, for the last one,
+    # the file holds it now. One that is not is shown as not held, never as a change in force. Why is not known here:
+    # its save may have been cut off before the file was replaced, or the file changed outside the page (a hand edit)
+    # after it; the record of the one and the other is the same, so the page says both, never one of them.
     data = load()
     runners = data.get("runners") if isinstance(data.get("runners"), dict) else {}
     later: dict = {}
@@ -468,6 +469,7 @@ def changes(n: int | None = 15) -> list[dict]:
         place = (runners.get(r.get("runner")) or {}) if r.get("runner") else data
         which = (r.get("key"), r.get("runner") or "")
         after = r.get("after")
+        r["later"] = which in later
         if which in later:
             r["made"] = later[which] == after
         else:
