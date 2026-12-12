@@ -250,7 +250,7 @@ def test_a_network_failure_in_the_tools_own_words_shows_nothing_about_the_tool(i
 
 
 def test_the_catalog_report_is_made_once_per_interval_and_a_change_once(tmp_path, monkeypatch, capsys):
-    """The second review of 0.9.86: a check that changed nothing left the catalog due every day after the interval,
+    """Found in review: a check that changed nothing left the catalog due every day after the interval,
     and a model retiring within 30 days made it due every day."""
     import datetime as dt
     from sutradhar_agent import modelwatch

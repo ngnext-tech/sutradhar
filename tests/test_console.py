@@ -6372,7 +6372,7 @@ def test_a_test_call_that_showed_nothing_changes_nothing_and_windows_keep_the_to
 
 
 def test_a_script_routine_runs_when_jobs_have_no_time_limit(site, monkeypatch):
-    """A review of 0.9.86: with job_timeout_seconds none (0), a routine's script was given 0 seconds and failed every
+    """Found in review: with job_timeout_seconds none (0), a routine's script was given 0 seconds and failed every
     time. Its script keeps its ten minutes."""
     from sutradhar_agent import runner
     from sutradhar_console import routines
@@ -6395,7 +6395,7 @@ def test_a_script_routine_runs_when_jobs_have_no_time_limit(site, monkeypatch):
 
 
 def test_a_later_pass_on_a_small_hard_change_still_gets_the_whole_list(site):
-    """The second review of 0.9.86: a later pass became tier 2, and so a 3-line fix to the command check was read
+    """Found in review: a later pass became tier 2, and so a 3-line fix to the command check was read
     with one question."""
     from sutradhar_agent import routing
     _, console, _, _ = site
@@ -6406,7 +6406,7 @@ def test_a_later_pass_on_a_small_hard_change_still_gets_the_whole_list(site):
 
 
 def test_sut_tools_prints_what_routing_acts_on(site, monkeypatch, capsys):
-    """The second review of 0.9.86: `sut tools` printed the last record ("at its limit until 14:00, by owner") while
+    """Found in review: `sut tools` printed the last record ("at its limit until 14:00, by owner") while
     routing treated the tool as free. It prints what routing acts on, and why."""
     client, console, remote, _ = site
     from sutradhar_agent import cli
@@ -6425,7 +6425,7 @@ def test_sut_tools_prints_what_routing_acts_on(site, monkeypatch, capsys):
 
 
 def test_one_line_for_a_tool_out_of_credits_and_its_try_now_starts_every_job_held_for_credits(site, monkeypatch):
-    """The second review of 0.9.86: a job held for credits under its model and the account's record gave two lines,
+    """Found in review: a job held for credits under its model and the account's record gave two lines,
     and Try now on the account's line left the job held."""
     client, console, remote, _ = site
     api = Via(client, remote["runner-t"])
@@ -6448,7 +6448,8 @@ def test_one_line_for_a_tool_out_of_credits_and_its_try_now_starts_every_job_hel
 
 
 def test_a_heartbeat_says_the_runners_version_two_stops_are_not_a_failing_tool_and_an_old_run_does_not_clear_a_mark(site, monkeypatch):
-    """The third review of 0.9.86."""
+    """Found in review: a busy runner read as too old to stop after a console restart, two Stops raised the urgent
+    "keeps failing" notice, and a run that began before its tool was marked out cleared the mark when it ended."""
     client, console, remote, _ = site
     api = Via(client, remote["runner-t"])
     told = []

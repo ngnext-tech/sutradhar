@@ -584,7 +584,7 @@ def test_a_proof_kept_by_an_earlier_sutradhar_is_proven_again(monkeypatch, tmp_p
     assert adapters.prove_gate({}, state, now=2000) == "" and len(runs) == 2          # kept by this version: held
     monkeypatch.setattr(about, "VERSION", about.VERSION + ".1")
     assert adapters.prove_gate({}, state, now=2100) == "" and len(runs) == 4          # the next update proves again
-    # a change to the hook command proves again, whatever the version says (a review of 0.9.86 found the hook changed
+    # a change to the hook command proves again, whatever the version says (a review found the hook changed
     # under an unchanged version)
     monkeypatch.setattr(adapters, "HOOK_FAILED", adapters.HOOK_FAILED + " (changed)")
     assert adapters.prove_gate({}, state, now=2200) == "" and len(runs) == 6
