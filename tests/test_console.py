@@ -5232,8 +5232,37 @@ def test_a_job_that_only_touched_its_ticket_and_failed_brings_it_back(site):
     assert ended("T-0989", "failed", {"set": {"next_step": "Deploying"}}) == ["T-0989"]
     assert ended("T-0990", "done", {"set": {"next_step": "Deploying"}}) == ["T-0990"]     # progress, not an outcome
     assert ended("T-0991", "failed", {"set": {"status": "open", "next_step": "Retrying"}}) == ["T-0991"]
-    assert ended("T-0992", "done", {"set": {"status": "open", "next_step": "Watching it"}}) == []     # it decided: open
+    assert ended("T-0992", "done", {"set": {"status": "done", "evidence": ["Deployed; the build log says ok"]}}) == []     # decided
     with console.S.pool.connection() as c:
         t = c.execute("select status, fields->>'next_step' as n from tickets where id = 'T-0989'").fetchone()
     assert t["status"] == "waiting-owner" and "Read the outcome" in t["n"]
+
+
+def test_a_job_that_set_its_ticket_to_what_it_was_has_not_reported(site):
+    """After his Answer, an agent recorded status=open with a progress note on a ticket that was already open (or set
+    evidence to an empty list) and finished: naming the status at all counted as reporting, and the ticket stayed off
+    his Waiting list with nothing left working on it. Only a status other than the one the ticket had, or evidence that
+    has something in it and is new, is an outcome."""
+    client, console, remote, _ = site
+    helper = Via(client, remote["helper"])
+
+    def ended(tid: str, change: dict, before: dict | None = None) -> list:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, title="Go live", status="open")})
+            if before:
+                store.append(c, console.S.owner, tid, "ticket.changed", {"set": before})
+        with console.S.pool.connection() as c:         # the job starts after what the ticket had: that is not its report
+            jid = store.enqueue_job(c, "helper", "call", agent="helper", ticket=tid, payload={"instruction": "deploy"})
+            c.execute("update jobs set state = 'claimed', claimed_at = clock_timestamp() where id = %s", (jid,))
+        helper.event(tid, "ticket.changed", change)
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (jid,))
+            return console.outcome_back(c, jid, "done", {"said": "Working on it."})
+    assert ended("T-0993", {"set": {"status": "open", "next_step": "Watching it"}}) == ["T-0993"]    # as it was
+    assert ended("T-0994", {"set": {"evidence": []}}) == ["T-0994"]                                 # nothing in it
+    assert ended("T-0995", {"set": {"evidence": ["a"]}}, before={"evidence": ["a"]}) == ["T-0995"]  # what it had
+    assert ended("T-0996", {"set": {"status": "open"}}, before={"status": "waiting-owner"}) == []   # moved: decided
+    assert ended("T-0997", {"set": {"status": "waiting-owner", "waiting_on": "owner"}}) == []       # in his hands
+    assert ended("T-0998", {"set": {"evidence": ["/home/n/out.txt"]}}) == []                        # new evidence
 
