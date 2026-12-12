@@ -689,7 +689,7 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Expected: a ticket whose job failed, or ended without an outcome, comes back to the owner.
 - Happened: an agent set only the next step ("Deploying") and then its job failed; any change by anyone but the console counted as the job having reported, so the ticket stayed open, nobody working it, off his list.
 - Wrong model: "a change on the ticket is an outcome"; progress is not a decision, and a failed job has decided nothing.
-- Rule: a job has reported only when it decided where the ticket stands (its status or evidence); a failure never counts as reporting.
+- Rule: a job has reported only when it decided where the ticket stands (its status; evidence alone was found not to be, the same day); a failure never counts as reporting.
 
 ## 2026-12-12: an answer recorded for nobody
 
@@ -788,3 +788,24 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: first any call, then the nonce, then four substrings were taken for the command; each time a command that only printed it passed.
 - Wrong model: "the words are there, so the command is there"; text that names a command is not a command.
 - Rule: recognise a command as the shell would run it (program, flag, argument, at a command's start), never by what it contains.
+
+## 2026-12-12: a mark on a write trusted because the writer put it there
+
+- Expected: a later attempt of a job can tell its own earlier change from anyone else's.
+- Happened: each change written in a job was given the job's id, and the check left those out; but the id is whatever the writer puts there, an Answer's job id can be worked out from the public source, and every progress note then carried it, so the console took one for the job's final answer.
+- Wrong model: "the field names the job, so the job wrote it"; a field a writer fills proves only what the server checks.
+- Rule: never let a value the writer supplies exempt it from a check; and when a new field changes what old readers match on, search every reader first.
+
+## 2026-12-12: a guard that kept the job from carrying on
+
+- Expected: a job cut off or held for a limit carries on where it stopped.
+- Happened: the check of his Answer counted the job's own earlier change as a change after his Answer, and failed the retry; that is the safe choice, but no document said it.
+- Wrong model: "a safety check has no cost"; each check that stops work is a promise broken somewhere unless it is stated there.
+- Rule: when a guard stops a path another document promises, state the exception in that document in the same commit.
+
+## 2026-12-12: queued writes named as read though the page never applied them
+
+- Expected: the standby's Answer names only the writes its page showed.
+- Happened: it named every queued write of others, an import included, which the page does not apply.
+- Wrong model: "queued on this machine means shown"; only what was applied was shown.
+- Rule: name as seen only what the reader was actually shown.

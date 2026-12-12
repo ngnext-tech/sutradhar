@@ -511,6 +511,14 @@ def answer_stands(job: dict, api: Client) -> tuple[str, str]:
         return "unread", f"{tid} could not be read to check that it still stands as he answered it; not acted on"
     if status in ("done", "dropped"):
         return "closed", f"Not started: {tid} was closed ({status}) after his Answer and before this job began."
+    if by and by == job.get("agent") and int(job.get("attempts") or 1) > 1:
+        # Its own earlier attempt (cut off, or held for a limit) may have changed it, or another session of the same
+        # agent: the two cannot be told apart, and a fresh session would read his Yes against the ticket as it now
+        # stands. It does not carry on by itself; he says whether to.
+        return "changed", (f"{tid} was changed by {by}, this job's own agent, after his Answer (an earlier attempt of this "
+                           "job that was cut off or held for a limit, or another of its sessions), so his words may no "
+                           "longer answer what it now asks; the job does not carry on by itself. Read the ticket and "
+                           "answer again to carry on.")
     if by:
         return "changed", (f"{tid} was changed by {by} after his Answer, so his words may answer a question no longer "
                            "asked; nothing was done. Answer the question as it stands now.")

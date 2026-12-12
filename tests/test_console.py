@@ -5451,11 +5451,15 @@ def test_an_approval_is_asked_again_just_before_the_model_starts(site, monkeypat
     runner.handle(got, api, "runner-t", 60)
     assert ran == [] and ended(jid)[0] == "done" and "was closed" in ended(jid)[1]
     monkeypatch.setattr(runner, "gate_unproven", lambda cli: "")
-    # 4: a later attempt does not trust a change made under the job's own agent's name.
+    # 4: a later attempt does not carry on after a change made under the job's own agent's name: it may be its own
+    # earlier attempt (cut off, or held for a limit) or another session, and a fresh session would read his Yes against
+    # the ticket as it now stands. The ticket comes back to him with why, and his next Answer carries on.
     jid, got = answered("T-0953", attempts=2)
-    other.event("T-0953", "ticket.changed", {"set": {"next_step": "Use production?"}})
+    other.event("T-0953", "ticket.changed", {"set": {"next_step": "Staging is up. Deploy production too?"}})
     runner.handle(got, api, "runner-t", 60)
-    assert ran == [] and ended(jid)[0] == "failed"
+    with console.S.pool.connection() as c:
+        back = c.execute("select status from tickets where id = 'T-0953'").fetchone()["status"]
+    assert ran == [] and ended(jid)[0] == "failed" and "does not carry on by itself" in ended(jid)[1] and back == "waiting-owner"
     # 5: a short chat reply bound to a pending ticket keeps its answer's number; a change after it stops the turn.
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
