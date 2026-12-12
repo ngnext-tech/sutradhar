@@ -511,7 +511,7 @@ def answer_stands(job: dict, api: Client) -> tuple[str, str]:
         return "unread", f"{tid} could not be read to check that it still stands as he answered it; not acted on"
     if status in ("done", "dropped"):
         return "closed", f"Not started: {tid} was closed ({status}) after his Answer and before this job began."
-    if by and by == job.get("agent") and int(job.get("attempts") or 1) > 1:
+    if by and by == job.get("agent"):
         # Its own earlier attempt (cut off, or held for a limit) may have changed it, or another session of the same
         # agent: the two cannot be told apart, and a fresh session would read his Yes against the ticket as it now
         # stands. It does not carry on by itself; he says whether to.
@@ -532,7 +532,7 @@ def open_bound(job: dict, api: Client) -> dict:
     ticket that cannot be read, or that anyone but him changed after his reply was taken as his answer there (the
     binding keeps that event's number), is not acted on at all: the turn is marked and not run."""
     p = job.get("payload") or {}
-    keep, gone, unread, changed = [], [], [], []
+    keep, gone, unread, changed, own = [], [], [], [], False
     for b in p.get("bound") or []:
         status, by = ticket_since(api, str(b.get("id")), b["seq"]) if isinstance(b.get("seq"), int) else (None, "")
         if not isinstance(b.get("seq"), int):      # bound before the binding kept its number: closed or not only
@@ -546,11 +546,13 @@ def open_bound(job: dict, api: Client) -> dict:
             gone.append(b)
         elif by:
             changed.append(f"{b.get('id')} (by {by})")
+            own = own or by == job.get("agent")
         else:
             keep.append(b)
     if unread or changed:
         # Not known to answer what it answered: his short reply approves nothing it cannot be shown to answer.
-        return {**job, "payload": {**p, "bound_unread": [str(b.get("id")) for b in unread], "bound_changed": changed}}
+        return {**job, "payload": {**p, "bound_unread": [str(b.get("id")) for b in unread], "bound_changed": changed,
+                                   "bound_own": own}}
     if not gone:
         return job
     log(f"job {str(job['id'])[:8]}: not told to act on closed " + ", ".join(str(b.get("id")) for b in gone))
@@ -560,6 +562,11 @@ def open_bound(job: dict, api: Client) -> dict:
 def bound_stops(job: dict) -> str:
     """Why a turn bound to tickets is not run (open_bound marked it), or ""."""
     p = job.get("payload") or {}
+    if p.get("bound_changed") and p.get("bound_own"):
+        return ("tickets his reply was taken as an answer on were changed after it by this turn's own agent ("
+                + ", ".join(p["bound_changed"]) + "; an earlier attempt of this turn that was cut off or held for a limit, "
+                "or another of its sessions), so his words may no longer answer what they now ask; the turn does not carry "
+                "on by itself. Read them and answer again to carry on")
     if p.get("bound_changed"):
         return ("tickets his reply was taken as an answer on were changed by someone else after it ("
                 + ", ".join(p["bound_changed"]) + "), so his words may answer a question no longer asked; not acted on")

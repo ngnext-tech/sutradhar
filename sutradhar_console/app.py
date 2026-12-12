@@ -1030,7 +1030,11 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
         else:
             text = (f"Job {short} ({who}) ended without writing its outcome to this ticket. "
                     + ("Its answer is the note above." if noted or not said else f"Its answer: {said[:1500]}"))
-        if t["status"] == "open" and not heard and not busy:
+        # A failed job his answer was for (his Answer, or his chat reply bound to it) brings the ticket back whatever
+        # its earlier attempt left it as (waiting-outside, for one): his instruction is otherwise lost with nobody told.
+        his = made_for.get("ticket") == tid or (mine and tid in tids[1 if j["ticket_id"] else 0:])
+        if (t["status"] == "open" or (state == "failed" and his and t["status"] not in ("done", "dropped", "waiting-owner"))) \
+                and not heard and not busy:
             # The answers of other jobs that ended on it while this one was going are read with this one, and the
             # owner reads those the ticket does not already hold.
             held = c.execute("select id, kind, agent, ticket_id, payload, created_at, claimed_at, created_by, state, result "
@@ -3696,7 +3700,7 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
                            j["ticket_id"] or "", title=f"{name} out of credits on {who}", tag=f"limit-{who}-{cli}-{model}", urgent=True)
                 return {"ok": True, "minutes": 0 if review else 8 * 1440}
             tell_owner(c, j["agent"] or "", f"{name} has reached its {window + ' ' if window else ''}usage limit on {who}: work for it is on hold "
-                       f"until about {until}. Held jobs start again by themselves; if you lift the limit sooner, press \"Try now\" on the line "
+                       f"until about {until}. Held jobs start again by themselves (one your answer started that already changed its ticket comes back to you instead); if you lift the limit sooner, press \"Try now\" on the line "
                        "at the top of any console page. Meanwhile another model or tool can be picked for a message beside its Send button."
                        + (f" The CLI said: {reason[:160]}" if reason else ""), j["ticket_id"] or "",
                        title=f"{name} limit reached on {who}", tag=f"limit-{who}-{cli}-{model}", urgent=True)

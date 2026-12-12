@@ -75,7 +75,7 @@ queued after the page was drawn is not named, and still refuses it. His own chan
 tab) do not count. The same is asked again as the job starts and once more just before the model starts (the proof of the check before
 commands can take minutes in between): when anyone but him changed the ticket after his Answer (the job waited for a
 runner, and an agent changed the question meanwhile; on a later attempt, the job's own agent too, its own earlier
-attempt included, since that cannot be told apart from another session's), nothing is done, and the ticket comes back to him with the reason; when
+attempt included, since that cannot be told apart from another session's), nothing is done, and the ticket comes back to him with the reason, whatever status an earlier attempt left it in; when
 it was closed, the job ends unrun; and when the ticket cannot be read to know, nothing is done either. A short chat
 reply bound to pending tickets keeps, for each, the number of the event that recorded it as his answer there, and is
 asked the same: a bound ticket that anyone but him changed after that, or that cannot be read, stops the turn. <!-- limit:refused-named-write --> Not guaranteed yet (known limit, to be lifted in 0.9.85): a write the standby's Answer names that the

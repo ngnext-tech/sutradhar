@@ -5460,6 +5460,14 @@ def test_an_approval_is_asked_again_just_before_the_model_starts(site, monkeypat
     with console.S.pool.connection() as c:
         back = c.execute("select status from tickets where id = 'T-0953'").fetchone()["status"]
     assert ran == [] and ended(jid)[0] == "failed" and "does not carry on by itself" in ended(jid)[1] and back == "waiting-owner"
+    # Held for a usage limit instead (a hold takes the attempt back, so this is attempt 1 again), and the earlier run
+    # left the ticket waiting on someone outside: the same true reason, and the ticket still comes back to him.
+    jid, got = answered("T-0941", attempts=1)
+    other.event("T-0941", "ticket.changed", {"set": {"status": "waiting-outside", "waiting_on": "the vendor", "next_step": "Vendor form sent"}})
+    runner.handle(got, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        back = c.execute("select status from tickets where id = 'T-0941'").fetchone()["status"]
+    assert ran == [] and "does not carry on by itself" in ended(jid)[1] and back == "waiting-owner"
     # 5: a short chat reply bound to a pending ticket keeps its answer's number; a change after it stops the turn.
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
@@ -5472,7 +5480,9 @@ def test_an_approval_is_asked_again_just_before_the_model_starts(site, monkeypat
     got = api.call("POST", "/api/jobs/claim")["job"]
     other.event("T-0954", "ticket.changed", {"set": {"next_step": "Use production?"}})
     runner.handle(got, api, "runner-t", 60)
-    assert ran == [] and ended(str(bid))[0] == "failed" and "changed by someone else" in ended(str(bid))[1]
+    assert ran == [] and ended(str(bid))[0] == "failed" and "this turn's own agent" in ended(str(bid))[1]
+    with console.S.pool.connection() as c:
+        assert c.execute("select status from tickets where id = 'T-0954'").fetchone()["status"] == "waiting-owner"
     # 7: the claim not confirmed (no answer from the server), or confirmed for another attempt: not run.
     for reply in ("offline", "later"):
         jid, got = answered("T-0955" if reply == "offline" else "T-0950")
