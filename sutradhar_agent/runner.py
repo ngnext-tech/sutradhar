@@ -46,6 +46,7 @@ HOW = """## How you work here
     sut remind WHEN "text" --ticket T-0001    a reminder to the owner at that time (2026-12-08 09:00, tomorrow 09:00, +3h, +2d). If you promise a follow-up, set it with this in the same breath, or do not promise it.
     sut search "words"             search the ledger, Sutradhar's own files and every past session of every CLI on both machines (`sut search --open c:KEY` shows what surrounds a hit)
     sut notify "text"              a notification on the owner's phone and other devices. This is the only way to notify the owner; do not use any other notification tool.
+    sut tools                      whether each tool can run now on each machine (out of credits, at a limit until when, broken). Code keeps it true from runs and test calls; read it before you name a tool for work, and never judge it yourself
 - You do the whole of what you are asked, yourself. Before working in an area that is not your usual one, read its rules with `sut rules AREA`.
 - A line "Attached: `PATH`" in the owner's message is a file he gave you (a screenshot, a document, a video), kept on {server}. Open it and use it; never answer as if you had seen it when you have not. An image, a PDF or a text file can be read directly. If this machine is not {server}, `sut fetch PATH` brings it here and prints where it is. A video cannot be watched: take frames or sound out of it with the tools on the machine, and say that is what you did.
 - A file you mention to the owner must be one he can open. He reads on a phone or a PC, not on this machine. Give the full path of a file on {server} (under the home folder, not in a hidden folder): the console turns it into a link he can open. A file on any other machine: `sut attach FILE` first, and give him the path it prints.
@@ -1532,6 +1533,76 @@ def note_answer(api: Client, me, jid: str, tid: str, said: str, event_id: uuid.U
     return False
 
 
+PROBE_PROMPT = "Reply with the single word ok."
+PROBE_TIMEOUT = 180         # seconds one test call may take
+PROBE_EVERY = 60            # seconds between asks for due test calls
+PROBE_MODES = {"codex": "read-only", "claude": "plan"}     # a test call needs no command, so none may run
+
+
+def probe_once(cli: str, model: str = "") -> dict:
+    """One small test call to a tool, to learn whether it can run now: the tool's light model (or the model the record
+    names) at low effort, read-only, in an empty folder. The outcome is read from the tool's own report, as for any run
+    (`limit_of`): {"outcome": "ok" | "credits" | "limited" | "broken", "minutes", "said", "windows", "model"}."""
+    import tempfile
+    from . import routing
+    try:
+        adapters.find(cli)
+    except FileNotFoundError as e:
+        return {"outcome": "broken", "said": str(e)}
+    got = {"model": model, "effort": "low"} if model else routing.light(cli)
+    pr = profiles.Profile(name="probe", cli=cli, model=str(got.get("model") or "") if not got.get("refuse") else "",
+                          effort=str(got.get("effort") or "low"), mode=PROBE_MODES.get(cli, ""))
+    env = adapters.child_env({"PYTHONPATH": str(REPO), "NG_NEXT_SUTRADHAR_MAX_TURNS": "1"})
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            res = adapters.ADAPTERS[cli](pr, PROBE_PROMPT, tmp, env, PROBE_TIMEOUT)
+    except Exception as e:                  # never stops the runner
+        return {"outcome": "broken", "said": f"the test call could not be made: {e!r}"[:500]}
+    out = {"windows": res.windows, "model": res.model}
+    if res.ok:
+        return {**out, "outcome": "ok", "said": (res.text or "")[:80]}
+    lim = limit_of(res)
+    said = (own_report(res) or res.error or res.text or f"{cli} exited with {res.exit_code}").strip()[-500:]
+    if lim and lim.get("how") == "credits":
+        return {**out, "outcome": "credits", "said": said}
+    if lim:
+        minutes = limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(own_report(res))
+        return {**out, "outcome": "limited", "minutes": minutes or 30, "said": said}
+    return {**out, "outcome": "broken", "said": said}
+
+
+def probe_loop(api: Client, name: str, stop: threading.Event | None = None) -> None:
+    """Asks the console every PROBE_EVERY seconds which tools on this machine are due a test call (out of credits,
+    broken, or past the reset their limit gave), makes each call and reports what the tool itself said. Code decides
+    whether a tool can run, never a model (docs/ROUTING.md, "Whether a tool can run now"). Off with probe_tools = no."""
+    told = ""
+    while not (stop or threading.Event()).wait(PROBE_EVERY):
+        if not settings.probes_on(name):
+            continue
+        try:
+            due = api.call("POST", "/api/probes/due", {}).get("due") or []
+            told = ""
+        except (ApiError, Offline) as e:
+            if str(e) != told:              # said once, not every minute
+                told = str(e)
+                log(f"test calls: the console could not be asked ({e})")
+            continue
+        for d in due:
+            cli, model = str(d.get("cli") or ""), str(d.get("model") or "")
+            if cli not in adapters.ADAPTERS:
+                continue
+            got = probe_once(cli, model)
+            log(f"test call to {cli}{' ' + model if model else ''} ({d.get('state')}): {got['outcome']}"
+                + (f", {got['minutes']} minutes" if got.get("minutes") else "") + (f": {got['said'][:160]}" if got["outcome"] != "ok" else ""))
+            try:
+                if got.get("windows"):
+                    api.call("POST", "/api/limits/windows", {"cli": cli, "model": got.get("model") or model, "windows": got["windows"]})
+                api.call("POST", "/api/probes/result", {"cli": cli, "model": model, "outcome": got["outcome"],
+                                                        "minutes": got.get("minutes"), "said": got.get("said", "")})
+            except (ApiError, Offline) as e:
+                log(f"test call to {cli}: the result could not be reported ({e})")
+
+
 def work(job: dict, api: Client, name: str, timeout: int) -> None:
     """One job, start to finish. One bad job must not stop the runner."""
     try:
@@ -1602,6 +1673,8 @@ def main() -> int:
     elif not a.once:                     # what is copied, if anything, is the owner's answer: see shipper.py
         threading.Thread(target=shipper.Shipper(Client(a.name)).run_forever,
                          kwargs={"log": log}, daemon=True).start()
+    if not a.once:                       # whether each tool can run now, by its own report (docs/ROUTING.md)
+        threading.Thread(target=probe_loop, args=(Client(a.name), a.name), daemon=True).start()
     offline = False
     active: dict = {}                    # job id -> (thread, agent, kind)
     told_file = ""                       # what the log last said about this machine's settings file

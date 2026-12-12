@@ -29,6 +29,8 @@
   sut search --open c:KEY [--around N]   the messages around a hit in its session
   sut lookup "words"                     what is already on record about them: tickets, the owner's own words, rules
   sut agents                             every agent: what it is for, its tool, machine and folder
+  sut tools                              whether each tool can run now on each machine, as code keeps it (runs, test
+                                         calls, Try now); read it, never guess it (docs/ROUTING.md)
   sut review T-0001 --repo PATH --range A..B [--author-cli claude] [--author-model opus]
                                          a second model reviews that change; run again after fixes for the second
                                          pass. The verdict goes on the ticket (docs/REVIEW.md)
@@ -257,6 +259,7 @@ def main() -> int:
     p = sub.add_parser("usage"); p.add_argument("--days", type=int, default=7)
     p = sub.add_parser("approvals"); p.add_argument("--withdraw", default=""); p.add_argument("--why", default="")
     sub.add_parser("agents")
+    sub.add_parser("tools")
     p = sub.add_parser("review"); p.add_argument("ticket"); p.add_argument("--repo", default=".")
     p.add_argument("--range", required=True, help="BASE..HEAD of the change")
     p.add_argument("--author-cli", default=os.environ.get("NG_NEXT_SUTRADHAR_AUTHOR_CLI", ""),
@@ -457,6 +460,21 @@ def main() -> int:
             else:
                 print(f"review {j['id']} (pass {j['pass']}{', small' if j['small'] else ''}) queued with "
                       f"{j['cli']}{' ' + j['model'] if j['model'] else ''}: {j['how']}. The verdict goes on {a.ticket}.")
+        elif a.cmd == "tools":
+            rows = api.call("GET", "/api/tools")["tools"]
+            words = {"usable": "can run", "limited": "at its limit", "credits": "out of credits", "broken": "broken"}
+            for r in rows:
+                state = words.get(r["state"], r["state"])
+                if r["state"] == "limited" and r.get("until"):
+                    state += f" until {r['until'][:16].replace('T', ' ')}"
+                if r["state"] != "usable" and r.get("next_probe_at"):
+                    state += f"; tested again at {r['next_probe_at'][:16].replace('T', ' ')}"
+                said = str((r.get("evidence") or {}).get("said") or "")
+                print(f"{r['runner']:<14} {r['cli']}{' ' + r['model'] if r['model'] else '':<12} {state}"
+                      f"  (since {str(r['since'])[:16].replace('T', ' ')}, by {r['source'] or '-'})"
+                      + (f"\n{'':<14} it said: {said[:140]}" if said and r["state"] != "usable" else ""))
+            if not rows:
+                print("nothing on record yet: a tool is recorded when a run on it ends")
         elif a.cmd == "agents":
             for g in api.call("GET", "/api/agents")["agents"]:
                 print(f"{g['name']:<14} {g['cli']}{' · ' + g['model'] if g['model'] else ''} on {g['runner'] or '-'}"

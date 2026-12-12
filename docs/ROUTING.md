@@ -65,12 +65,14 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
 
    The run's reason says which applied ("model chosen by you", "effort chosen by you", "by the owner's word: ...", "the model its profile names", "the cheapest ... that can run now").
 
-6. **A tool out of credits**:
-   - It is passed over until a run on it succeeds, or the owner presses Try now. Credits never come back by themselves.
-   - Work held for it waits for Try now (at most eight days), not a retry every few hours. The same reading decides it for every kind of job: a review that meets an empty balance moves to another tool at once.
-   - A review's line says the tool is out of credits, not that it has not run lately.
-   - When the owner carries that tool's work on with another, he is still told its account needs a refill.
-   - A review held for it moves to another tool at once, and its line says waiting.
+6. **Whether a tool can run now.** One record in the database (`tool_state`, migration 0026) says, for each tool, model and machine, whether it can run: usable, at its limit until a time, out of credits, or broken, since when, found by what, with the tool's own words. Code keeps it true; no model decides it:
+   - Every run: one that succeeds makes its tool's account, and the model it ran, usable. One that meets a limit makes the model limited until the reset the tool reported, or the account out of credits (the CLI's own report: Claude's 429 record, Codex's `rate_limits` record including the limit type it names, Grok's 402).
+   - A test call: the runner asks the console every minute which of its tools are due one (out of credits, broken, or past the reset their limit gave), and sends each "reply ok" with the tool's light model at low effort, read-only, in an empty folder. The outcome is read as any run's is. While the tool stays out the tests space out by the setting `probe_minutes` (15, 30, 60, then every 120 minutes); `probe_tools = no` turns them off.
+   - Try now: the owner says it is refilled.
+   - When a tool can run again: work held for it starts, a review that waits is chosen again, a carry-on he set for it ends (its work goes back to it), and he is told once.
+   - Readers: the choice of a reviewer, `review_with = auto` and the carries read it; `sut tools` prints it for agents and the chief, who read it and never judge it themselves. A model that does the chief's work, a small local one included, therefore cannot route work to a tool that is out or keep it from one that is back.
+   - A review held because its tool cannot run, for any reason, is chosen again at once: it moves to a tool that can run now, or waits, as a review, for the first that frees up. A review's line says why each tool was passed over.
+   - When the owner carries a tool's work on with another, he is still told if its account needs a refill.
 
 7. **What the machine offers.** Each runner reads its CLIs' own model lists (Codex's model cache, `grok models`) and logs them at start. The picker uses only models the machine has. Claude's CLI has no model list: for it, and for a CLI whose list cannot be read, the catalog's word is taken, and a new Claude model is found by the watch's reading of the maker's pages.
 
@@ -91,5 +93,5 @@ An installation adds it as a weekly routine with a script; `docs/ROUTINES.md` ha
 - Codex's faster tier and Claude's fast mode are not passed from the command line yet: only Grok's fast model is used for speed.
 - The Send form offers a tool or model, not an effort; an effort for one piece of work is given with `sut call --effort`.
 - An agent job's tool is its profile's, and the picker chooses the model and effort within it, unless the owner chose another tool for that message (beside Send, `sut call --tool`, or a carry-on, `docs/SURVIVE.md`) or a routing rule written from his words names another tool (section 5). When such a message is split into asks, every ask keeps his choice and is routed by the rules for his messages, by the same chooser, so an ask runs where the message would have. A model he chose for a message keeps its own tool: a rule naming another tool does not move it, and no tool is ever started with another tool's model: `sut call --model` with another tool's model is refused when it is asked, and one in a profile is passed over for the next source. A step he approved is routed as the message it was stopped in: the same tool, his model and effort for that message, the rules for his messages, then the profile's model.
-- The out-of-credits mark lives in the console's memory. After a restart the first failed run finds it again.
+- A test call uses a little of the tool's allowance each time (a Codex "ok" read about 14,000 tokens); that is why the tests space out. A tool that is out of credits on one machine is tested from that machine only.
 - What a machine offers is read by the runner. The console reads its own machine's lists for reviews, which run on the server.

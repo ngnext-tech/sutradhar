@@ -137,3 +137,27 @@ def test_a_402_in_the_work_itself_is_not_the_tools_account(text):
     assert limits.out_of_credits("API error (status 402 Payment Required): Grok Build usage balance exhausted")
     assert limits.out_of_credits('Error: { "message": "API error (status 402 Payment Required)", "http_status": 402 }')
 
+
+
+def test_codex_says_which_limit_it_reached_and_a_used_up_member_allowance_is_out_of_credits(tmp_path):
+    """Codex ran out of a team member's allowance with no window full: its record named the limit
+    ("workspace_member_credits_depleted") and only its words were read. The record itself now says it."""
+    sid = "01a2695a-81a8-7023-8618-5f7d94d2b42a"
+    now = dt.datetime(2026, 12, 12, 14, 0).timestamp()
+    day = tmp_path / "sessions" / "2026" / "12" / "12"
+    day.mkdir(parents=True)
+    rec = lambda reached, used=10.0: json.dumps({"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {
+        "limit_id": "premium", "primary": {"used_percent": used, "window_minutes": 300, "resets_at": 1796717762},
+        "secondary": None, "credits": {"has_credits": False}, "rate_limit_reached_type": reached}}})
+    f = day / f"rollout-2026-12-12T13-54-28-{sid}.jsonl"
+    header = f"OpenAI Codex v0.180.0\n--------\nmodel: gpt-6.3-astra\nsession id: {sid}\n--------\n"
+    f.write_text(rec("workspace_member_credits_depleted") + "\n", encoding="utf-8")
+    lim = limits.codex(header, home=tmp_path, now=now)["limit"]
+    assert lim["how"] == "credits" and lim["said"] == "workspace_member_credits_depleted" and lim["resets_at"] == 0
+    f.write_text(rec(None) + "\n", encoding="utf-8")         # back: no limit, and a team pool's has_credits false is not one
+    assert limits.codex(header, home=tmp_path, now=now)["limit"] is None
+    f.write_text(rec("something_new") + "\n", encoding="utf-8")
+    assert limits.codex(header, home=tmp_path, now=now)["limit"]["how"] == "reported"
+    f.write_text(rec("workspace_member_credits_depleted", 100.0) + "\n", encoding="utf-8")
+    lim = limits.codex(header, home=tmp_path, now=now)["limit"]
+    assert lim["how"] == "credits" and lim["window"] == "5-hour"

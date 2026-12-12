@@ -46,6 +46,7 @@ Concurrent changes to one ticket are serialised by a per-ticket lock. Both appea
 - `messages`: partitioned by month like `events`, append-only, each one signed by its sender (`post_message`).
 - `jobs` and `runs`: the queue and the record of each CLI run. Working state, written only by the console on behalf of a caller it has identified by signature. A job is claimed with `FOR UPDATE SKIP LOCKED`; a job whose runner stops answering is put back, and failed after three tries.
 - `transcripts`: an inventory of the session archive, which itself is raw files on disk.
+- `tool_state`: whether each tool (and model) can run now on each machine, from what and since when, with the tool's own words and how full its usage windows were; when the runner next tests it. Working state kept by the console from runs, the runners' test calls and the owner's Try now (`docs/ROUTING.md`, section 6). A restart keeps it.
 - `risk_rules` and `approvals`: see `docs/GATE.md`.
 - `push_subscriptions`: the owner's browsers that asked for notifications, each with the address and public key its push service gave it. Working state; a row goes when the push service says the browser is gone.
 

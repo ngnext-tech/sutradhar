@@ -174,6 +174,14 @@ def codex(header: str, model: str = "", home: Path | None = None, now: float | N
     if hit:
         w = max(hit, key=lambda x: x["resets_at"])
         limit = {"model": name, "window": w["window"], "resets_at": w["resets_at"], "said": "", "how": "reported"}
+    # Codex names the limit it reached in the same record ("workspace_member_credits_depleted" when a team member's
+    # allowance is used up, with no window full): a credits kind is out of credits, any other a limit.
+    reached = str(last.get("rate_limit_reached_type") or "")
+    if reached and not limit:
+        limit = {"model": name, "window": "", "resets_at": 0,      # no window says when: a test call finds out
+                 "said": reached, "how": "credits" if "credit" in reached.lower() else "reported"}
+    elif reached and "credit" in reached.lower():
+        limit = {**limit, "said": reached, "how": "credits"}
     return {"model": name, "windows": windows, "limit": limit}
 
 

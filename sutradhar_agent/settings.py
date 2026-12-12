@@ -76,6 +76,11 @@ DEFAULTS: dict = {
     "review_baselines": "none",
     "model_never": "none",              # models the picker never chooses, with commas between them (docs/ROUTING.md)
     "fast_when": "never",               # "never", or "live": the faster speed when the owner waits on a message
+    # Whether a runner sends a small test call to a tool that is out (of credits, past its reset, or broken), to know
+    # by the tool's own report when it can run again (docs/ROUTING.md, "Whether a tool can run now").
+    "probe_tools": "yes",               # "yes" or "no"
+    # Minutes between those test calls, one after another while the tool stays out; the last repeats.
+    "probe_minutes": "15, 30, 60, 120",
 }
 
 COPY_ANSWERS = ("all", "none")
@@ -227,6 +232,19 @@ def helper_tool(runner: str = "") -> str:
     return tools[0] if tools else ""
 
 
+def probe_minutes(runner: str = "") -> list[int]:
+    """The waits between test calls to a tool that is out, in minutes; the last repeats. A value that cannot be read
+    is the default's."""
+    try:
+        return [int(m) for m in parse("probe_minutes", str(get("probe_minutes", runner))).split(", ")]
+    except ValueError:
+        return [int(m) for m in DEFAULTS["probe_minutes"].split(", ")]
+
+
+def probes_on(runner: str = "") -> bool:
+    return str(get("probe_tools", runner)).strip().lower() != "no"
+
+
 def copy_transcripts(runner: str = "") -> str:
     """What the owner of this machine said about copying its session transcripts to the server:
     "all" or "none". Anything else, a word this code does not know included, is "ask": the owner
@@ -271,7 +289,7 @@ def parse(key: str, text: str):
         if word not in COPY_ANSWERS + ("ask",):
             raise ValueError("all, none or ask")
         return word
-    if key in ("refuse_browser_name", "questions_answer_first", "answer_starts_work"):
+    if key in ("refuse_browser_name", "questions_answer_first", "answer_starts_work", "probe_tools"):
         if word not in ("yes", "no"):
             raise ValueError("yes or no")
         return word
@@ -282,6 +300,11 @@ def parse(key: str, text: str):
         if not names or any(not re.fullmatch(r"[a-z0-9][a-z0-9.\-]{0,40}", n) for n in names):
             raise ValueError("model names with commas between them, such as gpt-6-astra, or none")
         return ", ".join(dict.fromkeys(names))
+    if key == "probe_minutes":
+        steps = [x for x in re.split(r"[,\s]+", word) if x]
+        if not steps or len(steps) > 8 or any(not x.isdigit() or not 1 <= int(x) <= 10080 for x in steps):
+            raise ValueError("up to eight whole numbers of minutes from 1 to 10080 with commas between them, such as 15, 30, 60, 120")
+        return ", ".join(str(int(x)) for x in steps)
     if key == "fast_when":
         if word not in ("never", "live"):
             raise ValueError("never or live")

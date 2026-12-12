@@ -61,6 +61,23 @@ def site(tmp_path_factory):
         store.admin_psql(f'drop role "{w.role}"', "postgres")
 
 
+@pytest.fixture(autouse=True)
+def every_tool_can_run_at_the_start(request):
+    """The record of what each tool can do outlives a job (migration 0026): a test that held a tool must not keep it
+    from the tests after it, as a cancelled held job no longer did."""
+    if "site" in request.fixturenames:
+        _, console, _, _ = request.getfixturevalue("site")
+        with console.S.pool.connection() as c:
+            c.execute("update tool_state set state = 'usable', until = null, next_probe_at = null, probe_fails = 0, "
+                      "windows = '[]'::jsonb")
+    yield
+
+
+def tool_row(console, cli, model="", runner="runner-t"):
+    with console.S.pool.connection() as c:
+        return c.execute("select * from tool_state where runner = %s and cli = %s and model = %s", (runner, cli, model)).fetchone()
+
+
 def signed(client, w, method, path, data=None):
     body = json.dumps(data).encode() if data is not None else b""
     return client.request(method, path, content=body, headers=signing.sign_request(w, method, path, body))
@@ -2324,7 +2341,7 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
     assert pushed == [("claude is back on runner-t", "limit-runner-t-claude-", False)]
     with console.S.pool.connection() as c:
         over = c.execute("select body from messages where thread = 'system' order by recorded_at desc limit 1").fetchone()["body"]
-    assert over == "claude is working again on runner-t: the usage limit is over and the held jobs have started."
+    assert over == "claude can run again on runner-t: a run on it succeeded."
     assert api.call("POST", "/api/jobs/claim")["job"]["id"] in (one, two)
     with console.S.pool.connection() as c:                                 # as it was before 3b, for what follows
         c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, not_before = now() + interval '30 minutes' where id = %s", (one,))
@@ -4167,24 +4184,27 @@ def test_a_commit_rejected_on_one_ticket_is_not_accepted_through_another(site):
     assert "check that each finding is fixed" in runner.earlier_brief(2)
 
 
-def test_a_tool_out_of_credits_is_passed_over_until_a_run_on_it_succeeds(site):
+def test_a_tool_out_of_credits_is_passed_over_until_a_run_on_it_succeeds(site, monkeypatch):
     """A tool whose account ran out of credits was retried every half hour, since credits never come back by
-    themselves. It is now passed over until a run on it succeeds or the owner says it is refilled."""
-    _, console, _, _ = site
-    import time as _t
+    themselves. It is passed over until a run on it succeeds (or a test call answers, or the owner says it is
+    refilled), and a console restart does not forget it: the record is in the database (migration 0026)."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    told = []
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: told.append(a))
     with console.S.pool.connection() as c:
         c.execute("insert into runs (id, runner, cli, exit_code, started_at) values (%s, 'runner-t', 'codex', 0, now() - interval '1 hour')",
                   (uuid.uuid4(),))
+        console.availability.went_out(c, "runner-t", "codex", "", "credits", None, "out of credits")
     console.WINDOWS.clear()
-    console.CREDITS_OUT["codex"] = _t.time()
-    try:
-        assert console.tool_can_run("codex") == (False, None)
-        with console.S.pool.connection() as c:              # a later run on it succeeded: it has credits again
-            c.execute("insert into runs (id, runner, cli, exit_code, started_at) values (%s, 'runner-t', 'codex', 0, now() + interval '1 second')",
-                      (uuid.uuid4(),))
-        assert console.tool_can_run("codex") == (True, None) and "codex" not in console.CREDITS_OUT
-    finally:
-        console.CREDITS_OUT.pop("codex", None)
+    assert console.tool_can_run("codex") == (False, None)
+    assert "out of credits" in console.out_words("codex", "", "runner-t")
+    rid = str(uuid.uuid4())                                  # a later run on it succeeded: it has credits again
+    api.call("POST", "/api/runs", {"id": rid, "cli": "codex", "agent": "helper"})
+    api.call("POST", f"/api/runs/{rid}/end", {"exit_code": 0, "summary": "ok"})
+    assert console.tool_can_run("codex") == (True, None)
+    assert tool_row(console, "codex")["state"] == "usable" and tool_row(console, "codex")["source"] == "run"
+    assert any("codex can run again on runner-t: a run on it succeeded" in str(a) for a in told), told
 
 
 def test_work_held_for_credits_waits_for_the_owner_not_three_hours(site):
@@ -4201,12 +4221,11 @@ def test_work_held_for_credits_waits_for_the_owner_not_three_hours(site):
     assert str(job["id"]) == str(jid)
     try:
         held = api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": 180, "cli": "codex", "how": "credits", "reason": "out of credits"})
-        assert held["minutes"] == 8 * 1440 and "codex" in console.CREDITS_OUT
+        assert held["minutes"] == 8 * 1440 and tool_row(console, "codex")["state"] == "credits"
         with console.S.pool.connection() as c:
             left = c.execute("select extract(epoch from not_before - now()) / 86400 as d from jobs where id = %s", (jid,)).fetchone()["d"]
         assert left > 7.9
     finally:
-        console.CREDITS_OUT.pop("codex", None)
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
 
@@ -4647,9 +4666,8 @@ def test_a_tool_out_of_credits_in_the_proof_of_the_check_is_held_not_blamed_on_t
         runner.handle(job, api, "runner-t", 60)
         with console.S.pool.connection() as c:
             j = c.execute("select state, result from jobs where id = %s", (jid,)).fetchone()
-        assert j["state"] == "queued" and j["result"]["held_how"] == "credits" and "claude" in console.CREDITS_OUT
+        assert j["state"] == "queued" and j["result"]["held_how"] == "credits" and tool_row(console, "claude")["state"] == "credits"
     finally:
-        console.CREDITS_OUT.pop("claude", None)
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
 
@@ -6006,3 +6024,143 @@ def test_a_job_that_set_its_ticket_to_what_it_was_has_not_reported(site):
     assert ended("T-0960", {"set": {"evidence": ["a"]}}, before={"evidence": ["a", "b"]}) == ["T-0960"]       # fewer
     assert ended("T-0961", {"set": {"evidence": ["b", "c"]}}, before={"evidence": ["a", "b"]}) == ["T-0961"]  # nor new
 
+
+
+def test_a_tool_out_of_credits_comes_back_by_a_test_call_with_no_job_to_try_it(site, monkeypatch, tmp_path):
+    """12 Dec 2026: codex ran out at 13:54 and was usable again for hours before anyone knew. Nothing could find out:
+    the mark lived in the console's memory and cleared only when a run on codex succeeded, and the picker sent it
+    none. Now the runner is told when to test it, reports what the tool itself said, and backs off between tries;
+    when it answers, held work starts, a carry the owner set for it ends, and he is told once."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    told = []
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: told.append(a))
+    monkeypatch.setattr(console, "carry_file", lambda: tmp_path / "carry-on.json")
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_PROBE_MINUTES", "15, 30, 60")
+    (tmp_path / "carry-on.json").write_text(json.dumps([{"cli": "codex", "model": "", "tool": "claude", "until": 9e12},
+                                                        {"cli": "grok", "model": "", "tool": "claude", "until": 9e12}]))
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', 'codex', 0)", (uuid.uuid4(),))
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "x"})
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+    monkeypatch.setattr(console, "carry_for", lambda cli, model: "")        # held, not carried, for this test
+    api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": 180, "cli": "codex", "how": "credits",
+                                               "reason": "ERROR: workspace_member_credits_depleted"})
+    console.WINDOWS.clear()                                  # as after a restart: the record is not in memory
+    assert console.tool_can_run("codex", "", "runner-t") == (False, None)
+    assert api.call("POST", "/api/probes/due")["due"] == []  # its first test is 15 minutes away
+    row = tool_row(console, "codex")
+    assert 14 <= (row["next_probe_at"] - row["since"]).total_seconds() / 60 <= 16
+    with console.S.pool.connection() as c:
+        c.execute("update tool_state set next_probe_at = now() - interval '1 second' where cli = 'codex'")
+    assert api.call("POST", "/api/probes/due")["due"] == [{"cli": "codex", "model": "", "state": "credits"}]
+    assert api.call("POST", "/api/probes/due")["due"] == []  # handed out once
+    api.call("POST", "/api/probes/result", {"cli": "codex", "model": "", "outcome": "credits", "said": "still depleted"})
+    row = tool_row(console, "codex")
+    assert row["probe_fails"] == 1 and row["source"] == "probe" and row["evidence"]["said"] == "still depleted"
+    with console.S.pool.connection() as c:
+        mins = c.execute("select extract(epoch from next_probe_at - now()) / 60 as m from tool_state where cli = 'codex' "
+                         "and runner = 'runner-t' and model = ''").fetchone()["m"]
+    assert 29 <= mins <= 31                                  # backs off: 15, then 30
+    with console.S.pool.connection() as c:
+        c.execute("update tool_state set next_probe_at = now() - interval '1 second' where cli = 'codex'")
+    assert api.call("POST", "/api/probes/due")["due"]
+    got = api.call("POST", "/api/probes/result", {"cli": "codex", "model": "", "outcome": "ok", "said": "ok"})
+    assert got["back"] == [""]
+    assert console.tool_can_run("codex", "", "runner-t") == (True, None)
+    with console.S.pool.connection() as c:
+        j = c.execute("select not_before <= now() + interval '1 second' as now_ from jobs where id = %s", (jid,)).fetchone()
+    assert j["now_"]                                         # the held job starts now
+    assert [r["cli"] for r in json.loads((tmp_path / "carry-on.json").read_text())] == ["grok"]   # codex's carry ended
+    back = [a for a in told if "can run again" in str(a)]
+    assert len(back) == 1 and "a test call to it answered" in str(back[0]) and "goes back to it" in str(back[0])
+    # a result for a tool no runner has, or an outcome that is not one, is refused
+    for bad in ({"cli": "nope", "outcome": "ok"}, {"cli": "codex", "outcome": "fine"}):
+        r = signed(client, remote["runner-t"], "POST", "/api/probes/result", bad)
+        assert r.status_code == 400
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
+
+
+def test_a_limit_with_a_reset_is_tested_after_the_reset_and_another_machine_is_not_asked(site):
+    """A timed limit is not tested before the reset the tool gave; after it, one test call confirms it. A tool out on
+    one machine is that machine's to test."""
+    client, console, remote, _ = site
+    api, other = Via(client, remote["runner-t"]), Via(client, remote["runner-u"])
+    with console.S.pool.connection() as c:
+        console.availability.went_out(c, "runner-t", "claude", "Fable", "reported", 90, "You've hit your Fable limit")
+    assert tool_row(console, "claude", "fable")["state"] == "limited"
+    with console.S.pool.connection() as c:
+        c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', 'claude', 0)", (uuid.uuid4(),))
+    can, until = console.tool_can_run("claude", "fable", "runner-t")
+    assert can is False and until and 85 * 60 <= until - __import__("time").time() <= 91 * 60
+    assert api.call("POST", "/api/probes/due")["due"] == []
+    with console.S.pool.connection() as c:
+        c.execute("update tool_state set until = now() - interval '1 second', next_probe_at = now() - interval '1 second' "
+                  "where cli = 'claude' and model = 'fable'")
+    assert console.tool_can_run("claude", "fable", "runner-t")[0] is True       # past its reset: not kept back
+    assert other.call("POST", "/api/probes/due")["due"] == []
+    assert api.call("POST", "/api/probes/due")["due"] == [{"cli": "claude", "model": "fable", "state": "limited"}]
+    api.call("POST", "/api/probes/result", {"cli": "claude", "model": "fable", "outcome": "limited", "minutes": 45, "said": "not yet"})
+    row = tool_row(console, "claude", "fable")
+    assert row["state"] == "limited" and row["source"] == "probe"
+    assert console.tool_can_run("claude", "fable", "runner-t")[0] is False
+    # a run on another model leaves Fable's own limit standing
+    rid = str(uuid.uuid4())
+    api.call("POST", "/api/runs", {"id": rid, "cli": "claude", "agent": "helper", "model": "sonnet"})
+    api.call("POST", f"/api/runs/{rid}/end", {"exit_code": 0, "model": "sonnet"})
+    assert tool_row(console, "claude", "fable")["state"] == "limited"
+    # a run on Fable itself, which the CLI names in full, brings it back
+    rid = str(uuid.uuid4())
+    api.call("POST", "/api/runs", {"id": rid, "cli": "claude", "agent": "helper"})
+    api.call("POST", f"/api/runs/{rid}/end", {"exit_code": 0, "model": "claude-fable-5-2"})
+    assert tool_row(console, "claude", "fable")["state"] == "usable"
+
+
+def test_a_review_held_for_any_limit_is_chosen_again_at_once(site, monkeypatch):
+    """12 Dec 2026: a review held on grok for a limit stayed on grok and was retried there every half hour, while
+    codex could have done it. Any hold of a review now sends it back to be chosen again at once, and grok's 402 from
+    its own report is out of credits."""
+    from sutradhar_agent import limits
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: None)
+    assert limits.out_of_credits("API error (status 402 Payment Required): Grok Build usage balance exhausted")
+    rid = uuid.uuid4()
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', 'grok', 0)", (uuid.uuid4(),))
+        c.execute("insert into jobs (id, kind, agent, runner, payload, created_by) values (%s, 'codereview', 'helper', 'runner-t', %s, 'owner')",
+                  (rid, console.Jsonb({"instruction": "review"})))
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(rid)
+    r = api.call("POST", f"/api/jobs/{rid}/hold", {"minutes": 300, "cli": "grok", "how": "said", "reason": "grok is at its limit"})
+    assert r == {"ok": True, "minutes": 0}, r
+    with console.S.pool.connection() as c:
+        j = c.execute("select state, not_before <= now() + interval '1 second' as now_ from jobs where id = %s", (rid,)).fetchone()
+    assert j["state"] == "queued" and j["now_"]
+    can, until = console.tool_can_run("grok", "", "runner-t")
+    assert can is False and until                            # the picker passes grok over until its reset
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = %s", (rid,))
+
+
+def test_try_now_and_sut_tools_read_the_same_record(site, monkeypatch):
+    """The owner's Try now makes the tool usable in the record; `sut tools` (GET /api/tools) prints that record, in
+    the owner's clock."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        console.availability.went_out(c, "runner-t", "grok", "", "credits", None, "402 Payment Required")
+    rows = {(r["runner"], r["cli"], r["model"]): r for r in api.call("GET", "/api/tools")["tools"]}
+    g = rows[("runner-t", "grok", "")]
+    assert g["state"] == "credits" and g["evidence"]["said"] == "402 Payment Required" and g["since"]
+    r = client.post("/limits/release", data={"runner": "runner-t", "cli": "grok", "model": ""},
+                    headers={"X-Requested-With": "fetch"})
+    if r.status_code != 200:                                  # not signed in when this test runs alone: as the console does
+        with console.S.pool.connection() as c:
+            console.availability.owner_try(c, "runner-t", "grok", "")
+    row = tool_row(console, "grok")
+    assert row["state"] == "limited" and row["source"] == "owner" and row["next_probe_at"] is None
+    with console.S.pool.connection() as c:                   # no longer kept back: the next run decides
+        assert console.availability.blocks(c, "grok", "", "runner-t")[0] is False
