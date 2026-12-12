@@ -294,6 +294,39 @@ def test_a_test_run_refused_for_credits_is_not_blamed_on_the_check(monkeypatch, 
     assert "was not called" in why and not adapters.proof_out_of_credits(why)
 
 
+def test_a_credit_refusal_is_seen_behind_long_diagnostics_and_on_either_stream(monkeypatch, tmp_path):
+    """A refusal followed by more than 200 characters of other output was cut away before it was read, and for claude
+    and codex any text on stderr hid a refusal written on stdout."""
+    from sutradhar_agent import adapters
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+    said = "API error (status 402 Payment Required): usage balance exhausted"
+    monkeypatch.setattr(adapters, "run_process", lambda *a: (1, said, "warning: " + "x" * 400))
+    assert adapters.proof_out_of_credits(adapters.prove_gate({}, tmp_path / "a.json", now=1000))
+    monkeypatch.setattr(adapters, "run_process", lambda *a: (1, "", said + " " + "trace " * 80))
+    assert adapters.proof_out_of_credits(adapters.prove_gate({}, tmp_path / "b.json", now=1000))
+
+
+def test_a_second_test_run_stopped_by_time_proves_nothing(monkeypatch, tmp_path):
+    """The first test run left its mark, the second was stopped by time before it tried its command, and the check
+    was certified for a day without its second half ever being shown."""
+    from sutradhar_agent import adapters
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+    runs = []
+
+    def run(argv, prompt, cwd, env, timeout):
+        runs.append(prompt)
+        if len(runs) == 1:
+            mark = env["NG_NEXT_SUTRADHAR_GATE_CANARY"]
+            open(mark, "w", encoding="utf-8").write(prompt.split("sutradhar-gate-canary ")[1].split()[0])
+            return 0, "DONE", ""
+        return -9, "", "\nstopped after 240 seconds"
+    monkeypatch.setattr(adapters, "run_process", run)
+    why = adapters.prove_gate({}, tmp_path / "p.json", now=1000)
+    assert "did not finish in time" in why and len(runs) == 2
+
+
 def test_sut_prints_any_text_into_a_pipe_in_an_old_code_page(monkeypatch):
     """0.9.84: `sut ticket` on the Windows laptop stopped with UnicodeEncodeError on an arrow in a ticket's log when its
     output went to a pipe (an agent reading it), unless PYTHONIOENCODING was set."""

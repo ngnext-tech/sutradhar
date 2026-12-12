@@ -357,9 +357,51 @@ def test_an_absurdly_long_length_of_time_is_refused_in_words():
         with pytest.raises(ValueError, match="sensible size"):
             parse_duration(said, "minutes")
     assert parse_duration("2 hours", "minutes") == "120"
-    from sutradhar_agent import settings
-    with pytest.raises(ValueError, match="from 1 to"):      # fits the digits, not the range the sweep can use
-        settings.parse("stale_job_minutes", parse_duration("999999999999999999999999 minutes", "minutes"))
+    with pytest.raises(ValueError, match="a year or less"):  # fits the digits, not the range the sweep can use
+        parse_duration("999999999999999999999999 minutes", "minutes")
+
+
+def test_a_stored_length_too_long_for_the_database_still_lets_the_sweep_run(monkeypatch):
+    """A value saved before the limit existed went to PostgreSQL as an interval it cannot hold, every minute, and the
+    sweep that hands back stale jobs and writes late outcomes stopped."""
+    from sutradhar_console import app
+    monkeypatch.setattr(app.settings, "get", lambda k, *a: 999999999999999999999999 if k == "stale_job_minutes" else 0)
+    asked = []
+
+    class Stop(Exception):
+        pass
+
+    class C:
+        def execute(self, sql, args=()):
+            asked.append(args)
+            raise Stop
+
+    import pytest
+    with pytest.raises(Stop):
+        app.sweep(C(), 0.0)
+    minutes = int(asked[0][0].split()[0])
+    assert 1 <= minutes <= 366 * 24 * 60
+
+
+def test_an_answer_the_server_failed_on_stays_in_the_outbox(tmp_path, monkeypatch):
+    """A deadlock or a restart on the server answered 5xx, and the outbox put the owner's answer aside as refused:
+    it was never sent again. Only a refusal of the write itself is put aside."""
+    from sutradhar_agent.client import ApiError
+    from sutradhar_agent.local import Outbox
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_STATE", str(tmp_path / "state"))
+    box = Outbox()
+    box.add("/api/events", {"x": 1})
+
+    class Api:
+        status = 503
+
+        def call(self, *a):
+            raise ApiError(self.status, "deadlock detected")
+
+    api = Api()
+    assert box.flush(api) == (0, 0) and len(box.pending()) == 1
+    api.status = 422
+    assert box.flush(api) == (0, 1) and box.pending() == []
 
 
 def test_the_answer_setting_is_yes_or_no():

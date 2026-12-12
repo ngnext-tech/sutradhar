@@ -188,7 +188,7 @@ def limit_text(cli: str, runner: str, jobs: int, until: dt.datetime, model: str 
 def sweep(c, now: float) -> dict:
     """Once a minute: put back jobs whose runner stopped answering, and say what the owner
     should know about work that is not moving. Returns what it did, for tests."""
-    did = {"requeued": c.execute("select requeue_stale_jobs(%s::interval) as n", (f"{max(1, settings.get('stale_job_minutes'))} minutes",)).fetchone()["n"],
+    did = {"requeued": c.execute("select requeue_stale_jobs(%s::interval) as n", (f"{min(max(1, settings.get('stale_job_minutes')), YEAR_SECONDS // 60)} minutes",)).fetchone()["n"],
            "gave_up": 0, "down": []}
     # A job that was given up after three attempts: said once, in the face's thread.
     for j in c.execute("select id, agent, ticket_id, kind, payload from jobs where state = 'failed' "
@@ -2718,6 +2718,7 @@ def in_units(key: str, value) -> tuple[str, str]:
 
 DURATION = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\s*$", re.I)
 UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600}
+YEAR_SECONDS = 366 * 24 * 3600
 
 
 def parse_duration(text: str, base: str) -> str:
@@ -2732,6 +2733,8 @@ def parse_duration(text: str, base: str) -> str:
         raise ValueError("a length of time of a sensible size, as in 45 minutes, 2 hours or 30 seconds")
     try:
         seconds = Decimal(m.group(1)) * UNIT_SECONDS[m.group(2)[0].lower()]
+        if seconds > YEAR_SECONDS:          # past a year no wait means anything, and the database cannot always hold it
+            raise ValueError("a length of time of a year or less, as in 45 minutes, 2 hours or 30 seconds")
         n = seconds / dict(TIME_UNITS[base]).get(base, 1) if base == "seconds" else seconds / 60
         if base == "minutes" and n != n.to_integral_value():
             raise ValueError(f"whole minutes: {' '.join(text.split())} is about {n.quantize(Decimal('0.01')).normalize():f} minutes; "

@@ -70,6 +70,9 @@ class Outbox:
             except Offline:
                 break
             except ApiError as e:
+                if e.status >= 500 or e.status == 429:
+                    break           # the server's own trouble (a deadlock, a restart): kept, and sent again next time
+
                 bad = self.dir / "refused"
                 bad.mkdir(exist_ok=True)
                 item["refused"] = e.detail

@@ -205,8 +205,8 @@
         given.clear();
         out.hidden = false; out.classList.remove("bad");
         out.textContent = j.queued ? "Kept on this machine. It is stored when " + server + " is back."
-          + (action === "answer" ? " Then, where answers start work, it goes to the agent that worked this ticket (or the chief),"
-             + " and the ticket says to whom." : "")
+          + (action === "answer" ? " Then, where answers start work and an agent worked this ticket (or there is a chief), it goes to that agent,"
+             + " and the ticket says to whom, or that nobody could take it." : "")
           : j.said || words[action];
         text.value = "";
         if (action !== "note" && document.getElementById("left")) {

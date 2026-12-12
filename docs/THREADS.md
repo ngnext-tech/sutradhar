@@ -32,7 +32,7 @@ This is how a person carries work from one assistant to another with a state fil
 
 ## An agent that cannot reach the console
 
-A tool whose sandbox has no network cannot run `sut`, so it cannot call another agent. A line of an agent's final answer that begins `TO <agent>: ` is delivered by the runner as a call to that agent, signed by the agent that wrote it, as `sut call` would be (`relay` in `sutradhar_agent/runner.py`): at most three lines from one answer, never to itself, never to an agent that does not exist, never from a code block or anything after one: only lines before the first line that holds a fence (three backticks or tildes anywhere on it) are read; a line indented as code is not. The owner sees the whole answer, those lines included.
+A tool whose sandbox has no network cannot run `sut`, so it cannot call another agent. A line of an agent's final answer that begins `TO <agent>: ` is delivered by the runner as a call to that agent, signed by the agent that wrote it, as `sut call` would be (`relay` in `sutradhar_agent/runner.py`): at most three lines from one answer, never to itself, never to an agent that does not exist, never from a code block or anything after one: only lines before the first line that holds a fence (three backticks or tildes anywhere on it) are read; a line indented as code is not. The owner sees the whole answer, those lines included. In a run that answers a question of his (marked read-only, see `docs/QUESTIONS.md`) no such line is delivered: the answer may show what would be said, and only his go starts it.
 
 An agent whose profile tells it to end with a verdict line (a reviewer) is told, in any run that is not a review, that it is in a conversation and ends without one.
 

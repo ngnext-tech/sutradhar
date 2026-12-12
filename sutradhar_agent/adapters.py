@@ -253,7 +253,8 @@ def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "
     if cli == "grok":
         e = {**env, **({"NG_NEXT_SUTRADHAR_GATE_PYTHON": python} if python else {})}
         code, d, err = _grok_call(prompt, tmp, e, 240, turns=4)
-        return code, " ".join(x for x in (str(d.get("text") or ""), str(d.get("error") or ""), err) if x).strip()[-200:]
+        # Whole, not cut: a refusal followed by long diagnostics must still be recognised (cut only when shown).
+        return code, " ".join(x for x in (str(d.get("text") or ""), str(d.get("error") or ""), err) if x).strip()
     if cli == "codex":
         argv = codex_argv("", tmp, str(Path(tmp) / "last.txt"), python)
     else:
@@ -261,7 +262,7 @@ def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "
                 "--settings", json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
                     {"type": "command", "command": hook_command(python), "timeout": 30}]}]}})]
     code, out, err = run_process(argv, prompt, tmp, env, 240)
-    return code, (err or out).strip()[-200:]
+    return code, " ".join(x for x in (out, err) if x).strip()     # both: a refusal may be on either stream
 
 
 CREDITS_PROOF = "is out of credits, so its test of the check before commands could not run"
@@ -305,7 +306,7 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
         ok = mark.is_file() and nonce in mark.read_text(encoding="utf-8")
         reason = "" if ok else (f"the check before commands was not called in a test run of the {cli} CLI ({ver}) on this "
                                 "machine, so no agent work is started here. A CLI update may have changed how hooks load. "
-                                f"The test run ended with code {code}: {tail}")
+                                f"The test run ended with code {code}: {tail[-200:]}")
         if not ok and limits.out_of_credits(tail):
             # The test run never reached a command: the account refused it. That is no fault of the check.
             reason = credits_reason(cli, ver, tail)
@@ -318,6 +319,11 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
             if made.is_file():
                 ok, reason = False, (f"with a check that could not start, the {cli} CLI ({ver}) still ran the call on this "
                                      "machine, so no agent work is started here.")
+            elif code == -9:
+                # Stopped by time before it is shown to have tried the command: nothing is proven.
+                ok, reason = False, (f"the second test run of the {cli} CLI ({ver}) on this machine did not finish in time, "
+                                     "so it is not shown that a check which cannot start stops a call. No agent work is "
+                                     f"started here until it is. It said: {tail[-200:]}")
             elif limits.out_of_credits(tail):
                 # Refused before it tried the command: nothing was shown about a check that cannot start. Not proven.
                 ok, reason = False, credits_reason(cli, ver, tail)
