@@ -68,6 +68,10 @@ class ScriptFailed(Exception):
     pass
 
 
+class ClaimLost(Exception):
+    """The server no longer holds the job as this runner's claim of this attempt: nothing more is done on it here."""
+
+
 def split_message(job: dict, api: Client, pr, me, thread: str, cwd: str) -> bool:
     """If the owner's last message holds two or more asks: open a ticket for each in his own
     words, list them back to him, and queue each as its own piece of work. True if it did.
@@ -90,6 +94,11 @@ def split_message(job: dict, api: Client, pr, me, thread: str, cwd: str) -> bool
         placed = [place(a) for a in asks]
     for a, (folder, why) in zip(asks, placed):
         a["folder"], a["folder_why"] = (folder, why) if folder != cwd else ("", "")
+    # Asked before the first write, as before a model starts: reading the message and placing its asks can take minutes
+    # (the helper tool's own proof). A split written by an attempt that lost the job would stand beside whatever the
+    # attempt that took it again does with the whole message.
+    if not still_mine(api, job):
+        raise ClaimLost()
     for n, a in enumerate(asks):
         tid = api.call("GET", "/api/next-ticket-id")["id"]
         fields = {"id": tid, "title": a["title"], "status": "open", "lane": a["lane"], "asked": time.strftime("%Y-%m-%d"),
@@ -1318,22 +1327,31 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
 
     # A message of the owner's that may hold several asks is split before any work starts, in an agent's
     # first thread, its inbox. A thread he opened himself is one conversation: each message is its next turn.
-    if job.get("kind") == "talk" and not p.get("bound") and not p.get("answer_only") and agent_cli == "claude" \
-            and thread.count("/") < 2 and not pr.chief:
-        try:
-            if split_message(job, api, pr, me, thread, cwd):
-                return finish({"model": True, "split": True})
-        except (ApiError, Offline, OSError, ValueError) as e:      # intake must never lose the message
-            log(f"job {jid[:8]} intake could not split the message ({e}); the agent gets it whole")
-
-    # The work starts in the folder of its subject; the agent's own folder when none is found.
+    # The claim is kept alive while the helper tool is asked (the split, the folder): its own proof of the check can
+    # take minutes, as the job's did.
+    asking = keep_claim(api, jid)
     try:
-        # The chief works in its own folder whatever a request names: it proposes where the work goes, it does
-        # not move there (docs/CHIEF.md).
-        cwd, why = (home, "") if pr.chief and not p.get("cwd") else job_folder(job, api, home, me)
-    except (ApiError, Offline, OSError, ValueError, KeyError) as e:
-        log(f"job {jid[:8]} the folder could not be chosen ({e}); it starts in {home}")
-        cwd, why = home, ""
+        if job.get("kind") == "talk" and not p.get("bound") and not p.get("answer_only") and agent_cli == "claude" \
+                and thread.count("/") < 2 and not pr.chief:
+            try:
+                if split_message(job, api, pr, me, thread, cwd):
+                    return finish({"model": True, "split": True})
+            except ClaimLost:
+                log(f"job {jid[:8]} is not shown to be this runner's claim of attempt {job.get('attempts')}; not split, not run")
+                return
+            except (ApiError, Offline, OSError, ValueError) as e:      # intake must never lose the message
+                log(f"job {jid[:8]} intake could not split the message ({e}); the agent gets it whole")
+
+        # The work starts in the folder of its subject; the agent's own folder when none is found.
+        try:
+            # The chief works in its own folder whatever a request names: it proposes where the work goes, it does
+            # not move there (docs/CHIEF.md).
+            cwd, why = (home, "") if pr.chief and not p.get("cwd") else job_folder(job, api, home, me)
+        except (ApiError, Offline, OSError, ValueError, KeyError) as e:
+            log(f"job {jid[:8]} the folder could not be chosen ({e}); it starts in {home}")
+            cwd, why = home, ""
+    finally:
+        asking.set()
     moved = why_not_continued(st, pr, name, cwd, why) if in_thread else "no thread"
     go_on = in_thread and not moved
     if go_on:

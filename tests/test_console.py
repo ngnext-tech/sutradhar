@@ -5681,6 +5681,52 @@ def test_a_job_taken_back_while_its_check_was_proven_is_not_run(site, monkeypatc
     assert beats == [True] and ran == [] and state == "queued"
 
 
+def test_a_message_taken_back_while_the_helper_read_it_is_not_split_by_the_attempt_that_lost_it(site, monkeypatch):
+    """Found by the review of 0.9.85: the helper tool's own proof can take minutes, nothing said the job was alive while
+    the helper read the message for its asks, and the split wrote its tickets, listing and jobs without asking whether
+    the job was still this runner's. The attempt that took the job again then worked the whole message, beside the
+    jobs of each ask. The claim is kept alive while the helper is asked, and a split asks before its first write."""
+    from sutradhar_agent import adapters, runner
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    msg = "Print the price list for the fair on Friday, also find out why the old site still answers and write it down"
+    answer = json.dumps([{"words": "Print the price list for the fair on Friday", "title": "Print the price list", "done_means": "It is printed", "lane": "sales"},
+                         {"words": "find out why the old site still answers", "title": "Find why the old site answers", "done_means": "The reason is found", "lane": "web"}])
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(runner, "BEAT_SECONDS", 0.05)
+    r = client.post("/talk/helper", data={"text": msg}, headers={"x-requested-with": "fetch"})
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    jid = job["id"]
+    assert jid == r.json()["id"] and job["kind"] == "talk"
+    beats = []
+
+    def slow_helper(argv, prompt, *a):
+        if not beats:
+            with console.S.pool.connection() as c:
+                first = c.execute("select heartbeat_at from jobs where id = %s", (jid,)).fetchone()["heartbeat_at"]
+            time.sleep(0.4)
+            with console.S.pool.connection() as c:
+                beats.append(c.execute("select heartbeat_at from jobs where id = %s", (jid,)).fetchone()["heartbeat_at"] > first)
+                # then the sweep puts it back anyway (the server was restarted, say): the claim is no longer this runner's
+                c.execute("update jobs set state = 'queued', claimed_by = null where id = %s", (jid,))
+        return 0, json.dumps({"result": answer}), ""
+    monkeypatch.setattr(adapters, "run_process", slow_helper)
+    started = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, *a: (started.append(prompt), adapters.Result(True, "Done.", 0))[1])
+    runner.handle(job, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        made = c.execute("select count(*) as n from tickets where fields->>'ask' = 'Print the price list for the fair on Friday'").fetchone()["n"]
+        last = c.execute("select sender from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()["sender"]
+        calls = c.execute("select count(*) as n from jobs where kind = 'call' and state = 'queued'").fetchone()["n"]
+        state = c.execute("select state from jobs where id = %s", (jid,)).fetchone()["state"]
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert beats == [True]                                                 # alive while the helper read the message
+    assert (made, calls, last, started, state) == (0, 0, "owner", [], "queued")     # nothing written, nothing run: left for the server
+
+
 def test_a_turn_whose_every_bound_ticket_closed_after_the_claim_is_not_run(site, monkeypatch, tmp_path):
     """A runner took his "yes" bound to one ticket; the ticket closed before the prompt was built. The runner took the
     binding off and went on with "yes" as an ordinary chat turn, in a session that may already know what it approved.

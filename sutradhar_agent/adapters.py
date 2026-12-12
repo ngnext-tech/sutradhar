@@ -205,7 +205,12 @@ def grok_outside(out: str) -> str:
     record when there is one, nothing when stdout is the record. Never the record: the model's answer is in it."""
     if out.lstrip().startswith("{"):
         return ""
-    return out[:out.rfind("\n{") + 1] if _grok_json(out) else out
+    if _grok_json(out):
+        return out[:out.rfind("\n{") + 1]
+    # No record could be read. From the first line that opens one, it may still be a record (cut off, or with a line
+    # after it) holding the model's answer: only what came before that line is taken as grok's own.
+    i = out.find("\n{")
+    return out[:i + 1] if i >= 0 else out
 
 
 def grok_own(d: dict, err: str) -> str:

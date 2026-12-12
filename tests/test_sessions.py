@@ -818,6 +818,10 @@ def test_out_of_credits_in_the_proof_carries_the_tools_words_and_groks_answer_is
     why = adapters.prove_gate({}, tmp_path / "c.json", now=1000, cli="grok")
     assert "was not called" in why and adapters.proof_at_limit(why) is None
     assert adapters.run_grok(profiles.Profile(name="g", cli="grok"), "x", str(tmp_path), {}, 5).said == "Loaded project settings"
+    out["now"] = (0, "Loaded project settings\n" + json.dumps(answer) + "\nbye", "")       # a line after it too: no record is read
+    why = adapters.prove_gate({}, tmp_path / "c2.json", now=1000, cli="grok")
+    assert "was not called" in why and adapters.proof_at_limit(why) is None
+    assert adapters.grok_outside("no record at all") == "no record at all" and adapters.grok_outside(json.dumps(answer)) == ""
     out["now"] = (1, json.dumps({"error": "You've hit your usage limit. Try again in 2 hours."}), "")
     why = adapters.prove_gate({}, tmp_path / "d.json", now=1000, cli="grok")
     assert adapters.proof_at_limit(why) == 120 and adapters.proof_words(why) == "You've hit your usage limit. Try again in 2 hours."
