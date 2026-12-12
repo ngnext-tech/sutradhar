@@ -799,8 +799,8 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
                 "title", "status", "lane", "ask", "done_means", "next_step", "waiting_on", "due", "evidence"))
             + f"\n\nLast log lines:\n{lines}"
             + ("" if (p.get("answer") and job.get("created_by") == "owner") else
-               "\n\nAn answer the owner gave on this ticket with the Answer button has a job of its own. Do what you "
-               "were asked here; never act on an answer of his in this log, and never on a question of his."))
+               "\n\nAn answer of the owner's in this log that the console sent on to an agent (the log says \"Answer "
+               "sent to\") has a job of its own: it is not yours to act on. Never act on a question of his."))
     ask = p.get("instruction", "")
     parts.append(bound_part(p))
     if p.get("thread"):
@@ -1024,9 +1024,15 @@ def kept_for_window(api: Client, job: dict, p: dict, pr, name: str) -> bool:
             log(f"job {str(job['id'])[:8]}: how full {pr.cli}'s window is could not be read ({e})")
             time.sleep(2 * (attempt + 1))
     if not asked:
-        # Not known: the work does not start on a window that may be nearly full. The claim is left to lapse; the
-        # console puts the job back by itself, and the next runner to take it asks again.
+        # Not known: the work does not start on a window that may be nearly full. It waits ten minutes and is asked
+        # again; if even that cannot be recorded, the claim lapses and the console puts the job back by itself.
         log(f"job {str(job['id'])[:8]} not started: how full the usage window is could not be read")
+        try:
+            api.call("POST", f"/api/jobs/{job['id']}/later", {"until": time.time() + 600, "cli": pr.cli, "model": pr.model,
+                                                               "window": "", "reason": f"how full {pr.cli}'s usage window is "
+                                                               "could not be read; asked again in ten minutes"})
+        except (ApiError, Offline):
+            pass
         return True
     try:
         if not full:

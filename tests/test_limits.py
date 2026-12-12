@@ -177,3 +177,11 @@ def test_claudes_window_scope_and_reset_come_from_the_window_its_record_names():
     recs[1]["rate_limit_info"]["rateLimitType"] = "five_hour"
     lim = limits.claude(json.dumps(recs))["limit"]
     assert (lim["window"], lim["scope"], lim["resets_at"]) == ("5-hour", "account", 1900000000), lim
+
+
+def test_claudes_plain_weekly_window_is_the_accounts_and_a_models_own_keeps_its_name():
+    """Claude's plain weekly window (seven_day) and one model's own (seven_day_opus) were both kept as "weekly", so a
+    Sonnet run reporting the account's weekly window at 93% left Opus free for a review on that account."""
+    from sutradhar_agent import limits
+    assert limits.window_name("seven_day") == "weekly" and limits.window_name("seven_day_opus") == "weekly opus"
+    assert limits.window_name("seven_day_overage_included") == "weekly" and limits.window_name("five_hour") == "5-hour"

@@ -34,7 +34,7 @@ By the CLI's own record of running sessions (`~/.claude/sessions/*.json`), match
 
 | Quirk | Handling |
 |---|---|
-| A new folder makes the CLI ask whether to trust it, and the question waits at the machine | The folder is recorded as trusted before launch, in the CLI's own file, with a copy of the file kept first. The owner naming the folder is the approval |
+| A new folder makes the CLI ask whether to trust it, and the question waits at the machine | The folder is recorded as trusted before launch, in the CLI's own file, with a copy of the file kept first. The owner naming the folder to the agent is meant as the approval; the session's notice to him names the folder and that it was marked trusted, and a check that his own word came first is kept for a later release |
 | Variables inherited from a parent session turn transcript saving off or make the session monochrome | Removed from the session's environment on both systems |
 | The first message travels on the command line: length limit, awkward quoting, visible in a process list | Short plain text is passed as is; anything long or with quotes, `$`, backticks or line breaks goes into a file and the message says to read it. Never put a secret in a first message |
 | A fixed wait and a name match on the process list gave false results | Confirmation by session id, polling up to a minute |

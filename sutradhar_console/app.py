@@ -963,10 +963,15 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
     # job (which comes back to him if that work changes the ticket first). Other work waiting on the ticket (an agent's
     # call) keeps its own instruction and does not take his answer.
     mine = {"seq": seq, "text": text.strip(), "question": bool(settings.questions_answer_first() and questions.asks(text))}
-    merged = c.execute("update jobs set state = 'cancelled', finished_at = now() where state = 'queued' and created_by = 'owner' "
-                       "and ticket_id = %s and jsonb_typeof(payload->'answers') = 'array' and claimed_at is null "
-                       "and coalesce(attempts, 0) = 0 and not coalesce(result, '{}'::jsonb) ? 'held' "
-                       "returning id, agent, payload", (tid,)).fetchall()
+    # Only answers of the same kind go together: a question is never carried into a job that writes, nor a go-ahead
+    # into one that only answers.
+    waiting = c.execute("select id, payload from jobs where state = 'queued' and created_by = 'owner' and ticket_id = %s "
+                        "and jsonb_typeof(payload->'answers') = 'array' and claimed_at is null and coalesce(attempts, 0) = 0 "
+                        "and not coalesce(result, '{}'::jsonb) ? 'held'", (tid,)).fetchall()
+    same = [w["id"] for w in waiting if all(bool(a.get("question")) == mine["question"]
+                                            for a in w["payload"]["answers"] if isinstance(a, dict))]
+    merged = c.execute("update jobs set state = 'cancelled', finished_at = now() where id = any(%s) "
+                       "returning id, agent, payload", (same,)).fetchall() if same else []
     answers = sorted([a for m in merged for a in m["payload"]["answers"] if isinstance(a, dict)], key=lambda a: a.get("seq", 0)) + [mine]
     for m in merged:
         store.append(c, S.console, tid, "ticket.note", {"text": f"Job {str(m['id'])[:8]} for {m['agent']}, from an earlier "
@@ -2581,7 +2586,7 @@ WINDOW_WAIT_HOURS = 6       # only a window that resets within this keeps work b
 def account_window(cli: str, window: str) -> bool:
     """Whether a usage window holds every model of the tool: every codex window is its account's, and claude's 5-hour
     one (sutradhar_agent/limits.py). Any other names one model's own."""
-    return cli == "codex" or window == "5-hour"
+    return cli == "codex" or window in ("5-hour", "weekly")
 
 
 def window_full(cli: str, model: str, runner: str, at: float) -> dict | None:
@@ -2591,7 +2596,7 @@ def window_full(cli: str, model: str, runner: str, at: float) -> dict | None:
     reported it; any other window holds the model it was reported for. The one that resets last, so the work starts
     once all have. None when there is none (docs/ROUTING.md, "Whether a tool can run now")."""
     now = time.time()
-    full = [(w, win) for (r, c_, m, win), w in list(WINDOWS.items()) if r == runner and c_ == cli and win != "weekly"
+    full = [(w, win) for (r, c_, m, win), w in list(WINDOWS.items()) if r == runner and c_ == cli and not win.startswith("weekly")
             and (account_window(cli, win) or not model or not m or availability.short(m) == availability.short(model))
             and now < w["resets_at"] <= now + WINDOW_WAIT_HOURS * 3600 and (w["stopped"] or w["used"] >= at)]
     if not full:
@@ -2881,13 +2886,20 @@ def accepted_commit(c: psycopg.Connection, sha: str) -> bool:
                           (sha,)).fetchone())
 
 
+def console_reason(why) -> str:
+    """The part of a review's line that says why the console itself turned it to fix first, "" when it did not (the
+    rest of the line says why a tool was passed over, which is no reason for the verdict)."""
+    parts = [p for p in str(why or "").split("; ") if p]
+    return "; ".join(p for p in parts if p.startswith(("a submodule moved", "the review ended without a verdict line")))
+
+
 def unresolved_anywhere(c: psycopg.Connection, base: str = "", head: str = "") -> list[dict]:
     """Fix-first reviews on any ticket that bear on a review of base..head, oldest first: those of this very commit
     that no later ship of it from the same base answered, and those of another commit from this base that no later
     ship from the base answered. A commit rejected on one ticket stays rejected on every other: a review of it is
     given these findings, and it is not an accepted base until a ship of it answers them. Rejection follows the
     commit id, not the change: the same change under a new id is a new commit (docs/REVIEW.md, Limits)."""
-    rows = c.execute("select r.verdict, r.kind, r.head, r.base, r.findings, r.ticket_id, coalesce(r.done_at, r.created_at) as at, "
+    rows = c.execute("select r.verdict, r.kind, r.head, r.base, r.findings, r.ticket_id, r.why, coalesce(r.done_at, r.created_at) as at, "
                      "coalesce(t.fields->>'status', '') as ticket_status from code_reviews r left join tickets t on t.id = r.ticket_id "
                      "where r.state = 'done' and (r.base = %s or r.head = %s or r.verdict = 'ship') order by at",
                      (base, head)).fetchall()
@@ -3001,7 +3013,7 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
             n = max(1, len(a or b"") // 80 + len(b or b"") // 80)
         if not DOC_FILE.search(path):                # tests count: deleting an assertion is a change like any other
             lines += n
-        if sum(len(x) for x in out) > MOST_DIFF_BYTES:
+        if sum(len(x.encode("utf-8", "replace")) for x in out) + 100 * len(changed) > MOST_DIFF_BYTES:
             for tf in tars.values():
                 tf.close()
             # Never a cut diff: what is past the cut would be shipped unread (found by the product's own review of 0.9.77).
@@ -3085,14 +3097,15 @@ def api_review_ask(ctx=Depends(signed)):
         context = [f for f in elsewhere if f["head"] != head[0]]           # another commit from this base, still in hand
         earlier = "\n\n".join(f"## Review of {f['base'][:12]}..{f['head'][:12]}"
                               + (f" (on {f['ticket_id']})" if f.get("ticket_id") and f["ticket_id"] != tid else "")
-                              + f" said fix first" + (f" ({f['why'].split('; ')[-1]})" if "submodule moved" in str(f.get("why") or "")
-                                                       or "without a verdict line" in str(f.get("why") or "") else "")
+                              + f" said fix first" + (f" ({console_reason(f.get('why'))})" if console_reason(f.get("why")) else "")
                               + f"\n\n{f['findings']}"
                               for f in open_)
         if context:
             earlier += ("\n\n# For context only: another commit from this base, rejected on a ticket not yet closed\n\n"
                         "These are not findings on this change. Read them only to see whether this change repeats them.\n\n"
-                        + "\n\n".join(f"## {f['ticket_id']}: {f['base'][:12]}..{f['head'][:12]}\n\n{f['findings']}" for f in context))
+                        + "\n\n".join(f"## {f['ticket_id']}: {f['base'][:12]}..{f['head'][:12]}"
+                                        + (f" ({console_reason(f.get('why'))})" if console_reason(f.get("why")) else "")
+                                        + f"\n\n{f['findings']}" for f in context))
         last = {"verdict": "fix first", "findings": earlier} if open_ else None
         second = bool(open_)
         epath = files.save(f"{tid}-earlier-findings.md", earlier.encode("utf-8")) if (open_ or context) else None
@@ -3907,8 +3920,9 @@ def api_reminder_cancel(jid: uuid.UUID, ctx=Depends(signed)):
 def api_model_runs_today(name: str, ctx=Depends(signed)):
     start = dt.datetime.now(routines.zone()).replace(hour=0, minute=0, second=0, microsecond=0)
     with S.pool.connection() as c:
-        n = c.execute("select count(*) as n from jobs where kind = 'routine' and payload->>'routine' = %s "
-                      "and created_at >= %s and result->>'model' = 'true'", (name, start)).fetchone()["n"]
+        # model runs started today, whatever day their job was queued (a held one that resumes today counts today)
+        n = c.execute("select count(distinct r.job_id) as n from runs r join jobs j on j.id = r.job_id "
+                      "where j.kind = 'routine' and j.payload->>'routine' = %s and r.started_at >= %s", (name, start)).fetchone()["n"]
     return {"count": n}
 
 

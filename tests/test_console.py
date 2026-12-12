@@ -4404,7 +4404,7 @@ def test_the_picker_reads_model_names_as_runs_record_them(site):
         # ticket's runs say Opus wrote it, so "sonnet" only adds Sonnet to those left out; with Fable at its limit
         # too, the fresh session is Opus's, never Sonnet's
         # (Fable's own window: claude's 5-hour one is the account's and would hold every model, 0.9.87)
-        console.WINDOWS[("runner-t", "claude", "fable", "weekly")] = {"used": 0.99, "resets_at": time.time() + 3600, "stopped": False}
+        console.WINDOWS[("runner-t", "claude", "fable", "weekly fable")] = {"used": 0.99, "resets_at": time.time() + 3600, "stopped": False}
         p = console.choose_reviewer("claude", "sonnet", ["claude"], ["opus"])
         assert (p.get("model"), p.get("how")) == ("opus", "the same model in a fresh session")
         # an unknown author model is never "another model": any of them may have written it
@@ -5101,7 +5101,7 @@ def test_the_agent_that_reads_for_others_still_counts_as_the_worker_of_its_own_w
         assert console.worker_of(c, "T-0853") == "reviewer"
 
 
-def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_reaches_its_ticket(site):
+def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_reaches_its_ticket(site, monkeypatch):
     """The same Answer sent twice (a lost response, a second tab) queued two jobs; an
     old Answer form reopened a ticket he had dropped; a caller could bind any ticket to its call; and a job that failed
     while other work on its ticket was queued left no trace on the ticket."""
@@ -5129,6 +5129,16 @@ def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_
         replaced = c.execute("select state from jobs where id = %s", (uuid.UUID(first["job"]),)).fetchone()["state"]
         events = c.execute("select count(*) as n from events where ticket_id = 'T-0846'").fetchone()["n"]
     assert n == 2 and replaced == "cancelled"     # the earlier job and the one carrying both answers
+    # run to its end: it stands (nobody else changed the ticket since his first answer) and its model runs on both
+    from sutradhar_agent import adapters, runner
+    told = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: told.append(prompt) or adapters.Result(True, "Shipped and told.", 0))
+    runner.handle(claimed, Via(client, remote["runner-t"]), "runner-t", 60)
+    with console.S.pool.connection() as c:
+        assert c.execute("select state from jobs where id = %s", (uuid.UUID(more["job"]),)).fetchone()["state"] == "done"
+    assert told and "Ship it" in told[0] and "And tell the client" in told[0]
+    with console.S.pool.connection() as c:              # as it was for what follows: his last answer's job running
+        c.execute("update jobs set state = 'claimed', finished_at = null where id = %s", (uuid.UUID(more["job"]),))
     assert answer("And tell the client").json()["said"].startswith("Already sent to helper")   # his last answer, running
     assert answer("Ship it").json()["said"].startswith("Sent to helper")   # other words while work runs: a new job
     # the same words in a new submission (his "Yes" to a new question while that work runs): a new answer, not a repeat
@@ -5392,16 +5402,19 @@ def test_an_answer_keeps_its_own_job_mode_and_submission(site):
         new = c.execute("select payload from jobs where id = %s", (uuid.UUID(go["job"]),)).fetchone()["payload"]
     # Answers given before any of them started go in one job, each as he gave it: his question is answered only, his
     # go-ahead acted on, and the job stands only while nobody else has changed the ticket since the earliest of them
-    assert old == "cancelled" and "answer_only" not in new and [a["question"] for a in new["answers"]] == [True, False]
-    assert new["stands_from"] == new["answers"][0]["seq"] < new["answer"]["seq"]
-    assert "(a question: answer it, never act on it) Can you change the address?" in new["instruction"]
-    assert "(to act on) Go ahead and change it" in new["instruction"]
+    # only answers of the same kind go together: his question keeps its read-only job, his go-ahead gets its own
+    assert old == "queued" and "answer_only" not in new and [a["question"] for a in new["answers"]] == [False]
+    assert "Go ahead and change it" in new["instruction"] and "Can you change" not in new["instruction"]
+    # a second question while the first waits goes in one read-only job with it, standing from the earliest
     which = answer("Which address will you use? If so, also change the phone number.").json()
     with console.S.pool.connection() as c:
         kept = c.execute("select state from jobs where id = %s", (uuid.UUID(go["job"]),)).fetchone()
+        first_q = c.execute("select state from jobs where id = %s", (uuid.UUID(q["job"]),)).fetchone()["state"]
         last = c.execute("select payload from jobs where id = %s", (uuid.UUID(which["job"]),)).fetchone()["payload"]
-    assert kept["state"] == "cancelled" and "answer_only" not in last and len(last["answers"]) == 3
-    assert "(a question: answer it, never act on it) Which address will you use? If so, also change the phone number." in last["instruction"]
+    assert kept["state"] == "queued" and first_q == "cancelled" and last.get("answer_only") is True
+    assert [a["question"] for a in last["answers"]] == [True, True]
+    assert last["stands_from"] == last["answers"][0]["seq"] < last["answer"]["seq"]
+    assert "(a question: answer it, never act on it) Can you change the address?" in last["instruction"]
     assert "with your earlier answer, which had not started" in which["said"]
     # it stands from the earliest answer: a change by anyone else since then turns it back to him
     from sutradhar_agent import runner as runner_mod
@@ -5420,7 +5433,7 @@ def test_an_answer_keeps_its_own_job_mode_and_submission(site):
     again = answer("Go ahead with the address only").json()
     with console.S.pool.connection() as c:
         assert c.execute("select state from jobs where id = %s", (uuid.UUID(which["job"]),)).fetchone()["state"] == "queued"
-    assert again["job"] != which["job"] and "comes back to you to answer again" in again["said"]
+    assert again["job"] != which["job"]
 
     # 5. The same submission sent again after its work has ended starts nothing new.
     with console.S.pool.connection() as c:

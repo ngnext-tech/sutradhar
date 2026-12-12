@@ -90,7 +90,10 @@ PROTECTED = re.compile(
     # the model catalog (the server's, and the copy its sync brings a runner): which model does what is the owner's
     r"|sutradhar-data[\\/]+(working-copy[\\/]+)?models\.json"
     r"|[\\/]\.config[\\/]+sutradhar(?![\w.-])"
-    r"|gate-rules\.json|sutradhar_agent[\\/]+gate\.py|[\\/]\.grok[\\/]+hooks[\\/]+sutradhar-gate", re.I)
+    r"|gate-rules\.json|sutradhar_agent[\\/]+gate\.py|[\\/]\.grok[\\/]+hooks[\\/]+sutradhar-gate"
+    # the folders as a command names them through the variables that hold them, in sh, PowerShell or cmd
+    r"|(\$\{?|\$env:|%)NG_NEXT_SUTRADHAR_(DATA|WORKING_COPY)(\}|%)?[\"']?[\\/]+(working-copy[\\/]+)?"
+    r"(rules|agents|routines|tickets|settings-backups|settings\.json|models\.json)(?![\w.-])", re.I)
 def data_protected() -> re.Pattern | None:
     """The same files under the data folder this installation names (NG_NEXT_SUTRADHAR_DATA), whatever it is called:
     PROTECTED above knows the folder by its usual name only, and an installation may keep it anywhere."""

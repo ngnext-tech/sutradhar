@@ -98,11 +98,12 @@ The same submission sent again (its response lost, the button pressed twice) sta
 the page's script runs; on the standby it is then one signed write, whatever is retried. <!-- limit:plain-forms --> With the script off (known
 limit, to be lifted in a later release) the forms carry no submission id, on either console: the same form sent again after a
 lost response is a second write, and can start a second job (on the main console, once the first job has ended with the
-ticket still open; on the standby at any time, since each send is a write of its own). Answers he gives before any of them started go in one job (0.9.87): each in his own words and marked as he gave it,
-a question to be answered only and never acted on, and the job stands only while nobody else has changed the ticket
-since the earliest of them, so an earlier approval is never carried past a change he did not read. A job a runner
-took, or one held for a limit, may have done part of its work and is never replaced: a later Answer gets its own job,
-which comes back to him if that work changes the ticket first, and the page says so. Jobs on one ticket wait for each
+ticket still open; on the standby at any time, since each send is a write of its own). Answers he gives before any of them started go in one job when they are of the same kind (0.9.87): go-aheads with
+go-aheads, questions with questions, each in his own words, and the job stands only while nobody else has changed the
+ticket since the earliest of them, so an earlier approval is never carried past a change he did not read. A question
+never goes into a job that writes: after a go-ahead that waits, it gets its own read-only job. A job a runner took, or
+one held for a limit, may have done part of its work and is never replaced: a later Answer gets its own job, which
+comes back to him if that work changes the ticket first, and the page says so. Jobs on one ticket wait for each
 other, except one held for a limit or waiting for a usage window, which waits by itself.
 Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
 begun cancels that job, and the ticket says so; a runner never takes such a job. The same holds for the other way

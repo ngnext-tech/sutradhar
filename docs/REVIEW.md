@@ -23,7 +23,7 @@ An author reviews the paths they thought of. On one day of releases, a second mo
    - Mode changes, links and submodules show in the diff with their old and new values; any of them, or a binary
      file, makes a full review, never a one-question one, and never "documents only", whatever the path is called.
    - The diff the reviewer reads begins with every path the change touches and whether it was added, deleted or
-     changed. A change whose diff is larger than 5 MB is refused, never cut: review it in smaller ranges.
+     changed. A change whose diff is larger than 5 MB (in bytes, the list of paths counted too) is refused, never cut: review it in smaller ranges.
    - Beside the tree after the change (`code/`), the review's folder holds every changed path as it was before
      (`before/`). A file that is not valid UTF-8, or has a null anywhere, is binary: it shows in the diff by its size
      and the SHA-1 of each version, never as text with replaced bytes; the reviewer compares its two versions and is told to

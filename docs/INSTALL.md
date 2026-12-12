@@ -420,6 +420,8 @@ A machine with a standby console (section on the standby above): let its outbox 
 
 Coming from a version before 0.9.86: a model-watch routine written with a weekly schedule should be made daily (`schedule: "0 8 * * *"`); its script now starts the agent only when the check is due by `model_catalog_every`, and a weekly schedule makes that about every other week (`docs/ROUTINES.md`).
 
+Coming from a version before 0.9.87: let the jobs his Answers started run first. An Answer job queued by an older console carries none of the marks that let a later Answer go into the same job, so a second Answer after the update gets a job of its own, which comes back to him if the first one's work changes the ticket. A routine or intake job that a writer other than the console queued is no longer handed out: it fails, with the reason.
+
 Coming from a version before 0.9.49: runners copied session transcripts to the server without asking. From 0.9.49 a runner copies nothing until `copy_transcripts` is set in its machine's `settings.json` (section 8). To keep the copies going without a gap, put `"copy_transcripts": "all"` into the file on each machine before step 4; to stop them, put `"none"`. What was copied before stays where it is.
 
 Coming from a version before 0.9.52: a runner also copies, for each Grok session, its summary and its update log (section 8). The console must be updated before or together with the runners. A runner that meets an older console is refused those two files, leaves them unsent, and offers them again after it is restarted. The first pass after the update sends them for every Grok session on the machine.
