@@ -3097,8 +3097,8 @@ SETTING_ROWS = {
     "source_url": ("Where the Source link at the foot of a page leads", "text", ""),
     "parallel": ("Jobs a machine works on at once", "number", ""),
     "per_agent": ("Jobs one agent works on at once", "number", ""),
-    "job_timeout_seconds": ("Stop a job that runs longer than (none: never stop it)", "text", "seconds"),
-    "long_job_minutes": ("Tell me when a job has run for (none: never)", "text", "minutes"),
+    "job_timeout_seconds": ("Stop a job that runs longer than (none: never stop it)", "number", "seconds"),
+    "long_job_minutes": ("Tell me when a job has run for (none: never)", "number", "minutes"),
     "stale_job_minutes": ("Hand a job back when its runner goes quiet for", "number", "minutes"),
     "runner_quiet_seconds": ("Tell me when a runner with work waiting has been quiet for", "number", "seconds"),
     "poll_seconds": ("An idle runner looks for work every", "number", "seconds"),
@@ -3145,11 +3145,13 @@ def review_pick_words() -> str:
     return f"Now, for a change written with Claude: {tool_words(p['cli'], p['model'])} ({p['how']})."
 
 
+NONE_IS_ZERO = ("job_timeout_seconds", "long_job_minutes")      # lengths of time where "none" (kept as 0) means no limit
+NONE_WORDS = ("none", "never", "no limit", "0")
 TIME_UNITS = {"seconds": (("seconds", 1), ("minutes", 60), ("hours", 3600)), "minutes": (("minutes", 1), ("hours", 60))}
 # The settings a runner reads for itself (settings.get with its name, or an accessor that takes one). Only these are
 # offered on a runner's view: a value for a runner of anything else would be kept and never read.
 RUNNER_KEYS = ("parallel", "job_timeout_seconds", "poll_seconds", "blocked_sites", "refuse_browser_name", "helper_tool",
-               "copy_transcripts")
+               "copy_transcripts", "probe_tools")
 
 
 def label_of(key: str) -> str:
@@ -3218,6 +3220,8 @@ def value_words(key: str, value) -> str:
     if isinstance(value, (list, tuple)):
         return ", ".join(str(x) for x in value) or "nothing"
     if extra in TIME_UNITS:
+        if key in NONE_IS_ZERO and str(value) == "0":
+            return "none"
         n, unit = in_units(key, value)
         return f"{n} {unit[:-1] if n == '1' else unit}"
     try:
@@ -3465,7 +3469,9 @@ def settings_set(request: Request, key: str = Form(...), value: str = Form(""), 
         raise HTTPException(400, "no such runner")
     base = (SETTING_ROWS.get(key) or ("", "", ""))[2]
     try:
-        if isinstance(base, str) and base in TIME_UNITS and value.strip():
+        if key in NONE_IS_ZERO and " ".join(value.lower().split()) in NONE_WORDS:
+            value = "none"
+        elif isinstance(base, str) and base in TIME_UNITS and value.strip():
             value = parse_duration(value, base)
         settings.change(key, settings.parse(key, value) if value.strip() else None, where)
     except ValueError as e:                        # said on the page itself; the reason never travels in a link

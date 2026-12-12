@@ -6236,6 +6236,15 @@ def test_the_owner_sees_what_a_long_job_is_doing_is_told_once_and_can_stop_it(si
         notes = [e["payload"]["text"] for e in c.execute("select payload from events where ticket_id = %s and kind = 'ticket.note'",
                                                          (tid,)).fetchall()]
     assert any("The owner stopped the running job" in n for n in notes), notes
+    # no time limit is set in words on the Settings page, and shown as none
+    from sutradhar_agent import settings
+    r = client.post("/settings/set", data={"key": "job_timeout_seconds", "value": "None", "where": ""})
+    assert r.status_code == 303 and settings.get("job_timeout_seconds") == 0
+    page = client.get("/settings").text
+    row = page[page.index('id="setting-job_timeout_seconds"'):page.index("</form>", page.index('id="setting-job_timeout_seconds"'))]
+    assert 'value="none"' in row, row
+    client.post("/settings/set", data={"key": "job_timeout_seconds", "value": "", "where": ""})
+    assert settings.get("job_timeout_seconds") == 1800
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_LONG_JOB_MINUTES", "0")
     with console.S.pool.connection() as c:
         c.execute("update jobs set result = result - 'long_told' where id = %s", (jid,))
