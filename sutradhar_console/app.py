@@ -1537,7 +1537,10 @@ def runner_only(who: str) -> str:
 
 
 def db_error(err: psycopg.Error) -> HTTPException:
-    return HTTPException(400, str(err).split("\n")[0])
+    """A refusal by the database (a rule, a constraint) is the caller's 400; a failure of the database itself (a lost
+    connection, a restart, a deadlock or a serialization failure) is 503, so a sender that keeps what failed for
+    the server (the standby outbox) sends it again instead of setting it aside as refused."""
+    return HTTPException(503 if isinstance(err, psycopg.OperationalError) else 400, str(err).split("\n")[0])
 
 
 def jsonable(row: dict) -> dict:

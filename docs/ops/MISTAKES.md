@@ -529,3 +529,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the runner and the outcome writer were tightened; the two queries that pick who gets his Answer still read a binding on any job, so a binding left from before the upgrade still routed his approval to that agent.
 - Wrong model: "the field can no longer be written, so it can no longer be read wrongly"; rows written before the change still carry it.
 - Rule: when a field's meaning is narrowed, search every reader of it and apply the same condition in each; old rows keep the old meaning.
+
+## 2026-12-12: a retry test used a status the real route never sent
+
+- Expected: the standby outbox keeps an Answer the server failed on and sends it again.
+- Happened: the outbox keeps 5xx and 429, and its test used a fake that returned 503; the real route turned every database error, a restart or a deadlock included, into 400, which the outbox sets aside as refused.
+- Wrong model: "the client handles a server failure" was tested against a server failure the server never produces.
+- Rule: a test of how a client reacts to a server's status takes that status from the real route for the real failure, or checks the mapping on the server side too.

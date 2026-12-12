@@ -4675,3 +4675,16 @@ def test_a_binding_on_an_agents_job_does_not_decide_who_gets_his_answer(site):
         t = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={"thread": "helper", "bound": [{"id": "T-0848", "title": "Bound"}]})
         c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (t,))
         assert console.worker_of(c, "T-0848") == "helper"      # his own chat reply bound to it: that agent worked it
+
+
+def test_a_failure_of_the_database_itself_is_503_so_the_standby_sends_again(site):
+    """Last review of 0.9.84, finding 3: every database error was a 400, and the standby outbox sets a 400 aside
+    as refused, so an Answer replayed during a restart or a deadlock was never sent again."""
+    _, console, _, _ = site
+    import psycopg
+    import psycopg.errors as pe
+    assert console.db_error(pe.DeadlockDetected("deadlock detected")).status_code == 503
+    assert console.db_error(pe.AdminShutdown("terminating connection")).status_code == 503
+    assert console.db_error(psycopg.OperationalError("connection lost")).status_code == 503
+    assert console.db_error(pe.RaiseException("not allowed")).status_code == 400
+    assert console.db_error(pe.UniqueViolation("duplicate")).status_code == 400
