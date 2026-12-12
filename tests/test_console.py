@@ -5280,7 +5280,7 @@ def test_closing_a_ticket_stops_a_chat_reply_bound_to_it(site):
     with console.S.pool.connection() as c:
         assert console.sweep(c, time.time())["stopped"] >= 1
         said = c.execute("select body from messages where thread = %s order by recorded_at desc limit 1", (thread,)).fetchone()["body"]
-    assert job()["state"] == "cancelled" and "had not started and will not" in last_note("T-0984")
+    assert job()["state"] == "cancelled" and "was waiting to run and will not" in last_note("T-0984")
     assert "T-0984" in said and "nothing was started" in said
 
 
@@ -5754,6 +5754,35 @@ def test_a_standby_answer_is_taken_after_the_queued_change_its_page_showed(site)
         assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0988' and state = 'queued' "
                          "and payload ? 'answer'").fetchone()["n"] == 1
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+def test_a_standby_answer_naming_a_write_the_server_refused_is_refused(site):
+    """An agent offline on the standby's machine queued `sut set T-x next_step="Use staging?" Next_Step=x`: the page showed
+    staging and he said Yes; on replay the server refused the agent's write for its odd field name, set it aside, and
+    took his Answer, since the only change it could be stale against was the one it named. A named write is left out of
+    the check only once it is stored on the ticket; naming one that is not refuses the Answer."""
+    client, console, remote, _ = site
+    from sutradhar_agent.client import ApiError
+    from sutradhar_console import decisions
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0935", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0935", title="Server", status="waiting-owner", waiting_on="owner", next_step="Use production?")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0935", runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+    seen = seen_now(console, "T-0935")
+    forced = uuid.uuid4()
+    with pytest.raises(ApiError) as e:                   # queued there, refused on replay and set aside
+        Via(client, remote["helper"]).event("T-0935", "ticket.changed", {"set": {"next_step": "Use staging?", "Next_Step": "x"}},
+                                            event_id=forced)
+    assert e.value.status == 400
+    kind, payload = decisions.owner_change({"status": "waiting-owner"}, "answer", "Yes")
+    body = signing.make_body(console.S.owner.name, "T-0935", kind, {**payload, "seen": seen, "seen_writes": [str(forced)]})
+    env = {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id}
+    r = signed(client, remote["runner-t"], "POST", "/api/events", env)
+    assert r.status_code == 409 and "was not stored" in r.text
+    with console.S.pool.connection() as c:
+        assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0935' and state = 'queued'").fetchone()["n"] == 0
 
 
 def test_a_job_that_only_touched_its_ticket_and_failed_brings_it_back(site):

@@ -510,7 +510,7 @@ def answer_stands(job: dict, api: Client) -> tuple[str, str]:
     if status is None or by is None:
         return "unread", f"{tid} could not be read to check that it still stands as he answered it; not acted on"
     if status in ("done", "dropped"):
-        return "closed", f"Not started: {tid} was closed ({status}) after his Answer and before this job began."
+        return "closed", f"Not run: {tid} was closed ({status}) after his Answer, before this run of the job began."
     if by and by == job.get("agent"):
         # Its own earlier attempt (cut off, or held for a limit) may have changed it, or another session of the same
         # agent: the two cannot be told apart, and a fresh session would read his Yes against the ticket as it now

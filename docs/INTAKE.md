@@ -78,15 +78,16 @@ runner, and an agent changed the question meanwhile; on a later attempt, the job
 attempt included, since that cannot be told apart from another session's), nothing is done, and the ticket comes back to him with the reason, whatever status an earlier attempt left it in; when
 it was closed, the job ends unrun; and when the ticket cannot be read to know, nothing is done either. A short chat
 reply bound to pending tickets keeps, for each, the number of the event that recorded it as his answer there, and is
-asked the same: a bound ticket that anyone but him changed after that, or that cannot be read, stops the turn. <!-- limit:refused-named-write --> Not guaranteed yet (known limit, to be lifted in 0.9.85): a write the standby's Answer names that the
-server then refuses (its writer's key retired while that machine was away, for one) is still left out of the check, so
-that Answer can be taken against the question before it.
+asked the same: a bound ticket that anyone but him changed after that, or that cannot be read, stops the turn. A write the standby's Answer names is left out
+of the check only once it is stored on that ticket: one the server refused (a field name it does not take, a retired
+key, a new ticket over an existing one) was shown to him and never happened, so the Answer is refused and kept aside
+with the reason.
 
 The same submission sent again (its response lost, the button pressed twice) starts nothing, on either console, while
 the page's script runs; on the standby it is then one signed write, whatever is retried. <!-- limit:plain-forms --> With the script off (known
 limit, to be lifted in 0.9.85) the forms carry no submission id, on either console: the same form sent again after a
 lost response is a second write, and can start a second job (on the main console, once the first job has ended with the
-ticket still open; on the standby, once a runner has taken the first). A new Answer while the job of his earlier one has not started
+ticket still open; on the standby, once a runner has taken the first). A new Answer while the job of his earlier one is waiting to run (not started yet, held for a limit, or put back)
 replaces that job; the new job is shown the ticket's last eight log lines, which hold his earlier words unless more
 than eight entries came after them (it can read the rest with `sut ticket`), and is not told them otherwise. <!-- limit:question-replaces-go-ahead --> Known limit, to be lifted in 0.9.85:
 when the new Answer is a question, the replacing job only answers it, so the earlier go-ahead waits for his

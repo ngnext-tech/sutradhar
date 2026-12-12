@@ -823,3 +823,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the bring-back branch was widened, but its twin (mark the ticket to come back when other work ends) still asked for an open ticket, so with other work queued it never came back; and a later decision did not clear the failed job's mark, so the sweep pulled a parked ticket back.
 - Wrong model: "the condition is in one place"; the same condition guarded now-and-later, and the mark had its own clearing rule.
 - Rule: when a condition changes, find each branch that tests it and each place that clears what it set.
+
+## 2026-12-12: an exemption for a write that was shown, not one that happened
+
+- Expected: his standby Answer is not refused for the changes his page showed.
+- Happened: the named writes were left out of the check whether or not the server stored them; once the server refused odd field names, an agent could queue one on purpose, have it shown and refused, and his Yes was taken against the question it had hidden.
+- Wrong model: "named as seen, so accounted for"; a write that was refused never changed the ticket he is answering.
+- Rule: exempt a write from a check only once it is shown to have happened; and when adding a refusal, ask what other check relied on the refused thing being stored.

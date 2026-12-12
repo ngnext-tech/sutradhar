@@ -726,6 +726,9 @@ def seen_of(value) -> int | None:
     return n if n >= 0 else None
 
 
+NOT_STORED = ("A change to {tid} that your standby page showed was not stored by the server (it refused it), so the "
+              "question you answered is not the one the ticket asks. Your answer was not taken: open the ticket and answer "
+              "the question as it stands now.")
 NO_SEEN = ("This page does not say which version of {tid} it showed (it was opened before an update). Your answer was "
            "not taken: reload the page and answer again.")
 
@@ -768,7 +771,7 @@ def closed_stops_answers(c: psycopg.Connection, tid: str | None = None) -> int:
                      "returning j.id, j.agent, j.ticket_id, t.status", (tid, tid)).fetchall()
     for r in rows:
         store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": f"Job {str(r['id'])[:8]} for {r['agent']}, from "
-                     f"his answer, had not started and will not: the ticket is {r['status']}.", "job": str(r["id"])})
+                     f"his answer, was waiting to run and will not: the ticket is {r['status']}.", "job": str(r["id"])})
     return len(rows) + closed_unbinds_replies(c, tid)
 
 
@@ -798,7 +801,7 @@ def closed_unbinds_replies(c: psycopg.Connection, tid: str | None = None) -> int
         for b in closed:
             store.append(c, S.console, str(b["id"]), "ticket.note", {"job": str(j["id"]), "text": (
                 f"His chat reply to {j['agent']} was bound to this ticket; the ticket is {status[str(b['id'])]}, so turn "
-                f"{short} " + ("will not act on it here." if keep else "had not started and will not."))})
+                f"{short} " + ("will not act on it here." if keep else "was waiting to run and will not."))})
         if not keep and p.get("thread"):
             store.say(c, S.console, "owner", p["thread"], "Your reply was taken as your answer on "
                       + ", ".join(f"{b['id']} ({b.get('title') or ''})" for b in closed)
@@ -877,7 +880,7 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
     for old in c.execute("update jobs set state = 'cancelled' where state = 'queued' and created_by = 'owner' "
                          "and ticket_id = %s and payload ? 'answer' returning id, agent", (tid,)).fetchall():
         store.append(c, S.console, tid, "ticket.note", {"text": f"Job {str(old['id'])[:8]} for {old['agent']}, from an "
-                     "earlier answer, had not started: it is replaced by the job for this answer.", "job": str(old["id"])})
+                     "earlier answer, was waiting to run: it is replaced by the job for this answer.", "job": str(old["id"])})
     agent = worker_of(c, tid)
     if not agent:
         # Recorded and sent to nobody, the ticket would leave his list with nothing to move it on. Refused instead, in
@@ -1911,7 +1914,13 @@ def api_event(ctx=Depends(signed)):
                 shown = seen_of(p.get("seen"))
                 writes = [str(w) for w in p.get("seen_writes") or [] if isinstance(w, str)] \
                     if isinstance(p.get("seen_writes"), list) else []
-                stale = "" if replay else (NO_SEEN.format(tid=tid) if shown is None else changed_since(c, tid, shown, writes))
+                # A write his page showed applied is left out of the check only once it is stored on this ticket: one the
+                # server refused (a field name it does not take, a retired key, a new ticket over an existing one) was
+                # shown to him and never happened, so his words answer a question the ticket does not ask.
+                unstored = sorted(set(writes) - {str(r["id"]) for r in c.execute(
+                    "select id from events where ticket_id = %s and id::text = any(%s)", (tid, writes)).fetchall()})
+                stale = "" if replay else (NO_SEEN.format(tid=tid) if shown is None else NOT_STORED.format(tid=tid)
+                                           if unstored else changed_since(c, tid, shown, writes))
                 if stale:
                     raise HTTPException(409, f"From the standby console: {stale}")
             e = store.relay_event(c, d["body"], base64.b64decode(d["sig"]), d["key_id"])
