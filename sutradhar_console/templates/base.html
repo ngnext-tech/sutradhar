@@ -15,7 +15,7 @@
 <body class="{% block bodyclass %}{% endblock %}" data-server="{{ server_name }}">
 {% block shell %}
 <div class="app">
-<aside id="side" class="side" aria-label="Agents and pages">{% include "_side.html" %}</aside>
+<aside id="side" class="side" aria-label="Agents and pages">{% include "_side_standby.html" if standby else "_side.html" %}</aside>
 <a class="scrim" href="#" data-close aria-label="Close" tabindex="-1"></a>
 <div class="centre">
 <header class="bar{% if not self.bar() | trim %} plain{% endif %}">

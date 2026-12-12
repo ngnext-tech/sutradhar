@@ -1,7 +1,8 @@
 {# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
 {% extends "standby_base.html" %}
 {% block title %}{{ tid }} · Sutradhar standby{% endblock %}
-{% block main %}
+{% block bartitle %}{{ tid }}{% endblock %}
+{% block page %}
 <p class="crumb"><a href="/waiting">Waiting on me</a></p>
 <h1 class="tt"><span class="tid">{{ tid }}</span> {{ t.title }}</h1>
 <p class="meta"><span class="st st-{{ t.status }}">{{ t.status }}</span> · {{ t.lane }}{% if t.priority %} · {{ t.priority }}{% endif %} · asked {{ t.asked }}</p>

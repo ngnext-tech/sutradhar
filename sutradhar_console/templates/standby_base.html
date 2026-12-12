@@ -1,11 +1,9 @@
 {# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# The standby in the console's own frame: its sidebar, header and layout, with what this machine can say on top. #}
 {% extends "base.html" %}
-{% block shell %}
-<header class="top">
-  <a class="brand" href="/waiting">Sutradhar <small>standby</small></a>
-  <form method="post" action="/logout"><button class="quiet" type="submit">Sign out</button></form>
-</header>
-<main>
+{% block bodyclass %}standby{% endblock %}
+{% block bar %}<span class="pill standbypill"><span class="pilltext"><b>Standby</b> · {% block bartitle %}{% endblock %}</span></span>{% endblock %}
+{% block main %}
 {% if not registered %}
 <div class="banner bad"><b>This machine's key is not registered on {{ server_name }} yet.</b> Answers cannot be taken here until it is. On {{ server_name }}, in the app folder, run:
 <pre class="oldlog">python -m sutradhar_db writer-add owner --kind owner --pubkey {{ public_key }}</pre>
@@ -21,6 +19,5 @@ Then open this page once while {{ server_name }} is reachable; it checks by itse
 <ol class="log">{% for e in refused %}<li><span class="tid">{{ e.ticket }}</span> <time datetime="{{ e.at }}">{{ e.at }}</time><p class="pre">{{ say(e) }}</p><p class="hint">Refused: {{ e.refused }}</p></li>{% endfor %}</ol>
 </details>
 {% endif %}
-{% block main %}{% endblock %}
-{% include "_made.html" %}</main>
+{% block page %}{% endblock %}
 {% endblock %}

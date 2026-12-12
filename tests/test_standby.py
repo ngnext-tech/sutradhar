@@ -423,3 +423,24 @@ def test_a_standby_updated_on_disk_but_not_restarted_takes_no_answer(site, monke
     monkeypatch.setattr(about, "VERSION", running)              # restarted: the code is the files' version
     assert fetch(client, "T-0007", "answer", "Launch on the tenth").status_code == 200
 
+
+
+def test_the_standby_is_drawn_in_the_consoles_own_frame_with_the_pages_it_cannot_serve_marked(site, monkeypatch):
+    """The standby had a frame of its own (a bar with a brand and Sign out) while the console was redesigned around a
+    sidebar, so the two looked like different products. It is drawn in the console's frame now: the same sidebar and
+    header, its Waiting first; the pages only the server serves are shown as needing it while it is away, and lead to
+    the main console while it is reachable."""
+    standby, client, root, _ = site
+    register(standby)
+    page = client.get("/waiting").text
+    assert 'class="app"' in page and 'id="side"' in page and "Sutradhar <small>standby</small>" in page
+    assert 'class="row waitrow on" href="/waiting"' in page and "<b>Standby</b> · Waiting on you" in page
+    for name in ("Search", "Activity", "Routines", "Settings"):
+        assert f'<span class="row off" aria-disabled="true" title="{name} needs the server;' in page, name
+    assert 'href="/settings"' not in page and 'href="/activity"' not in page      # nothing here leads to a page it lacks
+    assert 'action="/logout"' in page
+    assert "<b>Standby</b> · T-0007" in client.get("/ticket/T-0007").text
+    monkeypatch.setattr(standby, "home_reachable", lambda: True)
+    page = client.get("/waiting").text
+    url = standby.console_url().rstrip("/")
+    assert f'href="{url}/activity"' in page and 'class="row off"' not in page

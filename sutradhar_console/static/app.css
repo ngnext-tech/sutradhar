@@ -138,6 +138,10 @@ body.chat .thread { flex: 1; }
 
 /* standby console */
 .brand small { font: 600 0.7rem/1 var(--sans, system-ui); letter-spacing: 0.08em; text-transform: uppercase; color: var(--soft); margin-left: 0.4rem; }
+.row.off { color: var(--soft); cursor: not-allowed; }
+.row.off:hover { background: none; }
+.row.off small { margin-left: auto; }
+.standbypill { padding: 0.3rem 0.9rem; }
 .banner { border: 1px solid var(--line, currentColor); border-radius: 0.6rem; padding: 0.8rem 1rem; margin: 0 0 1rem; font-size: 0.95rem; }
 .banner.bad { border-color: var(--accent); }
 .banner pre { margin: 0.6rem 0; white-space: pre-wrap; word-break: break-all; }

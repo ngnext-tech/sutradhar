@@ -302,7 +302,10 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
         "version": VERSION, "home_up": home_reachable(), "home_url": console_url(),
         "registered": registered, "public_key": pub.get("public_key", ""),
         "synced": synced(), "queued": len(local.Outbox().pending()), "refused": refused_events(),
-        "say": say, "server_name": settings.server(), "server_name_cap": settings.Server(), **ctx})
+        "say": say, "server_name": settings.server(), "server_name_cap": settings.Server(),
+        # the console's own frame (base.html): its sidebar, with the pages only the server serves shown as needing it
+        "standby": True, "tab": "waiting",
+        "waiting_count": sum(1 for t in tickets().values() if t.get("status") == "waiting-owner"), **ctx})
 
 
 @app.get("/", response_class=HTMLResponse)
