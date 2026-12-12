@@ -4681,6 +4681,39 @@ def test_a_review_asked_from_inside_a_job_does_not_wait_for_that_job(site):
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
 
+def test_a_review_never_waits_behind_its_own_agents_builds_at_the_default_limit(site):
+    """With the default two jobs per agent, the agent that reviews ran two builds that each waited for their review:
+    both of its places were taken by work that would not end before its review ran, and even the extra place a full
+    runner keeps for one review could not take it, since the limit per agent counted the builds. A review counts only
+    its agent's running reviews against that limit; other work still counts every running job of its agent."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    from sutradhar_agent import settings
+    assert settings.get("per_agent") == 2                                   # the default
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        for tid in ("T-0963", "T-0964"):
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, status="open", title="Build")})
+        builds = [store.enqueue_job(c, "owner", "call", agent="code-reviewer", ticket=tid, runner="runner-t",
+                                    payload={"instruction": "build"}) for tid in ("T-0963", "T-0964")]
+    try:
+        assert {api.call("POST", "/api/jobs/claim")["job"]["id"] for _ in builds} == {str(b) for b in builds}
+        with console.S.pool.connection() as c:
+            reviews = [store.enqueue_job(c, "helper", "codereview", agent="code-reviewer", ticket=tid,
+                                         runner="runner-t", payload={"review": {}}) for tid in ("T-0963", "T-0964")]
+            more = store.enqueue_job(c, "owner", "call", agent="code-reviewer", runner="runner-t", payload={"instruction": "x"})
+        got = api.call("POST", "/api/jobs/claim", {"only": "codereview"})["job"]
+        assert got and got["id"] == str(reviews[0])                         # taken beside its agent's two builds
+        got = api.call("POST", "/api/jobs/claim")["job"]
+        assert got and got["id"] == str(reviews[1])                         # the second: two reviews, the limit is two
+        assert api.call("POST", "/api/jobs/claim")["job"] is None           # other work counts every job: still four
+        with console.S.pool.connection() as c:
+            assert c.execute("select state from jobs where id = %s", (more,)).fetchone()["state"] == "queued"
+    finally:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_a_runner_with_every_place_taken_still_takes_the_review_its_builder_waits_for(site, monkeypatch):
     """On the only runner, with one place, a builder that asked for its review
     held the place, the runner stopped asking for work, and the review was never claimed. A full runner now asks for
