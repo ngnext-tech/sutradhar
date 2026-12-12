@@ -803,14 +803,16 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
         heard = c.execute("select 1 from events where ticket_id = %s and kind in ('ticket.changed', 'ticket.imported') "
                           "and writer <> %s and at >= %s limit 1", (tid, S.console.name, since)).fetchone()
         busy = work_waiting(c, tid, but=jid, running=True)
+        said = " ".join(str(result.get("said") or "").split())
         if state == "failed":
             text = f"Job {short} ({who}) did not finish: {' '.join(str(result.get('error') or 'no reason given').split())[:600]}"
         elif heard:
             continue
         else:
+            # "The note above" only when the runner's own note of this job's final answer is there: a progress note
+            # the agent wrote earlier is not its answer, and a final note that was refused is not on the ticket.
             noted = c.execute("select 1 from events where ticket_id = %s and kind = 'ticket.note' and writer = %s and at >= %s "
-                              "limit 1", (tid, j["agent"] or "", since)).fetchone()
-            said = " ".join(str(result.get("said") or "").split())
+                              "and payload->>'job' = %s limit 1", (tid, j["agent"] or "", since, str(jid))).fetchone()
             text = (f"Job {short} ({who}) ended without writing its outcome to this ticket. "
                     + ("Its answer is the note above." if noted or not said else f"Its answer: {said[:1500]}"))
         if t["status"] == "open" and not heard and not busy:
@@ -819,7 +821,9 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
                 "status": "waiting-owner", "waiting_on": "owner", "next_step": next_step}, "note": text})
             back.append(tid)
             reviewer = proof.reviewer()
-            if reviewer in profiles.all_profiles() and reviewer != j["agent"] and proof.is_outbound(t["title"], t["next_step"] or "", text):
+            # Read for something outbound in the answer itself, not in the line that only points to it.
+            if reviewer in profiles.all_profiles() and reviewer != j["agent"] and proof.is_outbound(
+                    t["title"], t["next_step"] or "", f"{text} {said[:4000]}"):
                 ask_review(c, reviewer, {"ticket_id": tid, "seq": e["seq"]},
                            proof.REVIEW_OUTBOUND.format(tid=tid, who=who))
         elif state == "failed" or not busy:

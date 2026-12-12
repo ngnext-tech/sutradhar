@@ -4319,6 +4319,28 @@ def test_a_binding_an_agent_put_on_its_own_call_is_not_taken_as_the_owners_answe
     assert notes == 0 and t["status"] == "open" and seen and "What his reply was bound to" not in seen[0]
 
 
+def test_a_progress_note_is_not_taken_for_the_answer_and_the_answer_is_read_for_outbound(site):
+    """Second-model review of 0.9.84: when the agent had written a progress note and its final note never reached the
+    ticket, the ticket said "Its answer is the note above" over the progress note; and an answer saying to email a
+    draft went to Waiting without a fresh reader, because only that pointer line was read for something outbound."""
+    client, console, remote, _ = site
+    helper = Via(client, remote["helper"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0852", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0852", status="open", title="Launch plan", next_step="Carry on")})
+        jid = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0852", payload={"instruction": "carry on"})
+        c.execute("update jobs set state = 'claimed', claimed_at = now() - interval '1 minute' where id = %s", (jid,))
+    helper.event("T-0852", "ticket.note", {"text": "Halfway: outline written."})
+    with console.S.pool.connection() as c:
+        back = console.outcome_back(c, jid, "done", {"said": "Email this draft to the customer: Dear team, ..."})
+        notes = [r["payload"].get("note") or "" for r in c.execute(
+            "select payload from events where ticket_id = 'T-0852' and kind = 'ticket.changed' order by seq")]
+        asked = c.execute("select agent from jobs where ticket_id = 'T-0852' and payload->>'review' = 'true'").fetchall()
+    assert back == ["T-0852"] and "Its answer: Email this draft" in notes[-1]
+    assert [r["agent"] for r in asked] == ["reviewer"]
+
+
 def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_reaches_its_ticket(site):
     """Second-model review of 0.9.84: the same Answer sent twice (a lost response, a second tab) queued two jobs; an
     old Answer form reopened a ticket he had dropped; a caller could bind any ticket to its call; and a job that failed
