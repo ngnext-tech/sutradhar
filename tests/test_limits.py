@@ -172,8 +172,8 @@ def test_claudes_window_scope_and_reset_come_from_the_window_its_record_names():
                  "five_hour": {"utilization": 1, "resetsAt": 1900000000, "status": "rejected"},
                  "seven_day_fable": {"utilization": 1, "resetsAt": 2000000000, "status": "rejected"}}}},
             {"type": "result", "is_error": True, "api_error_status": 429, "result": "limit"}]
-    lim = limits.claude("\n".join(json.dumps(r) for r in recs))["limit"]
+    lim = limits.claude(json.dumps(recs))["limit"]
     assert (lim["scope"], lim["resets_at"]) == ("model", 2000000000), lim
     recs[1]["rate_limit_info"]["rateLimitType"] = "five_hour"
-    lim = limits.claude("\n".join(json.dumps(r) for r in recs))["limit"]
+    lim = limits.claude(json.dumps(recs))["limit"]
     assert (lim["window"], lim["scope"], lim["resets_at"]) == ("5-hour", "account", 1900000000), lim
