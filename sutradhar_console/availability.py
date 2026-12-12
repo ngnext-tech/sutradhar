@@ -63,9 +63,12 @@ def went_out(c, runner: str, cli: str, model: str, how: str, minutes: int | None
                   (runner, cli, evidence, wait_after(0, runner)))
         return
     minutes = max(1, int(minutes or 30))
-    # A window that does not name the model (the 5-hour or weekly window of the account) holds every model of the tool:
-    # the account is marked too, so a review is not sent on to a sibling model into the same limit.
-    whole = bool(window) and bool(short(model)) and short(model) not in window.lower()
+    # The 5-hour window holds every model of the tool: the account is marked too, so a review is not sent on to a
+    # sibling model into the same limit. A weekly window may be one model's own (claude's recorded case: "You've hit
+    # your Fable limit ... Switch to another model", with the account's weekly window still allowed), so only that
+    # model is marked; so too whenever the tool's own words name the model or point to another one.
+    said = (reason or "").lower()
+    whole = window == "5-hour" and bool(short(model)) and short(model) not in said and "another model" not in said
     for key in ([short(model)] + ([""] if whole and short(model) else [])):
         _limited(c, runner, cli, key, minutes, evidence)
 

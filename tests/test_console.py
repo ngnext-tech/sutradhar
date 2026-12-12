@@ -6498,15 +6498,59 @@ def test_a_request_of_a_job_still_running_stays_open_after_its_ticket_closes(sit
 
 def test_a_limit_of_the_accounts_window_keeps_every_model_of_the_tool_from_a_review(site):
     """Found in review: a claude review that met the account's 5-hour limit on one model was sent at once to a sibling
-    model, into the same limit. A window that does not name the model marks the account; one that does marks that model."""
+    model, into the same limit; and then one model's own weekly limit (the recorded Fable case) marked the whole tool.
+    The 5-hour window marks the account; the recorded Fable limit marks Fable only."""
+    import pathlib
+    from sutradhar_agent import limits
     client, console, remote, _ = site
     with console.S.pool.connection() as c:
         c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', 'claude', 0)", (uuid.uuid4(),))
-        console.availability.went_out(c, "runner-t", "claude", "Opus", "reported", 120, "limit", window="5-hour")
+        console.availability.went_out(c, "runner-t", "claude", "Opus", "reported", 120,
+                                      "You've hit your limit · resets 1:30 pm", window="5-hour")
     assert tool_row(console, "claude", "")["state"] == "limited"
     assert console.tool_can_run("claude", "fable", "runner-t")[0] is False
     with console.S.pool.connection() as c:
         c.execute("update tool_state set state = 'usable', until = null where cli = 'claude'")
-        console.availability.went_out(c, "runner-t", "claude", "Fable", "reported", 120, "limit", window="weekly Fable")
+    # the recorded case, read as the runner reads it
+    rec = limits.claude((pathlib.Path(__file__).parent / "data" / "claude-limit-reached.json").read_text(encoding="utf-8"))
+    lim = rec["limit"]
+    assert (lim["model"], lim["window"]) == ("Fable", "weekly")
+    with console.S.pool.connection() as c:
+        console.availability.went_out(c, "runner-t", "claude", lim["model"], lim["how"], 120, lim["said"], window=lim["window"])
     assert tool_row(console, "claude", "fable")["state"] == "limited" and tool_row(console, "claude", "")["state"] == "usable"
     assert console.tool_can_run("claude", "opus", "runner-t")[0] is True
+    # a 5-hour limit whose own words point to another model marks that model only
+    with console.S.pool.connection() as c:
+        c.execute("update tool_state set state = 'usable', until = null where cli = 'claude'")
+        console.availability.went_out(c, "runner-t", "claude", "Fable", "reported", 60,
+                                      "You've hit your Fable limit. Switch to another model", window="5-hour")
+    assert tool_row(console, "claude", "")["state"] == "usable"
+
+
+def test_a_stopped_turn_of_a_thread_leaves_the_thread_in_its_session(site, monkeypatch):
+    """Found in review: no test stopped a turn of a chat thread. A stopped first turn leaves the thread in the session it
+    started; a stopped later turn does not make the thread forget the session it continued."""
+    from sutradhar_agent import adapters, runner
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    monkeypatch.setattr(runner, "split_message", lambda *a: False)
+    r = client.post("/talk/helper/new")
+    t = r.headers["location"].rsplit("=", 1)[1]
+    thread = f"agent/helper/{t}"
+    api = Via(client, remote["runner-t"])
+    monkeypatch.setattr(runner, "session_here", lambda cwd, sid, cli="claude": sid == "s-stop")
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, timeout: adapters.Result(
+        False, "", -15, env.get("NG_NEXT_SUTRADHAR_RESUME") or "s-stop", error="stopped by the owner"))
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+    def turn(text):
+        assert client.post(f"/talk/helper?t={t}", data={"text": text}).status_code == 303
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        runner.handle(job, api, "runner-t", 60)
+        return signed(client, remote["runner-t"], "GET", f"/api/threads/state?thread={thread}").json()
+
+    st = turn("A long first ask.")                                  # stopped: the session it started is the thread's
+    assert (st["session"], st["session_cli"]) == ("s-stop", "claude"), st
+    st = turn("Carry on, but skip the tests.")                       # continued, stopped again: not forgotten
+    assert st["session"] == "s-stop", st

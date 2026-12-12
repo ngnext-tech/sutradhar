@@ -2620,7 +2620,7 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
 
 def review_is_small(lines: int, special: bool, tier: int, changed) -> bool:
     """Whether a review gets the one question rather than the whole list: a small change that touches no hard path.
-    A hard change gets the whole list on every pass: a later pass is tier 2, but its paths are still hard."""
+    A hard change gets the whole list on every pass (it is also tier 3 on every pass)."""
     return (lines < settings.get("review_small_lines") and not special and tier < 3
             and not any(routing.hard_path(str(x)) for x in changed))
 
