@@ -19,6 +19,11 @@ alter table code_reviews
 alter table code_reviews drop constraint if exists code_reviews_findings_check;
 alter table code_reviews add constraint code_reviews_findings_check check (length(findings) <= 1000000);
 
+-- Claude's weekly windows were all stored as "weekly" before 0.9.87, a model's own and an overage one included. Since
+-- 0.9.87 "weekly" is the account's plain window and holds every model, so a stored one could be read as the account's.
+-- They are let go: each comes back, rightly named, with the next run that reports it.
+update tool_state set windows = '[]'::jsonb where cli = 'claude' and windows <> '[]'::jsonb;
+
 -- A question of his is answered even when the work before it closed the ticket (it changes nothing): the claim refuses
 -- only a go-ahead on a closed ticket. And a job waiting for a usage window to reset (docs/ROUTING.md) waits as a job held for a limit does: it keeps no
 -- other job connected to it waiting behind it, the owner's own Answer on the same ticket included. Otherwise as 0025.

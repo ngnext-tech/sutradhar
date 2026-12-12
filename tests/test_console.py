@@ -1760,6 +1760,13 @@ def test_a_session_job_goes_to_the_machine_the_owner_names(site, monkeypatch):
     with console.S.pool.connection() as c:
         last = c.execute("select body from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
     assert "Session Helper-2 is open" in last["body"] and "The folder was marked trusted for it." in last["body"]
+    assert "queued by" not in last["body"]                    # it asked for itself
+    # queued by another writer than the agent it runs as: the notice says who
+    signed(client, remote["runner-u"], "POST", "/api/jobs", {**job, "payload": {"on": "runner-t", "folder": "/work/here"}})
+    runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        last = c.execute("select body from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
+    assert ", queued by runner-u." in last["body"]
 
     monkeypatch.setattr(sessions, "open_session", lambda *a: (_ for _ in ()).throw(sessions.Failed("no such folder")))
     signed(client, helper, "POST", "/api/jobs", job)
@@ -1818,6 +1825,16 @@ def test_fixes_of_the_release_review_each_have_a_test_that_fails_without_them(si
     # every codex window and claude's 5-hour and plain weekly ones hold the whole account; a model's own does not
     assert console.account_window("codex", "1-hour") and console.account_window("claude", "5-hour")
     assert console.account_window("claude", "weekly") and not console.account_window("claude", "weekly opus")
+    # and the reviewer check reads them so: a Sonnet run reporting the account's weekly window at 93% keeps Opus out too,
+    # while Opus's own weekly window keeps out Opus only
+    with console.S.pool.connection() as c:
+        c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', 'claude', 0)", (uuid.uuid4(),))
+    console.WINDOWS[("runner-t", "claude", "claude-sonnet-5-5", "weekly")] = {"used": 0.93, "resets_at": time.time() + 86400, "stopped": False}
+    assert not console.tool_can_run("claude", "opus", "runner-t")[0]
+    console.WINDOWS.clear()
+    console.WINDOWS[("runner-t", "claude", "claude-opus-5-5", "weekly opus")] = {"used": 0.93, "resets_at": time.time() + 86400, "stopped": False}
+    assert not console.tool_can_run("claude", "opus", "runner-t")[0] and console.tool_can_run("claude", "sonnet", "runner-t")[0]
+    console.WINDOWS.clear()
     # a kept model this machine no longer offers is not used after the wait
     monkeypatch.setattr(routing, "offered_check", lambda cli, model: model != "gpt-6.2-sol")
     assert not runner.kept_model_usable("codex", "gpt-6.2-sol") and runner.kept_model_usable("codex", "gpt-6.3-astra")
@@ -1828,7 +1845,7 @@ def test_fixes_of_the_release_review_each_have_a_test_that_fails_without_them(si
                 "Set-Content $env:NG_NEXT_SUTRADHAR_WORKING_COPY\\models.json x", "type %NG_NEXT_SUTRADHAR_DATA%\\settings.json",
                 'Join-Path $env:NG_NEXT_SUTRADHAR_DATA "models.json"', "Join-Path $env:NG_NEXT_SUTRADHAR_DATA models.json",
                 'Join-Path -Path $env:NG_NEXT_SUTRADHAR_DATA -ChildPath "models.json"',
-                'Set-Content ($env:NG_NEXT_SUTRADHAR_DATA + "\\models.json") x'):
+                'Set-Content ($env:NG_NEXT_SUTRADHAR_DATA + "\\models.json") x', 'Set-Content "${env:NG_NEXT_SUTRADHAR_DATA}\\models.json" x'):
         assert gate.protected(cmd), cmd
     assert not gate.protected("echo $NG_NEXT_SUTRADHAR_DATA/notes.md") and not gate.protected("/home/me/teamdata/agents/a.md")
 

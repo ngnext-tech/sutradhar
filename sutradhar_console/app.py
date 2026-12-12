@@ -2669,7 +2669,7 @@ def api_later(jid: uuid.UUID, ctx=Depends(signed)):
                       "where id = %s and claimed_by = %s and state = 'claimed' and kind <> 'codereview' returning id",
                       (until, list(ATTEMPT_MARKS + HOLD_MARKS), Jsonb({"waits_window": reason, "window_cli": str(d.get("cli") or "")[:20],
                                                           "window_by": who, "window_model": model,
-                                                          "window_name": str(d.get("window") or "")[:20]}),
+                                                          "window_name": str(d.get("window") or "")[:40]}),
                        model, model, jid, who)).fetchone()
     return {"ok": bool(j)}
 
@@ -4080,7 +4080,7 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
     who, d = runner_only(ctx[0]), ctx[1]
     minutes = max(5, min(int(d.get("minutes") or 30), 8 * 1440))
     reason, cli = " ".join(str(d.get("reason", "")).split())[:300], str(d.get("cli", ""))[:20]
-    model, window = str(d.get("model") or "")[:40], str(d.get("window") or "")[:20]
+    model, window = str(d.get("model") or "")[:40], str(d.get("window") or "")[:40]
     how = str(d.get("how") or "")
     with S.pool.connection() as c:
         # First, whatever happens to the job: the record says the tool is out, so the review picker and the runners'
@@ -4168,7 +4168,7 @@ def api_limit_windows(ctx=Depends(signed)):
                                                             for w in kept])
     for w in (d.get("windows") or [])[:6]:
         try:
-            key = (who, cli, model, str(w.get("window") or "")[:20])
+            key = (who, cli, model, str(w.get("window") or "")[:40])     # whole: "weekly overage included"
             seen = {"used": float(w.get("used") or 0), "resets_at": int(w.get("resets_at") or 0), "stopped": bool(w.get("stopped"))}
         except (TypeError, ValueError, AttributeError):
             continue

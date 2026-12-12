@@ -182,7 +182,7 @@ def all_windows(c) -> dict:
     for r in c.execute("select runner, cli, model, windows from tool_state where windows <> '[]'::jsonb").fetchall():
         for w in r["windows"] or []:
             try:
-                out[(r["runner"], r["cli"], str(w.get("model", r["model"]) or ""), str(w.get("window") or "")[:20])] = {
+                out[(r["runner"], r["cli"], str(w.get("model", r["model"]) or ""), str(w.get("window") or "")[:40])] = {
                     "used": float(w.get("used") or 0), "resets_at": int(w.get("resets_at") or 0), "stopped": bool(w.get("stopped"))}
             except (TypeError, ValueError, AttributeError):
                 continue

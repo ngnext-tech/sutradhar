@@ -92,7 +92,7 @@ PROTECTED = re.compile(
     r"|[\\/]\.config[\\/]+sutradhar(?![\w.-])"
     r"|gate-rules\.json|sutradhar_agent[\\/]+gate\.py|[\\/]\.grok[\\/]+hooks[\\/]+sutradhar-gate"
     # the folders as a command names them through the variables that hold them, in sh, PowerShell or cmd
-    r"|(\$\{?|\$env:|%)NG_NEXT_SUTRADHAR_(DATA|WORKING_COPY)(:?-[^}]*)?(\}|%)?[\"']?"
+    r"|(\$\{?(env:)?|%)NG_NEXT_SUTRADHAR_(DATA|WORKING_COPY)(:?-[^}]*)?(\}|%)?[\"']?"
     r"([\\/]+(\.[\\/]+)*|[\"']?\s*,?\s+(-ChildPath\s+)?[\"']?|[\"']\s*,?\s*[\"']|\)?\s*\+\s*[\"'][\\/]*)(working-copy[\\/]+)?"
     r"(rules|agents|routines|tickets|settings-backups|settings\.json|models\.json)(?![\w.-])", re.I)
 def data_protected() -> re.Pattern | None:
