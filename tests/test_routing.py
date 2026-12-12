@@ -275,9 +275,49 @@ def test_a_rule_never_puts_one_tools_model_on_another(data):
 def test_a_review_that_meets_an_empty_balance_is_held_as_out_of_credits(data):
     from types import SimpleNamespace as NS
     from sutradhar_agent import runner
-    said = NS(limit=None, error="", text="ERROR: Your workspace is out of credits. Ask your workspace owner to refill.")
+    said = NS(limit=None, error="", text="", said="ERROR: Your workspace is out of credits. Ask your workspace owner to refill.")
     assert runner.limit_of(said)["how"] == "credits"
     assert runner.limit_of(NS(limit=None, error="boom", text="")) is None
+
+
+@pytest.mark.parametrize("work", [
+    "FAILED tests/test_pay.py::test_refill - AssertionError: got API error (status 402 Payment Required)",
+    'captured: {"message": "Grok Build usage balance exhausted", "http_status": 402}',
+    "the fixture answers: usage balance exhausted; the client must show the refill page",
+])
+def test_a_credits_message_in_the_work_is_not_the_tools_account(data, work):
+    """A failing test printed a captured "API error (status 402 Payment Required)" or "usage balance exhausted"; the
+    words were read from the job's text and error together, so the tool was marked out of credits and ordinary work
+    held for eight days. Only the CLI's own report says so: the work's words, in its text or the tail of its session
+    output, are no limit at all."""
+    from types import SimpleNamespace as NS
+    from sutradhar_agent import runner
+    assert runner.limit_of(NS(limit=None, error=work, text=work, said="")) is None
+    assert runner.limit_of(NS(limit=None, error="", text=work, said="exited with code 1")) is None
+    own = NS(limit=None, error=work, text="", said="Error: Internal error: { \"message\": \"API error (status 402 Payment "
+                                                    "Required): Grok Build usage balance exhausted\", \"http_status\": 402 }")
+    assert runner.limit_of(own)["how"] == "credits"
+
+
+def test_each_cli_keeps_its_own_complaint_apart_from_the_work(monkeypatch, tmp_path):
+    """What each adapter gives as the CLI's own report: codex's ERROR lines, not its session output; claude's result
+    only when its record says error; grok's error field and stderr, not the model's text."""
+    from sutradhar_agent import adapters, profiles
+    work = "exec pytest\nFAILED test_pay - API error (status 402 Payment Required): usage balance exhausted"
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "run_process", lambda *a, **k: (1, "", work + "\nERROR: Your workspace is out of credits.\ntokens used 9"))
+    res = adapters.run_codex(profiles.Profile(name="x", cli="codex"), "go", str(tmp_path), {}, 60)
+    assert res.said == "ERROR: Your workspace is out of credits." and "402" in res.error
+    monkeypatch.setattr(adapters, "run_process", lambda *a, **k: (1, "", work))
+    assert adapters.run_codex(profiles.Profile(name="x", cli="codex"), "go", str(tmp_path), {}, 60).said == ""
+    answer = json.dumps({"type": "result", "is_error": False, "result": work})
+    monkeypatch.setattr(adapters, "run_process", lambda *a, **k: (0, answer, ""))
+    assert adapters.run_claude(profiles.Profile(name="x", cli="claude"), "go", str(tmp_path), {}, 60).said == ""
+    failed = json.dumps({"type": "result", "is_error": True, "result": "API Error: Credit balance is too low"})
+    monkeypatch.setattr(adapters, "run_process", lambda *a, **k: (1, failed, ""))
+    assert "Credit balance is too low" in adapters.run_claude(profiles.Profile(name="x", cli="claude"), "go", str(tmp_path), {}, 60).said
+    monkeypatch.setattr(adapters, "_grok_call", lambda *a, **k: (0, {"text": work}, ""))
+    assert adapters.run_grok(profiles.Profile(name="x", cli="grok"), "go", str(tmp_path), {}, 60).said == ""
 
 
 def test_each_piece_comes_from_the_first_that_gives_it(data):

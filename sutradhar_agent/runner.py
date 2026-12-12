@@ -707,12 +707,21 @@ class RefusedRoute(Exception):
     """No model may do this work: every one the catalog lists for its tool is excluded."""
 
 
+def own_report(res) -> str:
+    """What the CLI itself said about a failed run (`adapters.Result.said`); the runner's own error when it started
+    none. Never the job's text: a failing test that prints a captured "API error (status 402 Payment Required)" or
+    "usage balance exhausted" is the work's output, not the tool's account."""
+    said = getattr(res, "said", None)
+    return str(res.error or "") if said is None else str(said)
+
+
 def limit_of(res) -> dict | None:
-    """The usage limit a failed run met, as its CLI reported it or as its words say; marked "credits" when the
+    """The usage limit a failed run met, as its CLI reported it or as its own words say; marked "credits" when the
     account is out of credits, which does not pass by itself. None when the failure was no limit. One reading for
-    every kind of job, reviews included."""
-    lim = res.limit or ({"how": "said"} if adapters.limit_minutes(f"{res.error} {res.text}") else None)
-    if lim is not None and limits.out_of_credits(f"{res.error or ''} {res.text or ''}"):
+    every kind of job, reviews included. Words are read from the CLI's own report alone (`own_report`)."""
+    own = own_report(res)
+    lim = res.limit or ({"how": "said"} if adapters.limit_minutes(own) else None)
+    if lim is not None and limits.out_of_credits(own):
         lim = {**lim, "how": "credits"}
     return lim
 
@@ -928,7 +937,7 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
         lim = limit_of(res)
         if lim:
             api.call("POST", f"/api/jobs/{jid}/hold", {
-                "minutes": limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(f"{res.error} {res.text}"),
+                "minutes": limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(own_report(res)),
                 "cli": pr.cli, "model": lim.get("model") or res.model, "how": lim.get("how", ""),
                 "reason": (lim.get("said") or res.error or res.text).strip()[-200:]})
             return
@@ -1225,7 +1234,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         # A usage limit, as the CLI reported it; else as its words say it. Either way not a failure: it waits.
         lim = limit_of(res)
         if lim:
-            wait = limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(f"{res.error} {res.text}")
+            wait = limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(own_report(res))
             if lim.get("how") == "credits":     # does not pass by itself: the console holds it until Try now
                 wait = max(wait or 0, limits.CREDITS_WAIT_MINUTES)
             held = api.call("POST", f"/api/jobs/{jid}/hold", {

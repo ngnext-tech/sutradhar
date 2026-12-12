@@ -42,6 +42,10 @@ class Result:
     limit: dict | None = None        # a usage limit stopped the run, as the CLI reported it (`limits.py`)
     windows: list = field(default_factory=list)   # how full each usage window is, as the CLI reported it
     model: str = ""                  # the model the CLI says it ran, by its short name
+    # The CLI's own report of why the run failed: its error record, its own error lines, its own stream of complaints.
+    # Never the model's answer nor the output of the work (a test that prints a captured "API error (status 402"):
+    # a usage limit or an empty balance is read from this alone (`runner.limit_of`). None: the runner's own error.
+    said: str | None = None
 
 
 def py_path(repo: str) -> str:
@@ -201,7 +205,10 @@ def run_grok(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
              "turns": d.get("num_turns")} if u else None
     used = d.get("modelUsage") if isinstance(d.get("modelUsage"), dict) else {}
     ok = code == 0 and bool(text) and d.get("stopReason") not in ("hook_stopped", "hook_blocked")
-    return Result(ok, text, code, str(d.get("sessionId") or resume or ""), "", said[-800:], usage, None, [], next(iter(used), ""))
+    # Grok's own: the error field of its result and what it wrote outside the result (stderr, a stdout that is no
+    # result); the model's text is in the result, never here.
+    return Result(ok, text, code, str(d.get("sessionId") or resume or ""), "", said[-800:], usage, None, [], next(iter(used), ""),
+                  said[-800:])
 
 
 def _toml(v) -> str:
@@ -416,9 +423,12 @@ def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Resul
     slug = "".join(c if c.isalnum() else "-" for c in str(Path(cwd).resolve()))
     transcript = Path.home() / ".claude" / "projects" / slug / f"{sid}.jsonl"
     text, is_error, usage = out.strip(), code != 0, None
+    own = f"{out}\n{err}"            # no result record: what it printed is its own complaint, not a model's answer
     d = parse_claude_json(out)
     if d is not None:
         text, is_error = d.get("result") or "", bool(d.get("is_error")) or code != 0
+        # With a record, its result is the CLI's own report only when the record says the run was an error.
+        own = f"{d.get('result') or '' if d.get('is_error') else ''}\n{err}"
         u = d.get("usage") or {}
         usage = {"turns": d.get("num_turns"), "seconds": round((d.get("duration_ms") or 0) / 1000),
                  "tokens_in": (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0)
@@ -436,7 +446,10 @@ def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Resul
     seen = limits.claude(out)
     return Result(not is_error and bool(text) and not seen.get("limit"), text, code, sid,
                   str(transcript) if transcript.is_file() else "", err.strip()[-800:], usage,
-                  seen.get("limit"), seen.get("windows") or [], seen.get("model") or "")
+                  seen.get("limit"), seen.get("windows") or [], seen.get("model") or "", own.strip()[-800:])
+
+
+CODEX_OWN = re.compile(r"^ERROR: .*$", re.M)     # codex's own error lines; its session output carries the work's
 
 
 def run_codex(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
@@ -455,8 +468,9 @@ def run_codex(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result
     m = re.search(r"tokens used\s*\n?\s*([\d,]+)", (err or "") + "\n" + (out or ""))
     usage = {"tokens": int(m.group(1).replace(",", ""))} if m else None
     seen = limits.codex((err or "") + "\n" + (out or ""), profile.model)
+    own = "\n".join(CODEX_OWN.findall(f"{err or ''}\n{out or ''}"))
     return Result(code == 0 and bool(text) and not seen.get("limit"), text, code, sid, "", (err or out).strip()[-800:], usage,
-                  seen.get("limit"), seen.get("windows") or [], seen.get("model") or "")
+                  seen.get("limit"), seen.get("windows") or [], seen.get("model") or "", own[-800:])
 
 
 ADAPTERS = {"claude": run_claude, "codex": run_codex, "grok": run_grok}
