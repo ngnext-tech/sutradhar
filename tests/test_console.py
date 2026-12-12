@@ -4341,6 +4341,19 @@ def test_a_progress_note_is_not_taken_for_the_answer_and_the_answer_is_read_for_
     assert [r["agent"] for r in asked] == ["reviewer"]
 
 
+def test_the_agent_that_reads_for_others_still_counts_as_the_worker_of_its_own_work(site):
+    """Second-model review of 0.9.84: the agent set as fresh reader did ordinary work on a ticket, and an Answer there
+    skipped it as if it had only read, telling the owner nobody had worked the ticket. Only its reading runs are skipped."""
+    client, console, remote, _ = site
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-0853", "ticket.created", {"fields": dict(FIELDS, id="T-0853", status="open", title="Work")})
+        jid = store.enqueue_job(c, "owner", "call", agent="reviewer", ticket="T-0853", payload={"instruction": "fix it"})
+        c.execute("update jobs set state = 'done', claimed_at = now() - interval '2 minutes' where id = %s", (jid,))
+        read = store.enqueue_job(c, console.S.console.name, "call", agent="helper", ticket="T-0853", payload={"instruction": "read", "review": True})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (read,))
+        assert console.worker_of(c, "T-0853") == "reviewer"
+
+
 def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_reaches_its_ticket(site):
     """Second-model review of 0.9.84: the same Answer sent twice (a lost response, a second tab) queued two jobs; an
     old Answer form reopened a ticket he had dropped; a caller could bind any ticket to its call; and a job that failed

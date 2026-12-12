@@ -722,14 +722,14 @@ ANSWER_ASK = (
 
 def worker_of(c: psycopg.Connection, tid: str) -> str:
     """Who an answer on this ticket goes to: the agent that last worked it (a job on it, or a chat turn his reply was
-    bound to, that a runner took), else the chief. "" when there is neither. A fresh reader's or a reviewer's run, and
-    a job that was never started, are not working it."""
+    bound to, that a runner took), else the chief. "" when there is neither. A fresh reader's run (marked review) or a
+    code review (its own kind), and a job that was never started, are not working it; an ordinary job of the agent
+    that also reads or reviews is."""
     agents = profiles.all_profiles()
-    readers = {proof.reviewer(), str(settings.get("code_reviewer") or "")}
     r = c.execute("select agent from jobs where agent = any(%s) and kind = any(%s) and claimed_at is not null "
                   "and state in ('claimed', 'done', 'failed') and coalesce(payload->>'review', '') <> 'true' "
                   "and (ticket_id = %s or payload->'bound' @> %s) order by claimed_at desc limit 1",
-                  (sorted(set(agents) - readers), list(WORK_KINDS), tid, Jsonb([{"id": tid}]))).fetchone()
+                  (sorted(agents), list(WORK_KINDS), tid, Jsonb([{"id": tid}]))).fetchone()
     if r:
         return r["agent"]
     chief = sorted(n for n, pr in agents.items() if pr.chief)
