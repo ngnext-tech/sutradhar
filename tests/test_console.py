@@ -4392,6 +4392,26 @@ def test_a_progress_note_is_not_taken_for_the_answer_and_the_answer_is_read_for_
     assert [r["agent"] for r in asked] == ["reviewer"]
 
 
+def test_the_outbound_check_reads_the_whole_answer_the_runner_noted(site):
+    """Review 8f422286 #8: a returned ticket was read for something outbound in the runner's 1,500-character cut of the
+    answer, not in the full note the runner had put on the ticket. An answer that said to email a draft after a long
+    summary went to Waiting with no fresh reader asked."""
+    client, console, remote, _ = site
+    helper = Via(client, remote["helper"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0857", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0857", status="open", title="Quarter plan", next_step="Carry on")})
+        jid = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0857", payload={"instruction": "carry on"})
+        c.execute("update jobs set state = 'claimed', claimed_at = now() - interval '1 minute' where id = %s", (jid,))
+    whole = "Outline item noted. " * 100 + "Email this draft to the customer: Dear team, ..."
+    helper.event("T-0857", "ticket.note", {"text": whole, "job": str(jid)})
+    with console.S.pool.connection() as c:
+        back = console.outcome_back(c, jid, "done", {"said": whole[:1500]})
+        asked = c.execute("select agent from jobs where ticket_id = 'T-0857' and payload->>'review' = 'true'").fetchall()
+    assert back == ["T-0857"] and [r["agent"] for r in asked] == ["reviewer"]
+
+
 def test_the_agent_that_reads_for_others_still_counts_as_the_worker_of_its_own_work(site):
     """Second-model review of 0.9.84: the agent set as fresh reader did ordinary work on a ticket, and an Answer there
     skipped it as if it had only read, telling the owner nobody had worked the ticket. Only its reading runs are skipped."""
