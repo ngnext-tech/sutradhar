@@ -404,6 +404,42 @@ def test_an_answer_the_server_failed_on_stays_in_the_outbox(tmp_path, monkeypatc
     assert box.flush(api) == (0, 1) and box.pending() == []
 
 
+def test_a_write_the_server_keeps_failing_on_holds_only_its_own_ticket_and_is_logged(tmp_path, monkeypatch):
+    """One Answer the server kept failing on (a database role missing a permission: a 503 each time) stood at the head
+    of the outbox: every write behind it, agents' notes on other tickets included, waited, every new write from the
+    machine went into the outbox though the server answered, and the log said nothing. Now only its own ticket waits
+    behind it, the rest goes on, and the log says which write is kept and why."""
+    import json
+    from sutradhar_agent.client import ApiError
+    from sutradhar_agent.local import Outbox, held_note, lane_of
+    from sutradhar_db import signing
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_STATE", str(tmp_path / "state"))
+    box = Outbox()
+    env = lambda tid, text: {"body": signing.make_body("helper", tid, "ticket.note", {"text": text}), "sig": "", "key_id": ""}
+    box.add("/api/events", env("T-0001", "answer"))          # the server fails on this one
+    box.add("/api/events", env("T-0002", "other ticket"))
+    box.add("/api/events", env("T-0001", "after the answer"))
+
+    class Api:
+        sent: list = []
+
+        def call(self, method, path, envelope):
+            text = json.loads(envelope["body"])["payload"]["text"]
+            if text == "answer":
+                raise ApiError(503, "permission denied for table jobs")
+            self.sent.append(text)
+            return {}
+
+    api = Api()
+    assert box.flush(api) == (1, 0) and api.sent == ["other ticket"]
+    kept = [json.loads(f.read_text(encoding="utf-8")) for f in box.pending()]
+    assert [json.loads(k["envelope"]["body"])["payload"]["text"] for k in kept] == ["answer", "after the answer"]
+    assert "permission denied" in kept[0]["failing"] and kept[0]["failing_since"] > 0
+    note = held_note(box.held, "the server")
+    assert "1 write(s) kept" in note and "permission denied" in note and "other tickets" in note
+    assert box.waits(lane_of(env("T-0001", "x"))) and not box.waits(lane_of(env("T-0002", "x")))
+
+
 def test_the_answer_setting_is_yes_or_no():
     import pytest
     from sutradhar_agent import settings

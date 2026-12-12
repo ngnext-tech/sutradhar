@@ -8,6 +8,7 @@ Nothing here listens for connections. Everything is a request this machine makes
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -41,12 +42,37 @@ def _write_if_changed(path: Path, text: str) -> bool:
 
 # ---------------------------------------------------------------- outbox
 
+def lane_of(envelope: dict) -> str:
+    """What a write keeps its order with: an event its ticket, a message its chat thread. "*" when it cannot be told:
+    such a write keeps its order with everything."""
+    try:
+        b = json.loads(envelope.get("body") or "")
+    except (TypeError, ValueError, AttributeError):
+        return "*"
+    if not isinstance(b, dict):
+        return "*"
+    if b.get("thread"):
+        return f"thread:{b['thread']}"
+    return f"ticket:{b['ticket']}" if b.get("ticket") else "*"
+
+
+def held_note(held: list[dict], server: str) -> str:
+    """The log's line for writes kept because the server keeps failing on them, or ""."""
+    if not held:
+        return ""
+    first = min(held, key=lambda h: h["since"])
+    since = dt.datetime.fromtimestamp(first["since"]).strftime("%d %b %H:%M")
+    return (f"outbox: {len(held)} write(s) kept, {server} keeps failing on them (since {since}): {first['why']}. "
+            "They are sent again each round; writes on other tickets and threads go on.")
+
+
 class Outbox:
     """Signed writes waiting for the server. Each already carries its own id and
     signature, so sending one twice stores it once and nobody else can alter it here."""
 
     def __init__(self, folder: Path | None = None):
         self.dir = folder or (state_dir() / "outbox")
+        self.held: list[dict] = []          # writes the last flush kept because the server failed on them
 
     def add(self, path: str, envelope: dict) -> Path:
         """Keep one write, whole or not at all: it is written under a name the outbox does not read and then renamed,
@@ -95,13 +121,25 @@ class Outbox:
     def pending(self) -> list[Path]:
         return sorted(self.dir.glob("*.json")) if self.dir.is_dir() else []
 
+    def waits(self, lane: str) -> bool:
+        """Whether a new write in this lane must queue behind writes kept here (its order with them matters)."""
+        lanes = {lane_of(json.loads(f.read_text(encoding="utf-8")).get("envelope") or {}) for f in self.pending()}
+        return bool(lanes) and (lane in lanes or "*" in lanes or lane == "*")
+
     def flush(self, api) -> tuple[int, int]:
         """Send everything in order. Returns (stored, refused). Stops quietly if the
-        server goes away again. A refused write is kept aside with the reason, not dropped."""
+        server goes away again. A refused write is kept aside with the reason, not dropped.
+        A write the server fails on (5xx: a deadlock, a restart, a missing permission) is kept and sent again next
+        time, with when it began failing and why (self.held, for the log); only the writes in its lane (its ticket,
+        or its chat thread) wait behind it, and the rest go on. Too many requests (429) stops the whole flush."""
         from .client import ApiError, Offline
         sent = refused = 0
+        self.held, blocked = [], set()
         for f in self.pending():
             item = json.loads(f.read_text(encoding="utf-8"))
+            lane = lane_of(item.get("envelope") or {})
+            if blocked and (lane in blocked or lane == "*" or "*" in blocked):
+                continue            # behind a write of its own lane that the server failed on: order is kept
             try:
                 api.call("POST", item["path"], item["envelope"])
                 f.unlink()
@@ -109,8 +147,19 @@ class Outbox:
             except Offline:
                 break
             except ApiError as e:
-                if e.status >= 500 or e.status == 429:
-                    break           # the server's own trouble (a deadlock, a restart): kept, and sent again next time
+                if e.status == 429:
+                    break
+                if e.status >= 500:
+                    blocked.add(lane)
+                    item.setdefault("failing_since", time.time())
+                    item["failing"] = f"{e.status}: {' '.join(str(e.detail).split())}"[:300]
+                    part = f.with_suffix(".part")
+                    with contextlib.suppress(OSError):          # the mark is for the log; the write itself is kept
+                        part.write_text(json.dumps(item), encoding="utf-8")
+                        os.replace(part, f)
+                    self.held.append({"lane": lane, "path": item["path"], "since": item["failing_since"],
+                                      "why": item["failing"]})
+                    continue
 
                 bad = self.dir / "refused"
                 bad.mkdir(exist_ok=True)
@@ -260,12 +309,16 @@ def run_forever(api, snapshots: Path | None, log=print, every: float = 180.0) ->
     """The laptop's background loop: replay the outbox, refresh the working copy, and
     keep the snapshots current. Quiet while the server is unreachable."""
     from .client import ApiError, Offline
-    sync, outbox, last_mirror = Sync(api), Outbox(), 0.0
+    sync, outbox, last_mirror, told_held = Sync(api), Outbox(), 0.0, 0.0
     while True:
         try:
             sent, refused = outbox.flush(api)
             if sent or refused:
                 log(f"outbox: {sent} stored on {settings.server()}, {refused} refused (kept in outbox/refused)")
+            note = held_note(outbox.held, settings.server())
+            if note and time.time() >= told_held:
+                log(note)
+                told_held = time.time() + 600       # said again every ten minutes while it lasts
             n = sync.pull()
             if n:
                 log(f"working copy: {n} file(s) updated")

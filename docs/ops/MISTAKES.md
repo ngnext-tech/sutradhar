@@ -662,3 +662,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the standby page shows each ticket with the writes queued on that machine applied, an agent's offline question included, but its Answer said only the server's event number from before them. Replayed in order, the agent's change landed first and his Answer to that very question was refused.
 - Wrong model: "the version a page shows is the server's last version"; a page that merges local, unsent changes shows a version the server never numbered.
 - Rule: an approval names exactly what the page showed, local parts included; the check compares against that, not against the nearest number at hand.
+
+## 2026-12-12: "try again later" without a limit on what waits
+
+- Expected: an Answer the server failed on is kept and sent again, and nothing else suffers.
+- Happened: once a server failure kept the write instead of setting it aside, a failure that lasted (a missing permission) held the head of the outbox: every write behind it waited, every new write from that machine queued though the server answered, and the log said nothing because nothing was sent or refused.
+- Wrong model: "keep it in order" meant one order for everything; only writes on the same ticket or thread need it.
+- Rule: a retry keeps what depends on it waiting and nothing more, and says each round what it is waiting on.

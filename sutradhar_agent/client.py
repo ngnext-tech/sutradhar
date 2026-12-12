@@ -102,12 +102,12 @@ class Client:
         an outbox (NG_NEXT_SUTRADHAR_OUTBOX=1), the write waits there and is replayed later, in order."""
         if os.environ.get("NG_NEXT_SUTRADHAR_OUTBOX") != "1":
             return self.call("POST", path, envelope)
-        from .local import Outbox
+        from .local import Outbox, lane_of
         box = Outbox()
         try:
             if box.pending():
                 box.flush(self)                  # older writes first
-            if not box.pending():
+            if not box.waits(lane_of(envelope)):     # nothing kept in its lane (its ticket, its thread): sent now
                 return self.call("POST", path, envelope)
         except Offline:
             pass
