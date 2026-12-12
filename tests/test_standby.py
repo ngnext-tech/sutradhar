@@ -307,6 +307,25 @@ def test_an_answer_names_the_queued_writes_its_page_showed(site):
     assert fetch(client, "T-0007", "answer", "Yes", seen="12+not-an-id").status_code == 409     # not a write's id
 
 
+def test_a_queued_write_cannot_set_the_version_the_page_shows(site):
+    """An agent offline on this machine queued `sut set T-0007 _seq=99999`: applying the queued change to the page
+    overwrote the page's own version mark, so his Answer said he had read event 99999, and the server took it against a
+    question changed at event 20. A queued change sets the ticket's fields only, never the page's own marks."""
+    from sutradhar_agent import local
+    from sutradhar_db import signing
+    standby, client, root, _ = site
+    register(standby)
+    (root / "state").mkdir(exist_ok=True)
+    (root / "state" / "sync.json").write_text(json.dumps({"cursor": "", "reserved": [], "seqs": {"T-0007": 12}}), encoding="utf-8")
+    agent = uuid.uuid4()
+    local.Outbox().add("/api/events", {"body": signing.make_body("helper", "T-0007", "ticket.changed", {
+        "set": {"_seq": 99999, "_seen": "99999", "_queued": [], "next_step": "Deploy?"}}, event_id=agent), "sig": "", "key_id": ""})
+    t = standby.tickets()["T-0007"]
+    assert t["_seq"] == 12 and t["_seen"] == f"12+{agent}" and t["next_step"] == "Deploy?" and len(t["_queued"]) == 1
+    page = client.get("/ticket/T-0007").text
+    assert f'name="seen" value="12+{agent}"' in page and 'value="99999' not in page   # the write is listed, not taken as his version
+
+
 def test_a_standby_updated_on_disk_but_not_restarted_takes_no_answer(site, monkeypatch):
     """A standby left running through an update kept the code it started with: one from before answers started work
     recorded his Answer only, the ticket stayed open with nothing queued, and nothing said so. A standby whose files

@@ -207,7 +207,9 @@ def tickets() -> dict[str, dict]:
         elif t is None:
             continue
         elif e["kind"] == "ticket.changed":
-            t.update(e["payload"]["set"])
+            # A field of the ticket, never this page's own marks: a queued `sut set T-x _seq=99999` would otherwise
+            # make the page, and the Answer given on it, claim a version of the ticket he never read.
+            t.update({k: v for k, v in (e["payload"].get("set") or {}).items() if not str(k).startswith("_")})
         t["_queued"].append(e)
     for t in out.values():
         # What this page shows, said in its Answer: the event number of the last refresh, and the queued writes of
