@@ -215,11 +215,11 @@ def test_the_database_document_names_what_an_answer_carries():
 
 
 def test_each_known_limit_the_state_file_names_is_stated_where_it_points():
-    """The state file pointed a limit left for 0.9.85 at a document that did not hold it; and the check passed while
+    """The state file pointed a limit left for a later release at a document that did not hold it; and the check passed while
     the named limit's own sentence was gone, if any other sentence of the document named the version. Each limit in
     the state file carries a mark, and each document it names holds that mark at the sentence that states it."""
     now = (REPO / "docs" / "state" / "NOW.md").read_text(encoding="utf-8")
-    m = re.search(r"Known limits, to be lifted in (\d+\.\d+\.\d+): (.*?)\. (?:Then|Release|Found)", now, re.S)
+    m = re.search(r"Known limits, to be lifted in (a later release|\d+\.\d+\.\d+): (.*?)\. (?:Then|Release|Found)", now, re.S)
     assert m, "NOW.md has no known-limits sentence"
     version, text = m.group(1), m.group(2)
     for part in text.split("; "):

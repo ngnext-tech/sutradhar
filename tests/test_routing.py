@@ -392,7 +392,7 @@ def test_the_fast_model_respects_the_never_list(data, monkeypatch):
 
 
 def test_a_broader_rule_before_the_rule_for_reviews_hides_its_ceiling_and_the_document_says_so(data):
-    """Known limit, to be lifted in 0.9.85: only the first rule of his that covers a review is read. A rule with no
+    """Known limit, to be lifted in a later release: only the first rule of his that covers a review is read. A rule with no
     kind before the rule for reviews covers the review first, names no effort, and the review's ceiling is lost. The
     routing document says so where it promises the ceiling; when the limit is lifted, the test and that text change."""
     from pathlib import Path
@@ -404,6 +404,6 @@ def test_a_broader_rule_before_the_rule_for_reviews_hides_its_ceiling_and_the_do
         {"scope": {"kind": "codereview"}, "use": {"effort": "medium"}, "owner_words": words}]), encoding="utf-8")
     assert routing.review_effort(3, sonnet, agent="reviewer") == ("high", "")
     doc = (Path(__file__).resolve().parent.parent / "docs" / "ROUTING.md").read_text(encoding="utf-8")
-    assert "to be lifted in 0.9.85: only the first of his rules that covers a review is read" in doc
+    assert "to be lifted in a later release: only the first of his rules that covers a review is read" in doc
     assert "Put a rule for reviews before any broader rule." in doc
 

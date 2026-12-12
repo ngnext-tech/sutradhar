@@ -28,7 +28,7 @@ An agent like the others: a profile in `agents/`, with `chief: true` in its head
 - An **Answer** on a ticket that no agent has worked yet (no job on it, no chat turn of his bound to it) goes to the chief, as
   one job carrying the ticket (since 0.9.84, `docs/INTAKE.md` section 5). With several chiefs, the first by name; with none,
   the Answer is refused and the ticket stays on his list as it was, so it is not sent to nobody. <!-- limit:away-runner-answer --> What is not guaranteed
-  (known limit, to be lifted in 0.9.85): when the agent's runner (the chief's, or the last worker's) is away, the job
+  (known limit, to be lifted in a later release): when the agent's runner (the chief's, or the last worker's) is away, the job
   waits for it, and the ticket stays open and off his Waiting list until that runner takes the job; nothing brings it
   back sooner (`docs/INTAKE.md`, Limits).
 

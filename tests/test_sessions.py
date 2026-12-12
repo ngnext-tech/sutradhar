@@ -732,3 +732,102 @@ def test_a_proof_run_that_shows_nothing_is_said_once_in_the_log(monkeypatch, tmp
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "gate_unproven")
     calls = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "prove_gate"]
     assert calls and any(k.arg == "say" and getattr(k.value, "id", "") == "log" for k in calls[0].keywords)
+
+
+def test_a_test_run_refused_for_a_limit_that_resets_is_not_blamed_on_the_check(monkeypatch, tmp_path):
+    """0.9.85: a tool at its usage limit refused the proof's first test run before any command. The reason blamed the
+    check ("was not called... a CLI update may have changed how hooks load"), was kept as failed for ten minutes, and
+    every job for that tool failed until the limit reset. A check has three outcomes: this run showed nothing. The
+    reason says the limit, with how long to wait, and is not kept, so the first job after the reset tests again."""
+    from sutradhar_agent import adapters
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+    runs = []
+    monkeypatch.setattr(adapters, "run_process", lambda *a: runs.append(a) or (
+        1, "", "ERROR: You've hit your usage limit. Try again in 2 hours."))
+    state = tmp_path / "proof.json"
+    why = adapters.prove_gate({}, state, now=1000, cli="codex")
+    assert adapters.proof_at_limit(why) == 120 and "not at fault" in why and "was not called" not in why
+    assert not adapters.proof_out_of_credits(why) and not state.exists() and len(runs) == 1
+    adapters.prove_gate({}, state, now=1060, cli="codex")
+    assert len(runs) == 2                                              # not kept: asked again by the next job
+    # a refusal that is neither a limit nor credits is still the check's fault, and kept
+    monkeypatch.setattr(adapters, "run_process", lambda *a: runs.append(a) or (1, "", "hooks failed to load"))
+    why = adapters.prove_gate({}, state, now=2000, cli="codex")
+    assert "was not called" in why and adapters.proof_at_limit(why) is None and state.exists()
+    assert adapters.proof_at_limit("") is None and adapters.proof_at_limit(adapters.credits_reason("codex", "1", "x")) is None
+
+
+class ReviewApi:
+    """The console as a review job's runner sees it, without a database: what was asked, and whose the claim is."""
+    url = "http://x"
+
+    def __init__(self):
+        self.asked, self.mine = [], True
+
+    def call(self, method, path, data=None, timeout=30):
+        self.asked.append((path.rsplit("/", 1)[-1], data))
+        if path.endswith("/choose"):
+            return {"cli": "codex", "model": "", "how": "another tool", "why": ""}
+        if path.endswith("/heartbeat"):
+            return {"ok": self.mine, "attempts": 0}
+        return {"ok": True, "minutes": (data or {}).get("minutes"), "line": ""}
+
+    def count(self, what):
+        return sum(1 for name, _ in self.asked if name == what)
+
+
+def review_job(tmp_path):
+    import io
+    import tarfile
+    import uuid
+    (tmp_path / "trees").mkdir(exist_ok=True)
+    arc = tmp_path / "trees" / "t.tar.gz"
+    with tarfile.open(arc, "w:gz") as tf:
+        info = tarfile.TarInfo("a.txt")
+        info.size = 2
+        tf.addfile(info, io.BytesIO(b"a\n"))
+    return {"id": str(uuid.uuid4()), "attempts": 1, "payload": {"review": {"archive": str(arc), "ticket": "T-9", "pass": 1}}}
+
+
+def test_a_review_keeps_its_claim_while_the_check_is_proven_and_asks_before_the_reviewer_starts(monkeypatch, tmp_path):
+    """0.9.85: an ordinary job kept its claim alive while the check was proven and asked whether it was still its own
+    before the model started; a review, which takes its own branch in the runner, did neither. A proof longer than the
+    stale-job time had the sweep hand the review to a runner again while the first went on: two reviewers on one
+    commit, two verdicts."""
+    from sutradhar_agent import adapters, runner
+    api, ran, failed, done = ReviewApi(), [], [], []
+    monkeypatch.setattr(runner, "BEAT_SECONDS", 0.05)
+    monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda *a, **k: ran.append(a) or adapters.Result(True, "verdict: ship", 0))
+    seen = {}
+
+    def slow_proof(cli="claude"):
+        import time
+        time.sleep(0.4)
+        seen["beats"] = api.count("heartbeat")
+        api.mine = seen.get("mine_after", True)     # the sweep put it back anyway: the claim is no longer this runner's
+        return ""
+    monkeypatch.setattr(runner, "gate_unproven", slow_proof)
+    pr = profiles.Profile(name="r", cli="codex", cwd=str(tmp_path))
+    seen["mine_after"] = False
+    runner.handle_codereview(review_job(tmp_path), api, "runner-t", pr, None, None, 60, failed.append, done.append)
+    assert seen["beats"] >= 2                       # alive while the check was proven
+    assert ran == [] and failed == [] and done == []            # not its own any more: no reviewer, left for the server
+    seen["mine_after"] = True
+    runner.handle_codereview(review_job(tmp_path), api, "runner-t", pr, None, None, 60, failed.append, done.append)
+    assert len(ran) == 1 and failed == [] and done and done[0]["review"] == "ship"
+
+
+def test_a_review_whose_tool_is_at_its_limit_in_the_proof_is_held_not_failed(monkeypatch, tmp_path):
+    """0.9.85: the proof's refusal for a limit that resets holds the review until then; it does not fail it with
+    "the check is not shown to run"."""
+    from sutradhar_agent import adapters, runner
+    api, ran, failed = ReviewApi(), [], []
+    monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda *a, **k: ran.append(a) or adapters.Result(True, "verdict: ship", 0))
+    why = adapters.limit_reason("codex", "9.9.9", "You've hit your usage limit. Try again in 2 hours.", 120)
+    monkeypatch.setattr(runner, "gate_unproven", lambda cli="claude": why)
+    runner.handle_codereview(review_job(tmp_path), api, "runner-t", profiles.Profile(name="r", cli="codex", cwd=str(tmp_path)),
+                             None, None, 60, failed.append, lambda r: None)
+    held = [d for name, d in api.asked if name == "hold"]
+    assert ran == [] and failed == [] and len(held) == 1
+    assert held[0]["minutes"] == 120 and held[0]["how"] == "said" and held[0]["cli"] == "codex"

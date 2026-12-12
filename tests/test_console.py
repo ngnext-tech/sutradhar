@@ -4654,6 +4654,32 @@ def test_a_tool_out_of_credits_in_the_proof_of_the_check_is_held_not_blamed_on_t
             c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
 
 
+def test_a_tool_at_its_limit_in_the_proof_of_the_check_is_held_until_the_reset_not_failed(site, monkeypatch):
+    """0.9.85: a proof of the check refused because the tool was at a usage limit that resets failed the job and blamed
+    the check, for every job of that tool until the reset. It is held until the limit resets, as a run that met the
+    limit is."""
+    client, console, remote, _ = site
+    from sutradhar_agent import adapters, runner
+    api = Via(client, remote["runner-t"])
+    why = adapters.limit_reason("claude", "9.9.9", "You've hit your usage limit. Try again in 2 hours.", 120)
+    monkeypatch.setattr(runner, "gate_unproven", lambda cli="claude": why)
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: None)
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "x"})
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    try:
+        runner.handle(job, api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            j = c.execute("select state, result, not_before > now() + interval '100 minutes' as later from jobs where id = %s",
+                          (jid,)).fetchone()
+        assert j["state"] == "queued" and j["result"]["held_how"] == "said" and j["later"] and "not at fault" in j["result"]["held"]
+    finally:
+        console.WINDOWS.clear()
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
+
+
 def test_a_review_asked_from_inside_a_job_does_not_wait_for_that_job(site):
     """0.9.84, found by building 0.9.84 through Sutradhar: a job asked for the review of its own ticket's change, and
     the review, connected to the job by the ticket, waited for the job while the job waited for the review. A review
@@ -5683,7 +5709,7 @@ def test_a_turn_whose_every_bound_ticket_closed_after_the_claim_is_not_run(site,
 
 
 def test_a_length_of_time_over_a_year_is_refused_and_the_settings_document_says_so(site):
-    """Known limit, to be lifted in 0.9.85: a count may be up to 100,000,000, but a length of time typed with its unit
+    """Known limit, to be lifted in a later release: a count may be up to 100,000,000, but a length of time typed with its unit
     is refused past a year, so "9000 hours" (32,400,000 seconds) is refused. The settings document says so beside the
     range; when the limit is lifted, the test and that text change together."""
     _, console, _, _ = site

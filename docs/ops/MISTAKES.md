@@ -886,3 +886,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: each pass found another line a shell would not run that the reading still marked (a program named like python, a path in other letters, &, quoting, NAME=value, comments, wrapper flags), and one fix stopped wrapped commands being read at all.
 - Wrong model: "one more case and the reading is exact"; no reading short of the shell itself is exact.
 - Rule: say what a heuristic is (a best reading) and what it cannot catch, test the forms the system itself issues, and keep the safety elsewhere (here, the first test run and the file the command would make).
+
+## 2026-12-12: a keep-alive added to one branch and not to its twin
+
+- Expected: a job's claim is kept alive while the check is proven, and the runner asks whether the job is still its own before a model starts, for every kind of job.
+- Happened: both were added to the ordinary path of the runner. A code review leaves that path earlier, for its own handler, and had neither; the same release made the proof run after every update and every ten minutes while unsure, so a review could be silent for longer than the stale-job time, be put back, and be read by two runners. The document said "a runner keeps its claim alive while it proves the check", which was true of one branch.
+- Wrong model: "the job path has it"; there were two job paths, and the document described the function, not what a reader would take it to cover.
+- Rule: when a guard goes into a path, list every branch that leaves the path before the guard and give each the guard or a written reason; put the guard in one shared function both call, and test each branch.
+
+## 2026-12-12: a three-outcome rule applied to the second step and not the first
+
+- Expected: a test run that shows nothing either way fails no work as the check's fault.
+- Happened: the proof's second run had the three outcomes (stops the call, ran the call, showed nothing). The first run had two and a special case for credits: a refusal for a usage limit that resets was read as "the check was not called", kept for ten minutes, and failed every job for that tool until the reset, sending the owner after a hook-loading change that had not happened.
+- Wrong model: "credits is the one refusal that is not the check's"; any refusal before the command shows nothing about the check.
+- Rule: when one step of a check gets a "showed nothing" outcome, give every step of it the same three, and decide for each what showing nothing does there (here: the first run holds the job, the second lets it go on).

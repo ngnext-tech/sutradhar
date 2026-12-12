@@ -407,6 +407,26 @@ def proof_out_of_credits(reason: str) -> bool:
     return CREDITS_PROOF in (reason or "")
 
 
+LIMIT_PROOF = "is at a usage limit, so its test of the check before commands could not run"
+LIMIT_PROOF_WAIT = re.compile(r"run again in about (\d+) minutes")
+
+
+def limit_reason(cli: str, ver: str, said: str, minutes: int) -> str:
+    """Why no work starts when the test run was refused for a usage limit that resets: said as the limit, with how
+    long to wait, not as the check."""
+    return (f"the {cli} CLI ({ver}) on this machine {LIMIT_PROOF}: the limit resets by itself, and the test is run again "
+            f"in about {int(minutes)} minutes. The check itself is not at fault. The CLI said: {' '.join(said.split())[-100:]}")
+
+
+def proof_at_limit(reason: str) -> int | None:
+    """The minutes to wait when a failed proof was a usage limit's refusal, not the check's: such work is held until
+    the limit resets, not failed. None when that is not why."""
+    if LIMIT_PROOF not in (reason or ""):
+        return None
+    m = LIMIT_PROOF_WAIT.search(reason)
+    return int(m.group(1)) if m else 30
+
+
 def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str = "claude", say=None) -> str:
     """Proof that the CLI on this machine really calls the check, in the way jobs
     are run. A test call that the check must stop is issued; the check leaves a mark; no
@@ -442,6 +462,10 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
         if not ok and limits.out_of_credits(tail):
             # The test run never reached a command: the account refused it. That is no fault of the check.
             reason = credits_reason(cli, ver, tail)
+        elif not ok and limits.said_limit(tail):
+            # Refused for a usage limit that resets (or a rate limit, an overloaded service): the run showed nothing
+            # about the check. Only a shown fault stops work as the check's; this waits for the reset.
+            reason = limit_reason(cli, ver, tail, limits.reset_minutes(tail, now))
         if ok:
             # 2. A check that fails as it starts must stop the call too, and the call must be shown to have reached it.
             # A stand-in for the check, first on the path the hook's Python reads, stops every call with an error, as the
@@ -479,8 +503,9 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
                           + ("did not finish in time" if code == -9 else f"ended with code {code}" if code != 0
                              else "ended without calling the check before its command (the model may not have tried it)")
                           + f", so it did not show that a check which fails as it starts stops a call. It said: {tail[-200:]}")
-    if proof_out_of_credits(reason):
-        return reason           # not kept: once credits are added (Try now), the next job tests the check again at once
+    if proof_out_of_credits(reason) or proof_at_limit(reason) is not None:
+        # Not kept: once credits are added (Try now), or the limit has reset, the next job tests the check again at once.
+        return reason
     if unsure and not st.get("unsure"):
         # Said once, in the runner's log, when it starts to show nothing, not at every try: it is asked again every ten
         # minutes until a run shows one or the other, two test runs each time.

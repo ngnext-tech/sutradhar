@@ -96,11 +96,11 @@ the path (`docs/GATE.md`, limits).
 
 The same submission sent again (its response lost, the button pressed twice) starts nothing, on either console, while
 the page's script runs; on the standby it is then one signed write, whatever is retried. <!-- limit:plain-forms --> With the script off (known
-limit, to be lifted in 0.9.85) the forms carry no submission id, on either console: the same form sent again after a
+limit, to be lifted in a later release) the forms carry no submission id, on either console: the same form sent again after a
 lost response is a second write, and can start a second job (on the main console, once the first job has ended with the
 ticket still open; on the standby, once a runner has taken the first). A new Answer while the job of his earlier one is waiting to run (not started yet, held for a limit, or put back)
 replaces that job; the new job is shown the ticket's last eight log lines, which hold his earlier words unless more
-than eight entries came after them (it can read the rest with `sut ticket`), and is not told them otherwise. <!-- limit:question-replaces-go-ahead --> Known limit, to be lifted in 0.9.85:
+than eight entries came after them (it can read the rest with `sut ticket`), and is not told them otherwise. <!-- limit:question-replaces-go-ahead --> Known limit, to be lifted in a later release:
 when the new Answer is a question, the replacing job only answers it, so the earlier go-ahead waits for his
 next word. Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
 begun cancels that job, and the ticket says so; a runner never takes such a job. The same holds for the other way
@@ -136,7 +136,7 @@ work on a ticket in this sense.
 
 The answer read for all this is the runner's note of it on the ticket, or, when that note could not be written even
 after three tries (the server's own trouble), the whole answer the runner kept in the job's result; the runner's
-1,500-character cut only when neither exists. <!-- limit:long-answer-in-part --> Not guaranteed yet (known limit, to be lifted in 0.9.85): when the
+1,500-character cut only when neither exists. <!-- limit:long-answer-in-part --> Not guaranteed yet (known limit, to be lifted in a later release): when the
 runner's machine has no network as it writes the note, the note waits in its outbox and the job counts it as written,
 so the console reads only the 1,500-character cut, and does not read the note for something outbound when it arrives
 later. When all three tries failed, the console reads the whole kept answer but puts only its first 1,500 characters on
@@ -153,14 +153,14 @@ for days.
   name another in a chat.
 - <!-- limit:away-runner-answer --> A job his Answer started whose agent's runner is away waits for that runner; until it takes the job, the ticket
   stays open and off his Waiting list, and nothing brings it back sooner. The sweep brings a ticket back only for a
-  job that has ended while other work on the ticket was not moving. Known limit, to be lifted in 0.9.85.
+  job that has ended while other work on the ticket was not moving. Known limit, to be lifted in a later release.
 - <!-- limit:failed-claim-worker --> Who "last worked" a ticket counts a job that was claimed and failed before its model started: a call another
   writer queued on the ticket for agent B, failing at once, makes his next Answer go to B. Known limit, to be lifted
-  in 0.9.85.
+  in a later release.
 - <!-- limit:already-sent --> On the main console, a Yes to a new question sent while the job of his previous Yes still runs can be answered
-  "Already sent" before the new version is checked. Known limit, to be lifted in 0.9.85.
+  "Already sent" before the new version is checked. Known limit, to be lifted in a later release.
 - A ticket taken off a queued chat turn's binding stays among that turn's links (set when it was queued), so new work on
-  the ticket waits for the turn, even while the turn's runner is away. Known limit, to be lifted in 0.9.85.
+  the ticket waits for the turn, even while the turn's runner is away. Known limit, to be lifted in a later release.
 
 - Binding covers tickets. An approval card is answered on the waiting page, where it is already tied to the exact action.
 - "Pending in this thread" means tickets the agent itself put in his hands. A ticket another writer made waiting is answered on the waiting page.

@@ -172,6 +172,57 @@ def held_for_credits(api: Client, jid: str, cli: str, model: str, unproven: str)
     return bool(held.get("ok"))
 
 
+def held_for_limit(api: Client, jid: str, cli: str, model: str, unproven: str) -> bool:
+    """A proof of the check refused because the tool is at a usage limit that resets: the job is held until then, as a
+    run that met the limit is, not failed as if the check were at fault. False when that is not why, or the console
+    said no."""
+    minutes = adapters.proof_at_limit(unproven)
+    if minutes is None:
+        return False
+    held = api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": minutes, "cli": cli, "model": model, "how": "said",
+                                                      "reason": unproven[-200:]})
+    if held.get("ok"):
+        log(f"job {jid[:8]} held for {minutes} minutes: {cli} is at a usage limit, so the check could not be tested; "
+            "the check is not at fault")
+    return bool(held.get("ok"))
+
+
+def held_not_failed(api: Client, jid: str, cli: str, model: str, unproven: str) -> bool:
+    """Whether an unproven check was the tool's account or limit refusing the test run, and the job is now held for
+    it. Every path that proves the check for a job asks this before it fails the job."""
+    return held_for_credits(api, jid, cli, model, unproven) or held_for_limit(api, jid, cli, model, unproven)
+
+
+def proven_keeping_claim(api: Client, jid: str, cli: str) -> str:
+    """`gate_unproven` for a claimed job, its claim kept alive meanwhile: the proof's test runs can take minutes, longer
+    than the time after which the sweep puts a silent job back and another runner takes it."""
+    proving = threading.Event()
+
+    def keep_claim() -> None:
+        while not proving.wait(BEAT_SECONDS):
+            try:
+                api.call("POST", f"/api/jobs/{jid}/heartbeat")
+            except (ApiError, Offline):
+                pass
+    threading.Thread(target=keep_claim, daemon=True).start()
+    try:
+        return gate_unproven(cli)
+    finally:
+        proving.set()
+
+
+def still_mine(api: Client, job: dict, data: dict | None = None) -> bool:
+    """Asked just before a model starts: whether the server holds the job as this runner's claim of this attempt. Not
+    so when it was put back after a heartbeat went missing, cancelled, taken again (by this runner too), or the
+    server could not say: running it then could do the same work twice."""
+    try:
+        mine = api.call("POST", f"/api/jobs/{job['id']}/heartbeat", data)
+    except (ApiError, Offline):
+        return False
+    return (isinstance(mine, dict) and mine.get("ok") is True
+            and int(mine.get("attempts") or 0) in (0, int(job.get("attempts") or 0)))
+
+
 HELPER_SAID: dict = {"why": None}
 
 
@@ -952,8 +1003,28 @@ def review_lens(rv: dict) -> str:
 
 
 def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: int, fail, finish) -> None:
-    """A review of a change (docs/REVIEW.md): unpack it into a folder of its own, run the reviewer read-only,
-    report the verdict. A review asked for while every tool was near its limit asks again who can do it now."""
+    """A review of a change (docs/REVIEW.md), its claim kept alive from the first step to the last: choosing the
+    reviewer, proving the check for its tool (minutes), unpacking and the reviewer's run. Until 0.9.85 it was alive
+    only once the reviewer ran, so a long proof had the sweep hand the review to a runner a second time."""
+    stop = threading.Event()
+
+    def beat() -> None:                 # alive, so the review is not handed to another runner as stale
+        while not stop.wait(BEAT_SECONDS):
+            try:
+                api.call("POST", f"/api/jobs/{job['id']}/heartbeat")
+            except (ApiError, Offline):
+                pass
+
+    threading.Thread(target=beat, daemon=True).start()
+    try:
+        return review_change(job, api, name, pr, me, run, timeout, fail, finish)
+    finally:
+        stop.set()
+
+
+def review_change(job: dict, api: Client, name: str, pr, me, run, timeout: int, fail, finish) -> None:
+    """The review itself: unpack the change into a folder of its own, run the reviewer read-only, report the verdict.
+    A review asked for while every tool was near its limit asks again who can do it now."""
     jid, p = job["id"], job.get("payload") or {}
     rv = p.get("review") or {}
 
@@ -973,8 +1044,8 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
     if pick["cli"] not in adapters.ADAPTERS:
         return failed(f"no adapter for {pick['cli']!r} on {name}")
     unproven = gate_unproven(pick["cli"])      # as for any agent work: the check must be shown to run for this tool
-    if unproven and held_for_credits(api, jid, pick["cli"], pick.get("model") or "", unproven):
-        return                                  # the tool's account is empty: the review moves to another tool
+    if unproven and held_not_failed(api, jid, pick["cli"], pick.get("model") or "", unproven):
+        return                  # the tool's account is empty (the review moves to another tool) or it is at its limit
     if unproven:
         return failed(f"the check before commands is not shown to run for {pick['cli']} on {name}: {unproven}")
     pr = dataclasses.replace(pr, cli=pick["cli"], model=pick["model"], effort=str(pick.get("effort") or ""), mode="")
@@ -1035,16 +1106,11 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
                               "NG_NEXT_SUTRADHAR_REVIEW": "1",      # the check refuses every step, even offline
                               "PYTHONPATH": str(REPO), "PATH": str(REPO / "bin") + os.pathsep + os.environ.get("PATH", "")})
     log(f"job {jid[:8]} reviews {rv.get('ticket')} (pass {rv.get('pass')}) with {pr.cli}{' ' + pr.model if pr.model else ''} in {folder}")
-    stop = threading.Event()
-
-    def beat() -> None:                 # alive, so the review is not handed to another runner as stale
-        while not stop.wait(30):
-            try:
-                api.call("POST", f"/api/jobs/{jid}/heartbeat")
-            except (ApiError, Offline):
-                pass
-
-    threading.Thread(target=beat, daemon=True).start()
+    if not still_mine(api, job):
+        # As for any job: the proof of the check and the unpacking can take minutes. A review the server no longer
+        # holds as this runner's claim of this attempt is not read here: another runner may be reading it already.
+        log(f"job {jid[:8]} is not shown to be this runner's claim of attempt {job.get('attempts')}; the review is not run")
+        return
     rid = str(uuid.uuid4())
     try:                                # a review is a run like any other: recorded, with its tool and its outcome
         api.call("POST", "/api/runs", {"id": rid, "job_id": jid, "ticket": rv.get("ticket"), "agent": pr.name,
@@ -1055,8 +1121,6 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
         res = run(pr, prompt, str(folder), env, timeout)
     except FileNotFoundError as e:
         res = adapters.Result(False, "", 127, error=str(e))
-    finally:
-        stop.set()
     if rid:
         try:
             api.call("POST", f"/api/runs/{rid}/end", {"exit_code": res.exit_code, "transcript_path": res.transcript,
@@ -1228,20 +1292,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         pr = dataclasses.replace(pr, mode=WRITE_MODE.get(pr.cli, ""))
     # No agent work unless the check is shown to be called by this CLI. Its test runs can take minutes: the claim is
     # kept alive meanwhile, so the sweep does not put the job back and hand it to another runner while it is proven.
-    proving = threading.Event()
-
-    def keep_claim() -> None:
-        while not proving.wait(BEAT_SECONDS):
-            try:
-                api.call("POST", f"/api/jobs/{jid}/heartbeat")
-            except (ApiError, Offline):
-                pass
-    threading.Thread(target=keep_claim, daemon=True).start()
-    try:
-        unproven = gate_unproven(pr.cli)
-    finally:
-        proving.set()
-    if unproven and held_for_credits(api, jid, pr.cli, pr.model, unproven):
+    unproven = proven_keeping_claim(api, jid, pr.cli)
+    if unproven and held_not_failed(api, jid, pr.cli, pr.model, unproven):
         return
     if unproven:
         return fail(unproven)
@@ -1356,12 +1408,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
         prompt = again(ask, p, pr, job)
         log(f"job {jid[:8]} continues the {pr.cli} session {str(st['session'])[:8]} of {thread}")
-    try:
-        mine = api.call("POST", f"/api/jobs/{jid}/heartbeat", {"cwd": cwd})
-    except (ApiError, Offline):
-        mine = None
-    if not (isinstance(mine, dict) and mine.get("ok") is True
-            and int(mine.get("attempts") or 0) in (0, int(job.get("attempts") or 0))):
+    if not still_mine(api, job, {"cwd": cwd}):
         # Not shown to be this runner's claim of this attempt (put back after a heartbeat went missing, cancelled,
         # taken again, by this runner too, or the server could not say): running it now could do the same work twice.
         # Left as it is: the server puts a job back whose heartbeat stops, and an attempt it holds runs then.
