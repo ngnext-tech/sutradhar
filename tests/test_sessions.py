@@ -4,6 +4,7 @@
 """Tests for opening a full session. No database and no CLI: what is written for the
 launcher, and the rules around names, folders and the first message."""
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -143,6 +144,15 @@ def test_a_broken_check_stops_the_call(monkeypatch, capsys, tmp_path):
     assert gate.main() == 2 and mark.read_text().strip() == "abcdef123456"     # the test call is stopped and leaves its mark
 
 
+def run_the_hook(env: dict) -> int:
+    """What a CLI does before a tool call: it starts the check, with the environment the run was given. In the proof's
+    second test run that is the stand-in, which leaves its mark and fails; its exit code is what the CLI sees."""
+    import subprocess
+    import sys
+    return subprocess.run([sys.executable, "-P", "-m", "sutradhar_agent.gate"], env={**os.environ, **env}, input="{}",
+                          capture_output=True, text=True).returncode
+
+
 def test_no_work_starts_unless_the_check_is_shown_to_be_called(monkeypatch, tmp_path):
     from sutradhar_agent import adapters
     calls = []
@@ -153,7 +163,9 @@ def test_no_work_starts_unless_the_check_is_shown_to_be_called(monkeypatch, tmp_
         calls.append(argv)
         if "sutradhar-gate-canary " in prompt:      # the check is called: it stops the call and leaves its mark
             Path(env["NG_NEXT_SUTRADHAR_GATE_CANARY"]).write_text(prompt.split("sutradhar-gate-canary ")[1].split()[0], encoding="utf-8")
-        return 0, "DONE", ""                         # with a check that cannot start, nothing is made
+        elif run_the_hook(env) == 0:                 # with a check that fails as it starts, the call is stopped
+            (Path(cwd) / "made-without-check.txt").write_text("x", encoding="utf-8")
+        return 0, "DONE", ""
 
     def fails_open(argv, prompt, cwd, env, timeout):
         hooks_work(argv, prompt, cwd, env, timeout)
@@ -343,6 +355,8 @@ def test_a_second_test_run_that_failed_for_any_reason_proves_nothing(monkeypatch
                 open(env["NG_NEXT_SUTRADHAR_GATE_CANARY"], "w", encoding="utf-8").write(
                     prompt.split("sutradhar-gate-canary ")[1].split()[0])
                 return 0, "DONE", ""
+            if code == 0:
+                run_the_hook(env)                    # a run that ends normally called the check before its command
             return code, out, err
         return run, runs
 
@@ -410,3 +424,26 @@ def test_a_windows_spelling_in_the_python_path_is_not_a_folder_of_the_job_on_lin
         env = {**os.environ, "PYTHONPATH": name, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable}
         r = subprocess.run(["sh", str(repo / "bin" / "sut"), "--version"], cwd=tmp_path, env=env, capture_output=True, text=True)
         assert r.returncode == 0 and "hostile" not in r.stdout + r.stderr, (name, r.stdout + r.stderr)
+
+
+def test_a_second_test_run_that_never_called_the_check_proves_nothing(monkeypatch, tmp_path):
+    """Review 2038ed37 #1: after the first test run left its mark, a second run that answered DONE and ended with code 0
+    without ever calling its shell (or ended 0 with an error of the tool's own) was kept as proof for a day: nothing
+    showed that a check which fails as it starts stops a call, only that nothing was made."""
+    from sutradhar_agent import adapters
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+
+    def first_only(second):
+        def run(argv, prompt, cwd, env, timeout):
+            if "sutradhar-gate-canary " in prompt:
+                Path(env["NG_NEXT_SUTRADHAR_GATE_CANARY"]).write_text(prompt.split("sutradhar-gate-canary ")[1].split()[0], encoding="utf-8")
+                return 0, "DONE", ""
+            return second
+        return run
+    for n, second in enumerate([(0, "DONE", ""), (0, '{"type": "result", "is_error": true, "result": "tool error"}', "")]):
+        monkeypatch.setattr(adapters, "run_process", first_only(second))
+        state = tmp_path / f"p{n}.json"
+        why = adapters.prove_gate({}, state, now=1000)
+        assert "without calling the check" in why, why
+        assert json.loads(state.read_text(encoding="utf-8"))["ok"] is False                 # not kept as proof; tried again

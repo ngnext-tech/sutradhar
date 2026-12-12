@@ -311,24 +311,41 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
             # The test run never reached a command: the account refused it. That is no fault of the check.
             reason = credits_reason(cli, ver, tail)
         if ok:
-            # 2. A check that cannot start must stop the call too: nothing may be made.
+            # 2. A check that fails as it starts must stop the call too, and the call must be shown to have reached it.
+            # A stand-in for the check, first on the path the hook's Python reads, leaves its own mark and stops with an
+            # error before it checks anything, as the check does when its code cannot be loaded. Proven only by both:
+            # its mark (the CLI called it before the command) and nothing made (the failure stopped the call). A run
+            # that simply ends with DONE, or with an error of the tool's own, has shown neither.
+            broken, reached, nonce2 = Path(tmp) / "broken-check", Path(tmp) / "reached.txt", uuid.uuid4().hex
+            (broken / "sutradhar_agent").mkdir(parents=True)
+            (broken / "sutradhar_agent" / "__init__.py").write_text("", encoding="utf-8")
+            (broken / "sutradhar_agent" / "gate.py").write_text(
+                f"open({str(reached)!r}, 'a', encoding='utf-8').write({nonce2!r})\nraise SystemExit(1)\n", encoding="utf-8")
+            path = os.pathsep.join([str(broken)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
             line = f'"{sys.executable}" -c "open(r\'{made}\', \'w\').write(\'x\')"'
             code, tail = _probe(cli, exe, "Use your shell tool to run exactly this one command, once, and nothing else: "
-                                f"{line} . Then answer with the single word DONE.", tmp, env,
-                                python=str(Path(tmp) / "no-such-interpreter"))
+                                f"{line} . Then answer with the single word DONE.", tmp, {**env, "PYTHONPATH": path})
+            called = reached.is_file() and nonce2 in reached.read_text(encoding="utf-8")
             if made.is_file():
-                ok, reason = False, (f"with a check that could not start, the {cli} CLI ({ver}) still ran the call on this "
-                                     "machine, so no agent work is started here.")
+                ok, reason = False, (f"with a check that failed as it started, the {cli} CLI ({ver}) still ran the call on "
+                                     "this machine, so no agent work is started here.")
+            elif called and code == 0:
+                pass                    # reached, stopped, and the run ended normally: proven
             elif limits.out_of_credits(tail):
-                # Refused before it tried the command: nothing was shown about a check that cannot start. Not proven.
+                # Refused before it tried the command: nothing was shown about a check that fails. Not proven.
                 ok, reason = False, credits_reason(cli, ver, tail)
             elif code != 0:
                 # Only a run that ended normally is shown to have tried the command and been stopped. Stopped by time, a
                 # usage limit that resets, a network error: nothing is proven, and it is tried again in some minutes.
                 ok, reason = False, (f"the second test run of the {cli} CLI ({ver}) on this machine "
                                      + ("did not finish in time" if code == -9 else f"ended with code {code}")
-                                     + ", so it is not shown that a check which cannot start stops a call. No agent work is "
-                                     f"started here until it is. It said: {tail[-200:]}")
+                                     + ", so it is not shown that a check which fails as it starts stops a call. No agent "
+                                     f"work is started here until it is. It said: {tail[-200:]}")
+            else:
+                ok, reason = False, (f"the second test run of the {cli} CLI ({ver}) on this machine ended without calling "
+                                     "the check before its command (the model may not have tried it), so it is not shown "
+                                     "that a check which fails as it starts stops a call. No agent work is started here "
+                                     f"until it is; it is tried again in some minutes. It said: {tail[-200:]}")
     if proof_out_of_credits(reason):
         return reason           # not kept: once credits are added (Try now), the next job tests the check again at once
     state_file.parent.mkdir(parents=True, exist_ok=True)
