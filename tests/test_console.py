@@ -5708,9 +5708,9 @@ def test_a_job_that_only_touched_its_ticket_and_failed_brings_it_back(site):
 
 def test_a_job_that_set_its_ticket_to_what_it_was_has_not_reported(site):
     """After his Answer, an agent recorded status=open with a progress note on a ticket that was already open (or set
-    evidence to an empty list, or wrote its old evidence in another order) and finished: naming the status at all counted
-    as reporting, and the ticket stayed off his Waiting list with nothing left working on it. Only a status other than
-    the one the ticket had, or evidence holding an item it did not hold, is an outcome."""
+    evidence to an empty list, or its old evidence in another order, or new evidence and a question asked only in its
+    answer) and finished: the ticket stayed off his Waiting list with nothing left working on it. Only a status other
+    than the one the ticket had is an outcome."""
     client, console, remote, _ = site
     helper = Via(client, remote["helper"])
 
@@ -5732,8 +5732,8 @@ def test_a_job_that_set_its_ticket_to_what_it_was_has_not_reported(site):
     assert ended("T-0995", {"set": {"evidence": ["a"]}}, before={"evidence": ["a"]}) == ["T-0995"]  # what it had
     assert ended("T-0996", {"set": {"status": "open"}}, before={"status": "waiting-owner"}) == []   # moved: decided
     assert ended("T-0997", {"set": {"status": "waiting-owner", "waiting_on": "owner"}}) == []       # in his hands
-    assert ended("T-0998", {"set": {"evidence": ["/home/n/out.txt"]}}) == []                        # new evidence
+    assert ended("T-0998", {"set": {"evidence": ["/home/n/out.txt"]}}) == ["T-0998"]    # evidence alone, still open
     assert ended("T-0999", {"set": {"evidence": ["b", "a"]}}, before={"evidence": ["a", "b"]}) == ["T-0999"]  # reordered
     assert ended("T-0960", {"set": {"evidence": ["a"]}}, before={"evidence": ["a", "b"]}) == ["T-0960"]       # fewer
-    assert ended("T-0961", {"set": {"evidence": ["b", "c"]}}, before={"evidence": ["a", "b"]}) == []          # one new
+    assert ended("T-0961", {"set": {"evidence": ["b", "c"]}}, before={"evidence": ["a", "b"]}) == ["T-0961"]  # nor new
 

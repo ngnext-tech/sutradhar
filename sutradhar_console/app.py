@@ -937,31 +937,23 @@ def waits_on(c: psycopg.Connection, jid, tid: str, waiting: bool) -> None:
 
 
 # An event that decided where its ticket stands (outcome_back): a status other than the one the ticket had just before
-# it, or evidence holding an item the ticket's evidence did not hold (the same items in another order, or fewer, are
-# nothing new). What it had is the last earlier event that gave that field (its creation or import, or a change that
-# set it).
+# it (done, in his hands, dropped, open again). Evidence alone is not: a job that gives evidence and leaves the ticket
+# open has put nothing in his hands, and a question it asked only in its answer would wait for nobody. What it had is
+# the last earlier event that gave the status (its creation or import, or a change that set it).
 REPORTED = (
     "select 1 from events e where e.ticket_id = %s and e.kind in ('ticket.changed', 'ticket.imported') "
-    "and e.writer <> %s and e.recorded_at > %s and (e.ticket_id <> %s or e.seq > %s) and ("
-    " (coalesce(e.payload->'set', e.payload->'fields') ? 'status' and coalesce(e.payload->'set', e.payload->'fields')->>'status'"
+    "and e.writer <> %s and e.recorded_at > %s and (e.ticket_id <> %s or e.seq > %s) "
+    "and coalesce(e.payload->'set', e.payload->'fields') ? 'status' and coalesce(e.payload->'set', e.payload->'fields')->>'status'"
     "   is distinct from (select coalesce(p.payload->'set', p.payload->'fields')->>'status' from events p"
     "     where p.ticket_id = e.ticket_id and p.seq < e.seq and p.kind in ('ticket.created', 'ticket.imported', 'ticket.changed')"
-    "     and coalesce(p.payload->'set', p.payload->'fields') ? 'status' order by p.seq desc limit 1))"
-    " or (jsonb_typeof(coalesce(e.payload->'set', e.payload->'fields')->'evidence') = 'array'"
-    "   and exists (select 1 from jsonb_array_elements(coalesce(e.payload->'set', e.payload->'fields')->'evidence') x"
-    "     where not coalesce((select case when jsonb_typeof(coalesce(p.payload->'set', p.payload->'fields')->'evidence') = 'array'"
-    "                                then coalesce(p.payload->'set', p.payload->'fields')->'evidence' end from events p"
-    "       where p.ticket_id = e.ticket_id and p.seq < e.seq and p.kind in ('ticket.created', 'ticket.imported', 'ticket.changed')"
-    "       and coalesce(p.payload->'set', p.payload->'fields') ? 'evidence' order by p.seq desc limit 1), '[]'::jsonb)"
-    "       @> jsonb_build_array(x)))"
-    ") limit 1")
+    "     and coalesce(p.payload->'set', p.payload->'fields') ? 'status' order by p.seq desc limit 1) limit 1")
 
 
 def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict, only: str = "") -> list[str]:
     """A job that carried a ticket has ended: make sure the ticket heard. The reason a job failed is always put on the
     ticket. When the job failed, or ended without anyone but the console setting the ticket's status or evidence since it
-    started to another status than it had or to evidence it did not have (a changed next step, the same status or an
-    empty evidence list is progress, not an outcome), its answer is put there too, and a ticket still
+    started to another status than it had (a changed next step, the same status or evidence alone is progress, not an
+    outcome), its answer is put there too, and a ticket still
     open goes back to the owner's Waiting list, with the same
     check for something outbound as any ticket put in his hands. While other work on it is still going, the job's
     outcome waits for it (waits_on): the last to end brings the ticket back and reads every held answer for something
@@ -992,10 +984,10 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
             waits_on(c, jid, tid, False)
             continue
         # The job reported when, since it started, someone other than the console decided where the ticket stands: moved
-        # its status to another than it had, or gave it evidence it did not have (a list with something in it). A status
-        # set to what it already was, an empty evidence list, a changed next step or another field alone is progress,
-        # not an outcome; and a job that failed has not reported whatever it touched, so an open ticket comes back to
-        # the owner either way. (A decision on a ticket is its status: closed, in his hands, deferred.)
+        # its status to another than it had. A status set to what it already was, evidence, a changed next step or
+        # another field alone is progress, not an outcome; and a job that failed has not reported whatever it touched, so
+        # an open ticket comes back to the owner either way. (A decision on a ticket is its status: done, in his hands,
+        # dropped.)
         heard = state != "failed" and c.execute(REPORTED, (tid, S.console.name, since, made_for.get("ticket") or "", after)).fetchone()
         busy = work_waiting(c, tid, but=jid, running=True)
         said, noted = final_answer(c, tid, j, result)
