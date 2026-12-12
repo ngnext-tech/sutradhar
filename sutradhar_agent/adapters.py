@@ -25,7 +25,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import limits
+from . import about, limits
 
 STRIP_PREFIXES = ("ANTHROPIC_", "OPENAI_", "CLAUDE")   # API keys, and markers inherited from a parent session
 
@@ -299,8 +299,9 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
     are run. A test call that the check must stop is issued; the check leaves a mark; no
     mark, no work. Returns "" when proven, else the reason no agent work may start.
 
-    Proven once per CLI version and again every day: a CLI update can change how hooks
-    are loaded, and nothing else would notice."""
+    Proven once per CLI version and per Sutradhar version, and again every day: a CLI update can change how hooks
+    are loaded, and nothing else would notice; a Sutradhar update can change what the proof asks, so a proof kept
+    by the code before it does not stand for this code's proof."""
     now = time.time() if now is None else now
     exe = find(cli)
     ver = cli_version(exe)
@@ -312,7 +313,7 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
     # A good proof holds for a day; a failed one, and a second run that showed nothing either way (unsure, which fails
     # no work), are tried again after PROOF_RETRY.
     good_for = PROOF_GOOD_FOR if st.get("ok") and not st.get("unsure") else PROOF_RETRY
-    if st.get("version") == ver and age < good_for:
+    if st.get("version") == ver and st.get("sutradhar") == about.VERSION and age < good_for:
         return "" if st.get("ok") else st.get("reason", "the check before commands is not proven on this machine")
     nonce, unsure = uuid.uuid4().hex, ""
     with tempfile.TemporaryDirectory() as tmp:
@@ -366,7 +367,7 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
     if proof_out_of_credits(reason):
         return reason           # not kept: once credits are added (Try now), the next job tests the check again at once
     state_file.parent.mkdir(parents=True, exist_ok=True)
-    state_file.write_text(json.dumps({"version": ver, "ok": ok, "at": now, "reason": reason,
+    state_file.write_text(json.dumps({"version": ver, "sutradhar": about.VERSION, "ok": ok, "at": now, "reason": reason,
                                       **({"unsure": unsure} if ok and unsure else {})}), encoding="utf-8")
     return reason
 

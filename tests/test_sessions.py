@@ -549,6 +549,32 @@ def test_a_second_test_run_that_shows_nothing_fails_no_work_and_is_tried_again(m
     assert adapters.prove_gate({}, state, now=1000 + 3 * 3600) == "" and len(runs) == 4     # held for a day
 
 
+def test_a_proof_kept_by_an_earlier_sutradhar_is_proven_again(monkeypatch, tmp_path):
+    """A proof kept good for a day was keyed on the CLI's version and its age alone. A machine that kept one under the
+    version before, whose proof asked less, ran jobs for most of a day after the update without the new proof ever
+    being asked. A proof is kept per Sutradhar version too: an update proves again at its first job."""
+    from sutradhar_agent import about, adapters
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+    runs = []
+
+    def run(argv, prompt, cwd, env, timeout):
+        runs.append(prompt)
+        if "sutradhar-gate-canary " in prompt:
+            Path(env["NG_NEXT_SUTRADHAR_GATE_CANARY"]).write_text(prompt.split("sutradhar-gate-canary ")[1].split()[0], encoding="utf-8")
+        else:
+            run_the_hook(env, prompt)
+        return 0, "DONE", ""
+    monkeypatch.setattr(adapters, "run_process", run)
+    state = tmp_path / "proof.json"
+    state.write_text(json.dumps({"version": "9.9.9", "ok": True, "at": 1000, "reason": ""}), encoding="utf-8")
+    assert adapters.prove_gate({}, state, now=1600) == "" and len(runs) == 2          # kept before this version: asked again
+    assert json.loads(state.read_text(encoding="utf-8"))["sutradhar"] == about.VERSION
+    assert adapters.prove_gate({}, state, now=2000) == "" and len(runs) == 2          # kept by this version: held
+    monkeypatch.setattr(about, "VERSION", about.VERSION + ".1")
+    assert adapters.prove_gate({}, state, now=2100) == "" and len(runs) == 4          # the next update proves again
+
+
 def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_path):
     """A review found that the stand-in check wrote its mark on every call, whatever the tool or command. A model that
     tried another tool (or the CLI that called the hook with an empty call), was refused and ended DONE left the mark
