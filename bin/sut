@@ -6,14 +6,20 @@
 # -P: the installed package, never a folder named sutradhar_agent in the current folder; this checkout is put on
 # the path instead, as sut.cmd does.
 here=$(cd "$(dirname "$0")/.." && pwd)
-sep=:
+sep=: windows=""
 # Git Bash on Windows: the Python it starts is a Windows program, which reads C:\... paths joined with ";".
-if command -v cygpath >/dev/null 2>&1; then here=$(cygpath -w "$here"); sep=';'; fi
+if command -v cygpath >/dev/null 2>&1; then here=$(cygpath -w "$here"); sep=';'; windows=1; fi
 # Only absolute entries are carried over: an empty or relative one (".") is the current folder, even under -P.
+# What is absolute depends on the Python that reads it: C:\x and \\server\share only for a Windows one. On Linux
+# those spellings are folder names relative to the current folder, so there only an entry starting with / is kept.
 keep=""
 set -f; old_ifs=$IFS; IFS=$sep
 for p in ${PYTHONPATH:-}; do
-  case "$p" in /*|[A-Za-z]:[\\/]*|[\\/][\\/]*) keep="$keep$sep$p" ;; esac
+  if [ -n "$windows" ]; then
+    case "$p" in /*|[A-Za-z]:[\\/]*|[\\/][\\/]*) keep="$keep$sep$p" ;; esac
+  else
+    case "$p" in /*) keep="$keep$sep$p" ;; esac
+  fi
 done
 IFS=$old_ifs; set +f
 PYTHONPATH="$here$keep" exec "${NG_NEXT_SUTRADHAR_PYTHON:-python3}" -P -m sutradhar_agent.cli "$@"

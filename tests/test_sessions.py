@@ -391,3 +391,22 @@ def test_the_sut_wrapper_never_imports_from_the_folder_it_is_run_in(tmp_path):
     env = {**os.environ, "PYTHONPATH": f".::{tmp_path}/no-such:relative/dir", "NG_NEXT_SUTRADHAR_PYTHON": sys.executable}
     r = subprocess.run(["sh", str(repo / "bin" / "sut"), "--version"], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert r.returncode == 0 and "hostile" not in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+def test_a_windows_spelling_in_the_python_path_is_not_a_folder_of_the_job_on_linux(tmp_path):
+    """Review 2038ed37 #12: `bin/sut` kept a UNC entry (\\\\fileserver\\tools) and a drive entry (C:\\x) on Linux, where
+    Python reads each as a folder name relative to the job's current folder: a checkout holding such a folder supplied
+    the ledger command's imports."""
+    import os
+    import subprocess
+    import sys
+    if os.name == "nt":
+        pytest.skip("the shell wrapper is run by sh")
+    repo = Path(__file__).resolve().parent.parent
+    bs = chr(92)
+    for name in (bs * 2 + "fileserver" + bs + "tools", "C:" + bs + "x"):
+        (tmp_path / name).mkdir()                       # on Linux one folder, named with backslashes
+        (tmp_path / name / "json.py").write_text("raise SystemExit('hostile json imported')\n", encoding="utf-8")
+        env = {**os.environ, "PYTHONPATH": name, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable}
+        r = subprocess.run(["sh", str(repo / "bin" / "sut"), "--version"], cwd=tmp_path, env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and "hostile" not in r.stdout + r.stderr, (name, r.stdout + r.stderr)
