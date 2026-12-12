@@ -287,7 +287,7 @@ def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "
 # A command that only names or prints it (echo NONCE, echo "python -c ...", a here-document) is stopped and leaves no
 # mark: it would have made nothing had it run.
 STAND_IN = """import json, os, re, shlex, sys
-CODE, NONCE, EXE, WINDOWS = @CODE@, @NONCE@, @EXE@, @WINDOWS@
+CODE, NONCE, EXE, WINDOWS, POWERSHELL = @CODE@, @NONCE@, @EXE@, @WINDOWS@, @POWERSHELL@
 SHELLS = ("bash", "sh", "zsh", "dash", "cmd", "powershell", "pwsh")
 WRAP = ("-c", "-lc", "-ic", "-command", "/c")
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -308,13 +308,15 @@ def split(cmd, posix):
     lx.whitespace_split = True
     return list(lx)
 
-def starts(parts, j):
-    # parts[j] is the program of the first command: nothing before it but NAME=value settings, or PowerShell's call
-    # operator alone (& "C:/.../python.exe" -c ...). A command after another (true || CMD, false && CMD, CMD2 | ...,
-    # a list) may be skipped by the shell, so it shows nothing.
-    return parts[:j] == ["&"] or all(ASSIGN.match(p) for p in parts[:j])
+def starts(parts, j, shell):
+    # parts[j] is the program of the first command: nothing before it but NAME=value settings, or, where the command
+    # is given to PowerShell, its call operator alone (& "C:/.../python.exe" -c ...); bash reads that & as a syntax
+    # error and runs nothing. A command after another (true || CMD, false && CMD, CMD2 | ..., a list) may be skipped
+    # by the shell, so it shows nothing.
+    amp = POWERSHELL and shell in ("", "powershell", "pwsh")
+    return (amp and parts[:j] == ["&"]) or all(ASSIGN.match(p) for p in parts[:j])
 
-def runs(cmd, depth=0):
+def runs(cmd, depth=0, shell=""):
     if depth > 3 or NONCE not in cmd:       # the code itself may be quoted another way inside a shell's -c
         return False
     for posix in (True, False):
@@ -326,11 +328,12 @@ def runs(cmd, depth=0):
             return False            # a here-document is data given to a program, not a command run
         for i, part in enumerate(parts):
             bare = part if posix else part.strip(chr(34) + chr(39))
-            if i < 2 or not starts(parts, i - 2):
+            if i < 2 or not starts(parts, i - 2, shell):
                 continue
             if parts[i - 1] == "-c" and bare == CODE and same_exe(parts[i - 2]):
                 return True
-            if parts[i - 1].lower() in WRAP and name(parts[i - 2]).split(".")[0] in SHELLS and runs(bare, depth + 1):
+            wrap = name(parts[i - 2]).split(".")[0]
+            if parts[i - 1].lower() in WRAP and wrap in SHELLS and runs(bare, depth + 1, wrap):
                 return True
     return False
 
@@ -346,18 +349,26 @@ raise SystemExit(1)
 """
 
 
-def stand_in(nonce: str, code: str, reached: str, exe: str = "", windows: bool | None = None) -> str:
-    """The stand-in's source for one proof run: it marks only the test command, run by `exe` (this Python)."""
+def stand_in(nonce: str, code: str, reached: str, exe: str = "", windows: bool | None = None,
+             powershell: bool = False) -> str:
+    """The stand-in's source for one proof run: it marks only the test command, run by `exe` (this Python), in the
+    form of the shell the CLI gives it to (`powershell`: the & call operator is read; elsewhere it is not)."""
     windows = os.name == "nt" if windows is None else windows
     return (STAND_IN.replace("@CODE@", repr(code)).replace("@REACHED@", repr(reached)).replace("@NONCE@", repr(nonce))
-            .replace("@EXE@", repr(exe or sys.executable)).replace("@WINDOWS@", repr(windows)))
+            .replace("@EXE@", repr(exe or sys.executable)).replace("@WINDOWS@", repr(windows))
+            .replace("@POWERSHELL@", repr(bool(powershell))))
+
+
+def powershell_cli(cli: str, windows: bool | None = None) -> bool:
+    """Whether the CLI is taken to run its shell commands through PowerShell: codex on Windows (its hooks are, seen
+    live; its shell commands are taken to be too, not yet seen live)."""
+    return (os.name == "nt" if windows is None else windows) and cli == "codex"
 
 
 def test_line(cli: str, exe: str, code: str, windows: bool | None = None) -> str:
     """The proof's second command, in the form the CLI's shell runs: codex on Windows runs its shell through PowerShell,
     where a quoted program must follow the call operator (as hook_command knows); elsewhere a plain command line."""
-    windows = os.name == "nt" if windows is None else windows
-    prefix = "& " if windows and cli == "codex" else ""
+    prefix = "& " if powershell_cli(cli, windows) else ""
     return prefix + '"' + exe + '" -c "' + code + '"'
 
 
@@ -375,7 +386,7 @@ def proof_out_of_credits(reason: str) -> bool:
     return CREDITS_PROOF in (reason or "")
 
 
-def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str = "claude") -> str:
+def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str = "claude", say=None) -> str:
     """Proof that the CLI on this machine really calls the check, in the way jobs
     are run. A test call that the check must stop is issued; the check leaves a mark; no
     mark, no work. Returns "" when proven, else the reason no agent work may start.
@@ -422,7 +433,8 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
             (broken / "sutradhar_agent").mkdir(parents=True)
             (broken / "sutradhar_agent" / "__init__.py").write_text("", encoding="utf-8")
             code = f"open(r'{made}', 'w').write('{nonce2}')"
-            (broken / "sutradhar_agent" / "gate.py").write_text(stand_in(nonce2, code, str(reached), sys.executable),
+            (broken / "sutradhar_agent" / "gate.py").write_text(stand_in(nonce2, code, str(reached), sys.executable,
+                                                                         powershell=powershell_cli(cli)),
                                                                 encoding="utf-8")
             path = os.pathsep.join([str(broken)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
             line = test_line(cli, sys.executable, code)
@@ -451,7 +463,7 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
     if unsure and not st.get("unsure"):
         # Said once, in the runner's log, when it starts to show nothing, not at every try: it is asked again every ten
         # minutes until a run shows one or the other, two test runs each time.
-        print(f"proof of the check before commands: {unsure[:300]}", file=sys.stderr, flush=True)
+        (say or (lambda text: print(text, file=sys.stderr, flush=True)))(f"proof of the check before commands: {unsure[:300]}")
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text(json.dumps({"version": ver, "sutradhar": about.VERSION, "ok": ok, "at": now, "reason": reason,
                                       **({"unsure": unsure} if ok and unsure else {})}), encoding="utf-8")

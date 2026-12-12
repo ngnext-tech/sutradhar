@@ -858,3 +858,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: after any call, the nonce and four substrings, a program whose name only held "python" still counted (python3-config, a mistyped path), the fix then folded letter case and slashes on Linux too, where they name other files, and the command was given in a form PowerShell cannot run, so on codex under Windows the run either proved nothing or never could.
 - Wrong model: "a Python command looks the same everywhere"; what runs depends on the shell and the file system it is given to.
 - Rule: write the test command in the shell's own form, match its program exactly as that platform names files, and test each platform's twin.
+
+## 2026-12-12: a line "in the log" printed where the laptop's runner has no log
+
+- Expected: a proof that keeps showing nothing is said once in the runner's log.
+- Happened: it was printed to stderr; the laptop's runner is started by pythonw.exe with --log, has no stderr, and wrote nothing; and the & form added for PowerShell was read for every shell, though bash runs nothing for it.
+- Wrong model: "stderr is the log"; each install writes its log its own way. And "a form one shell needs is harmless elsewhere".
+- Rule: say a thing through the component's own log function, and test it with that install's way of logging; read a shell's syntax only for that shell.

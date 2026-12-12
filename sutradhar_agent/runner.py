@@ -153,7 +153,8 @@ def gate_unproven(cli: str = "claude") -> str:
     try:
         name = "gate-proof.json" if cli == "claude" else f"gate-proof-{cli}.json"
         with PROOF_LOCK:
-            return adapters.prove_gate(adapters.child_env({"PYTHONPATH": str(REPO)}), shipper.state_dir() / name, cli=cli)
+            return adapters.prove_gate(adapters.child_env({"PYTHONPATH": str(REPO)}), shipper.state_dir() / name, cli=cli,
+                                       say=log)        # its log file: a runner started by pythonw has no stderr
     except FileNotFoundError as e:
         return str(e)
 

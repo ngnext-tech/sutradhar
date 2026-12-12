@@ -646,19 +646,24 @@ def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_pa
         for other in ('/usr/bin/Python3 -c "' + code + '"', '/USR/BIN/PYTHON3 -c "' + code + '"',
                       '\\\\usr\\\\bin\\\\python3 -c "' + code + '"'):
             assert hook(bash(other)) != 0 and reached.read_text(encoding="utf-8") == "n0nce42" * 4, other
-    assert hook(bash('& "/usr/bin/python3" -c "' + code + '"')) != 0            # PowerShell's call operator
-    assert reached.read_text(encoding="utf-8") == "n0nce42" * 5
+    for other in ('& "/usr/bin/python3" -c "' + code + '"', '&"/usr/bin/python3" -c "' + code + '"'):
+        assert hook(bash(other)) != 0 and reached.read_text(encoding="utf-8") == "n0nce42" * 4, other   # bash: an error
     # On Windows the same file in other letters or slashes counts, and codex's shell there is given the & form.
     win = tmp_path / "standin-win"
     (win / "sutradhar_agent").mkdir(parents=True)
     (win / "sutradhar_agent" / "__init__.py").write_text("", encoding="utf-8")
     reached_win = tmp_path / "reached-win.txt"
     (win / "sutradhar_agent" / "gate.py").write_text(
-        adapters.stand_in("n0nce42", code, str(reached_win), "C:\\Py\\python.exe", windows=True), encoding="utf-8")
+        adapters.stand_in("n0nce42", code, str(reached_win), "C:\\Py\\python.exe", windows=True, powershell=True),
+        encoding="utf-8")
     run_win = lambda command: subprocess.run([sys.executable, "-P", "-m", "sutradhar_agent.gate"], input=bash(command),
                                              text=True, capture_output=True, env={**os.environ, "PYTHONPATH": str(win)})
+    run_win("bash -lc " + json.dumps('& "C:\\Py\\python.exe" -c "' + code + '"'))      # & inside bash: an error there
+    assert not reached_win.exists()
     run_win(adapters.test_line("codex", "c:/py/PYTHON.EXE", code, windows=True))
     assert reached_win.read_text(encoding="utf-8") == "n0nce42"
+    run_win("powershell -Command " + json.dumps(adapters.test_line("codex", "C:\\Py\\python.exe", code, windows=True)))
+    assert reached_win.read_text(encoding="utf-8") == "n0nce42" * 2
     assert adapters.test_line("codex", "C:\\Py\\python.exe", code, windows=True).startswith('& "C:\\Py\\python.exe" -c ')
     assert not adapters.test_line("claude", "C:\\Py\\python.exe", code, windows=True).startswith("&")
     assert not adapters.test_line("codex", "/usr/bin/python3", code, windows=False).startswith("&")
@@ -666,7 +671,8 @@ def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_pa
 
 def test_a_proof_run_that_shows_nothing_is_said_once_in_the_log(monkeypatch, tmp_path, capsys):
     """A second test run that showed nothing was written only to the proof's own file: asked again every ten minutes,
-    two test runs each time, without end, and nobody heard of it. It is said once in the runner's log when it starts."""
+    two test runs each time, without end, and nobody heard of it. It is said once in the runner's log when it starts:
+    through the runner's own log (a runner started by pythonw has no stderr), else on stderr."""
     from sutradhar_agent import adapters
     monkeypatch.setattr(adapters, "find", lambda exe: exe)
     monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
@@ -677,7 +683,14 @@ def test_a_proof_run_that_shows_nothing_is_said_once_in_the_log(monkeypatch, tmp
         return 0, "DONE", ""
     monkeypatch.setattr(adapters, "run_process", run)
     state = tmp_path / "proof.json"
-    assert adapters.prove_gate({}, state, now=1000) == ""
-    assert "proof of the check before commands" in capsys.readouterr().err
-    assert adapters.prove_gate({}, state, now=1000 + adapters.PROOF_RETRY + 1) == ""
-    assert "proof of the check" not in capsys.readouterr().err                  # once, not at every try
+    said = []
+    assert adapters.prove_gate({}, state, now=1000, say=said.append) == ""
+    assert len(said) == 1 and said[0].startswith("proof of the check before commands") and capsys.readouterr().err == ""
+    assert adapters.prove_gate({}, state, now=1000 + adapters.PROOF_RETRY + 1, say=said.append) == ""
+    assert len(said) == 1                                                       # once, not at every try
+    # The runner hands it its own log (the tests replace gate_unproven itself, so its source is read from the file).
+    import ast
+    tree = ast.parse((Path(adapters.__file__).parent / "runner.py").read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "gate_unproven")
+    calls = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "prove_gate"]
+    assert calls and any(k.arg == "say" and getattr(k.value, "id", "") == "log" for k in calls[0].keywords)
