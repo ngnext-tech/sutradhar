@@ -124,10 +124,10 @@ def limits_now(c) -> list[dict]:
         r["text"] = limit_text(r["cli"], r["runner"], r["jobs"], r["until"], r["model"], r["window"])
     # A tool the record has out of credits or broken, with no work held for it (a review moved on, say), still has its
     # line: Try now is how it comes back when the runners' test calls are off (probe_tools no).
-    seen = {(r["runner"], r["cli"], r["model"]) for r in rows}
+    held = {(r["runner"], r["cli"]) for r in rows}           # a tool with work held already has its line
     for t in c.execute("select runner, cli, model, state, since from tool_state where state in ('credits', 'broken') "
                        "order by runner, cli, model").fetchall():
-        if (t["runner"], t["cli"], t["model"]) in seen:
+        if (t["runner"], t["cli"]) in held:
             continue
         what = "is out of credits" if t["state"] == "credits" else "could not be run"
         rows.append({"runner": t["runner"], "cli": t["cli"], "model": t["model"], "window": "", "jobs": 0, "until": None,
@@ -2616,6 +2616,13 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
     return {"wait": until, "why": "; ".join(passed)}
 
 
+def review_is_small(lines: int, special: bool, tier: int, changed) -> bool:
+    """Whether a review gets the one question rather than the whole list: a small change that touches no hard path.
+    A hard change gets the whole list on every pass: a later pass is tier 2, but its paths are still hard."""
+    return (lines < settings.get("review_small_lines") and not special and tier < 3
+            and not any(routing.hard_path(str(x)) for x in changed))
+
+
 def review_line(r: dict, runs: int, tokens: int) -> str:
     """The one line a review leaves on its ticket."""
     if r["state"] == "not-reviewed":
@@ -2932,7 +2939,7 @@ def api_review_ask(ctx=Depends(signed)):
         tier, tier_why = routing.tier_for("codereview", lines=lines, special=special, paths=changed, second_pass=second)
         pick = unrecorded_label(choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked,
                                                 worked_models, tier=tier, raise_by=1 if second else 0, ticket=tid), unrecorded)
-        small = lines < settings.get("review_small_lines") and not special and tier < 3     # a hard change: the whole list
+        small = review_is_small(lines, special, tier, changed)
         moved = sorted(head[2][p][1].hex() for p in changed if p in head[2] and head[2][p][0] == b"160000")
         review = {"ticket": tid, "archive": str(head[1]), "base_archive": str(base[1]), "changed": changed,
                   "diff": str(dpath), "worked": worked, "unrecorded": unrecorded, "submodules": moved,
@@ -3770,6 +3777,9 @@ def api_alongside(job: uuid.UUID, ctx=Depends(signed)):
 @app.post("/api/jobs/{jid}/heartbeat")
 def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
     who = runner_only(ctx[0])
+    said = (ctx[1] or {}).get("version") if isinstance(ctx[1], dict) else None
+    if said and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,30}", str(said)):
+        RUNNER_VERSIONS[who] = str(said)        # a busy runner may not ask for work for hours after a console restart
     extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd", "routing", "ran_model", "ran_effort", "step")} if isinstance(ctx[1], dict) else {}
     if extra.get("step"):
         extra["step_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -3930,8 +3940,10 @@ def limits_release(request: Request, runner: str = Form(...), cli: str = Form(..
     tool on that runner may start now. If it is not over, the first of them is held again."""
     with S.pool.connection() as c:
         availability.owner_try(c, runner, cli, model)     # he says it is refilled or lifted: the next run decides
+        # The tool's own line (no model) is its account: every job held for its credits starts too, whatever model.
         n = c.execute("update jobs set not_before = now() where state = 'queued' and not_before > now() and result->>'held_by' = %s "
-                      "and result->>'held_cli' = %s and coalesce(result->>'held_model', '') = %s", (runner, cli, model)).rowcount
+                      "and result->>'held_cli' = %s and (coalesce(result->>'held_model', '') = %s "
+                      "or (%s = '' and result->>'held_how' = 'credits'))", (runner, cli, model, model)).rowcount
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"released": n})
     return RedirectResponse(request.headers.get("referer") or "/activity", status_code=303)

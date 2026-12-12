@@ -981,3 +981,7 @@ def test_the_powershell_form_of_the_hook_stops_the_call_and_says_why_on_a_real_s
             assert said in r.stderr
         else:
             assert adapters.HOOK_FAILED not in r.stderr, r.stderr
+    r = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", adapters.hook_command(str(tmp_path / "no-such-python"),
+                                                                                                   powershell=True)],
+                       capture_output=True, text=True)
+    assert r.returncode == 2 and adapters.HOOK_FAILED in r.stderr, (r.returncode, r.stderr)

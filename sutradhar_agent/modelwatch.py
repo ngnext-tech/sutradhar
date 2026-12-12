@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 from . import routing, settings
 
@@ -95,12 +96,44 @@ def words(r: dict) -> str:
     return "\n".join(lines)
 
 
-def due(r: dict) -> bool:
-    """Whether the catalog is due its check: older than `model_catalog_every` days, never checked, or something on this
-    machine already says it is out of date (a new model, one gone, one retiring)."""
+def _kept() -> Path:
+    """Where the script keeps what it last reported (the routine's state folder, else the data folder's state)."""
+    import os
+    d = os.environ.get("NG_NEXT_SUTRADHAR_STATE_DIR")
+    from . import profiles
+    return (Path(d) if d else profiles.data_dir() / "state") / "model-watch.json"
+
+
+def _changes(r: dict) -> list:
+    return sorted([f"new {k}: {v}" for k, v in sorted(r.get("new", {}).items())]
+                  + [f"gone {k}: {v}" for k, v in sorted(r.get("gone", {}).items())]
+                  + [f"retiring {x.get('cli')} {x.get('model')} {x.get('retires')}" for x in r.get("retiring", [])])
+
+
+def due(r: dict, today: dt.date | None = None) -> bool:
+    """Whether the catalog is due its check: `model_catalog_every` days since it was last checked or last reported,
+    whichever is later; or the machine shows a change not reported before (a new model, one gone, one retiring). A
+    check that changed nothing in the catalog still counts: the same report is not made again the next day."""
+    today = today or dt.date.today()
     every = max(1, int(settings.get("model_catalog_every")))
-    age = r.get("catalog_age_days")
-    return age is None or age >= every or bool(r.get("new") or r.get("gone") or r.get("retiring"))
+    try:
+        kept = json.loads(_kept().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        kept = {}
+    try:
+        since = (today - dt.date.fromisoformat(str(kept.get("reported")))).days
+    except ValueError:
+        since = None
+    ages = [a for a in (r.get("catalog_age_days"), since) if a is not None]
+    if not ages or min(ages) >= every:
+        return True
+    return _changes(r) != kept.get("changes", [])
+
+
+def reported(r: dict, today: dt.date | None = None) -> None:
+    f = _kept()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"reported": str(today or dt.date.today()), "changes": _changes(r)}), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -108,8 +141,10 @@ def main(argv: list[str] | None = None) -> int:
     model only when the setting `model_catalog_every` says so, or when something changed (docs/ROUTINES.md)."""
     argv = sys.argv[1:] if argv is None else argv
     r = report()
-    if "--if-due" in argv and not due(r):
-        return 0
+    if "--if-due" in argv:
+        if not due(r):
+            return 0
+        reported(r)
     print(json.dumps(r, indent=2) if "--json" in argv else words(r))
     return 0
 

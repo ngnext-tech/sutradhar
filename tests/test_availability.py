@@ -211,7 +211,7 @@ def test_the_heartbeat_carries_the_step_and_a_stop_from_the_owner_ends_the_job(m
             break
         threading.Event().wait(0.01)
     done.set()
-    assert stopped == ["job-9"] and {"step": "Bash: Run the suite"} in sent
+    assert stopped == ["job-9"] and any((d or {}).get("step") == "Bash: Run the suite" for d in sent)
 
 
 def test_no_time_limit_is_a_setting_typed_in_words():
@@ -235,3 +235,31 @@ def test_stop_before_a_process_starts_means_none_starts_and_the_step_needs_the_o
     assert runner.still_mine(Api(), {"id": "job-late", "attempts": 1}) is False and "job-late" in adapters.STOP_BEFORE
     adapters.STOP_BEFORE.pop("job-late", None)
 
+
+
+def test_a_network_failure_in_the_tools_own_words_shows_nothing_about_the_tool(installed, monkeypatch):
+    seen = []
+    net = adapters.Result(False, "", 1, said="API Error: Connection error. (ECONNRESET)")
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", fake_run(net, seen))
+    assert runner.probe_once("claude")["outcome"] == "unsure"
+
+
+def test_the_catalog_report_is_made_once_per_interval_and_a_change_once(tmp_path, monkeypatch, capsys):
+    """The second review of 0.9.86: a check that changed nothing left the catalog due every day after the interval,
+    and a model retiring within 30 days made it due every day."""
+    import datetime as dt
+    from sutradhar_agent import modelwatch
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_STATE_DIR", str(tmp_path / "state"))
+    r = {"versions": {}, "new": {}, "gone": {}, "sources": {}, "catalog_age_days": 30,
+         "retiring": [{"cli": "codex", "model": "old", "retires": "2026-12-23", "replaced_by": ""}]}
+    monkeypatch.setattr(modelwatch, "report", lambda: r)
+    day = dt.date(2026, 12, 13)
+    assert modelwatch.due(r, day)
+    modelwatch.reported(r, day)
+    assert not modelwatch.due(r, day + dt.timedelta(days=1))         # reported yesterday, nothing new: not again
+    assert not modelwatch.due(r, day + dt.timedelta(days=6))
+    assert modelwatch.due(r, day + dt.timedelta(days=7))             # the interval, from the last report
+    r2 = {**r, "new": {"codex": ["gpt-7"]}}
+    assert modelwatch.due(r2, day + dt.timedelta(days=1))            # a change not reported before: at once
+    assert modelwatch.main(["--if-due"]) == 0                          # due today (no report kept for today's date)

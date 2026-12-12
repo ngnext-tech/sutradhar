@@ -6392,3 +6392,56 @@ def test_a_script_routine_runs_when_jobs_have_no_time_limit(site, monkeypatch):
     with console.S.pool.connection() as c:
         j = c.execute("select state, result from jobs where id = %s", (jid,)).fetchone()
     assert j["state"] == "done" and j["result"].get("nothing") is True, j
+
+
+def test_a_later_pass_on_a_small_hard_change_still_gets_the_whole_list(site):
+    """The second review of 0.9.86: a later pass became tier 2, and so a 3-line fix to the command check was read
+    with one question."""
+    from sutradhar_agent import routing
+    _, console, _, _ = site
+    tier = routing.tier_for("codereview", lines=3, paths=["sutradhar_agent/gate.py"], second_pass=True)[0]
+    assert tier == 2 and console.review_is_small(3, False, tier, ["sutradhar_agent/gate.py"]) is False
+    assert console.review_is_small(3, False, 1, ["docs/README-like.txt"]) is True
+    assert console.review_is_small(3, False, 2, ["web/page.html"]) is True       # a later pass on an ordinary small change
+
+
+def test_sut_tools_prints_what_routing_acts_on(site, monkeypatch, capsys):
+    """The second review of 0.9.86: `sut tools` printed the last record ("at its limit until 14:00, by owner") while
+    routing treated the tool as free. It prints what routing acts on, and why."""
+    client, console, remote, _ = site
+    from sutradhar_agent import cli
+    monkeypatch.setattr(cli, "Client", lambda: Via(client, remote["helper"]))
+    with console.S.pool.connection() as c:
+        console.availability.went_out(c, "runner-t", "grok", "", "credits", None, "402 Payment Required")
+    monkeypatch.setattr("sys.argv", ["sut", "tools"])
+    assert cli.main() == 0
+    line = next(l for l in capsys.readouterr().out.splitlines() if l.startswith("runner-t") and " grok " in f" {l} ")
+    assert "out of credits" in line
+    with console.S.pool.connection() as c:
+        console.availability.owner_try(c, "runner-t", "grok", "")
+    assert cli.main() == 0
+    line = next(l for l in capsys.readouterr().out.splitlines() if l.startswith("runner-t") and " grok " in f" {l} ")
+    assert "can run" in line and "you pressed Try now" in line and "at its limit" not in line, line
+
+
+def test_one_line_for_a_tool_out_of_credits_and_its_try_now_starts_every_job_held_for_credits(site, monkeypatch):
+    """The second review of 0.9.86: a job held for credits under its model and the account's record gave two lines,
+    and Try now on the account's line left the job held."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    client.post("/login", data={"password": "a long password"})
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: None)
+    monkeypatch.setattr(console, "carry_for", lambda cli, model: "")
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "x"})
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+    api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": 180, "cli": "codex", "model": "gpt-6.2-sol", "how": "credits",
+                                               "reason": "out of credits"})
+    with console.S.pool.connection() as c:
+        lines = [l for l in console.limits_now(c) if (l["runner"], l["cli"]) == ("runner-t", "codex")]
+    assert len(lines) == 1 and lines[0]["jobs"] == 1, lines
+    r = client.post("/limits/release", data={"runner": "runner-t", "cli": "codex", "model": ""}, headers={"X-Requested-With": "fetch"})
+    assert r.json() == {"released": 1}
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))

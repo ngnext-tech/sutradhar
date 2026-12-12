@@ -464,15 +464,18 @@ def main() -> int:
             rows = api.call("GET", "/api/tools")["tools"]
             words = {"usable": "can run", "limited": "at its limit", "credits": "out of credits", "broken": "broken"}
             for r in rows:
-                state = words.get(r["state"], r["state"])
-                if r["state"] == "limited" and r.get("until"):
+                acts = r.get("acts_as") or r["state"]       # what routing acts on, not only what was last recorded
+                state = words.get(acts, acts)
+                if acts == "limited" and r.get("until"):
                     state += f" until {r['until'][:16].replace('T', ' ')}"
-                if r["state"] != "usable" and r.get("next_probe_at"):
+                if acts != "usable" and r.get("next_probe_at"):
                     state += f"; tested again at {r['next_probe_at'][:16].replace('T', ' ')}"
+                if r.get("note"):
+                    state += f" ({r['note']})"
                 said = str((r.get("evidence") or {}).get("said") or "")
                 print(f"{r['runner']:<14} {r['cli']}{' ' + r['model'] if r['model'] else '':<12} {state}"
                       f"  (since {str(r['since'])[:16].replace('T', ' ')}, by {r['source'] or '-'})"
-                      + (f"\n{'':<14} it said: {said[:140]}" if said and r["state"] != "usable" else ""))
+                      + (f"\n{'':<14} it said: {said[:140]}" if said and acts != "usable" else ""))
             if not rows:
                 print("nothing on record yet: a tool is recorded when a run on it ends")
         elif a.cmd == "agents":

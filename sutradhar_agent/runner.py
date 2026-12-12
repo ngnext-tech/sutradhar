@@ -225,7 +225,7 @@ def keep_claim(api: Client, jid: str, progress=None) -> threading.Event:
             except Exception:           # reading a transcript must never end the beat
                 step = ""
             try:
-                got = api.call("POST", f"/api/jobs/{jid}/heartbeat", {"step": step} if step else None)
+                got = api.call("POST", f"/api/jobs/{jid}/heartbeat", {"version": about.VERSION, **({"step": step} if step else {})})
             except (ApiError, Offline):
                 continue
             if isinstance(got, dict) and got.get("stop") and not stopped:
@@ -257,6 +257,10 @@ def still_mine(api: Client, job: dict, data: dict | None = None) -> bool:
         return False
     if isinstance(mine, dict) and mine.get("stop"):
         adapters.stop_job(str(job["id"]))       # nothing of it starts from here
+        try:                                    # and it ends now, not when the sweep finds it silent
+            api.call("POST", f"/api/jobs/{job['id']}/finish", {"state": "failed", "result": {"error": "stopped by the owner"}})
+        except (ApiError, Offline):
+            pass
         return False
     return (isinstance(mine, dict) and mine.get("ok") is True
             and int(mine.get("attempts") or 0) in (0, int(job.get("attempts") or 0)))
@@ -1560,6 +1564,10 @@ def note_answer(api: Client, me, jid: str, tid: str, said: str, event_id: uuid.U
 
 
 PROBE_PROMPT = "Reply with the single word ok."
+# Words with which a CLI says the network failed it: a test call that met one showed nothing about the tool itself.
+NETWORK = re.compile(r"connection (?:error|refused|reset|closed|timed out)|network (?:error|is unreachable)|"
+                     r"\b(?:ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN)\b|getaddrinfo|socket hang up|fetch failed|"
+                     r"could not resolve host|name resolution|stream (?:disconnected|error)", re.I)
 PROBE_TIMEOUT = 180         # seconds one test call may take
 PROBE_EVERY = 60            # seconds between asks for due test calls
 PROBE_MODES = {"codex": "read-only", "claude": "plan"}     # a test call needs no command, so none may run
@@ -1590,7 +1598,7 @@ def probe_once(cli: str, model: str = "") -> dict:
     lim = limit_of(res)
     own = (own_report(res) or "").strip()
     said = (own or res.error or res.text or f"{cli} exited with {res.exit_code}").strip()[-500:]
-    if not lim and (res.exit_code == -9 or not own):
+    if not lim and (res.exit_code == -9 or not own or NETWORK.search(own)):
         # Out of time, a dropped network, a run that ended saying nothing of its own: it showed nothing either way, so
         # the tool is not marked broken for it; it is tested again later.
         return {**out, "outcome": "unsure", "said": said}
