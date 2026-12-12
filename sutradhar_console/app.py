@@ -3527,6 +3527,7 @@ def change_when(at) -> str:
 
 
 RUNNER_VERSIONS: dict[str, str] = {}     # the version each runner says it runs, when it asks for work
+RUNNER_COMMITS: dict[str, str] = {}      # the git commit each runner says it runs from (0.9.87 and later)
 RUNNER_FILE_BROKEN: dict[str, bool] = {}  # a runner whose own machine's settings file cannot be read, as it says
 RUNNER_FILE_ID: dict[str, str] = {}       # which file that is (settings.file_id), to leave out the console's own
 RUNNER_FILE_SAID: dict[str, float] = {}   # when that runner last said it, kept across a restart
@@ -3828,6 +3829,8 @@ def api_claim(ctx=Depends(signed)):
     who = runner_only(ctx[0])
     SEEN[who] = time.time()
     said = (ctx[1] or {}).get("version") if isinstance(ctx[1], dict) else None
+    sha = str((ctx[1] or {}).get("commit") or "") if isinstance(ctx[1], dict) else ""
+    RUNNER_COMMITS[who] = sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
     # a runner before 0.9.83 says nothing: that is said too, so an old one is never left off the list
     RUNNER_VERSIONS[who] = str(said) if said and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,30}", str(said)) else ""
     broken = isinstance(ctx[1], dict) and ctx[1].get("settings_unreadable") is True
@@ -4196,6 +4199,49 @@ def api_probe_result(ctx=Depends(signed)):
         if came:
             came_back(c, who, cli, came, "a test call to it answered")
     return {"ok": True, "back": came}
+
+
+@app.get("/api/now")
+def api_now(ctx=Depends(signed)):
+    """What is in flight, from the ledger and what the runners said: `sut now` prints it, and the in-flight part of an
+    installation's NOW.md is made from it, so it is never written by hand by two writers at once."""
+    utc = lambda v: v.isoformat() if isinstance(v, dt.datetime) else None
+    machines = sorted(set(SEEN) | set(RUNNER_VERSIONS) | set(runner_names()))
+    with S.pool.connection() as c:
+        running = c.execute("select id, agent, kind, ticket_id, claimed_by, claimed_at, result->>'step' as step, "
+                            "result->>'ran_model' as model from jobs where state = 'claimed' order by claimed_at").fetchall()
+        held = c.execute("select id, agent, kind, ticket_id, not_before, result->>'held' as why, result->>'held_how' as how "
+                         "from jobs where state = 'queued' and not_before > now() order by not_before").fetchall()
+        reviews = c.execute("select ticket_id, base, head, since, kind, state, verdict, tool, model, "
+                            "coalesce(done_at, created_at) as at from code_reviews where state in ('waiting', 'running') "
+                            "or coalesce(done_at, created_at) > now() - interval '3 days' order by at").fetchall()
+        tools = c.execute("select runner, cli, model, state, until from tool_state where state <> 'usable' "
+                          "order by runner, cli, model").fetchall()
+        approvals = c.execute("select id, requested_by, summary from approvals where state = 'pending' "
+                              "order by requested_at").fetchall()
+        waiting = c.execute("select count(*) as n from tickets where status = 'waiting-owner'").fetchone()["n"]
+        recent = c.execute("select id, title from tickets where status = 'waiting-owner' and updated_at > now() - "
+                           "interval '7 days' order by updated_at desc limit 10").fetchall()
+        releases = c.execute("select id, title, status from tickets where status not in ('done', 'dropped') "
+                             "and title ~ '\\(\\d+\\.\\d+\\.\\d+\\)' order by id").fetchall()
+    return {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+            "console": {"version": about.VERSION, "commit": about.commit()},
+            "machines": [{"runner": m, "version": RUNNER_VERSIONS.get(m, ""), "commit": RUNNER_COMMITS.get(m, ""),
+                          "seen": utc(dt.datetime.fromtimestamp(SEEN[m], dt.timezone.utc)) if m in SEEN else None}
+                         for m in machines],
+            "releases": [dict(r) for r in releases],
+            "running": [{"id": str(r["id"]), "agent": r["agent"], "kind": r["kind"], "ticket": r["ticket_id"] or "",
+                         "runner": r["claimed_by"] or "", "since": utc(r["claimed_at"]), "step": r["step"] or "",
+                         "model": r["model"] or ""} for r in running],
+            "held": [{"id": str(r["id"]), "agent": r["agent"], "kind": r["kind"], "ticket": r["ticket_id"] or "",
+                      "until": utc(r["not_before"]), "why": r["why"] or "", "how": r["how"] or ""} for r in held],
+            "reviews": [{"ticket": r["ticket_id"], "range": f"{(r['since'] or r['base'])[:7]}..{r['head'][:7]}",
+                         "kind": r["kind"], "state": r["state"], "verdict": r["verdict"], "by": tool_words(r["tool"], r["model"]),
+                         "at": utc(r["at"])} for r in reviews],
+            "tools": [{"runner": r["runner"], "cli": r["cli"], "model": r["model"], "state": r["state"],
+                       "until": utc(r["until"])} for r in tools],
+            "owner": {"approvals": [{"id": str(r["id"]), "by": r["requested_by"], "summary": r["summary"]} for r in approvals],
+                      "waiting": waiting, "recent": [dict(r) for r in recent]}}
 
 
 @app.get("/api/tools")

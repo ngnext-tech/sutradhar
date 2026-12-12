@@ -23,6 +23,24 @@ def machine_words(text) -> str:
     return re.sub(r"\brunner-(\S+)", lambda m: m.group(1), str(text or ""))
 
 
+_COMMIT: list = []
+
+
+def commit() -> str:
+    """The git commit this copy runs from, when it runs from a git checkout; "" otherwise. Read once, when first asked,
+    which is as the process starts: a checkout moved later is not what runs until a restart."""
+    if not _COMMIT:
+        import subprocess
+        try:
+            out = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent.parent), "rev-parse", "HEAD"],
+                                 capture_output=True, text=True, timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        import re
+        _COMMIT.append(out if re.fullmatch(r"[0-9a-f]{40}", out) else "")
+    return _COMMIT[0]
+
+
 def line() -> str:
     """One line: for `--version` and for the top of a service's log."""
     return f"{NAME} {VERSION}, {MAKER_FULL}"

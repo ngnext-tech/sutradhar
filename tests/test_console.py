@@ -3864,6 +3864,53 @@ def test_every_runner_chooses_from_the_servers_catalog_without_a_copy_by_hand(si
         (data / "models.json").unlink(missing_ok=True)
 
 
+def test_sut_now_prints_what_is_in_flight_from_the_ledger_so_no_job_edits_now_md(site):
+    """A release job and the build session both edited an installation's NOW.md and left duplicate lines and times
+    later than the clock, while the ledger had every job, review and verdict right. `sut now` prints the in-flight
+    part from the ledger: each machine's version and the commit it runs from, open releases, running and held work,
+    reviews and their verdicts, tools that cannot run, and what waits on the owner; and agents are told not to edit it."""
+    client, console, remote, _ = site
+    from sutradhar_agent import about, cli, runner
+    sha = "ab" * 20
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        tid = c.execute("select next_ticket_id() as t").fetchone()["t"]
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, status="open",
+                     title="Release notes in one place (9.8.7)")})
+        run = store.enqueue_job(c, "helper", "call", agent="helper", ticket=tid, runner="runner-t", payload={"instruction": "go"})
+        wait = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t", payload={"instruction": "later"})
+        c.execute("update jobs set state = 'queued', not_before = now() + interval '2 hours', result = %s where id = %s",
+                  (console.Jsonb({"held": "claude sonnet is at 93% of its 5-hour usage window", "held_how": "window"}), wait))
+        c.execute("insert into code_reviews (id, ticket_id, state, kind, verdict, head, base, since, tool, model, done_at) "
+                  "values (%s, %s, 'done', 'fix-check', 'ship', %s, %s, %s, 'codex', 'gpt-6.2-sol', now())",
+                  (uuid.uuid4(), tid, "cd" * 20, "ef" * 20, "12" * 20))
+    r = signed(client, remote["runner-t"], "POST", "/api/jobs/claim", {"version": "9.8.7", "commit": sha})
+    assert r.json()["job"]["id"] == str(run)
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set result = coalesce(result, '{}'::jsonb) || '{\"step\": \"Reading app.py\"}' where id = %s", (run,))
+    now = signed(client, remote["helper"], "GET", "/api/now").json()
+    t = [m for m in now["machines"] if m["runner"] == "runner-t"][0]
+    assert t["version"] == "9.8.7" and t["commit"] == sha and t["seen"]
+    assert [r["id"] for r in now["running"]] == [str(run)] and now["running"][0]["step"] == "Reading app.py"
+    assert [r["id"] for r in now["held"]] == [str(wait)] and "93%" in now["held"][0]["why"]
+    assert {"id": tid, "title": "Release notes in one place (9.8.7)", "status": "open"} in now["releases"]
+    review = [r for r in now["reviews"] if r["ticket"] == tid][0]
+    assert review["range"] == "1212121..cdcdcdc" and review["kind"] == "fix-check" and review["verdict"] == "ship"
+    text = cli.now_text(now)
+    assert text.startswith("## In flight (from the ledger, ") and f"- runner-t: 9.8.7 at {sha[:12]}" in text
+    assert f"- {str(run)[:8]} helper call on {tid}, runner-t" in text and ": Reading app.py" in text
+    assert f"- {tid} 1212121..cdcdcdc fix-check by codex gpt-6.2-sol: ship" in text and "Waiting on the owner: " in text
+    # a commit that is not one is not shown as one; a runner that says none is shown without one
+    signed(client, remote["runner-t"], "POST", "/api/jobs/claim", {"version": "9.8.7", "commit": "; rm -rf /"})
+    now = signed(client, remote["helper"], "GET", "/api/now").json()
+    assert [m for m in now["machines"] if m["runner"] == "runner-t"][0]["commit"] == ""
+    # agents are told: the ledger is the state of the work, and NOW.md is not theirs to edit
+    assert "never edit an installation's `state/NOW.md`" in runner.HOW and "sut now" in runner.HOW
+    assert runner.claim_body("")["commit"] == about.commit()
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_the_review_reads_the_size_and_the_verdict_and_sed_only_reads(tmp_path):
     import subprocess
     from types import SimpleNamespace as NS

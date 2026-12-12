@@ -87,7 +87,7 @@ Nothing private is kept in the repository. It lives in the database and in the f
 | `routines/<name>.md` | One file per scheduled routine | Header of `sutradhar_console/routines.py`, `docs/ROUTINES.md` |
 | `routines/scripts/` | Your own scripts that stand in front of a routine | `docs/ROUTINES.md` |
 | `reference/folder-map.json` | Which folder on one machine is which folder on the other. Optional | Header of `sutradhar_agent/threads/pathmap.py` |
-| `state/NOW.md`, `state/INFRA.md` | Your own notes on this installation: what runs where, since when. A convention; nothing depends on them | |
+| `state/NOW.md`, `state/INFRA.md` | Your own notes on this installation: what runs where, since when. A convention; nothing depends on them. `sut now` prints what is in flight from the ledger (each machine's version and the commit it runs from, open releases, running and held work, reviews and their verdicts, tools that cannot run, what waits on you), for the in-flight part of `NOW.md`; agents are told never to edit `NOW.md` and to note their ticket instead, so it has one writer | |
 | `tickets/` | Ticket files, only if you import some (`python -m sutradhar_db import`) | `docs/LEDGER-FORMAT.md` |
 | `settings-backups/` | Written by the tool: the file as it was before each change made on the console's Settings page (the last 30), `changes.jsonl` (each change: when, who, which key, before and after), and `last-readable.json`, what the file last held, used while it cannot be read. Only the owner changes it | `docs/SETTINGS.md` |
 | `working-copy/` | Second machine only: `tickets/`, `agents/`, `rules/`, `gate-rules.json`, `SYNCED`. Written by the runner | `sutradhar_agent/local.py` |
