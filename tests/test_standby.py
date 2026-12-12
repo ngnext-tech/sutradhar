@@ -390,6 +390,22 @@ def test_a_queued_write_that_claims_to_be_his_is_named_too(site):
     assert t["next_step"] == "Use staging?" and t["_seen"] == f"12+{shown(standby, forged)}"
 
 
+def test_a_queued_write_with_no_id_is_not_shown(site):
+    """A queued change whose body had no id (missing, empty or null) was shown and not named; the server refused it on
+    replay and took his Yes against the question it hid. A write that cannot be named is not shown."""
+    from sutradhar_agent import local
+    standby, client, root, _ = site
+    register(standby)
+    (root / "state").mkdir(exist_ok=True)
+    (root / "state" / "sync.json").write_text(json.dumps({"cursor": "", "reserved": [], "seqs": {"T-0007": 12}}), encoding="utf-8")
+    for n, wid in enumerate((None, "", "NOT-AN-ID")):
+        body = {"writer": "helper", "ticket": "T-0007", "kind": "ticket.changed", "at": "2026-12-12T10:00:00+00:00",
+                "payload": {"set": {"next_step": f"Use staging {n}?"}}, **({} if wid is None else {"id": wid})}
+        local.Outbox().add("/api/events", {"body": json.dumps(body), "sig": "", "key_id": ""})
+    t = standby.tickets()["T-0007"]
+    assert t["next_step"] == "Owner names the date" and t["_seen"] == "12"
+
+
 def test_a_standby_updated_on_disk_but_not_restarted_takes_no_answer(site, monkeypatch):
     """A standby left running through an update kept the code it started with: one from before answers started work
     recorded his Answer only, the ticket stayed open with nothing queued, and nothing said so. A standby whose files

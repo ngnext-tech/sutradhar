@@ -80,8 +80,9 @@ it was closed, the job ends unrun; and when the ticket cannot be read to know, n
 reply bound to pending tickets keeps, for each, the number of the event that recorded it as his answer there, and is
 asked the same: a bound ticket that anyone but him changed after that, or that cannot be read, stops the turn. A write the standby's Answer names (by its id and
 the digest of its signed body, since an id is the writer's to choose) is left out of the check only once that very
-write is stored on that ticket after the version his page showed, his own queued writes included (the standby does not
-check who signed what it shows): one the server refused (a field name it does not take, a retired
+write is stored on that ticket after the version his page showed (or at or before it, with no change by anyone but him
+after it, as when a write's response was lost and it was sent again), his own queued writes included (the standby does
+not check who signed what it shows, and does not show a queued write with no well-formed id): one the server refused (a field name it does not take, a retired
 key, a new ticket over an existing one, a second write under an id already used, an older change sent again) was
 shown to him and never happened, so the Answer is refused and kept aside
 with the reason. What this rests on: the standby shows him the working copy and the writes queued on that machine, and

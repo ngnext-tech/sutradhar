@@ -5846,6 +5846,35 @@ def test_a_standby_answer_naming_an_older_stored_write_sent_again_is_refused(sit
     assert r.status_code == 409 and "is not one the server stored" in r.text
 
 
+def test_a_write_whose_response_was_lost_and_was_sent_again_still_counts_as_shown(site):
+    """The honest twin: an agent's `sut set ... next_step="Deploy?"` was stored as the last change but its response was
+    lost, so it stayed queued; the standby synced after it, showed it, and he said Yes. It was stored at the version his
+    page showed, not after, and his Answer was refused as answering a question the ticket does not ask, though it does.
+    A write stored at or before that version counts when nobody but him changed the ticket after it."""
+    client, console, remote, _ = site
+    from sutradhar_console import decisions, standby
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0932", "ticket.created", {"fields": dict(FIELDS, id="T-0932", title="Deploy", status="open")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0932", runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+    helper = Via(client, remote["helper"])
+    deploy = signing.make_body("helper", "T-0932", "ticket.changed", {"set": {
+        "status": "waiting-owner", "waiting_on": "owner", "next_step": "Deploy?"}}, uuid.uuid4())
+    env_x = helper._envelope(helper.w, deploy)
+    helper.send("/api/events", env_x)                                  # stored; its response lost, it stays queued
+    seen = seen_now(console, "T-0932")                                 # synced after it
+    helper.send("/api/events", env_x)                                  # sent again on replay: a no-op
+    kind, payload = decisions.owner_change({"status": "waiting-owner"}, "answer", "Yes")
+    body = signing.make_body(console.S.owner.name, "T-0932", kind, {
+        **payload, "seen": seen, "seen_writes": [f"{json.loads(deploy)['id']}:{standby.body_digest(deploy)}"]})
+    env = {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id}
+    r = signed(client, remote["runner-t"], "POST", "/api/events", env)
+    assert r.status_code == 200, r.text
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_a_job_that_only_touched_its_ticket_and_failed_brings_it_back(site):
     """An agent set only the next step ("Deploying") on his ticket, then its job failed or ended: the ticket counted
     as having heard from the job, stayed open with nobody working it and off his Waiting list, and he learnt of it only

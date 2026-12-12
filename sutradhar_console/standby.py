@@ -215,6 +215,8 @@ def tickets() -> dict[str, dict]:
             t["_seq"] = seqs.get(p.stem)       # the ticket as this copy shows it; an Answer says so
             out[p.stem] = t
     for e in queued_events():
+        if not UUID_TEXT.fullmatch(str(e.get("id") or "")):
+            continue            # no well-formed id: it cannot be named in his Answer, so it is not shown either
         t = out.get(e["ticket"])
         if e["kind"] == "ticket.created":
             t = out[e["ticket"]] = {**e["payload"]["fields"], "_log": "", "_queued": [], "_seq": 0}

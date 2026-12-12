@@ -731,10 +731,15 @@ def shown_writes_stored(c: psycopg.Connection, tid: str, writes: list[str], seen
     after the version its page showed (`seen`): one stored at or before it was in that version already, so a copy of
     it queued again and shown over a later question is not what the ticket asks."""
     named = dict(w.partition(":")[::2] for w in writes)
-    rows = c.execute("select id::text as id, body from events where ticket_id = %s and id::text = any(%s) and seq > %s",
-                     (tid, list(named), seen)).fetchall()
+    rows = c.execute("select id::text as id, body, seq from events where ticket_id = %s and id::text = any(%s)",
+                     (tid, list(named))).fetchall()
+    # One stored at or before `seen` was in that version already; shown again it says the same only if nobody but him
+    # changed the ticket after it (a write whose response was lost and that was sent again, say). Else it would show an
+    # older question over the one the ticket asks.
     return [r["id"] for r in rows if named.get(r["id"]) and
-            hashlib.sha256(r["body"].encode("utf-8")).hexdigest()[:32] == named[r["id"]]]
+            hashlib.sha256(r["body"].encode("utf-8")).hexdigest()[:32] == named[r["id"]] and (r["seq"] > seen or not c.execute(
+                "select 1 from events where ticket_id = %s and seq > %s and seq <= %s and kind in ('ticket.changed', "
+                "'ticket.imported') and writer <> %s limit 1", (tid, r["seq"], seen, S.owner.name)).fetchone())]
 
 
 NOT_STORED = ("A change to {tid} that your standby page showed is not one the server stored after the version that page "
