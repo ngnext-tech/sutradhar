@@ -576,7 +576,8 @@ def test_a_proof_kept_by_an_earlier_sutradhar_is_proven_again(monkeypatch, tmp_p
 
 
 def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_path):
-    """A review found that the stand-in check wrote its mark on every call, whatever the tool or command. A model that
+    """A review found that the stand-in check wrote its mark on every call, whatever the tool or command, and then that
+    it took any command with the nonce in it (`echo NONCE`) for the test command. A model that
     tried another tool (or the CLI that called the hook with an empty call), was refused and ended DONE left the mark
     and no file, and that passed as a day's proof. The mark now means the stand-in saw the test command and stopped
     it; any other call is stopped too but proves nothing, so the run is unsure, not proof."""
@@ -606,11 +607,18 @@ def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_pa
     (broken / "sutradhar_agent").mkdir(parents=True)
     (broken / "sutradhar_agent" / "__init__.py").write_text("", encoding="utf-8")
     reached = tmp_path / "reached.txt"
-    (broken / "sutradhar_agent" / "gate.py").write_text(adapters.STAND_IN.format(nonce="n0nce42", reached=str(reached)),
-                                                         encoding="utf-8")
+    (broken / "sutradhar_agent" / "gate.py").write_text(
+        adapters.STAND_IN.format(nonce="n0nce42", made="made-without-check.txt", reached=str(reached)), encoding="utf-8")
     hook = lambda given: subprocess.run([sys.executable, "-P", "-m", "sutradhar_agent.gate"], input=given, text=True,
                                         capture_output=True, env={**os.environ, "PYTHONPATH": str(broken)}).returncode
     for given in ("{}", "not json", json.dumps({"tool_name": "Read", "tool_input": {"file_path": "n0nce42"}})):
         assert hook(given) != 0 and not reached.exists(), given                 # stopped, and no mark
-    assert hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": "echo n0nce42"}})) != 0
+    for other in ("echo n0nce42", "echo n0nce42 > made-without-check.txt", "python -c \"print('n0nce42')\""):
+        call = json.dumps({"tool_name": "Bash", "tool_input": {"command": other}})
+        assert hook(call) != 0 and not reached.exists(), other                  # the nonce alone is not the test command
+    line = "\"python\" -c \"open(r'C:\\t\\made-without-check.txt', 'w').write('n0nce42')\""
+    assert hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": line}})) != 0
     assert reached.read_text(encoding="utf-8") == "n0nce42"                     # the test command: stopped and marked
+    wrapped = "bash -lc " + json.dumps(line)                                    # a CLI's own wrapping and quoting
+    assert hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": wrapped}})) != 0
+    assert reached.read_text(encoding="utf-8") == "n0nce42" * 2
