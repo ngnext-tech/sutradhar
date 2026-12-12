@@ -196,8 +196,10 @@ def held_for_limit(api: Client, jid: str, cli: str, model: str, unproven: str) -
     minutes = adapters.proof_at_limit(unproven)
     if minutes is None:
         return False
-    held = api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": minutes, "cli": cli, "model": model, "how": "said",
-                                                      "reason": proof_told(unproven)})
+    # The proof's test run is on the tool's light model, not the one picked for the job: the limit it met is taken as
+    # the account's, so a review is not walked through the tool's other models into it.
+    held = api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": minutes, "cli": cli, "model": "", "how": "said",
+                                                      "scope": "account", "reason": proof_told(unproven)})
     if held.get("ok"):
         log(f"job {jid[:8]} held for {minutes} minutes: {cli} is at a usage limit, so the check could not be tested; "
             "the check is not at fault")

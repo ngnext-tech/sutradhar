@@ -161,3 +161,19 @@ def test_codex_says_which_limit_it_reached_and_a_used_up_member_allowance_is_out
     f.write_text(rec("workspace_member_credits_depleted", 100.0) + "\n", encoding="utf-8")
     lim = limits.codex(header, home=tmp_path, now=now)["limit"]
     assert lim["how"] == "credits" and lim["window"] == "5-hour"
+
+
+def test_claudes_window_scope_and_reset_come_from_the_window_its_record_names():
+    """Found in review: with two windows rejected, the window and scope came from the first listed and the reset from
+    the record's own, so the account could be marked out until a model's weekly reset."""
+    recs = [{"type": "system", "subtype": "init", "model": "claude-fable-5-2"},
+            {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 2000000000,
+             "rateLimitType": "seven_day_fable", "unifiedWindows": {
+                 "five_hour": {"utilization": 1, "resetsAt": 1900000000, "status": "rejected"},
+                 "seven_day_fable": {"utilization": 1, "resetsAt": 2000000000, "status": "rejected"}}}},
+            {"type": "result", "is_error": True, "api_error_status": 429, "result": "limit"}]
+    lim = limits.claude("\n".join(json.dumps(r) for r in recs))["limit"]
+    assert (lim["scope"], lim["resets_at"]) == ("model", 2000000000), lim
+    recs[1]["rate_limit_info"]["rateLimitType"] = "five_hour"
+    lim = limits.claude("\n".join(json.dumps(r) for r in recs))["limit"]
+    assert (lim["window"], lim["scope"], lim["resets_at"]) == ("5-hour", "account", 1900000000), lim

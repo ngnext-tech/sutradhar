@@ -72,8 +72,9 @@ def went_out(c, runner: str, cli: str, model: str, how: str, minutes: int | None
     said = (reason or "").lower()
     account = scope == "account" or (not scope and window == "5-hour")
     whole = account and bool(short(model)) and short(model) not in said and "another model" not in said
-    for key in ([short(model)] + ([""] if whole and short(model) else [])):
-        _limited(c, runner, cli, key, minutes, evidence)
+    # The account's record alone when the limit is the account's: it keeps every model back, and its return is one
+    # test call and one notice; a model's own limit is that model's record.
+    _limited(c, runner, cli, "" if whole else short(model), minutes, evidence)
 
 
 def _limited(c, runner: str, cli: str, model: str, minutes: int, evidence) -> None:

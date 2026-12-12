@@ -103,9 +103,12 @@ def claude(out: str) -> dict:
         or result.get("api_error") == "usage_limit_reached" or result.get("api_error_type") == "rate_limit_error"
     limit = None
     if stopped:
-        hit = next((w for w in windows if w["stopped"]), None)
-        resets = int((info or {}).get("resetsAt") or (hit or {}).get("resets_at") or 0)
-        key = (hit or {}).get("key") or str((info or {}).get("rateLimitType") or "")
+        # The record names the window it rejected (rateLimitType); with several rejected, that one decides the window,
+        # its scope and its reset together, so the three always agree.
+        named = str((info or {}).get("rateLimitType") or "")
+        hit = next((w for w in windows if w["key"] == named), None) or next((w for w in windows if w["stopped"]), None)
+        resets = int((hit or {}).get("resets_at") or (info or {}).get("resetsAt") or 0)
+        key = (hit or {}).get("key") or named
         limit = {"model": model_name(model), "window": hit["window"] if hit else window_name((info or {}).get("rateLimitType", "")),
                  "resets_at": resets, "said": str(result.get("result") or "")[:300], "how": "reported",
                  # the plain 5-hour and weekly windows are the account's; any other (one model's, an overage) is not

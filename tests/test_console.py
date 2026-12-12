@@ -3456,10 +3456,24 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         # the change is worked out by the console from the two trees: what the caller says of it does not count
         r = ask(h1, lines=0, docs_only=True, diff="/etc/passwd")
         assert r.status_code == 200 and r.json()["cli"] == "codex" and r.json()["small"] and r.json()["lines"] == 1
+        # the reviewer's own run meets the account's 5-hour limit: the review's hold, built as every hold is, marks the
+        # account (not one model), and the review is chosen again at once
+        lim = {"model": "gpt-6.1-terra", "window": "5-hour", "resets_at": int(time.time()) + 3600, "said": "", "how": "reported",
+               "scope": "account"}
+        monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda profile, prompt, cwd, env, timeout: adapters.Result(
+            False, "", 1, "", limit=lim, model="gpt-6.1-terra", said=""))
+        api = Via(client, remote["runner-t"])
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["kind"] == "codereview"
+        runner.handle(job, api, "runner-t", 60)
+        assert tool_row(console, "codex", "")["state"] == "limited" and tool_row(console, "codex", "gpt-6.1-terra") is None
+        with console.S.pool.connection() as c:
+            assert c.execute("select state, not_before <= now() + interval '1 second' as now_ from jobs where id = %s",
+                             (job["id"],)).fetchone() == {"state": "queued", "now_": True}
+            c.execute("update tool_state set state = 'usable', until = null where cli = 'codex'")
         seen = {}
         monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda profile, prompt, cwd, env, timeout: (
             seen.update(mode=profile.mode, prompt=prompt, cwd=cwd) or adapters.Result(True, "1. app.py:1 prints. Case: run it.\nverdict: fix first", 0, "")))
-        api = Via(client, remote["runner-t"])
         job = api.call("POST", "/api/jobs/claim")["job"]
         assert job["kind"] == "codereview"
         runner.handle(job, api, "runner-t", 60)
@@ -6508,6 +6522,7 @@ def test_a_limit_of_the_accounts_window_keeps_every_model_of_the_tool_from_a_rev
         console.availability.went_out(c, "runner-t", "claude", "Opus", "reported", 120,
                                       "You've hit your limit · resets 1:30 pm", window="5-hour")
     assert tool_row(console, "claude", "")["state"] == "limited"
+    assert tool_row(console, "claude", "opus") is None or tool_row(console, "claude", "opus")["state"] == "usable"
     assert console.tool_can_run("claude", "fable", "runner-t")[0] is False
     with console.S.pool.connection() as c:
         c.execute("update tool_state set state = 'usable', until = null where cli = 'claude'")
@@ -6602,8 +6617,12 @@ def test_a_reviews_own_hold_carries_its_window_and_the_account_is_marked_from_th
                       (rid, console.Jsonb({"instruction": "review"})))
         assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(rid)
         assert api.call("POST", f"/api/jobs/{rid}/hold", body)["minutes"] == 0       # the review is chosen again at once
-        assert tool_row(console, "claude", "fable")["state"] == "limited"
-        assert (tool_row(console, "claude", "")["state"] == "limited") is account, (text[:40], account)
+        fable, whole = tool_row(console, "claude", "fable"), tool_row(console, "claude", "")
+        if account:                                    # the account's record alone: one test call, one notice
+            assert whole["state"] == "limited" and (fable is None or fable["state"] == "usable"), (fable, whole)
+        else:
+            assert fable["state"] == "limited" and whole["state"] == "usable", (fable, whole)
+        assert console.tool_can_run("claude", "fable", "runner-t")[0] is False
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where id = %s", (rid,))
 
