@@ -27,7 +27,9 @@ An agent like the others: a profile in `agents/`, with `chief: true` in its head
 - One installation has one chief. If several profiles are marked, all of them stand under "Chief".
 - An **Answer** on a ticket that no agent has worked yet (no job on it, no chat turn of his bound to it) goes to the chief, as
   one job carrying the ticket (since 0.9.84, `docs/INTAKE.md` section 5). With several chiefs, the first by name; with none,
-  the Answer is refused and the ticket stays on his list as it was, so it is never left with nobody to move it on.
+  the Answer is refused and the ticket stays on his list as it was, so it is not sent to nobody. A chief whose runner is
+  away does not take the job either: the ticket comes back to his list once the job has been free to start for ten
+  minutes with no runner taking it (`docs/INTAKE.md` section 5).
 
 ## How it works
 

@@ -718,3 +718,45 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: one sentence said it is only recorded, the next that it is refused, and the update steps that it "may be refused or only recorded"; the code stores it and never refuses it. The set-up ticket likewise still said "Owner answers" beside the line saying not to Answer, and the state file pointed a limit at a document that did not hold it.
 - Wrong model: "the paragraph I edited is the document"; a fact is repeated wherever a reader may meet it.
 - Rule: after changing a fact, search every document for it and make each place say the same; where it can be checked, a test reads them.
+
+## 2026-12-12: a mark that any call would leave was read as the one call
+
+- Expected: the stand-in check's mark shows that it stopped the test command.
+- Happened: it wrote its mark on every call, whatever the tool or command, and the test that stood for the CLI called it with an empty call; a model that tried another tool, was refused and ended DONE passed as a day's proof.
+- Wrong model: "it was called, so it was called for the command"; a mark proves only what its writer checked before writing it.
+- Rule: a proof's mark is written only after the writer has seen the exact thing proven (its nonce), and its test gives it the real input.
+
+## 2026-12-12: a cached proof keyed on what changes it, minus one
+
+- Expected: an update of Sutradhar asks the proof again, since the update changed what the proof asks.
+- Happened: the kept proof was keyed on the CLI's version and its age; one kept by the version before ran jobs for most of a day after the update.
+- Wrong model: "the proof is about the CLI"; it is about the CLI and the code that proves it.
+- Rule: a cached verdict is keyed on every input that can change it, the code that made it included.
+
+## 2026-12-12: the work's words read as the tool's own
+
+- Expected: only the tool's account running dry holds work for days as out of credits.
+- Happened: an earlier fix narrowed the words, but they were still searched in the job's text and error together; a failing test that printed a captured "usage balance exhausted" marked the tool out of credits.
+- Wrong model: "narrow the pattern and the false match goes"; the fault was where the words were read, not which words.
+- Rule: read a signal from the stream that only its source writes (the CLI's own error report), never from a mix that carries the work's output.
+
+## 2026-12-12: naming a field taken as changing it, all taken as any
+
+- Expected: a job has reported when it decided where its ticket stands; a reply bound to several tickets does not act on a closed one; a review never waits behind its own agent's builds.
+- Happened: status=open on an open ticket counted as reporting; claim_next refused a bound reply only when every ticket was closed; the limit per agent counted the builds that waited for the review.
+- Wrong model: "the key is there", "if all are closed it is stopped", "a job is a job"; each test checked the case that was fixed, not its twin (the same value, one of two, a review).
+- Rule: for each guard, write the twin case beside the fixed one: unchanged value, one of many, the other kind of job.
+
+## 2026-12-12: a page that named the cause it could not know
+
+- Expected: the settings history says why a change is not held.
+- Happened: it said "this save was cut off" also when the save was made and a hand edit replaced it; the documents listed this as a limit instead of the page saying only what it knows.
+- Wrong model: "the likely cause is the cause"; two causes that leave the same record cannot be told apart.
+- Rule: when a record cannot tell causes apart, say each possible cause and that it cannot tell which.
+
+## 2026-12-12: a coverage rule enforced by a list of suffixes
+
+- Expected: the public-text test reads every file a stranger reads.
+- Happened: it read five suffixes; `bin/sut` (no suffix), the console's `app.js` and new migrations were never read.
+- Wrong model: "the text files are .md and .py"; a list of kinds misses the kinds not thought of.
+- Rule: read everything and list what is skipped (images, applied migrations), not what is read.

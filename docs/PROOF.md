@@ -24,7 +24,7 @@ Each new piece of evidence is looked at by rule, with no model, before the closi
 
 If the ask is about something that would go out to other people (a post, a mail, a reply, a newsletter; matched on plain words in the title, the next step and the note), the same fresh reader is started. It reads the ticket and the draft against the rules of the area and adds one note: pass, or each thing to fix and where. It does not rewrite and it does not hold the ticket back: the owner sees the ask and, a few minutes later, the reader's note beside it.
 
-The console's own return of a ticket to the owner, when a job ended without writing its outcome (`docs/INTAKE.md`, section 5), runs the same check. It reads the agent's whole answer as the runner put it on the ticket, not the shorter copy kept on the job; when that note could not be written even after three tries, the whole answer the runner kept on the job instead (`unnoted`). When other jobs on the same ticket ended while work on it was still going, their answers are read with it, so a draft one job wrote is not missed because another ended last.
+The console's own return of a ticket to the owner, when a job ended without writing its outcome (`docs/INTAKE.md`, section 5), runs the same check. It reads the agent's answer as the runner put it on the ticket, not the shorter copy kept on the job, within the limits below; when that note could not be written even after three tries, the whole answer the runner kept on the job instead (`unnoted`). When other jobs on the same ticket ended while work on it was still going, their answers are read with it, so a draft one job wrote is not missed because another ended last.
 
 ## Limits
 
@@ -33,3 +33,4 @@ The console's own return of a ticket to the owner, when a job ended without writ
 - The fresh reader is a model and can be wrong. It is one more pair of eyes, not a proof.
 - Each fresh reading is a model run. `sut usage` shows them under the reviewer.
 - Tickets closed before this was built were not re-examined.
+- The outbound check reads what reached the console. When a runner's final note of a long answer waits in its outbox (no network), the console reads only the first 1,500 characters and does not read the note again when it arrives; when all three tries to write the note failed, it reads the whole answer but puts only its first 1,500 characters on the ticket for the fresh reader, and nothing when the agent had moved the ticket's status. Known limit, to be lifted in 0.9.85 (`docs/INTAKE.md`, section 5).

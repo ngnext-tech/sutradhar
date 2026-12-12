@@ -70,10 +70,14 @@ standby keeps it aside in its list of refused writes, with the reason. The stand
 writes queued on that machine already applied (an agent's question asked while the server was away), and its Answer
 names those writes: they reach the server first, and are not counted as changed after he read the ticket. A write
 queued after the page was drawn is not named, and still refuses it. His own changes (a note, an answer in another
-tab) do not count.
+tab) do not count. Not guaranteed yet (known limit, to be lifted in 0.9.85): a write the standby's Answer names that the
+server then refuses (its writer's key retired while that machine was away, for one) is still left out of the check, so
+that Answer can be taken against the question before it.
 
 The same submission sent again (its response lost, the button pressed twice) starts nothing, on either console: on the
-standby it is one signed write, whatever is retried. A new Answer while the job of his earlier one has not started
+standby it is one signed write, whatever is retried, while the page's script runs. With the script off (known limit, to
+be lifted in 0.9.85) the standby's plain forms carry no submission id: the same form sent again after a lost response is
+a second signed write, and can start a second job. A new Answer while the job of his earlier one has not started
 replaces that job, and the new job reads the whole log, his earlier words included. Known limit, to be lifted in 0.9.85:
 when the new Answer is a question, the replacing job only answers it, so the earlier go-ahead waits for his
 next word. Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
@@ -105,9 +109,14 @@ runner never comes back, it is held for credits), the console's sweep brings the
 counting as not moving, as the last job would have. Reminders, routines, reviews and fresh readers' runs are not
 work on a ticket in this sense.
 
-The answer read for all this is the whole one: the runner's note of it on the ticket, or, when that note could not be
-written even after three tries (no network, the server's own trouble), the whole answer the runner kept in the job's
-result. The runner's 1,500-character cut is read only when neither exists.
+The answer read for all this is the runner's note of it on the ticket, or, when that note could not be written even
+after three tries (the server's own trouble), the whole answer the runner kept in the job's result; the runner's
+1,500-character cut only when neither exists. Not guaranteed yet (known limit, to be lifted in 0.9.85): when the
+runner's machine has no network as it writes the note, the note waits in its outbox and the job counts it as written,
+so the console reads only the 1,500-character cut, and does not read the note for something outbound when it arrives
+later. When all three tries failed, the console reads the whole kept answer but puts only its first 1,500 characters on
+the ticket, so the fresh reader may not find a draft written after that; and when the agent had moved the ticket's
+status, the kept answer is not put there nor read at all.
 
 Why: an answer used to set the ticket to open with "Act on the owner's answer" and nothing looked for it, so it left
 his list and nobody worked it; and a job that did the work but said so only in a chat left its ticket waiting on him
@@ -117,6 +126,8 @@ for days.
 
 - An answer goes to the agent that last worked the ticket, which may not be the best one for what he now asks. He can
   name another in a chat.
+- A ticket taken off a queued chat turn's binding stays among that turn's links (set when it was queued), so new work on
+  the ticket waits for the turn, even while the turn's runner is away. Known limit, to be lifted in 0.9.85.
 
 - Binding covers tickets. An approval card is answered on the waiting page, where it is already tied to the exact action.
 - "Pending in this thread" means tickets the agent itself put in his hands. A ticket another writer made waiting is answered on the waiting page.
