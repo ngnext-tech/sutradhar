@@ -63,8 +63,11 @@ to the ticket before it finishes: done with evidence, or in his hands with one c
 agent's final answer is put on the ticket, and on each ticket his reply was bound to. When it ends, done or failed,
 and changed nothing on the ticket (no status, evidence or field set by anyone but the console since it started), the
 console puts the reason it failed there, and a ticket still open goes back on his Waiting list with the next step
-"Read the outcome of job ID and say what next". While other work on the same ticket is still queued or running, the
-last of it to end brings the ticket back, not the first. Reminders, routines, reviews and fresh readers' runs are not
+"Read the outcome of job ID and say what next". "Since it started" is by the server's clock, and his own Answer that
+made the job never counts as the job having reported, so a job given up after three attempts (its runner's machine
+kept stopping) brings the ticket back too. While other work on the same ticket is still queued or running, the last of
+it to end brings the ticket back, not the first; work that is not moving does not count: a job held for a limit or
+credits, or one free to start for ten minutes that no runner took. Reminders, routines, reviews and fresh readers' runs are not
 work on a ticket in this sense.
 
 Why: an answer used to set the ticket to open with "Act on the owner's answer" and nothing looked for it, so it left

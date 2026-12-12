@@ -536,3 +536,24 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the outbox keeps 5xx and 429, and its test used a fake that returned 503; the real route turned every database error, a restart or a deadlock included, into 400, which the outbox sets aside as refused.
 - Wrong model: "the client handles a server failure" was tested against a server failure the server never produces.
 - Rule: a test of how a client reacts to a server's status takes that status from the real route for the real failure, or checks the mapping on the server side too.
+
+## 2026-12-12: a job given up lost the time it started, and his own Answer was taken for its report
+
+- Expected: a job given up after three attempts brings its ticket back to the owner's Waiting list.
+- Happened: giving a job up clears `claimed_at`, so its start fell back to `created_at`; his Answer, recorded in the transaction that made the job, carries the same server time and the writer's own later clock, so it counted as the job having changed the ticket. The ticket stayed open, off his list.
+- Wrong model: "anything on the ticket since the job began is the job's report"; the change that started the job is not after it, and a writer's clock is not the server's.
+- Rule: "since X" compares the server's `recorded_at`, strictly after X, and leaves out the event that caused X.
+
+## 2026-12-12: a check read a cut copy when the whole text was one query away
+
+- Expected: an answer that says to email a draft is read by a fresh reader before the owner acts on it.
+- Happened: the outbound check read the job's result, cut by the runner to 1,500 characters; the full answer was on the ticket as the runner's note.
+- Wrong model: "the job's result is the answer"; it is a short copy for display.
+- Rule: a safety check reads the full record, never a copy cut for display.
+
+## 2026-12-12: a proof listed the ways to fail instead of asking for the one way to pass
+
+- Expected: the proof of the check is kept as good only when its second test run showed a check that cannot start stops a call.
+- Happened: the second run failed the proof for three named causes; a usage limit that resets or a network error left it good for a day.
+- Wrong model: "if none of the known failures happened, it passed"; an unlisted failure is still not a pass.
+- Rule: a proof names what a pass looks like and fails everything else.
