@@ -697,3 +697,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: with no agent on the ticket and no chief, his Answer was recorded, the ticket went to open, and the page said "Nobody was sent"; nothing ever looked at the ticket again, and with the script off he saw no word at all.
 - Wrong model: "telling him is enough"; a message on a page he may not see does not move a ticket on.
 - Rule: an action that cannot be carried out is refused before anything is recorded, so the state stays where someone will see it.
+
+## 2026-12-12: a status code read wherever it appeared
+
+- Expected: a job is held as out of credits only when the tool's own account refused it.
+- Happened: "402 Payment Required" and `"http_status": 402` were read anywhere in a failed run's output, so an agent's curl of a payments API that answered 402 held its job for eight days, passed its tool over, and told the owner to refill a full account.
+- Wrong model: "402 means payment required, so it is about our payment"; the run's output is mostly the work's own text.
+- Rule: a signal about the tool is read only in the tool's own framing of it, never in the text of the work it was doing.

@@ -34,9 +34,11 @@ MOST_HELD_MINUTES = 8 * 1440        # a weekly limit can be days away; a job is 
 # credits. The runner asks for this long; the console holds such a job until the owner presses Try now (at most
 # MOST_HELD_MINUTES) and moves a review to another tool at once (docs/ROUTING.md).
 # A prepaid balance that is used up says so too: grok answers "API error (status 402 Payment Required): Grok Build
-# usage balance exhausted"; HTTP 402 is "payment required", never a window that resets.
+# usage balance exhausted"; HTTP 402 is "payment required", never a window that resets. Only the CLI's own report of
+# its API's 402 counts ("API error (status 402"): a "402 Payment Required" or an "http_status": 402 anywhere else in a
+# run's output (a curl of a payments API the agent was working on) says nothing about the tool's account.
 CREDITS = re.compile(r"out of credits|insufficient credits?|credit balance is too low|no credits? (?:left|remaining)|ask your workspace owner to refill"
-                     r"|usage balance (?:is |has been |was )?exhausted|\b402 payment required|\"http_status\": ?402\b", re.I)
+                     r"|usage balance (?:is |has been |was )?exhausted|\bapi error \(status 402\b", re.I)
 CREDITS_WAIT_MINUTES = 180
 
 

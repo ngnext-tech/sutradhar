@@ -122,3 +122,18 @@ def test_an_empty_balance_is_out_of_credits_not_a_limit_that_resets(text):
 
 def test_a_number_402_alone_is_not_an_empty_balance():
     assert not limits.out_of_credits("stopped at line 402 of the file")
+
+
+@pytest.mark.parametrize("text", [
+    "curl -i https://pay.example/charge\nHTTP/1.1 402 Payment Required\ncontent-type: application/json",
+    '{"error": "card declined", "http_status": 402}',
+    "The test expects 402 Payment Required when the card is declined; it got 200.",
+])
+def test_a_402_in_the_work_itself_is_not_the_tools_account(text):
+    """An agent working on a payments API ended with curl output "HTTP/1.1 402 Payment Required" in its run's tail:
+    the job was held for eight days as out of credits, its tool passed over, and the owner told to refill an account
+    that was full. Only the CLI's own report of its API's 402 is the tool's account."""
+    assert not limits.out_of_credits(text) and not limits.said_limit(text)
+    assert limits.out_of_credits("API error (status 402 Payment Required): Grok Build usage balance exhausted")
+    assert limits.out_of_credits('Error: { "message": "API error (status 402 Payment Required)", "http_status": 402 }')
+
