@@ -80,9 +80,17 @@ it was closed, the job ends unrun; and when the ticket cannot be read to know, n
 reply bound to pending tickets keeps, for each, the number of the event that recorded it as his answer there, and is
 asked the same: a bound ticket that anyone but him changed after that, or that cannot be read, stops the turn. A write the standby's Answer names (by its id and
 the digest of its signed body, since an id is the writer's to choose) is left out of the check only once that very
-write is stored on that ticket: one the server refused (a field name it does not take, a retired
-key, a new ticket over an existing one, a second write under an id already used) was shown to him and never happened, so the Answer is refused and kept aside
-with the reason.
+write is stored on that ticket after the version his page showed, his own queued writes included (the standby does not
+check who signed what it shows): one the server refused (a field name it does not take, a retired
+key, a new ticket over an existing one, a second write under an id already used, an older change sent again) was
+shown to him and never happened, so the Answer is refused and kept aside
+with the reason. What this rests on: the standby shows him the working copy and the writes queued on that machine, and
+signs with his key kept there. A process on that machine that could write those files, or read his key, could put a
+question before him, or sign an answer, that he never saw; what stands in the way is the check before commands, which
+protects the working copy's tickets and the state folder (named by its path or by `LOCALAPPDATA` and `XDG_STATE_HOME`),
+and only for an agent's tool calls. It does not see a folder moved by `NG_NEXT_SUTRADHAR_STATE` or
+`NG_NEXT_SUTRADHAR_WORKING_COPY`, a data folder not named `sutradhar-data`, or a script that writes there without naming
+the path (`docs/GATE.md`, limits).
 
 The same submission sent again (its response lost, the button pressed twice) starts nothing, on either console, while
 the page's script runs; on the standby it is then one signed write, whatever is retried. <!-- limit:plain-forms --> With the script off (known

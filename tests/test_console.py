@@ -5679,7 +5679,7 @@ def test_a_turn_whose_every_bound_ticket_closed_after_the_claim_is_not_run(site,
     with console.S.pool.connection() as c:
         j = c.execute("select state, result from jobs where id = %s", (jid,)).fetchone()
         said = c.execute("select body from messages where thread = %s order by recorded_at desc limit 1", (thread,)).fetchone()["body"]
-    assert j["state"] == "done" and j["result"]["model"] is False and "T-0975" in said and "does not run for it" in said
+    assert j["state"] == "done" and j["result"]["model"] is False and "T-0975" in said and said.startswith("Not run:") and "does not run for it" in said
 
 
 def test_a_length_of_time_over_a_year_is_refused_and_the_settings_document_says_so(site):
@@ -5783,7 +5783,7 @@ def test_a_standby_answer_naming_a_write_the_server_refused_is_refused(site):
     body = signing.make_body(console.S.owner.name, "T-0935", kind, {**payload, "seen": seen, "seen_writes": [str(forced)]})
     env = {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id}
     r = signed(client, remote["runner-t"], "POST", "/api/events", env)
-    assert r.status_code == 409 and "was not stored" in r.text
+    assert r.status_code == 409 and "is not one the server stored" in r.text
     with console.S.pool.connection() as c:
         assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0935' and state = 'queued'").fetchone()["n"] == 0
 
@@ -5814,7 +5814,36 @@ def test_a_standby_answer_naming_an_id_stored_with_other_content_is_refused(site
         **payload, "seen": seen, "seen_writes": [f"{same}:{standby.body_digest(change)}"]})
     env = {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id}
     r = signed(client, remote["runner-t"], "POST", "/api/events", env)
-    assert r.status_code == 409 and "was not stored" in r.text
+    assert r.status_code == 409 and "is not one the server stored" in r.text
+
+
+def test_a_standby_answer_naming_an_older_stored_write_sent_again_is_refused(site):
+    """An agent stored a change ("Use staging?") with the server up, the question was then changed ("Use production?")
+    and the standby synced after that; with the server away the agent queued the same envelope again. The standby showed
+    staging and named it; on replay the copy was a no-op, the named write was found stored with that digest, and his Yes
+    was taken against production. A named write is exempt only when stored after the version his page showed."""
+    client, console, remote, _ = site
+    from sutradhar_console import decisions, standby
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0933", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0933", title="Server", status="waiting-owner", waiting_on="owner", next_step="Use production?")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0933", runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+    helper = Via(client, remote["helper"])
+    staging = signing.make_body("helper", "T-0933", "ticket.changed", {"set": {"next_step": "Use staging?"}}, uuid.uuid4())
+    env_x = helper._envelope(helper.w, staging)
+    helper.send("/api/events", env_x)                                                              # stored, event n
+    helper.event("T-0933", "ticket.changed", {"set": {"next_step": "Use production?"}})            # n + 1
+    seen = seen_now(console, "T-0933")                                                             # synced after it
+    assert helper.send("/api/events", env_x)                                                       # sent again: a no-op
+    kind, payload = decisions.owner_change({"status": "waiting-owner"}, "answer", "Yes")
+    x_id = json.loads(staging)["id"]
+    body = signing.make_body(console.S.owner.name, "T-0933", kind, {
+        **payload, "seen": seen, "seen_writes": [f"{x_id}:{standby.body_digest(staging)}"]})
+    env = {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id}
+    r = signed(client, remote["runner-t"], "POST", "/api/events", env)
+    assert r.status_code == 409 and "is not one the server stored" in r.text
 
 
 def test_a_job_that_only_touched_its_ticket_and_failed_brings_it_back(site):

@@ -131,6 +131,10 @@ def test_rules_profiles_and_keys_are_not_edited_without_the_owner():
     assert kind("Edit", "/home/n/sutradhar-data/working-copy/tickets/T-0100.md") == "protect.rules"
     assert kind("Write", "C:/Users/n/AppData/Local/sutradhar/outbox/1.json".replace("/", chr(92))) == "protect.rules"
     assert kind("Write", "/home/n/.local/state/sutradhar/sync.json") == "protect.rules"
+    from sutradhar_agent.gate import classify
+    for cmd in ('Set-Content "$env:LOCALAPPDATA\\sutradhar\\outbox\\0.json" x', "cp x $LOCALAPPDATA/sutradhar/outbox/0.json",
+                "copy x %LOCALAPPDATA%\\sutradhar\\sync.json", "cp x ${XDG_STATE_HOME}/sutradhar/sync.json"):
+        assert (classify("Bash", {"command": cmd}) or [None])[0] == "protect.rules", cmd      # as the documents write it
 
 
 def test_a_broken_check_stops_the_call(monkeypatch, capsys, tmp_path):

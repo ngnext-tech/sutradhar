@@ -726,17 +726,20 @@ def seen_of(value) -> int | None:
     return n if n >= 0 else None
 
 
-def shown_writes_stored(c: psycopg.Connection, tid: str, writes: list[str]) -> list[str]:
-    """The ids of the writes a standby Answer names ("id:digest") that are stored on this ticket with that very body."""
+def shown_writes_stored(c: psycopg.Connection, tid: str, writes: list[str], seen: int) -> list[str]:
+    """The ids of the writes a standby Answer names ("id:digest") that are stored on this ticket with that very body,
+    after the version its page showed (`seen`): one stored at or before it was in that version already, so a copy of
+    it queued again and shown over a later question is not what the ticket asks."""
     named = dict(w.partition(":")[::2] for w in writes)
-    rows = c.execute("select id::text as id, body from events where ticket_id = %s and id::text = any(%s)",
-                     (tid, list(named))).fetchall()
+    rows = c.execute("select id::text as id, body from events where ticket_id = %s and id::text = any(%s) and seq > %s",
+                     (tid, list(named), seen)).fetchall()
     return [r["id"] for r in rows if named.get(r["id"]) and
             hashlib.sha256(r["body"].encode("utf-8")).hexdigest()[:32] == named[r["id"]]]
 
 
-NOT_STORED = ("A change to {tid} that your standby page showed was not stored by the server (it refused it), so the "
-              "question you answered is not the one the ticket asks. Your answer was not taken: open the ticket and answer "
+NOT_STORED = ("A change to {tid} that your standby page showed is not one the server stored after the version that page "
+              "showed (it refused it, or it was an older change sent again), so the question you answered is not the one "
+              "the ticket asks. Your answer was not taken: open the ticket and answer "
               "the question as it stands now.")
 NO_SEEN = ("This page does not say which version of {tid} it showed (it was opened before an update). Your answer was "
            "not taken: reload the page and answer again.")
@@ -1927,7 +1930,7 @@ def api_event(ctx=Depends(signed)):
                 # ticket: its id and the digest of its signed body, as the page named it. One the server refused (a field
                 # name it does not take, a retired key, a new ticket over an existing one, a second write under an id
                 # already used) was shown to him and never happened, so his words answer a question it does not ask.
-                stored = shown_writes_stored(c, tid, writes)
+                stored = shown_writes_stored(c, tid, writes, shown) if shown is not None else []
                 stale = "" if replay else (NO_SEEN.format(tid=tid) if shown is None else NOT_STORED.format(tid=tid)
                                            if len(stored) < len(writes) else changed_since(c, tid, shown, stored))
                 if stale:

@@ -592,7 +592,7 @@ def stands(job: dict, api: Client) -> tuple[str, str]:
     closed = [str(b.get("id")) for b in bound if str(b.get("id")) not in kept]
     if closed:
         rest = sorted(kept)
-        return "closed", ("Not started: " + ", ".join(closed) + (" was" if len(closed) == 1 else " were")
+        return "closed", ("Not run: " + ", ".join(closed) + (" was" if len(closed) == 1 else " were")
                           + " closed after your reply was taken as your answer there, so this turn does not run for it"
                           + (f"; {', '.join(rest)} {'is' if len(rest) == 1 else 'are'} back on your Waiting list." if rest
                              else "."))

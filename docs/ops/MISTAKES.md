@@ -837,3 +837,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the fix checked that an event with the named id was stored; an agent could queue a note and a changed question under one id, the note was stored, the change refused, and his Yes was taken against the old question.
 - Wrong model: "same id, same write"; a writer chooses its ids, and the ledger keeps the first write under one.
 - Rule: identify what was shown by its content (a digest of the signed body), not by a name its writer picked.
+
+## 2026-12-12: closing one route to a wrong approval at a time
+
+- Expected: a standby Answer approves only the question he read.
+- Happened: over five passes the exemption for shown writes was closed by one route each time (an odd field name, a reused id, an older write sent again, a write claiming to be his), and the folders the page reads were protected by their literal path only.
+- Wrong model: "the route the review named is the hole"; the hole was trusting what a writer on that machine supplies, whatever the route.
+- Rule: when a check trusts input from a party it guards against, list every field that party controls (id, writer, content, time, path) before fixing one, and say plainly in the document what the check cannot stop.

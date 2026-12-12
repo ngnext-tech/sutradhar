@@ -85,6 +85,7 @@ PROTECTED = re.compile(
     # the standby shows him tickets from the working copy and the writes queued in this machine's state folder (outbox,
     # sync.json): an agent that edited them could put a question before him that the server never asked
     r"|[\\/]AppData[\\/]+Local[\\/]+sutradhar(?![\w.-])|[\\/]\.local[\\/]+state[\\/]+sutradhar(?![\w.-])"
+    r"|LOCALAPPDATA%?\}?[\\/]+sutradhar(?![\w.-])|XDG_STATE_HOME\}?[\\/]+sutradhar(?![\w.-])"
     r"|sutradhar-data[\\/]+settings\.json|sutradhar-data[\\/]+settings-backups(?![\w.-])"
     r"|[\\/]\.config[\\/]+sutradhar(?![\w.-])"
     r"|gate-rules\.json|sutradhar_agent[\\/]+gate\.py|[\\/]\.grok[\\/]+hooks[\\/]+sutradhar-gate", re.I)

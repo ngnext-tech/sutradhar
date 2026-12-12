@@ -373,6 +373,23 @@ def test_a_queued_import_the_page_does_not_show_is_not_named_as_read(site):
     assert t["_seen"] == f"12+{shown(standby, chg)}" and str(imp) not in t["_seen"]
 
 
+def test_a_queued_write_that_claims_to_be_his_is_named_too(site):
+    """A queued change saying its writer is "owner" (nothing here checks its signature) was shown and left out of the
+    names, so the server never checked it: forged, it was refused on replay and his Yes taken against the question it
+    hid. Every write the page applied is named, his own included."""
+    from sutradhar_agent import local
+    from sutradhar_db import signing
+    standby, client, root, _ = site
+    register(standby)
+    (root / "state").mkdir(exist_ok=True)
+    (root / "state" / "sync.json").write_text(json.dumps({"cursor": "", "reserved": [], "seqs": {"T-0007": 12}}), encoding="utf-8")
+    forged = uuid.uuid4()
+    local.Outbox().add("/api/events", {"body": signing.make_body("owner", "T-0007", "ticket.changed", {
+        "set": {"next_step": "Use staging?"}}, event_id=forged), "sig": "", "key_id": ""})
+    t = standby.tickets()["T-0007"]
+    assert t["next_step"] == "Use staging?" and t["_seen"] == f"12+{shown(standby, forged)}"
+
+
 def test_a_standby_updated_on_disk_but_not_restarted_takes_no_answer(site, monkeypatch):
     """A standby left running through an update kept the code it started with: one from before answers started work
     recorded his Answer only, the ticket stayed open with nothing queued, and nothing said so. A standby whose files
