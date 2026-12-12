@@ -782,10 +782,45 @@ def test_a_limit_in_the_proof_is_read_only_from_the_tools_own_report_and_its_wor
     out["now"] = (1, json.dumps({**record, "is_error": True, "result": said}), "")
     why = adapters.prove_gate({}, tmp_path / "c.json", now=1000)
     assert adapters.proof_at_limit(why) == 180 and said in why and "modelUsage" not in why
-    assert adapters.limit_words(why) == said and adapters.limit_words("the check was not called") == ""
+    assert adapters.proof_words(why) == said and adapters.proof_words("the check was not called") == ""
     out["now"] = (1, "", "warming up\nERROR: You've hit your usage limit. Try again in 2 hours.\ntokens used\n1,204\n")
     why = adapters.prove_gate({}, tmp_path / "d.json", now=1000, cli="codex")
-    assert adapters.proof_at_limit(why) == 120 and adapters.limit_words(why) == "ERROR: You've hit your usage limit. Try again in 2 hours."
+    assert adapters.proof_at_limit(why) == 120 and adapters.proof_words(why) == "ERROR: You've hit your usage limit. Try again in 2 hours."
+
+
+def test_out_of_credits_in_the_proof_carries_the_tools_words_and_groks_answer_is_not_its_report(monkeypatch, tmp_path):
+    """Found by the next review of 0.9.85: the words kept for a limit were kept only for a limit. For an empty balance
+    the reason still carried the tail of claude's JSON record, and the hold a cut of the reason. And grok's own report
+    held its whole stdout, the model's answer included, whenever a line came before its record."""
+    from sutradhar_agent import adapters, runner
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+    out = {}
+    monkeypatch.setattr(adapters, "run_process", lambda *a: out["now"])
+    record = {"type": "result", "subtype": "success", "is_error": True, "api_error": "billing", "result": "Credit balance is too low",
+              "usage": {"input_tokens": 0, "server_tool_use": {"web_search_requests": 0}, "service_tier": "standard"},
+              "modelUsage": {}, "permission_denials": [], "uuid": "u"}
+    out["now"] = (1, json.dumps(record), "")
+    why = adapters.prove_gate({}, tmp_path / "a.json", now=1000)
+    assert adapters.proof_out_of_credits(why) and adapters.proof_words(why) == "Credit balance is too low"
+    api = ReviewApi()
+    assert runner.held_for_credits(api, "0" * 36, "claude", "", why)
+    told = api.asked[-1][1]["reason"]
+    assert "Credit balance is too low" in told and "check before commands" in told and "modelUsage" not in told
+    # words found only in everything printed (not in the tool's own closing report) are kept from where they start
+    out["now"] = (1, "", "API error (status 402 Payment Required): usage balance exhausted\n" + "trace line\n" * 60)
+    why = adapters.prove_gate({}, tmp_path / "b.json", now=1000, cli="codex")
+    assert adapters.proof_out_of_credits(why) and adapters.proof_words(why).startswith("API error (status 402 Payment Required)")
+    # grok: a line before its record; hooks not loading; the model's answer holds the trigger words
+    answer = {"text": "The command was not found. I did not retry. DONE", "stopReason": "end_turn",
+              "usage": {"input_tokens": 5, "output_tokens": 9}}
+    out["now"] = (0, "Loaded project settings\n" + json.dumps(answer), "")
+    why = adapters.prove_gate({}, tmp_path / "c.json", now=1000, cli="grok")
+    assert "was not called" in why and adapters.proof_at_limit(why) is None
+    assert adapters.run_grok(profiles.Profile(name="g", cli="grok"), "x", str(tmp_path), {}, 5).said == "Loaded project settings"
+    out["now"] = (1, json.dumps({"error": "You've hit your usage limit. Try again in 2 hours."}), "")
+    why = adapters.prove_gate({}, tmp_path / "d.json", now=1000, cli="grok")
+    assert adapters.proof_at_limit(why) == 120 and adapters.proof_words(why) == "You've hit your usage limit. Try again in 2 hours."
 
 
 def test_one_function_keeps_a_claim_alive_for_the_proof_the_review_and_the_run():

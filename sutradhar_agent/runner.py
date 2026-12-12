@@ -159,6 +159,12 @@ def gate_unproven(cli: str = "claude") -> str:
         return str(e)
 
 
+def proof_told(unproven: str) -> str:
+    """What the owner is told when the proof's test run was refused for credits or a limit: that it was the check's
+    test run, and the CLI's words from their start (not a cut of the reason, whose end is all the console would show)."""
+    return f"(in the test run of the check before commands) {adapters.proof_words(unproven)}"[:300]
+
+
 def held_for_credits(api: Client, jid: str, cli: str, model: str, unproven: str) -> bool:
     """A proof of the check that failed because the tool's account is out of credits: the job is held as out of
     credits (the console passes the tool over until a run succeeds or the owner presses Try now; a review moves to
@@ -166,7 +172,7 @@ def held_for_credits(api: Client, jid: str, cli: str, model: str, unproven: str)
     if not adapters.proof_out_of_credits(unproven):
         return False
     held = api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": limits.CREDITS_WAIT_MINUTES, "cli": cli, "model": model,
-                                                      "how": "credits", "reason": unproven[-200:]})
+                                                      "how": "credits", "reason": proof_told(unproven)})
     if held.get("ok"):
         log(f"job {jid[:8]} held: {cli} is out of credits, so the check could not be tested; the check is not at fault")
     return bool(held.get("ok"))
@@ -179,11 +185,8 @@ def held_for_limit(api: Client, jid: str, cli: str, model: str, unproven: str) -
     minutes = adapters.proof_at_limit(unproven)
     if minutes is None:
         return False
-    # What he is told: that it was the check's test run, and the CLI's own words from their start (not a cut of the
-    # reason, whose end is all the console would show).
-    held = api.call("POST", f"/api/jobs/{jid}/hold", {
-        "minutes": minutes, "cli": cli, "model": model, "how": "said",
-        "reason": f"(in the test run of the check before commands) {adapters.limit_words(unproven)}"[:300]})
+    held = api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": minutes, "cli": cli, "model": model, "how": "said",
+                                                      "reason": proof_told(unproven)})
     if held.get("ok"):
         log(f"job {jid[:8]} held for {minutes} minutes: {cli} is at a usage limit, so the check could not be tested; "
             "the check is not at fault")

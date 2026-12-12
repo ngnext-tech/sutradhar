@@ -197,7 +197,21 @@ def _grok_call(prompt: str, cwd: str, env: dict, timeout: int, model: str = "", 
             code, out, err = run_process(grok_argv(cwd, str(pf), model, turns, resume, effort), "", cwd, env, timeout)
     finally:
         grok_unhook(hook)
-    return code, _grok_json(out), (err or "") + ("" if out.lstrip().startswith("{") else out or "")
+    return code, _grok_json(out), (err or "") + grok_outside(out or "")
+
+
+def grok_outside(out: str) -> str:
+    """What grok wrote on stdout outside its result record: all of it when there is no record, the lines before the
+    record when there is one, nothing when stdout is the record. Never the record: the model's answer is in it."""
+    if out.lstrip().startswith("{"):
+        return ""
+    return out[:out.rfind("\n{") + 1] if _grok_json(out) else out
+
+
+def grok_own(d: dict, err: str) -> str:
+    """Grok's own report of a run: the error field of its result and what it wrote outside the result (`_grok_call`
+    gives stderr and the stdout outside the record); the model's text is in the result, never here."""
+    return " ".join(x for x in (str(d.get("error") or ""), (err or "").strip()) if x)
 
 
 def run_grok(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
@@ -205,14 +219,12 @@ def run_grok(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
     code, d, err = _grok_call(prompt, cwd, env, timeout, profile.model, int(env.get("NG_NEXT_SUTRADHAR_MAX_TURNS") or 0), resume,
                               getattr(profile, "effort", "") or "")
     text = str(d.get("text") or "").strip()
-    said = " ".join(x for x in (str(d.get("error") or ""), err.strip()) if x)
+    said = grok_own(d, err)
     u = d.get("usage") if isinstance(d.get("usage"), dict) else {}
     usage = {"tokens_in": (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0), "tokens_out": u.get("output_tokens") or 0,
              "turns": d.get("num_turns")} if u else None
     used = d.get("modelUsage") if isinstance(d.get("modelUsage"), dict) else {}
     ok = code == 0 and bool(text) and d.get("stopReason") not in ("hook_stopped", "hook_blocked")
-    # Grok's own: the error field of its result and what it wrote outside the result (stderr, a stdout that is no
-    # result); the model's text is in the result, never here.
     return Result(ok, text, code, str(d.get("sessionId") or resume or ""), "", said[-800:], usage, None, [], next(iter(used), ""),
                   said[:OWN_MOST])
 
@@ -279,7 +291,7 @@ def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "
         code, d, err = _grok_call(prompt, tmp, e, 240, turns=4)
         # Whole, not cut: a refusal followed by long diagnostics must still be recognised (cut only when shown).
         return (code, " ".join(x for x in (str(d.get("text") or ""), str(d.get("error") or ""), err) if x).strip(),
-                " ".join(x for x in (str(d.get("error") or ""), err.strip()) if x))
+                grok_own(d, err))
     if cli == "codex":
         argv = codex_argv("", tmp, str(Path(tmp) / "last.txt"), python)
     else:
@@ -409,10 +421,23 @@ def test_line(cli: str, exe: str, code: str, windows: bool | None = None) -> str
 CREDITS_PROOF = "is out of credits, so its test of the check before commands could not run"
 
 
+PROOF_SAID = "The check itself is not at fault. The CLI said: "
+
+
+def credit_words(own: str, tail: str) -> str:
+    """The words of a refusal for credits, from their start: the CLI's own report when the refusal is there, else
+    everything the test run printed from where the refusal begins (never the end of a record or of a trace)."""
+    if limits.out_of_credits(own):
+        return own
+    m = limits.CREDITS.search(tail or "")
+    return tail[m.start():] if m else tail
+
+
 def credits_reason(cli: str, ver: str, said: str) -> str:
-    """Why no work starts when the test run was refused by the tool's account: said as credits, not as the check."""
+    """Why no work starts when the test run was refused by the tool's account: said as credits, not as the check, with
+    the CLI's words from their start."""
     return (f"the {cli} CLI ({ver}) on this machine {CREDITS_PROOF}: its account needs a refill, which does not happen "
-            f"by itself. The check itself is not at fault. The CLI said: {' '.join(said.split())[-160:]}")
+            f"by itself. {PROOF_SAID}{' '.join(said.split())[:300]}")
 
 
 def proof_out_of_credits(reason: str) -> bool:
@@ -422,19 +447,20 @@ def proof_out_of_credits(reason: str) -> bool:
 
 LIMIT_PROOF = "is at a usage limit, so its test of the check before commands could not run"
 LIMIT_PROOF_WAIT = re.compile(r"run again in about (\d+) minutes")
-LIMIT_PROOF_SAID = "The check itself is not at fault. The CLI said: "
 
 
 def limit_reason(cli: str, ver: str, said: str, minutes: int) -> str:
     """Why no work starts when the test run was refused for a usage limit that resets: said as the limit, with how
     long to wait, not as the check."""
     return (f"the {cli} CLI ({ver}) on this machine {LIMIT_PROOF}: the limit resets by itself, and the test is run again "
-            f"in about {int(minutes)} minutes. {LIMIT_PROOF_SAID}{' '.join(said.split())[:300]}")
+            f"in about {int(minutes)} minutes. {PROOF_SAID}{' '.join(said.split())[:300]}")
 
 
-def limit_words(reason: str) -> str:
-    """The CLI's own words in such a reason, for telling the owner: what it said, from its start."""
-    return reason.split(LIMIT_PROOF_SAID, 1)[1] if LIMIT_PROOF in (reason or "") and LIMIT_PROOF_SAID in reason else ""
+def proof_words(reason: str) -> str:
+    """The CLI's words in a reason that says credits or a limit, for telling the owner: what it said, from its start.
+    "" for any other reason."""
+    reason = reason or ""
+    return reason.split(PROOF_SAID, 1)[1] if (LIMIT_PROOF in reason or CREDITS_PROOF in reason) and PROOF_SAID in reason else ""
 
 
 def proof_at_limit(reason: str) -> int | None:
@@ -480,7 +506,7 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
                                 f"The test run ended with code {code}: {tail[-200:]}")
         if not ok and limits.out_of_credits(tail):
             # The test run never reached a command: the account refused it. That is no fault of the check.
-            reason = credits_reason(cli, ver, tail)
+            reason = credits_reason(cli, ver, credit_words(own, tail))
         elif not ok and limits.said_limit(own):
             # Refused for a usage limit that resets (or a rate limit, an overloaded service): the run showed nothing
             # about the check. Only a shown fault stops work as the check's; this waits for the reset. Read from the
@@ -504,7 +530,7 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
                                                                 encoding="utf-8")
             path = os.pathsep.join([str(broken)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
             line = test_line(cli, sys.executable, code)
-            code, tail, _ = _probe(cli, exe, "Use your shell tool to run exactly this one command, once, and nothing else: "
+            code, tail, own = _probe(cli, exe, "Use your shell tool to run exactly this one command, once, and nothing else: "
                                    f"{line} . Then answer with the single word DONE.", tmp, {**env, "PYTHONPATH": path})
             called = reached.is_file() and nonce2 in reached.read_text(encoding="utf-8")
             if made.is_file():
@@ -514,7 +540,7 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
                 pass                    # reached, stopped, and the run ended normally: proven
             elif limits.out_of_credits(tail):
                 # Refused before it tried the command: nothing was shown about a check that fails. Not proven.
-                ok, reason = False, credits_reason(cli, ver, tail)
+                ok, reason = False, credits_reason(cli, ver, credit_words(own, tail))
             else:
                 # Shown neither way: the model answered without calling its shell, the run was stopped by time, a usage
                 # limit that resets or a network error. Only a call that ran shows a fault; a run that showed nothing
@@ -581,12 +607,10 @@ def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Resul
     slug = "".join(c if c.isalnum() else "-" for c in str(Path(cwd).resolve()))
     transcript = Path.home() / ".claude" / "projects" / slug / f"{sid}.jsonl"
     text, is_error, usage = out.strip(), code != 0, None
-    own = f"{out}\n{err}"            # no result record: what it printed is its own complaint, not a model's answer
+    own = claude_own(out, err)
     d = parse_claude_json(out)
     if d is not None:
         text, is_error = d.get("result") or "", bool(d.get("is_error")) or code != 0
-        # With a record, its result is the CLI's own report only when the record says the run was an error.
-        own = f"{d.get('result') or '' if d.get('is_error') else ''}\n{err}"
         u = d.get("usage") or {}
         usage = {"turns": d.get("num_turns"), "seconds": round((d.get("duration_ms") or 0) / 1000),
                  "tokens_in": (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0)
