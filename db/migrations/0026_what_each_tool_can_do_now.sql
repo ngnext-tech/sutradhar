@@ -8,7 +8,8 @@
 -- tries) and reports what the tool itself said. The choice of a reviewer reads it, a carry-on ends when it says
 -- the tool is back, `sut tools` prints it; no model decides it (docs/ROUTING.md, "Whether a tool can run now").
 --
--- model '' is the tool's account on that machine (credits, a login); a named model is a limit of that model alone.
+-- model '' is the tool's account on that machine (credits, a login, a limit of the whole account); a named model is a
+-- limit of that model alone.
 
 set local role sutradhar_owner;
 set local search_path = sutradhar;

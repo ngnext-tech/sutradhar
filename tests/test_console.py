@@ -4706,6 +4706,8 @@ def test_a_tool_at_its_limit_in_the_proof_of_the_check_is_held_until_the_reset_n
             j = c.execute("select state, result, not_before > now() + interval '100 minutes' as later from jobs where id = %s",
                           (jid,)).fetchone()
         assert j["state"] == "queued" and j["result"]["held_how"] == "said" and j["later"]
+        # the proof's test run is not the picked model: the limit it met is the account's, so no sibling model is tried
+        assert tool_row(console, "claude", "")["state"] == "limited"
         # what he is told is the CLI's own words, whole, and that it was the check's test run: not a cut of the reason
         assert "You've hit your usage limit. Try again in 2 hours." in j["result"]["held"] and "check before commands" in j["result"]["held"]
     finally:
@@ -6644,3 +6646,31 @@ def test_the_account_back_does_not_end_a_carry_set_for_a_model_whose_own_limit_s
     kept = json.loads((tmp_path / "carry-on.json").read_text())
     assert [r["model"] for r in kept] == ["Fable"], kept        # the account's carry ended; Fable's stands
     assert tool_row(console, "claude", "fable")["state"] == "limited"
+
+
+
+def test_work_held_under_its_model_for_an_account_wide_limit_starts_when_the_account_is_back(site, monkeypatch):
+    """Found in review: an account-wide limit is recorded on the account alone, and a job held under the model its run
+    used then stayed held until the old reset after a run showed the account back. Work held for a model's own limit
+    still waits."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: None)
+    monkeypatch.setattr(console, "carry_for", lambda cli, model: "")
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        c.execute("update tool_state set state = 'usable', until = null where cli = 'claude'")
+        jobs = [store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "x"}) for _ in range(2)]
+    for jid, (model, window, scope) in zip(jobs, (("Opus", "weekly", "account"), ("Fable", "weekly", "model"))):
+        assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+        api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": 3 * 1440, "cli": "claude", "model": model, "window": window,
+                                                   "scope": scope, "how": "reported", "reason": "limit"})
+    assert tool_row(console, "claude", "")["state"] == "limited" and tool_row(console, "claude", "fable")["state"] == "limited"
+    rid = str(uuid.uuid4())                                   # he bought more usage; a new run on Opus succeeds
+    api.call("POST", "/api/runs", {"id": rid, "cli": "claude", "agent": "helper"})
+    api.call("POST", f"/api/runs/{rid}/end", {"exit_code": 0, "model": "claude-opus-5-5"})
+    with console.S.pool.connection() as c:
+        due = {str(r["id"]): r["now_"] for r in c.execute(
+            "select id, not_before <= now() + interval '1 second' as now_ from jobs where id = any(%s)", (jobs,)).fetchall()}
+        c.execute("update jobs set state = 'cancelled' where id = any(%s)", (jobs,))
+    assert due[str(jobs[0])] is True and due[str(jobs[1])] is False, due     # Opus's job starts; Fable's waits for Fable

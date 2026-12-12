@@ -4040,20 +4040,22 @@ def came_back(c, runner: str, cli: str, models: list[str], how: str) -> dict:
     waits is chosen again, a carry the owner set for it ends (its work goes back to it), and the owner is told once."""
     account = "" in models
     named = [m for m in models if m]
-    # The account back starts work held for the account (credits, or a limit of the tool as a whole); a model back
-    # starts work held for that model. Work held for another model's own limit keeps waiting for it.
-    held = c.execute("select id, result->>'held_how' as how, coalesce(result->>'held_model', '') as model from jobs "
+    # Models of this tool whose own limit still stands (a Fable weekly limit outlives the account's 5-hour one).
+    still = {r["model"] for r in c.execute("select model from tool_state where runner = %s and cli = %s and model <> '' "
+                                           "and state <> 'usable' and coalesce(until, now() + interval '1 second') > now()",
+                                           (runner, cli)).fetchall()}
+    # The account back starts every job held for this tool whose model has no limit of its own still standing: a job
+    # holds the model its run used, though an account-wide limit is recorded on the account alone. A model back
+    # starts work held for that model.
+    held = c.execute("select id, coalesce(result->>'held_model', '') as model from jobs "
                      "where state = 'queued' and not_before > now() and result->>'held_by' = %s and result->>'held_cli' = %s",
                      (runner, cli)).fetchall()
-    go = [j["id"] for j in held if (account and (j["how"] == "credits" or not j["model"]))
-          or availability.short(j["model"]) in named]
+    go = [j["id"] for j in held if availability.short(j["model"]) in named
+          or (account and availability.short(j["model"]) not in still)]
     released = c.execute("update jobs set not_before = now() where id = any(%s)", (go,)).rowcount if go else 0
     # A review that waits is asked again who can do it: this tool may be the one it waited for.
     c.execute("update jobs set not_before = now() where kind = 'codereview' and state = 'queued' and not_before > now()")
     rules = carries()
-    still = {r["model"] for r in c.execute("select model from tool_state where runner = %s and cli = %s and model <> '' "
-                                           "and state <> 'usable' and coalesce(until, now() + interval '1 second') > now()",
-                                           (runner, cli)).fetchall()}
     # A carry set for one model ends when that model is back, or when the account is back and the model has no limit
     # of its own still standing (a Fable weekly limit outlives the account's 5-hour one).
     ended = [r for r in rules if r.get("cli") == cli and (availability.short(str(r.get("model") or "")) in named or (

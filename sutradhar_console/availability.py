@@ -65,7 +65,8 @@ def went_out(c, runner: str, cli: str, model: str, how: str, minutes: int | None
         return
     minutes = max(1, int(minutes or 30))
     # A window of the tool's whole account (as the tool reports it: `scope`; with no report, the 5-hour window) holds
-    # every model: the account is marked too, so a review is not sent on to a sibling model into the same limit. One
+    # every model: the account is marked instead of the model, so a review is not sent on to a sibling model into the
+    # same limit, and its return is one test call and one notice. One
     # model's own window (claude's recorded case: "You've hit your Fable limit ... Switch to another model", the
     # account's weekly window still allowed) marks that model only; so too whenever the tool's own words name the
     # model or point to another one.
