@@ -599,3 +599,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened (#9): only OperationalError was 503; a missing permission (InsufficientPrivilege) was a 400, and the standby set a valid Answer aside for good.
 - Wrong model: "a server failure is a connection failure"; the server fails in many classes, the caller's mistakes are few.
 - Rule: name the few errors that are the caller's fault; everything else is the server's.
+
+## 2026-12-12: a job's age was counted from before it could start
+
+- Expected: a ticket stays off the owner's Waiting list while the next job on it is about to start.
+- Happened: a job queued two minutes after a long one on the same ticket was aged from its creation; when the long one ended fifteen minutes later, the queued one already looked ten minutes old and unwanted, and the ticket went to the owner just as it started. A job put back after its runner went quiet kept its creation time the same way.
+- Wrong model: "a queued job's time is when it was queued"; a job cannot start while a connected one runs, so its wait begins when that one ends, or when it was put back.
+- Rule: "waiting too long" is measured from when the thing could first have happened, never from when it was asked for.

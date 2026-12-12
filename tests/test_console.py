@@ -4460,6 +4460,39 @@ def test_a_given_up_answer_job_and_work_that_is_not_moving_bring_the_ticket_back
         assert console.outcome_back(c, ended2, "done", {"said": "Done a."}) == []      # the next job starts now: it brings it back
 
 
+def test_a_job_queued_behind_a_long_one_on_its_ticket_counts_from_when_it_could_start(site):
+    """A second job on a ticket cannot start while the first runs, so its creation is not when it became free to start.
+    When the first ran fifteen minutes and ended without a word, the second, queued two minutes after it, was taken for
+    work no runner wanted, and the ticket went to the owner's Waiting list just as that job began. The same held for a
+    job put back after its runner went quiet: it kept the time it was created."""
+    client, console, remote, _ = site
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0981", "ticket.created", {"fields": dict(FIELDS, id="T-0981", title="Long", status="open")})
+        first = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0981", payload={"instruction": "a"})
+        second = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0981", payload={"instruction": "b"})
+        c.execute("update jobs set created_at = now() - interval '15 minutes', not_before = now() - interval '15 minutes', "
+                  "state = 'claimed', claimed_at = now() - interval '15 minutes' where id = %s", (first,))
+        c.execute("update jobs set created_at = now() - interval '13 minutes', not_before = now() - interval '13 minutes' "
+                  "where id = %s", (second,))
+        c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (first,))
+        assert console.outcome_back(c, first, "done", {"said": "Done a."}) == []              # the second starts now
+        assert c.execute("select status from tickets where id = 'T-0981'").fetchone()["status"] == "open"
+        # Free to start for ten minutes since the first ended, and no runner took it: it is not moving.
+        c.execute("update jobs set finished_at = now() - interval '11 minutes' where id = %s", (first,))
+        assert console.work_waiting(c, "T-0981", but=first, running=True) is None
+        assert console.release_waits(c) >= 1
+        assert c.execute("select status from tickets where id = 'T-0981'").fetchone()["status"] == "waiting-owner"
+        # Put back after its runner went quiet: free to start from then.
+        store.append(c, console.S.owner, "T-0982", "ticket.created", {"fields": dict(FIELDS, id="T-0982", title="Quiet", status="open")})
+        back = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0982", payload={"instruction": "c"})
+        c.execute("update jobs set created_at = now() - interval '1 hour', not_before = now() - interval '1 hour', "
+                  "state = 'claimed', claimed_by = 'runner-t', claimed_at = now() - interval '1 hour', attempts = 1, "
+                  "heartbeat_at = now() - interval '20 minutes' where id = %s", (back,))
+        assert c.execute("select requeue_stale_jobs('3 minutes'::interval) as n").fetchone()["n"] == 1
+        assert console.work_waiting(c, "T-0982", running=True)["id"] == back
+
+
 def test_the_agent_that_reads_for_others_still_counts_as_the_worker_of_its_own_work(site):
     """Second-model review of 0.9.84: the agent set as fresh reader did ordinary work on a ticket, and an Answer there
     skipped it as if it had only read, telling the owner nobody had worked the ticket. Only its reading runs are skipped."""
@@ -4946,7 +4979,8 @@ def test_an_outcome_held_behind_work_that_never_starts_still_brings_its_ticket_b
         console.sweep(c, time.time())
     assert ticket()["status"] == "open"                    # B may still start: nothing yet
     with console.S.pool.connection() as c:
-        c.execute("update jobs set not_before = now() - interval '11 minutes' where id = %s", (b,))   # no runner took it
+        c.execute("update jobs set not_before = now() - interval '12 minutes' where id = %s", (b,))   # no runner took it
+        c.execute("update jobs set finished_at = now() - interval '11 minutes' where id = %s", (a,))   # in ten minutes since A
     with console.S.pool.connection() as c:
         console.sweep(c, time.time())
         note = c.execute("select payload->>'note' as n from events where ticket_id = 'T-0875' order by seq desc limit 1").fetchone()["n"]

@@ -82,7 +82,10 @@ console puts the reason it failed there, and a ticket still open goes back on hi
 made the job never counts as the job having reported, so a job given up after three attempts (its runner's machine
 kept stopping) brings the ticket back too. While other work on the same ticket is still queued or running, the last of
 it to end brings the ticket back, not the first; work that is not moving does not count: a job held for a limit or
-credits, or one free to start for ten minutes that no runner took. A job that ended while such work was going is
+credits, or one free to start for ten minutes that no runner took. A job is free to start from the latest of its own
+time, the moment it was put back after its runner went quiet, and the end of the last job connected to it (two jobs
+on one ticket never run at once): a second Answer's job queued behind a long first one is about to start when the
+first ends, and holds the ticket until it has been free to start for ten minutes. A job that ended while such work was going is
 marked as waiting on it; the job that brings the ticket back puts on the ticket any of those answers it does not hold
 yet, and every one of them is read for something outbound with its own. If that other work stops moving instead (its
 runner never comes back, it is held for credits), the console's sweep brings the ticket back within a minute of its

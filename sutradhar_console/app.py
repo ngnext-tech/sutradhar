@@ -799,15 +799,22 @@ def work_waiting(c: psycopg.Connection, tid: str, but: uuid.UUID | None = None, 
     """Work on this ticket not yet started (and, with running, started and not ended): a job, or a chat turn his reply
     was bound to. A fresh reader's or a reviewer's run is not work on it. With running, work that is not moving is not
     counted: a job held for a limit or credits, or one free to start for ten minutes that no runner took (its machine
-    is off or full), as the sweep tells it; a ticket is never kept silent behind it."""
-    return c.execute("select id, agent from jobs where state = any(%s) and kind = any(%s) and id is distinct from %s "
-                     "and coalesce(payload->>'review', '') <> 'true' "
-                     + ("and (state = 'claimed' or (result->>'held' is null and not_before <= now() "
-                        "and not_before > now() - interval '10 minutes')) " if running else "") +
-                     "and (ticket_id = %s or (kind = 'talk' and created_by = 'owner' and payload->'bound' @> %s)) "
-                     "order by created_at limit 1",
-                     (["queued", "claimed"] if running else ["queued"], list(WORK_KINDS), but, tid,
-                      Jsonb([{"id": tid}]))).fetchone()
+    is off or full), as the sweep tells it; a ticket is never kept silent behind it. A job is free to start from the
+    latest of its own time (not_before, which a job put back after its runner went quiet carries from then) and the
+    end of the last job connected to it (claim_next starts none while a connected one runs); while a connected job
+    runs it waits behind that, and counts as moving. The job `but` (the one ending now) is neither."""
+    return c.execute("select j.id, j.agent from jobs j where j.state = any(%(states)s) and j.kind = any(%(kinds)s) "
+                     "and j.id is distinct from %(but)s and coalesce(j.payload->>'review', '') <> 'true' "
+                     + ("and (j.state = 'claimed' or (j.result->>'held' is null and j.not_before <= now() and ("
+                        "exists (select 1 from jobs e where e.state = 'claimed' and e.id <> j.id "
+                        "and e.id is distinct from %(but)s and e.links && j.links) "
+                        "or greatest(j.not_before, (select max(e.finished_at) from jobs e where e.id <> j.id "
+                        "and e.links && j.links and e.finished_at is not null)) > now() - interval '10 minutes'))) "
+                        if running else "") +
+                     "and (j.ticket_id = %(tid)s or (j.kind = 'talk' and j.created_by = 'owner' "
+                     "and j.payload->'bound' @> %(bound)s)) order by j.created_at limit 1",
+                     {"states": ["queued", "claimed"] if running else ["queued"], "kinds": list(WORK_KINDS), "but": but,
+                      "tid": tid, "bound": Jsonb([{"id": tid}])}).fetchone()
 
 
 def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> dict:
