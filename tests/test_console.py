@@ -5451,19 +5451,11 @@ def test_an_approval_is_asked_again_just_before_the_model_starts(site, monkeypat
     runner.handle(got, api, "runner-t", 60)
     assert ran == [] and ended(jid)[0] == "done" and "was closed" in ended(jid)[1]
     monkeypatch.setattr(runner, "gate_unproven", lambda cli: "")
-    # 4: a later attempt does not trust a change made under the job's own agent's name by another session...
+    # 4: a later attempt does not trust a change made under the job's own agent's name.
     jid, got = answered("T-0953", attempts=2)
-    other.event("T-0953", "ticket.changed", {"set": {"next_step": "Use production?"}, "job": str(uuid.uuid4())})
+    other.event("T-0953", "ticket.changed", {"set": {"next_step": "Use production?"}})
     runner.handle(got, api, "runner-t", 60)
     assert ran == [] and ended(jid)[0] == "failed"
-    # ...but carries on after its own earlier attempt's work (cut off, or held for a limit): its changes carry its id.
-    jid, got = answered("T-0946", attempts=2)
-    monkeypatch.setenv("NG_NEXT_SUTRADHAR_JOB", jid)
-    other.event("T-0946", "ticket.changed", {"set": {"next_step": "Deploying"}})        # as `sut set` writes it in the job
-    monkeypatch.delenv("NG_NEXT_SUTRADHAR_JOB")
-    runner.handle(got, api, "runner-t", 60)
-    assert len(ran) == 1 and ended(jid)[0] == "done"
-    ran.clear()
     # 5: a short chat reply bound to a pending ticket keeps its answer's number; a change after it stops the turn.
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")

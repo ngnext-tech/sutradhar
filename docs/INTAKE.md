@@ -74,11 +74,9 @@ it refuses his Answer as any change after he read the ticket does. A write
 queued after the page was drawn is not named, and still refuses it. His own changes (a note, an answer in another
 tab) do not count. The same is asked again as the job starts and once more just before the model starts (the proof of the check before
 commands can take minutes in between): when anyone but him changed the ticket after his Answer (the job waited for a
-runner, and an agent changed the question meanwhile; another session of the job's own agent counts too), nothing is
-done, and the ticket comes back to him with the reason; when
-it was closed, the job ends unrun; and when the ticket cannot be read to know, nothing is done either. The job's own
-work in an earlier attempt (it was cut off, or held for a usage limit, and carries on) does not count: every change
-written from inside a job carries that job's id (`payload.job`). A short chat
+runner, and an agent changed the question meanwhile; on a later attempt, the job's own agent too, since its change
+cannot be told apart from another session's), nothing is done, and the ticket comes back to him with the reason; when
+it was closed, the job ends unrun; and when the ticket cannot be read to know, nothing is done either. A short chat
 reply bound to pending tickets keeps, for each, the number of the event that recorded it as his answer there, and is
 asked the same: a bound ticket that anyone but him changed after that, or that cannot be read, stops the turn. <!-- limit:refused-named-write --> Not guaranteed yet (known limit, to be lifted in 0.9.85): a write the standby's Answer names that the
 server then refuses (its writer's key retired while that machine was away, for one) is still left out of the check, so

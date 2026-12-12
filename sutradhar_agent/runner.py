@@ -485,11 +485,11 @@ def reviews(pr: profiles.Profile) -> bool:
     return bool(re.search(r"verdict:\s*(ship|fix first)", pr.brief or "", re.I))
 
 
-def ticket_since(api: Client, tid: str, seq: int, job: str = "") -> tuple[str | None, str | None]:
-    """(status, who changed it after event `seq` other than the owner and this job's own earlier attempts, "" for
-    nobody); (None, None) when it cannot be read, or the server does not say."""
+def ticket_since(api: Client, tid: str, seq: int) -> tuple[str | None, str | None]:
+    """(status, who changed it after event `seq` other than the owner, "" for nobody); (None, None) when it cannot be
+    read, or the server does not say."""
     try:
-        t = api.call("GET", f"/api/tickets/{tid}?log=1&since={int(seq)}&job={urllib.parse.quote(job)}")
+        t = api.call("GET", f"/api/tickets/{tid}?log=1&since={int(seq)}")
         return t["fields"].get("status"), t.get("changed_by")
     except (ApiError, Offline, KeyError, TypeError, ValueError):
         return None, None
@@ -498,15 +498,15 @@ def ticket_since(api: Client, tid: str, seq: int, job: str = "") -> tuple[str | 
 def answer_stands(job: dict, api: Client) -> tuple[str, str]:
     """Whether a job his Answer started may act on it now: ("", "") when it may, else (what, why) with what "closed"
     (the ticket was closed after his Answer: nothing to do), "changed" (anyone but him changed the ticket after his
-    Answer, other than this job's own earlier attempt, whose changes carry its id; another session of the same agent
-    counts: his words may answer a question no longer asked) or "unread" (the ticket could not be read to know).
+    Answer, the job's own agent on an earlier attempt included, since that change cannot be told apart from another
+    session's: his words may answer a question no longer asked) or "unread" (the ticket could not be read to know).
     Asked as the job starts and again just before the model starts (the proof of the check can take minutes). Only a
     job the console made for his Answer is asked."""
     a = (job.get("payload") or {}).get("answer")
     tid = job.get("ticket_id")
     if job.get("created_by") != "owner" or not isinstance(a, dict) or not isinstance(a.get("seq"), int) or not tid:
         return "", ""
-    status, by = ticket_since(api, tid, a["seq"], str(job.get("id") or ""))
+    status, by = ticket_since(api, tid, a["seq"])
     if status is None or by is None:
         return "unread", f"{tid} could not be read to check that it still stands as he answered it; not acted on"
     if status in ("done", "dropped"):
@@ -526,8 +526,7 @@ def open_bound(job: dict, api: Client) -> dict:
     p = job.get("payload") or {}
     keep, gone, unread, changed = [], [], [], []
     for b in p.get("bound") or []:
-        status, by = ticket_since(api, str(b.get("id")), b["seq"], str(job.get("id") or "")) \
-            if isinstance(b.get("seq"), int) else (None, "")
+        status, by = ticket_since(api, str(b.get("id")), b["seq"]) if isinstance(b.get("seq"), int) else (None, "")
         if not isinstance(b.get("seq"), int):      # bound before the binding kept its number: closed or not only
             try:
                 status = api.call("GET", f"/api/tickets/{b['id']}?log=1")["fields"].get("status")
