@@ -30,8 +30,9 @@ from . import about, limits
 STRIP_PREFIXES = ("ANTHROPIC_", "OPENAI_", "CLAUDE")   # API keys, and markers inherited from a parent session
 
 
-# The CLI's own report is kept whole for reading (a limit, an empty balance), not cut to the 800 characters shown: its
-# reason comes first (grok's error field) and long diagnostics after it would push it out of a tail.
+# The CLI's own report is kept for reading (a limit, an empty balance) from its start, up to this many characters, not
+# cut to the last 800 shown: its reason comes first (grok's error field) and long diagnostics after it would push it
+# out of a tail. A reason written after this many characters of its own diagnostics is not read.
 OWN_MOST = 20000
 
 
