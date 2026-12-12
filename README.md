@@ -53,7 +53,7 @@ Sutradhar is built from those findings. See `docs/DESIGN.md`.
 | The ledger | Every change to a ticket is an event signed by the writer that made it; the tickets are what the events add up to | `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md` |
 | The console | The agents down the side (pinned first, then by activity, each with its machine's state and what waits on the owner), the thread in the middle, the agent's panel beside it; "Waiting on you", search, activity; works on a phone; notifications | `docs/CONSOLE.md`, `docs/ARCHITECTURE.md` |
 | Runners | One on each machine. They take jobs from the queue and start the official CLI for the named agent | `docs/SURVIVE.md` |
-| Intake | A short reply is bound to what is pending by rule; a message with several asks becomes one ticket each; work starts in the folder of its subject | `docs/INTAKE.md` |
+| Intake | A short reply is bound to what is pending by rule; a message with several asks becomes one ticket each; work starts in the folder of its subject. **Answer** on a ticket starts the work by default (sent to the agent that last worked it, else the chief), refused if the ticket changed after his page showed it, and the work's outcome comes back to that ticket | `docs/INTAKE.md` |
 | The queue | A job waits only for a job it is connected to (a ticket, a chat thread, a project folder and so on); anything else starts at once | `docs/SURVIVE.md` |
 | The check before commands | Deleting, paying, posting and changing production need the owner's own word, asked in the agent's chat and on the waiting list | `docs/GATE.md` |
 | What stands behind "done" | A ticket is not closed on a sentence; what goes out to other people is read by a second agent first | `docs/PROOF.md` |

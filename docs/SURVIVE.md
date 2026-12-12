@@ -38,7 +38,7 @@ Since 0.9.61 a runner can start the grok CLI. Grok takes hooks from a trusted wo
 
 ## A runner that has gone quiet
 
-The console notes each time a runner asks for work. If a runner has not asked for ten minutes while jobs wait for it, the owner is told once, with how many jobs wait; the laptop being asleep is the usual cause. He is told again when it is back. Nothing is lost: the jobs stay queued.
+The console notes each time a runner asks for work. If a runner has not asked for ten minutes while jobs wait for it, the owner is told once, with how many jobs wait; the laptop being asleep is the usual cause. He is told again when it is back. Nothing is lost: the jobs stay queued. A ticket is not kept silent behind such a job: once it has waited ten minutes with no runner taking it, the outcome of work that already ended on that ticket brings the ticket back to his Waiting list (`docs/INTAKE.md`, section 5). A job his Answer started is cancelled, never taken later, if he closes its ticket meanwhile.
 
 ## More than one job at a time: only connected jobs wait (0.9.40, 2026-12-05)
 

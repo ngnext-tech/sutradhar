@@ -58,6 +58,21 @@ him: "Sent to AGENT; the outcome will come back to this ticket." With nobody to 
 check before commands still holds. An answer with a "?" is answered read-only, as a message is (`docs/QUESTIONS.md`).
 Whether an answer starts work is the setting `answer_starts_work` (default `yes`).
 
+His words approve the question he read, not whatever the ticket says by the time they arrive. The Answer form carries
+the ticket's event number as the page showed it; if anyone but him changed the ticket after that (its question, its
+status, any field), the Answer is refused and the page asks him to reload and answer the question as it stands. A page
+opened before this check existed is refused the same way. On the standby console the number is the one of that
+machine's last refresh; an Answer given there and sent later is refused by the server for the same reason, and the
+standby keeps it aside in its list of refused writes, with the reason. His own changes (a note, an answer in another
+tab) do not count.
+
+The same submission sent again (its response lost, the button pressed twice) starts nothing, on either console: on the
+standby it is one signed write, whatever is retried. A new Answer while the job of his earlier one has not started
+replaces that job, and the new job reads the whole log, his earlier words included. Known limit, kept for 0.9.85
+(T-0214): when the new Answer is a question, the replacing job only answers it, so the earlier go-ahead waits for his
+next word. Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
+begun cancels that job, and the ticket says so; a runner never takes such a job.
+
 A job that carries a ticket (a call or a chat turn, his reply bound to tickets included) is told to write its outcome
 to the ticket before it finishes: done with evidence, or in his hands with one clear question. Whatever it does, the
 agent's final answer is put on the ticket, and on each ticket his reply was bound to. When it ends, done or failed,
@@ -67,8 +82,16 @@ console puts the reason it failed there, and a ticket still open goes back on hi
 made the job never counts as the job having reported, so a job given up after three attempts (its runner's machine
 kept stopping) brings the ticket back too. While other work on the same ticket is still queued or running, the last of
 it to end brings the ticket back, not the first; work that is not moving does not count: a job held for a limit or
-credits, or one free to start for ten minutes that no runner took. Reminders, routines, reviews and fresh readers' runs are not
+credits, or one free to start for ten minutes that no runner took. A job that ended while such work was going is
+marked as waiting on it; the job that brings the ticket back puts on the ticket any of those answers it does not hold
+yet, and every one of them is read for something outbound with its own. If that other work stops moving instead (its
+runner never comes back, it is held for credits), the console's sweep brings the ticket back within a minute of its
+counting as not moving, as the last job would have. Reminders, routines, reviews and fresh readers' runs are not
 work on a ticket in this sense.
+
+The answer read for all this is the whole one: the runner's note of it on the ticket, or, when that note could not be
+written even after three tries (no network, the server's own trouble), the whole answer the runner kept in the job's
+result. The runner's 1,500-character cut is read only when neither exists.
 
 Why: an answer used to set the ticket to open with "Act on the owner's answer" and nothing looked for it, so it left
 his list and nobody worked it; and a job that did the work but said so only in a chat left its ticket waiting on him

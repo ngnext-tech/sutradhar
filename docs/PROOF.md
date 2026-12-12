@@ -24,7 +24,7 @@ Each new piece of evidence is looked at by rule, with no model, before the closi
 
 If the ask is about something that would go out to other people (a post, a mail, a reply, a newsletter; matched on plain words in the title, the next step and the note), the same fresh reader is started. It reads the ticket and the draft against the rules of the area and adds one note: pass, or each thing to fix and where. It does not rewrite and it does not hold the ticket back: the owner sees the ask and, a few minutes later, the reader's note beside it.
 
-The console's own return of a ticket to the owner, when a job ended without writing its outcome (`docs/INTAKE.md`, section 5), runs the same check. It reads the agent's whole answer as the runner put it on the ticket, not the shorter copy kept on the job.
+The console's own return of a ticket to the owner, when a job ended without writing its outcome (`docs/INTAKE.md`, section 5), runs the same check. It reads the agent's whole answer as the runner put it on the ticket, not the shorter copy kept on the job; when that note could not be written even after three tries, the whole answer the runner kept on the job instead (`unnoted`). When other jobs on the same ticket ended while work on it was still going, their answers are read with it, so a draft one job wrote is not missed because another ended last.
 
 ## Limits
 
