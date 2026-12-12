@@ -247,3 +247,34 @@ def test_one_submission_sent_again_is_one_signed_write(site):
     assert press("a" * 32).status_code == 200 and not list((root / "state" / "outbox").glob("*.json"))
     assert press("b" * 32, "Another answer").status_code == 200                   # a new submission is a new write
     assert len(list((root / "state" / "outbox").glob("*.json"))) == 1
+
+def test_a_submission_whose_write_failed_is_kept_when_sent_again(site, monkeypatch):
+    """The standby wrote the submission's key before its write: with the disk nearly full the small key was kept and
+    the write failed, the page showed an error, and when he pressed Answer again the key was found and the page said
+    "Kept on this machine" while the outbox held nothing. The write is kept first, whole or not at all."""
+    from sutradhar_agent import local
+    standby, client, root, _ = site
+    register(standby)
+    press = lambda: client.post("/ticket/T-0007/answer", data={
+        "action": "answer", "text": "Launch on the tenth", "seen": "7", "sub": "c" * 32}, headers={"x-requested-with": "fetch"})
+    real, calls = local.Path.write_text, []
+
+    def full_disk(self, data, *a, **k):
+        if self.parent.name == "outbox" and not calls:
+            calls.append(self)
+            real(self, data[:10], *a, **k)          # part of it reached the disk
+            raise OSError(28, "No space left on device")
+        return real(self, data, *a, **k)
+    monkeypatch.setattr(local.Path, "write_text", full_disk)
+    try:
+        r = press()
+        assert r.status_code >= 500
+    except OSError:
+        pass                                        # the test client may raise the server's error instead
+    box = root / "state" / "outbox"
+    assert calls and not list(box.glob("*.json")) and not list(box.glob("*.part"))     # nothing half-kept
+    assert press().status_code == 200                                                   # pressed again: kept now
+    files = list(box.glob("*.json"))
+    assert len(files) == 1
+    body = json.loads(json.loads(files[0].read_text(encoding="utf-8"))["envelope"]["body"])
+    assert body["id"] == str(uuid.uuid5(standby.STANDBY_WRITES, "T-0007:" + "c" * 32))

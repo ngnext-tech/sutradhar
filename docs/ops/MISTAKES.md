@@ -620,3 +620,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: closing stopped the job of his Answer button, but his answer can also be a short reply in an agent's chat, bound to the ticket before the turn starts; that turn stayed queued and later started, told to act on his answer on a ticket he had closed.
 - Wrong model: "his answer queues one kind of job"; the rule "the action that undoes cancels what the action queued" was applied to the path in front of me, not to every path that queues work from the same decision.
 - Rule: when adding an undo, list every place that acts on the decision being undone (search for who reads it), and cover each one with a test.
+
+## 2026-12-12: the receipt was written before the thing it stands for
+
+- Expected: "Kept on this machine" means his Answer is in the standby's outbox.
+- Happened: the standby wrote the submission's key (the receipt that stops a second write) before the write itself; with a nearly full disk the key was kept and the write failed, so pressing Answer again found the key and reported a kept answer that was never kept. A failed write could also leave half an envelope in the outbox.
+- Wrong model: "two small writes, either order"; the second one is the reason the first may be trusted.
+- Rule: write the thing first, whole (to a temporary name, then rename), and the record that it exists after; make a repeat harmless rather than impossible.

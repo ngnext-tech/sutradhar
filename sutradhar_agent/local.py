@@ -49,23 +49,40 @@ class Outbox:
         self.dir = folder or (state_dir() / "outbox")
 
     def add(self, path: str, envelope: dict) -> Path:
+        """Keep one write, whole or not at all: it is written under a name the outbox does not read and then renamed,
+        so a full disk or a crash never leaves half an envelope that stops every write behind it from being sent."""
         self.dir.mkdir(parents=True, exist_ok=True)
         f = self.dir / f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}.json"
-        f.write_text(json.dumps({"path": path, "envelope": envelope}), encoding="utf-8")
+        part = f.with_suffix(".part")
+        try:
+            part.write_text(json.dumps({"path": path, "envelope": envelope}), encoding="utf-8")
+            os.replace(part, f)
+        except BaseException:
+            try:
+                part.unlink()
+            except OSError:
+                pass
+            raise
         return f
 
     def add_once(self, path: str, key: str, make) -> bool:
         """Add the envelope `make()` builds, once per key (one submission of a form): the same submission sent again
         (its response lost) finds the first one kept, pending, sent or refused, and adds nothing, so it is never
-        signed a second time as a new write. True when it was added now. A key is remembered for 30 days."""
+        signed a second time as a new write. True when it was added now. A key is remembered for 30 days.
+        The envelope is kept before the key: a key with no envelope behind it would report a submission kept that never
+        was. The caller's envelope carries an id fixed by the key, so if the key cannot be written after it, the same
+        submission sent again adds a second copy of the same write, which the server stores once."""
         keys = self.dir / "keys"
         keys.mkdir(parents=True, exist_ok=True)
         name = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32] + ".json"
         if (keys / name).is_file():
             return False
         envelope = make()
-        (keys / name).write_text(json.dumps({"key": key, "id": json.loads(envelope["body"]).get("id", "")}), encoding="utf-8")
         self.add(path, envelope)
+        try:
+            (keys / name).write_text(json.dumps({"key": key, "id": json.loads(envelope["body"]).get("id", "")}), encoding="utf-8")
+        except OSError:
+            (keys / name).unlink(missing_ok=True)       # no half-written key: the next send of it adds the same write
         old = time.time() - 30 * 86400
         for k in keys.glob("*.json"):
             try:
