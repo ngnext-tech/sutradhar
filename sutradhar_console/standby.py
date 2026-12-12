@@ -30,6 +30,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 import urllib.request
 from pathlib import Path
 
@@ -47,6 +48,8 @@ from . import access, decisions
 HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
 BLOCK = "access_standby"
+SUBMISSION = re.compile(r"[A-Za-z0-9-]{8,64}")                           # as the main console reads it
+STANDBY_WRITES = uuid.UUID("5b0d6a1e-3c2f-4e8b-9a71-0984c0ffee04")      # a write's id from its form submission
 LOOPBACK = ("127.0.0.1", "::1")
 # How the web server is run. proxy_headers off: the tunnel program adds the visitor's
 # address in a header, and the server would otherwise report that as the caller, so the
@@ -299,7 +302,7 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
 
 @app.post("/ticket/{tid}/answer")
 def answer(request: Request, tid: str, action: str = Form(...), text: str = Form(""), seen: str = Form(""),
-           _: str = Depends(owner)):
+           sub: str = Form(""), _: str = Depends(owner)):
     if home_reachable():
         raise HTTPException(409, f"{settings.Server()} is reachable again. Answer in the main console.")
     if not key_registered():
@@ -321,7 +324,16 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
                                      "taken: reload the page and answer again.")
         payload["seen"] = int(shown)
     w = owner_key()
-    local.Outbox().add("/api/events", Client._envelope(w, signing.make_body(w.name, tid, kind, payload)))
+    if SUBMISSION.fullmatch(sub or ""):
+        # One submission of the form, one signed write, whatever is retried: the page sends the same id again when
+        # its response was lost, and a second write signed now (a new id, a new time) would start the work twice.
+        # Its id is the submission's own, and the first one made is the one kept and sent.
+        if payload.get("via") == "answer":
+            payload["sub"] = sub
+        local.Outbox().add_once("/api/events", f"{tid}:{sub}", lambda: Client._envelope(w, signing.make_body(
+            w.name, tid, kind, payload, event_id=uuid.uuid5(STANDBY_WRITES, f"{tid}:{sub}"))))
+    else:
+        local.Outbox().add("/api/events", Client._envelope(w, signing.make_body(w.name, tid, kind, payload)))
     status = payload["set"]["status"] if kind == "ticket.changed" else t.get("status", "")
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"ticket": tid, "queued": True, "status": status})

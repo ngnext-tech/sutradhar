@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import time
+import uuid
 
 import pytest
 
@@ -228,3 +229,21 @@ def test_the_sync_keeps_each_tickets_event_number_and_fetches_all_once_for_it(tm
     assert asked[0] == "/api/sync?since=" and json.loads(state.read_text(encoding="utf-8"))["seqs"] == {"T-0007": 9}
     local.Sync(Api(), tmp_path / "wc", state).pull()
     assert asked[-1].startswith("/api/sync?since=2026-12-12")       # from then on, only what changed
+
+
+def test_one_submission_sent_again_is_one_signed_write(site):
+    """Review 2038ed37 #4: the standby saved an Answer, the browser lost the response and sent the same submission
+    again, and the standby signed a second write with a fresh id. Both reached the server, and each started the work."""
+    standby, client, root, _ = site
+    register(standby)
+    press = lambda sub, text="Launch on the tenth": client.post("/ticket/T-0007/answer", data={
+        "action": "answer", "text": text, "seen": "7", "sub": sub}, headers={"x-requested-with": "fetch"})
+    assert press("a" * 32).status_code == 200 and press("a" * 32).status_code == 200      # the response lost: pressed again
+    files = sorted((root / "state" / "outbox").glob("*.json"))
+    assert len(files) == 1
+    body = json.loads(json.loads(files[0].read_text(encoding="utf-8"))["envelope"]["body"])
+    assert body["id"] == str(uuid.uuid5(standby.STANDBY_WRITES, "T-0007:" + "a" * 32)) and body["payload"]["sub"] == "a" * 32
+    files[0].unlink()                                       # sent, and gone from the outbox: pressed again still adds nothing
+    assert press("a" * 32).status_code == 200 and not list((root / "state" / "outbox").glob("*.json"))
+    assert press("b" * 32, "Another answer").status_code == 200                   # a new submission is a new write
+    assert len(list((root / "state" / "outbox").glob("*.json"))) == 1

@@ -9,6 +9,7 @@ Nothing here listens for connections. Everything is a request this machine makes
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import time
@@ -52,6 +53,27 @@ class Outbox:
         f = self.dir / f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}.json"
         f.write_text(json.dumps({"path": path, "envelope": envelope}), encoding="utf-8")
         return f
+
+    def add_once(self, path: str, key: str, make) -> bool:
+        """Add the envelope `make()` builds, once per key (one submission of a form): the same submission sent again
+        (its response lost) finds the first one kept, pending, sent or refused, and adds nothing, so it is never
+        signed a second time as a new write. True when it was added now. A key is remembered for 30 days."""
+        keys = self.dir / "keys"
+        keys.mkdir(parents=True, exist_ok=True)
+        name = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32] + ".json"
+        if (keys / name).is_file():
+            return False
+        envelope = make()
+        (keys / name).write_text(json.dumps({"key": key, "id": json.loads(envelope["body"]).get("id", "")}), encoding="utf-8")
+        self.add(path, envelope)
+        old = time.time() - 30 * 86400
+        for k in keys.glob("*.json"):
+            try:
+                if k.stat().st_mtime < old:
+                    k.unlink()
+            except OSError:
+                pass
+        return True
 
     def pending(self) -> list[Path]:
         return sorted(self.dir.glob("*.json")) if self.dir.is_dir() else []
