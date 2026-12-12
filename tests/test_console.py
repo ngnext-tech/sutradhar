@@ -4781,3 +4781,31 @@ def test_a_missing_permission_on_the_server_is_503_and_the_answer_is_stored_when
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert console.db_error(pe.UndefinedTable("relation jobs does not exist")).status_code == 503
     assert console.db_error(pe.InvalidTextRepresentation("bad uuid")).status_code == 400      # what was sent is wrong
+
+
+def test_an_answer_field_in_an_ordinary_job_is_refused_and_never_stops_its_outcome(site):
+    """Review 2038ed37 #10: the enqueue route took a call whose payload had "answer" as a string; when that job ended
+    the console called .get on the string, the outcome was marked due, and every sweep failed on it again: the ticket
+    never came back to the Waiting list."""
+    client, console, remote, _ = site
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0872", "ticket.created", {"fields": dict(FIELDS, id="T-0872", status="open", title="Old job")})
+    r = signed(client, remote["helper"], "POST", "/api/jobs",
+               {"agent": "helper", "ticket": "T-0872", "payload": {"instruction": "x", "answer": "yes"}})
+    assert r.status_code == 400 and "answer is set only by the console" in r.text
+    # one queued before this release, as a writer could: its end must still reach the ticket
+    for by, answer in (("helper", "yes"), ("owner", {"ticket": "T-0872", "seq": "3"}), ("owner", ["T-0872", 3])):
+        with console.S.pool.connection() as c:
+            if c.execute("select status from tickets where id = 'T-0872'").fetchone()["status"] != "open":
+                store.append(c, console.S.owner, "T-0872", "ticket.changed", {"set": {"status": "open"}})
+        with console.S.pool.connection() as c:
+            jid = store.enqueue_job(c, by, "call", agent="helper", ticket="T-0872", runner="runner-t",
+                                    payload={"instruction": "x", "answer": answer})
+            c.execute("update jobs set state = 'done', claimed_at = clock_timestamp(), finished_at = clock_timestamp() where id = %s", (jid,))
+        with console.S.pool.connection() as c:
+            assert console.bring_back(c, jid, "done", {"said": "Checked."}), answer
+            assert not c.execute("select 1 from jobs where id = %s and result ? 'outcome_due'", (jid,)).fetchone()
+            t = c.execute("select status, fields->>'next_step' as n from tickets where id = 'T-0872'").fetchone()
+            assert t["status"] == "waiting-owner" and str(jid)[:8] in t["n"], (answer, t)
+            c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))

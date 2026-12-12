@@ -794,6 +794,17 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
     return {"sent_to": agent, "job": str(jid), "said": f"Sent to {agent}; the outcome will come back to this ticket."}
 
 
+def answer_of(job: dict) -> dict:
+    """The Answer a job was made for, {"ticket", "seq"}: only on a job the console made for him (created by the owner)
+    and only in the form the console writes it. Anything else (a string an older writer put there) is no answer, and
+    is never read as one: a job's end must always reach its ticket."""
+    a = (job.get("payload") or {}).get("answer")
+    if job.get("created_by") != "owner" or not isinstance(a, dict) or not isinstance(a.get("ticket"), str) \
+            or not isinstance(a.get("seq"), int) or isinstance(a.get("seq"), bool):
+        return {}
+    return a
+
+
 def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) -> list[str]:
     """A job that carried a ticket has ended: make sure the ticket heard. The reason a job failed is always put on the
     ticket. When the job changed nothing on it (no status, evidence or field set by anyone but the console since the job
@@ -813,7 +824,8 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
     # claimed_at, so it counts from its creation; the change made in that same transaction (his Answer that made the
     # job) is not after it, and an Answer's own event is never what the job said.
     since, short, who = j["claimed_at"] or j["created_at"], str(j["id"])[:8], j["agent"] or "the job"
-    after = int((p.get("answer") or {}).get("seq") or 0) if j["created_by"] == "owner" else 0
+    made_for = answer_of(j)
+    after = made_for.get("seq") or 0
     back = []
     for tid in dict.fromkeys(tids):
         lock_ticket(c, tid)
@@ -822,7 +834,7 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
             continue
         heard = c.execute("select 1 from events where ticket_id = %s and kind in ('ticket.changed', 'ticket.imported') "
                           "and writer <> %s and recorded_at > %s and (ticket_id <> %s or seq > %s) limit 1",
-                          (tid, S.console.name, since, (p.get("answer") or {}).get("ticket") or "", after)).fetchone()
+                          (tid, S.console.name, since, made_for.get("ticket") or "", after)).fetchone()
         busy = work_waiting(c, tid, but=jid, running=True)
         said = " ".join(str(result.get("said") or "").split())
         if state == "failed":
@@ -3213,6 +3225,8 @@ def api_enqueue(ctx=Depends(signed)):
     reserved = sorted({"approval", "resume_session", "beside"} & set(payload))
     if reserved:            # only the console queues these, for a step the owner approved (docs/GATE.md)
         raise HTTPException(400, f"{', '.join(reserved)} is set only by the console, for a step the owner approved")
+    if "answer" in payload:  # the job made for his Answer on a ticket, and only that one, carries it (docs/INTAKE.md)
+        raise HTTPException(400, "answer is set only by the console, for the owner's Answer on a ticket")
     if "bound" in payload:  # a reply bound to tickets is his own, bound by the console as it arrives in a chat
         raise HTTPException(400, "bound is set only by the console, for a reply of the owner's in a chat")
     if d.get("kind") == "session":
