@@ -4412,6 +4412,46 @@ def test_the_outbound_check_reads_the_whole_answer_the_runner_noted(site):
     assert back == ["T-0857"] and [r["agent"] for r in asked] == ["reviewer"]
 
 
+def test_a_given_up_answer_job_and_work_that_is_not_moving_bring_the_ticket_back(site):
+    """Review 8f422286 #2: a given-up job has lost its claimed_at, so it counted from its creation, and his own Answer,
+    made in that transaction, was taken for the job having reported: the ticket stayed open, off his Waiting list. And
+    a job held for credits, or never taken by a runner, counted as work still going, keeping a ticket silent."""
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    fetch = {"X-Requested-With": "fetch"}
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0858", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0858", title="Given up", status="waiting-owner", waiting_on="owner")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0858", runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+    sent = client.post("/ticket/T-0858/answer", data={"action": "answer", "text": "Ship it"}, headers=fetch).json()
+    assert sent["said"].startswith("Sent to helper")
+    assert Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")["job"]["id"] == sent["job"]
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set attempts = 3, heartbeat_at = now() - interval '1 day' where id = %s", (sent["job"],))
+        assert console.sweep(c, time.time())["gave_up"] == 1
+        t = c.execute("select status, fields->>'waiting_on' as w from tickets where id = 'T-0858'").fetchone()
+    assert (t["status"], t["w"]) == ("waiting-owner", "owner")
+    # Work on a ticket that is not moving does not keep it silent; work that is about to start does.
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-0859", "ticket.created", {"fields": dict(FIELDS, id="T-0859", title="Held", status="open")})
+        ended = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0859", payload={"instruction": "a"})
+        c.execute("update jobs set state = 'claimed', claimed_at = now() - interval '1 minute' where id = %s", (ended,))
+        held = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0859", payload={"instruction": "b"})
+        c.execute("update jobs set not_before = now() + interval '8 days', result = '{\"held\": \"credits\"}'::jsonb "
+                  "where id = %s", (held,))
+        stuck = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0859", runner="runner-off", payload={"instruction": "c"})
+        c.execute("update jobs set not_before = now() - interval '2 hours' where id = %s", (stuck,))
+        assert console.work_waiting(c, "T-0859", but=ended, running=True) is None
+        assert console.outcome_back(c, ended, "done", {"said": "Done a."}) == ["T-0859"]
+        store.append(c, console.S.owner, "T-0860", "ticket.created", {"fields": dict(FIELDS, id="T-0860", title="Soon", status="open")})
+        ended2 = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0860", payload={"instruction": "a"})
+        c.execute("update jobs set state = 'claimed', claimed_at = now() - interval '1 minute' where id = %s", (ended2,))
+        store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0860", payload={"instruction": "b"})
+        assert console.outcome_back(c, ended2, "done", {"said": "Done a."}) == []      # the next job starts now: it brings it back
+
+
 def test_the_agent_that_reads_for_others_still_counts_as_the_worker_of_its_own_work(site):
     """Second-model review of 0.9.84: the agent set as fresh reader did ordinary work on a ticket, and an Answer there
     skipped it as if it had only read, telling the owner nobody had worked the ticket. Only its reading runs are skipped."""

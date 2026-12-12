@@ -743,9 +743,13 @@ def worker_of(c: psycopg.Connection, tid: str) -> str:
 
 def work_waiting(c: psycopg.Connection, tid: str, but: uuid.UUID | None = None, running: bool = False) -> dict | None:
     """Work on this ticket not yet started (and, with running, started and not ended): a job, or a chat turn his reply
-    was bound to. A fresh reader's or a reviewer's run is not work on it."""
+    was bound to. A fresh reader's or a reviewer's run is not work on it. With running, work that is not moving is not
+    counted: a job held for a limit or credits, or one free to start for ten minutes that no runner took (its machine
+    is off or full), as the sweep tells it; a ticket is never kept silent behind it."""
     return c.execute("select id, agent from jobs where state = any(%s) and kind = any(%s) and id is distinct from %s "
                      "and coalesce(payload->>'review', '') <> 'true' "
+                     + ("and (state = 'claimed' or (result->>'held' is null and not_before <= now() "
+                        "and not_before > now() - interval '10 minutes')) " if running else "") +
                      "and (ticket_id = %s or (kind = 'talk' and created_by = 'owner' and payload->'bound' @> %s)) "
                      "order by created_at limit 1",
                      (["queued", "claimed"] if running else ["queued"], list(WORK_KINDS), but, tid,
@@ -805,7 +809,11 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
     mine = j["kind"] == "talk" and j["created_by"] == "owner"
     tids = ([j["ticket_id"]] if j["ticket_id"] else []) + [
         str(b.get("id")) for b in ((p.get("bound") if mine else None) or []) if isinstance(b, dict) and b.get("id")]
+    # From when the job started, by the server's clock (a writer's own clock may run fast). A job given up has lost its
+    # claimed_at, so it counts from its creation; the change made in that same transaction (his Answer that made the
+    # job) is not after it, and an Answer's own event is never what the job said.
     since, short, who = j["claimed_at"] or j["created_at"], str(j["id"])[:8], j["agent"] or "the job"
+    after = int((p.get("answer") or {}).get("seq") or 0) if j["created_by"] == "owner" else 0
     back = []
     for tid in dict.fromkeys(tids):
         lock_ticket(c, tid)
@@ -813,7 +821,8 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
         if not t:
             continue
         heard = c.execute("select 1 from events where ticket_id = %s and kind in ('ticket.changed', 'ticket.imported') "
-                          "and writer <> %s and at >= %s limit 1", (tid, S.console.name, since)).fetchone()
+                          "and writer <> %s and recorded_at > %s and (ticket_id <> %s or seq > %s) limit 1",
+                          (tid, S.console.name, since, (p.get("answer") or {}).get("ticket") or "", after)).fetchone()
         busy = work_waiting(c, tid, but=jid, running=True)
         said = " ".join(str(result.get("said") or "").split())
         if state == "failed":
@@ -824,7 +833,7 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
             # "The note above" only when the runner's own note of this job's final answer is there: a progress note
             # the agent wrote earlier is not its answer, and a final note that was refused is not on the ticket.
             noted = c.execute("select payload->>'text' as text from events where ticket_id = %s and kind = 'ticket.note' "
-                              "and writer = %s and at >= %s and payload->>'job' = %s order by seq desc limit 1",
+                              "and writer = %s and recorded_at >= %s and payload->>'job' = %s order by seq desc limit 1",
                               (tid, j["agent"] or "", since, str(jid))).fetchone()
             if noted:
                 said = " ".join(str(noted["text"] or "").split()) or said     # his whole answer, not the runner's 1,500-character cut
