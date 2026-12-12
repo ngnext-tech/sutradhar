@@ -5128,6 +5128,41 @@ def test_a_final_note_refused_by_a_passing_error_leaves_the_whole_answer_for_the
     assert len(tries) == runner.NOTE_TRIES and result["unnoted"] == whole            # tried again, then the whole answer kept
 
 
+def test_a_draft_in_the_final_answer_is_read_when_the_agent_put_the_ticket_in_his_hands(site, monkeypatch):
+    """An agent set a neutral ticket to waiting-owner with "Please check the result", then gave the customer email
+    draft only in its final answer. The status change held no outbound words, the final note asked for no reader, and
+    the job's end skipped the check because the status had changed: the draft reached the owner with no fresh reader.
+    The final answer of a job that put its ticket in his hands is read for something outbound too, once."""
+    client, console, remote, root = site
+    from sutradhar_agent import adapters, runner
+    if not (root / "data" / "agents" / "reviewer.md").is_file():
+        (root / "data" / "agents" / "reviewer.md").write_text(
+            '---\nname: reviewer\ntitle: "Checks work"\ncli: claude\nrunner: runner-t\n---\nYou check.\n', encoding="utf-8")
+    api = Via(client, remote["runner-t"])
+    helper = Via(client, remote["helper"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0878", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0878", status="open", title="Quarterly numbers", next_step="Carry on")})
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0878", runner="runner-t",
+                                payload={"instruction": "finish it"})
+    draft = "Done. Email this draft to the customer: Dear team, the numbers are attached."
+
+    def works(pr, prompt, cwd, env, t):
+        helper.event("T-0878", "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
+                                                           "next_step": "Please check the result"}})
+        return adapters.Result(True, draft, 0)
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", works)
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == str(jid)
+    runner.handle(job, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        asked = c.execute("select agent from jobs where ticket_id = 'T-0878' and payload->>'review' = 'true'").fetchall()
+        t = c.execute("select status from tickets where id = 'T-0878'").fetchone()
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert t["status"] == "waiting-owner" and [r["agent"] for r in asked] == ["reviewer"]
+
+
 def test_closing_a_ticket_stops_a_chat_reply_bound_to_it(site):
     """His Answer's job was stopped when its ticket closed, but the other way his answer queues work was not: a short
     reply in an agent's chat, bound to the ticket before a runner took the turn. Drop the ticket while the runner is

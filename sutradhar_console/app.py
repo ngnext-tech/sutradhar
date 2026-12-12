@@ -1005,6 +1005,16 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
                     f"Job {short} ({who}) did not finish: {' '.join(str(result.get('error') or 'no reason given').split())[:600]}")
         elif heard:
             waits_on(c, jid, tid, False)
+            # It put the ticket in his hands itself, perhaps in neutral words ("please check the result"), and gave the
+            # draft only in its final answer: that answer is read for something outbound too, as any ticket put in his
+            # hands is. Once per ticket and job: not when a fresh reader was already asked for it since the job began.
+            reviewer = proof.reviewer()
+            if t["status"] == "waiting-owner" and said and reviewer in profiles.all_profiles() and reviewer != j["agent"] \
+                    and proof.is_outbound(said) and not c.execute(
+                        "select 1 from jobs where ticket_id = %s and agent = %s and payload->>'review' = 'true' "
+                        "and created_at >= %s limit 1", (tid, reviewer, since)).fetchone():
+                last = c.execute("select last_seq from tickets where id = %s", (tid,)).fetchone()["last_seq"]
+                ask_review(c, reviewer, {"ticket_id": tid, "seq": last}, proof.REVIEW_OUTBOUND.format(tid=tid, who=who))
             continue
         else:
             text = (f"Job {short} ({who}) ended without writing its outcome to this ticket. "
