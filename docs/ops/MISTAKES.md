@@ -683,3 +683,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: it skipped `docs/state/` as "one installation's own state", but that file is the project's state, read first from the README, and it held six limits named only by numbers; its patterns also missed a review named by its place ("third review of a version, finding 10").
 - Wrong model: "exclude what looks private"; an exclusion in a guard is a claim about the repository that needs the same proof as the rule.
 - Rule: a guard reads everything a stranger reads, and each exclusion names why that file can never hold the thing guarded.
+
+## 2026-12-12: "the ticket heard from the job" meant any touch at all
+
+- Expected: a ticket whose job failed, or ended without an outcome, comes back to the owner.
+- Happened: an agent set only the next step ("Deploying") and then its job failed; any change by anyone but the console counted as the job having reported, so the ticket stayed open, nobody working it, off his list.
+- Wrong model: "a change on the ticket is an outcome"; progress is not a decision, and a failed job has decided nothing.
+- Rule: a job has reported only when it decided where the ticket stands (its status or evidence); a failure never counts as reporting.

@@ -5198,3 +5198,29 @@ def test_a_standby_answer_is_taken_after_the_queued_change_its_page_showed(site)
                          "and payload ? 'answer'").fetchone()["n"] == 1
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
+
+def test_a_job_that_only_touched_its_ticket_and_failed_brings_it_back(site):
+    """An agent set only the next step ("Deploying") on his ticket, then its job failed or ended: the ticket counted
+    as having heard from the job, stayed open with nobody working it and off his Waiting list, and he learnt of it only
+    in the agent's chat. A job has reported only when its ticket's status or evidence was set; a failed job never has."""
+    client, console, remote, _ = site
+    helper = Via(client, remote["helper"])
+
+    def ended(tid: str, state: str, change: dict) -> list:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, title="Go live", status="open")})
+            jid = store.enqueue_job(c, "helper", "call", agent="helper", ticket=tid, payload={"instruction": "deploy"})
+            c.execute("update jobs set state = 'claimed', claimed_at = now() - interval '1 minute' where id = %s", (jid,))
+        helper.event(tid, "ticket.changed", change)
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = %s, finished_at = now() where id = %s", (state, jid))
+            return console.outcome_back(c, jid, state, {"error": "the build broke"} if state == "failed" else {"said": "Deployed."})
+    assert ended("T-0989", "failed", {"set": {"next_step": "Deploying"}}) == ["T-0989"]
+    assert ended("T-0990", "done", {"set": {"next_step": "Deploying"}}) == ["T-0990"]     # progress, not an outcome
+    assert ended("T-0991", "failed", {"set": {"status": "open", "next_step": "Retrying"}}) == ["T-0991"]
+    assert ended("T-0992", "done", {"set": {"status": "open", "next_step": "Watching it"}}) == []     # it decided: open
+    with console.S.pool.connection() as c:
+        t = c.execute("select status, fields->>'next_step' as n from tickets where id = 'T-0989'").fetchone()
+    assert t["status"] == "waiting-owner" and "Read the outcome" in t["n"]
+

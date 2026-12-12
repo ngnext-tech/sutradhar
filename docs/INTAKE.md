@@ -81,10 +81,10 @@ cancelled and its chat says so.
 
 A job that carries a ticket (a call or a chat turn, his reply bound to tickets included) is told to write its outcome
 to the ticket before it finishes: done with evidence, or in his hands with one clear question. Whatever it does, the
-agent's final answer is put on the ticket, and on each ticket his reply was bound to. When it ends, done or failed,
-and changed nothing on the ticket (no status, evidence or field set by anyone but the console since it started), the
-console puts the reason it failed there, and a ticket still open goes back on his Waiting list with the next step
-"Read the outcome of job ID and say what next". "Since it started" is by the server's clock, and his own Answer that
+agent's final answer is put on the ticket, and on each ticket his reply was bound to. When it fails, or ends without
+anyone but the console setting the ticket's status or evidence since it started (a changed next step or another field
+alone is progress, not an outcome), the console puts the reason it failed there, and a ticket still open goes back on
+his Waiting list with the next step "Read the outcome of job ID and say what next". "Since it started" is by the server's clock, and his own Answer that
 made the job never counts as the job having reported, so a job given up after three attempts (its runner's machine
 kept stopping) brings the ticket back too. While other work on the same ticket is still queued or running, the last of
 it to end brings the ticket back, not the first; work that is not moving does not count: a job held for a limit or
