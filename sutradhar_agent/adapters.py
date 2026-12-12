@@ -30,6 +30,11 @@ from . import about, limits
 STRIP_PREFIXES = ("ANTHROPIC_", "OPENAI_", "CLAUDE")   # API keys, and markers inherited from a parent session
 
 
+# The CLI's own report is kept whole for reading (a limit, an empty balance), not cut to the 800 characters shown: its
+# reason comes first (grok's error field) and long diagnostics after it would push it out of a tail.
+OWN_MOST = 20000
+
+
 @dataclass
 class Result:
     ok: bool
@@ -208,7 +213,7 @@ def run_grok(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
     # Grok's own: the error field of its result and what it wrote outside the result (stderr, a stdout that is no
     # result); the model's text is in the result, never here.
     return Result(ok, text, code, str(d.get("sessionId") or resume or ""), "", said[-800:], usage, None, [], next(iter(used), ""),
-                  said[-800:])
+                  said[:OWN_MOST])
 
 
 def _toml(v) -> str:
@@ -449,7 +454,7 @@ def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Resul
     seen = limits.claude(out)
     return Result(not is_error and bool(text) and not seen.get("limit"), text, code, sid,
                   str(transcript) if transcript.is_file() else "", err.strip()[-800:], usage,
-                  seen.get("limit"), seen.get("windows") or [], seen.get("model") or "", own.strip()[-800:])
+                  seen.get("limit"), seen.get("windows") or [], seen.get("model") or "", own.strip()[:OWN_MOST])
 
 
 def codex_own(code: int, err: str, out: str) -> str:
@@ -484,7 +489,7 @@ def run_codex(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result
     seen = limits.codex((err or "") + "\n" + (out or ""), profile.model)
     own = codex_own(code, err, out)
     return Result(code == 0 and bool(text) and not seen.get("limit"), text, code, sid, "", (err or out).strip()[-800:], usage,
-                  seen.get("limit"), seen.get("windows") or [], seen.get("model") or "", own[-800:])
+                  seen.get("limit"), seen.get("windows") or [], seen.get("model") or "", own[:OWN_MOST])
 
 
 ADAPTERS = {"claude": run_claude, "codex": run_codex, "grok": run_grok}

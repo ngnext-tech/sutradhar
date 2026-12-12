@@ -329,6 +329,12 @@ def test_each_cli_keeps_its_own_complaint_apart_from_the_work(monkeypatch, tmp_p
     assert "Credit balance is too low" in adapters.run_claude(profiles.Profile(name="x", cli="claude"), "go", str(tmp_path), {}, 60).said
     monkeypatch.setattr(adapters, "_grok_call", lambda *a, **k: (0, {"text": work}, ""))
     assert adapters.run_grok(profiles.Profile(name="x", cli="grok"), "go", str(tmp_path), {}, 60).said == ""
+    # Grok's own reason first, long diagnostics after it: the reason is still read (it was cut to the last 800 characters).
+    from sutradhar_agent import runner
+    long = (1, {"error": "API error (status 402 Payment Required): Grok Build usage balance exhausted"}, "trace line\n" * 200)
+    monkeypatch.setattr(adapters, "_grok_call", lambda *a, **k: long)
+    res = adapters.run_grok(profiles.Profile(name="x", cli="grok"), "go", str(tmp_path), {}, 60)
+    assert runner.limit_of(res)["how"] == "credits" and len(res.error) <= 800
 
 
 def test_each_piece_comes_from_the_first_that_gives_it(data):
