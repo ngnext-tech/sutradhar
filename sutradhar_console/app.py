@@ -726,6 +726,15 @@ def seen_of(value) -> int | None:
     return n if n >= 0 else None
 
 
+def shown_writes_stored(c: psycopg.Connection, tid: str, writes: list[str]) -> list[str]:
+    """The ids of the writes a standby Answer names ("id:digest") that are stored on this ticket with that very body."""
+    named = dict(w.partition(":")[::2] for w in writes)
+    rows = c.execute("select id::text as id, body from events where ticket_id = %s and id::text = any(%s)",
+                     (tid, list(named))).fetchall()
+    return [r["id"] for r in rows if named.get(r["id"]) and
+            hashlib.sha256(r["body"].encode("utf-8")).hexdigest()[:32] == named[r["id"]]]
+
+
 NOT_STORED = ("A change to {tid} that your standby page showed was not stored by the server (it refused it), so the "
               "question you answered is not the one the ticket asks. Your answer was not taken: open the ticket and answer "
               "the question as it stands now.")
@@ -805,7 +814,7 @@ def closed_unbinds_replies(c: psycopg.Connection, tid: str | None = None) -> int
         if not keep and p.get("thread"):
             store.say(c, S.console, "owner", p["thread"], "Your reply was taken as your answer on "
                       + ", ".join(f"{b['id']} ({b.get('title') or ''})" for b in closed)
-                      + ", which " + ("is" if len(closed) == 1 else "are") + " now closed, so nothing was started for it.")
+                      + ", which " + ("is" if len(closed) == 1 else "are") + " now closed, so nothing more will run for it.")
         n += 1
     return n
 
@@ -1914,13 +1923,13 @@ def api_event(ctx=Depends(signed)):
                 shown = seen_of(p.get("seen"))
                 writes = [str(w) for w in p.get("seen_writes") or [] if isinstance(w, str)] \
                     if isinstance(p.get("seen_writes"), list) else []
-                # A write his page showed applied is left out of the check only once it is stored on this ticket: one the
-                # server refused (a field name it does not take, a retired key, a new ticket over an existing one) was
-                # shown to him and never happened, so his words answer a question the ticket does not ask.
-                unstored = sorted(set(writes) - {str(r["id"]) for r in c.execute(
-                    "select id from events where ticket_id = %s and id::text = any(%s)", (tid, writes)).fetchall()})
+                # A write his page showed applied is left out of the check only once that very write is stored on this
+                # ticket: its id and the digest of its signed body, as the page named it. One the server refused (a field
+                # name it does not take, a retired key, a new ticket over an existing one, a second write under an id
+                # already used) was shown to him and never happened, so his words answer a question it does not ask.
+                stored = shown_writes_stored(c, tid, writes)
                 stale = "" if replay else (NO_SEEN.format(tid=tid) if shown is None else NOT_STORED.format(tid=tid)
-                                           if unstored else changed_since(c, tid, shown, writes))
+                                           if len(stored) < len(writes) else changed_since(c, tid, shown, stored))
                 if stale:
                     raise HTTPException(409, f"From the standby console: {stale}")
             e = store.relay_event(c, d["body"], base64.b64decode(d["sig"]), d["key_id"])

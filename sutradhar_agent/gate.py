@@ -81,7 +81,10 @@ EDIT_TOOLS = ("write", "edit", "multiedit", "notebookedit", "search_replace", "h
 # What only the owner changes: rule files, agent profiles, routines, settings, keys, and
 # this check itself. Matched on any path, whatever the machine.
 PROTECTED = re.compile(
-    r"sutradhar-data[\\/]+(working-copy[\\/]+)?(rules|agents|routines)(?![\w.-])"
+    r"sutradhar-data[\\/]+(working-copy[\\/]+)?(rules|agents|routines|tickets)(?![\w.-])"
+    # the standby shows him tickets from the working copy and the writes queued in this machine's state folder (outbox,
+    # sync.json): an agent that edited them could put a question before him that the server never asked
+    r"|[\\/]AppData[\\/]+Local[\\/]+sutradhar(?![\w.-])|[\\/]\.local[\\/]+state[\\/]+sutradhar(?![\w.-])"
     r"|sutradhar-data[\\/]+settings\.json|sutradhar-data[\\/]+settings-backups(?![\w.-])"
     r"|[\\/]\.config[\\/]+sutradhar(?![\w.-])"
     r"|gate-rules\.json|sutradhar_agent[\\/]+gate\.py|[\\/]\.grok[\\/]+hooks[\\/]+sutradhar-gate", re.I)

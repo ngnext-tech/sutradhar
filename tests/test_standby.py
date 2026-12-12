@@ -76,6 +76,11 @@ def fetch(client, tid, action, text, seen="7"):
                        headers={"x-requested-with": "fetch"})
 
 
+def shown(standby, wid) -> str:
+    """How the page names a queued write it showed: its id and the digest of its signed body."""
+    return next(f"{e['id']}:{e['_digest']}" for e in standby.queued_events() if e["id"] == str(wid))
+
+
 def register(standby):
     standby.registered_marker().write_text(standby.owner_key().key_id + "\n", encoding="utf-8")
 
@@ -297,13 +302,15 @@ def test_an_answer_names_the_queued_writes_its_page_showed(site):
     agent = uuid.uuid4()
     local.Outbox().add("/api/events", {"body": signing.make_body("helper", "T-0007", "ticket.changed", {
         "set": {"next_step": "Deploy?"}}, event_id=agent), "sig": "", "key_id": ""})
+    w = shown(standby, agent)
     page = client.get("/ticket/T-0007").text
-    assert "Deploy?" in page and f'data-seen="12+{agent}"' in page and f'name="seen" value="12+{agent}"' in page
-    assert f'data-seen="12+{agent}"' in client.get("/waiting").text
-    assert fetch(client, "T-0007", "answer", "Yes", seen=f"12+{agent}").status_code == 200
+    assert "Deploy?" in page and f'data-seen="12+{w}"' in page and f'name="seen" value="12+{w}"' in page
+    assert f'data-seen="12+{w}"' in client.get("/waiting").text
+    assert fetch(client, "T-0007", "answer", "Yes", seen=f"12+{agent}").status_code == 409      # an id alone: not what was shown
+    assert fetch(client, "T-0007", "answer", "Yes", seen=f"12+{w}").status_code == 200
     item = json.loads(sorted((root / "state" / "outbox").glob("*.json"))[-1].read_text(encoding="utf-8"))
     body = json.loads(item["envelope"]["body"])
-    assert body["payload"]["seen"] == 12 and body["payload"]["seen_writes"] == [str(agent)]
+    assert body["payload"]["seen"] == 12 and body["payload"]["seen_writes"] == [w]
     assert fetch(client, "T-0007", "answer", "Yes", seen="12+not-an-id").status_code == 409     # not a write's id
 
 
@@ -321,9 +328,9 @@ def test_a_queued_write_cannot_set_the_version_the_page_shows(site):
     local.Outbox().add("/api/events", {"body": signing.make_body("helper", "T-0007", "ticket.changed", {
         "set": {"_seq": 99999, "_seen": "99999", "_queued": [], "next_step": "Deploy?"}}, event_id=agent), "sig": "", "key_id": ""})
     t = standby.tickets()["T-0007"]
-    assert t["_seq"] == 12 and t["_seen"] == f"12+{agent}" and t["next_step"] == "Deploy?" and len(t["_queued"]) == 1
+    assert t["_seq"] == 12 and t["_seen"] == f"12+{shown(standby, agent)}" and t["next_step"] == "Deploy?" and len(t["_queued"]) == 1
     page = client.get("/ticket/T-0007").text
-    assert f'name="seen" value="12+{agent}"' in page and 'value="99999' not in page   # the write is listed, not taken as his version
+    assert f'name="seen" value="12+{shown(standby, agent)}"' in page and 'value="99999' not in page   # the write is listed, not taken as his version
 
 
 def test_a_field_named_almost_like_the_question_cannot_show_over_it(site):
@@ -363,7 +370,7 @@ def test_a_queued_import_the_page_does_not_show_is_not_named_as_read(site):
     local.Outbox().add("/api/events", {"body": signing.make_body("helper", "T-0007", "ticket.changed", {
         "set": {"due": "Friday"}}, event_id=chg), "sig": "", "key_id": ""})
     t = standby.tickets()["T-0007"]
-    assert t["_seen"] == f"12+{chg}" and str(imp) not in t["_seen"]
+    assert t["_seen"] == f"12+{shown(standby, chg)}" and str(imp) not in t["_seen"]
 
 
 def test_a_standby_updated_on_disk_but_not_restarted_takes_no_answer(site, monkeypatch):

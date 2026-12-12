@@ -22,6 +22,7 @@ user. It is made the first time the owner signs in here.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -50,6 +51,14 @@ VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
 BLOCK = "access_standby"
 SUBMISSION = re.compile(r"[A-Za-z0-9-]{8,64}")                           # as the main console reads it
 UUID_TEXT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")     # a write's id, as signed
+# A write the page showed: its id and the digest of its signed body (an id is the writer's to choose, and a second write
+# under a stored id is refused while the first stands, so the id alone does not say what was shown).
+SHOWN_WRITE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9a-f]{32}")
+
+
+def body_digest(body: str) -> str:
+    """The digest a shown write is named by: of its signed body, as the server stores it (app.shown_writes_stored)."""
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:32]
 STANDBY_WRITES = uuid.UUID("5b0d6a1e-3c2f-4e8b-9a71-0984c0ffee04")      # a write's id from its form submission
 LOOPBACK = ("127.0.0.1", "::1")
 # How the web server is run. proxy_headers off: the tunnel program adds the visitor's
@@ -180,7 +189,7 @@ def queued_events() -> list[dict]:
     for p in local.Outbox().pending():
         item = json.loads(p.read_text(encoding="utf-8"))
         if item.get("path") == "/api/events":
-            out.append(json.loads(item["envelope"]["body"]))
+            out.append({**json.loads(item["envelope"]["body"]), "_digest": body_digest(item["envelope"]["body"])})
     return out
 
 
@@ -223,8 +232,8 @@ def tickets() -> dict[str, dict]:
         # write queued after the page was drawn is not in the list, and still refuses his answer.
         # Only writes this page applied (a change, a new ticket): a queued import is not shown, so it is not named, and
         # the server counts it as a change after he read the ticket.
-        ids = [str(e.get("id")) for e in t.get("_queued", []) if e.get("writer") != "owner" and e.get("id")
-               and e.get("kind") in ("ticket.changed", "ticket.created")]
+        ids = [f"{e.get('id')}:{e.get('_digest')}" for e in t.get("_queued", []) if e.get("writer") != "owner" and e.get("id")
+               and e.get("_digest") and e.get("kind") in ("ticket.changed", "ticket.created")]
         t["_seen"] = (str(t["_seq"]) + ("+" + ",".join(ids) if ids else "")) if t.get("_seq") is not None else None
     return out
 
@@ -355,7 +364,7 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
         # the server refuses it if someone else changed the ticket after that (it is then kept aside here, with why).
         shown, _, writes = seen.strip().partition("+")
         ids = [w for w in writes.split(",") if w] if writes else []
-        if not shown.isdigit() or not all(UUID_TEXT.fullmatch(w) for w in ids):
+        if not shown.isdigit() or not all(SHOWN_WRITE.fullmatch(w) for w in ids):
             raise HTTPException(409, f"This page does not say which version of {tid} it showed. Your answer was not "
                                      "taken: reload the page and answer again.")
         payload["seen"] = int(shown)

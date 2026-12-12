@@ -830,3 +830,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the named writes were left out of the check whether or not the server stored them; once the server refused odd field names, an agent could queue one on purpose, have it shown and refused, and his Yes was taken against the question it had hidden.
 - Wrong model: "named as seen, so accounted for"; a write that was refused never changed the ticket he is answering.
 - Rule: exempt a write from a check only once it is shown to have happened; and when adding a refusal, ask what other check relied on the refused thing being stored.
+
+## 2026-12-12: "stored" checked by an id the writer chose
+
+- Expected: a write the standby showed is exempt from the stale check only once that write happened.
+- Happened: the fix checked that an event with the named id was stored; an agent could queue a note and a changed question under one id, the note was stored, the change refused, and his Yes was taken against the old question.
+- Wrong model: "same id, same write"; a writer chooses its ids, and the ledger keeps the first write under one.
+- Rule: identify what was shown by its content (a digest of the signed body), not by a name its writer picked.

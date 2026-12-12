@@ -127,6 +127,10 @@ def test_rules_profiles_and_keys_are_not_edited_without_the_owner():
     assert kind("Edit", "rules/team.md", "/home/n/sutradhar-data") == "protect.rules"      # a relative path counts
     assert kind("Write", "/home/n/repo/sutradhar_agent/gate.py") == "protect.rules"
     assert kind("Write", "/home/n/work/notes.md") is None
+    # what the standby shows him: the working copy's tickets, and this machine's outbox and sync state
+    assert kind("Edit", "/home/n/sutradhar-data/working-copy/tickets/T-0100.md") == "protect.rules"
+    assert kind("Write", "C:/Users/n/AppData/Local/sutradhar/outbox/1.json".replace("/", chr(92))) == "protect.rules"
+    assert kind("Write", "/home/n/.local/state/sutradhar/sync.json") == "protect.rules"
 
 
 def test_a_broken_check_stops_the_call(monkeypatch, capsys, tmp_path):

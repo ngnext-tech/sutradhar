@@ -78,9 +78,10 @@ runner, and an agent changed the question meanwhile; on a later attempt, the job
 attempt included, since that cannot be told apart from another session's), nothing is done, and the ticket comes back to him with the reason, whatever status an earlier attempt left it in; when
 it was closed, the job ends unrun; and when the ticket cannot be read to know, nothing is done either. A short chat
 reply bound to pending tickets keeps, for each, the number of the event that recorded it as his answer there, and is
-asked the same: a bound ticket that anyone but him changed after that, or that cannot be read, stops the turn. A write the standby's Answer names is left out
-of the check only once it is stored on that ticket: one the server refused (a field name it does not take, a retired
-key, a new ticket over an existing one) was shown to him and never happened, so the Answer is refused and kept aside
+asked the same: a bound ticket that anyone but him changed after that, or that cannot be read, stops the turn. A write the standby's Answer names (by its id and
+the digest of its signed body, since an id is the writer's to choose) is left out of the check only once that very
+write is stored on that ticket: one the server refused (a field name it does not take, a retired
+key, a new ticket over an existing one, a second write under an id already used) was shown to him and never happened, so the Answer is refused and kept aside
 with the reason.
 
 The same submission sent again (its response lost, the button pressed twice) starts nothing, on either console, while

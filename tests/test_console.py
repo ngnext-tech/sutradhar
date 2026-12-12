@@ -5281,7 +5281,7 @@ def test_closing_a_ticket_stops_a_chat_reply_bound_to_it(site):
         assert console.sweep(c, time.time())["stopped"] >= 1
         said = c.execute("select body from messages where thread = %s order by recorded_at desc limit 1", (thread,)).fetchone()["body"]
     assert job()["state"] == "cancelled" and "was waiting to run and will not" in last_note("T-0984")
-    assert "T-0984" in said and "nothing was started" in said
+    assert "T-0984" in said and "nothing more will run" in said
 
 
 def test_a_reply_bound_to_two_tickets_is_not_handed_out_while_one_is_closed(site):
@@ -5679,7 +5679,7 @@ def test_a_turn_whose_every_bound_ticket_closed_after_the_claim_is_not_run(site,
     with console.S.pool.connection() as c:
         j = c.execute("select state, result from jobs where id = %s", (jid,)).fetchone()
         said = c.execute("select body from messages where thread = %s order by recorded_at desc limit 1", (thread,)).fetchone()["body"]
-    assert j["state"] == "done" and j["result"]["model"] is False and "T-0975" in said and "nothing was done" in said
+    assert j["state"] == "done" and j["result"]["model"] is False and "T-0975" in said and "does not run for it" in said
 
 
 def test_a_length_of_time_over_a_year_is_refused_and_the_settings_document_says_so(site):
@@ -5738,7 +5738,9 @@ def test_a_standby_answer_is_taken_after_the_queued_change_its_page_showed(site)
     Via(client, remote["helper"]).event("T-0988", "ticket.changed", {"set": {
         "status": "waiting-owner", "waiting_on": "owner", "next_step": "Deploy?"}})          # queued there, sent first
     with console.S.pool.connection() as c:
-        agent = c.execute("select id from events where ticket_id = 'T-0988' and writer = 'helper' order by seq desc limit 1").fetchone()["id"]
+        row = c.execute("select id, body from events where ticket_id = 'T-0988' and writer = 'helper' order by seq desc limit 1").fetchone()
+    import hashlib
+    agent = f"{row['id']}:{hashlib.sha256(row['body'].encode('utf-8')).hexdigest()[:32]}"      # as the page names it
 
     def answer(**extra):
         kind, payload = decisions.owner_change({"status": "waiting-owner"}, "answer", "Yes")
@@ -5748,7 +5750,8 @@ def test_a_standby_answer_is_taken_after_the_queued_change_its_page_showed(site)
     r = answer()
     assert r.status_code == 409 and "changed by helper" in r.text                       # without it: refused, as before
     assert answer(seen_writes=[str(uuid.uuid4())]).status_code == 409                   # a write he did not see: refused
-    r = answer(seen_writes=[str(agent)])
+    assert answer(seen_writes=[str(row["id"])]).status_code == 409                       # its id alone: not what was shown
+    r = answer(seen_writes=[agent])
     assert r.status_code == 200, r.text
     with console.S.pool.connection() as c:
         assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0988' and state = 'queued' "
@@ -5783,6 +5786,35 @@ def test_a_standby_answer_naming_a_write_the_server_refused_is_refused(site):
     assert r.status_code == 409 and "was not stored" in r.text
     with console.S.pool.connection() as c:
         assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0935' and state = 'queued'").fetchone()["n"] == 0
+
+
+def test_a_standby_answer_naming_an_id_stored_with_other_content_is_refused(site):
+    """An agent queued two writes under one id: a note, then a change of the question. The page showed the change and
+    he said Yes; on replay the note was stored under that id, the change refused as the same id with other content, and
+    his Answer taken because an event with that id was stored. The page names a write by its id and the digest of its
+    signed body, and only that very write, stored, is left out of the check."""
+    client, console, remote, _ = site
+    from sutradhar_agent.client import ApiError
+    from sutradhar_console import decisions, standby
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0934", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0934", title="Server", status="waiting-owner", waiting_on="owner", next_step="Use production?")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0934", runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+    seen = seen_now(console, "T-0934")
+    same = uuid.uuid4()
+    helper = Via(client, remote["helper"])
+    helper.event("T-0934", "ticket.note", {"text": "progress"}, event_id=same)                     # stored under the id
+    change = signing.make_body("helper", "T-0934", "ticket.changed", {"set": {"next_step": "Use staging?"}}, same)
+    with pytest.raises(ApiError):
+        helper.send("/api/events", helper._envelope(helper.w, change))                             # the same id: refused
+    kind, payload = decisions.owner_change({"status": "waiting-owner"}, "answer", "Yes")
+    body = signing.make_body(console.S.owner.name, "T-0934", kind, {
+        **payload, "seen": seen, "seen_writes": [f"{same}:{standby.body_digest(change)}"]})
+    env = {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id}
+    r = signed(client, remote["runner-t"], "POST", "/api/events", env)
+    assert r.status_code == 409 and "was not stored" in r.text
 
 
 def test_a_job_that_only_touched_its_ticket_and_failed_brings_it_back(site):
