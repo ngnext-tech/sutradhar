@@ -82,7 +82,7 @@ Each phase names its section of `docs/INSTALL.md`. Read the section before you r
 cd ~/sutradhar/app
 export NG_NEXT_SUTRADHAR_DATA=~/sutradhar-data PYTHONPATH=~/sutradhar/app NG_NEXT_SUTRADHAR_PYTHON=~/sutradhar/venv/bin/python
 export NG_NEXT_SUTRADHAR_WRITER=console
-bin/sut new --title "Sutradhar is installed" --ask "Confirm you can see and answer this" --done-means "The owner answered in the console" --next-step "Owner answers" --lane setup --status waiting-owner --waiting-on owner
+bin/sut new --title "Sutradhar is installed" --ask "Confirm you can see this ticket in the console" --done-means "The owner closed it with Already done" --next-step "Owner presses Already done, with a few words" --lane setup --status waiting-owner --waiting-on owner
 ~/sutradhar/venv/bin/python -m sutradhar_db verify --as console
 ```
 

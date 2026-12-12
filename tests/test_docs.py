@@ -190,3 +190,31 @@ def test_the_database_document_names_what_an_answer_carries():
     missing = [k for k in sorted(read) if f"`payload.{k}`" not in doc]
     assert not missing, f"DATABASE.md does not name: {missing}"
 
+
+def test_each_known_limit_the_state_file_names_is_stated_where_it_points():
+    """The state file pointed a limit left for 0.9.85 at a document that did not hold it. Each document its
+    known-limits sentence names must state a limit to be lifted in that version."""
+    now = (REPO / "docs" / "state" / "NOW.md").read_text(encoding="utf-8")
+    m = re.search(r"Known limits, to be lifted in (\d+\.\d+\.\d+): (.*?)\. (?:Then|Release|Found)", now, re.S)
+    assert m, "NOW.md has no known-limits sentence"
+    version, text = m.group(1), m.group(2)
+    for part in text.split("; "):
+        for doc in re.findall(r"`(docs/[A-Z]+\.md)`", part):
+            assert f"to be lifted in {version}" in (REPO / doc).read_text(encoding="utf-8"), f"{doc} does not state: {part[:80]}"
+
+
+def test_the_set_up_ticket_asks_for_what_the_set_up_says_to_do():
+    """The set-up ticket said "Owner answers" while the step beside it says to close it with Already done, not
+    Answer (an Answer starts a model run, or is refused with nobody to take it)."""
+    setup = (REPO / "SETUP-PROMPT.md").read_text(encoding="utf-8")
+    line = next(l for l in setup.splitlines() if l.startswith('bin/sut new --title "Sutradhar is installed"'))
+    assert "Already done" in line and "answer" not in line.lower(), line
+
+
+def test_the_install_guide_says_one_thing_about_an_old_standbys_answer():
+    """INSTALL said an Answer from a standby before 0.9.84 is only recorded, and then that it is refused; it carries no
+    mark of an Answer, so it is stored and never refused."""
+    text = (REPO / "docs" / "INSTALL.md").read_text(encoding="utf-8")
+    assert "is refused the same way" not in text and "may be refused or only recorded" not in text
+    assert "never refuses it" in text
+

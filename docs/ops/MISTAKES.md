@@ -711,3 +711,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the test was added for `sut.cmd`, but `bin/sut` has a third copy of the rule, its Git Bash branch (cygpath, ";" and the drive filter), which no test ran on any platform.
 - Wrong model: "the shell wrapper is tested on Linux"; one file with two branches for two platforms is two copies.
 - Rule: list the copies of a rule by platform and branch before saying each has a test.
+
+## 2026-12-12: a sentence fixed in one place and contradicted in the next
+
+- Expected: the install guide says one thing about an Answer kept by an older standby.
+- Happened: one sentence said it is only recorded, the next that it is refused, and the update steps that it "may be refused or only recorded"; the code stores it and never refuses it. The set-up ticket likewise still said "Owner answers" beside the line saying not to Answer, and the state file pointed a limit at a document that did not hold it.
+- Wrong model: "the paragraph I edited is the document"; a fact is repeated wherever a reader may meet it.
+- Rule: after changing a fact, search every document for it and make each place say the same; where it can be checked, a test reads them.
