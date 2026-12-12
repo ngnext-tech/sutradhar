@@ -4748,3 +4748,36 @@ def test_a_failure_of_the_database_itself_is_503_so_the_standby_sends_again(site
     assert console.db_error(psycopg.OperationalError("connection lost")).status_code == 503
     assert console.db_error(pe.RaiseException("not allowed")).status_code == 400
     assert console.db_error(pe.UniqueViolation("duplicate")).status_code == 400
+
+
+def test_a_missing_permission_on_the_server_is_503_and_the_answer_is_stored_when_sent_again(site, monkeypatch):
+    """Review 2038ed37 #9: only OperationalError was a 503. A console role missing a permission (InsufficientPrivilege,
+    a ProgrammingError) was a 400, so the standby set a valid signed Answer aside for good; restoring the permission
+    never brought it back."""
+    client, console, remote, _ = site
+    import psycopg.errors as pe
+    from sutradhar_console import decisions
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0871", "ticket.created", {"fields": dict(FIELDS, id="T-0871", title="Permissions")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0871", runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+    kind, payload = decisions.owner_change({"status": "waiting-owner"}, "answer", "Go ahead")
+    body = signing.make_body(console.S.owner.name, "T-0871", kind, payload)
+    env = {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id}
+
+    def denied(*a, **k):
+        raise pe.InsufficientPrivilege("permission denied for table jobs")
+    monkeypatch.setattr(console.store, "enqueue_job", denied)
+    r = signed(client, remote["runner-t"], "POST", "/api/events", env)
+    assert r.status_code == 503, r.text                     # kept in the outbox and sent again, not set aside
+    monkeypatch.undo()
+    with console.S.pool.connection() as c:
+        assert not c.execute("select 1 from events where ticket_id = 'T-0871' and payload->>'via' = 'answer'").fetchone()
+    r = signed(client, remote["runner-t"], "POST", "/api/events", env)
+    assert r.status_code == 200, r.text
+    with console.S.pool.connection() as c:
+        assert c.execute("select count(*) as n from jobs where ticket_id = 'T-0871' and state = 'queued'").fetchone()["n"] == 1
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert console.db_error(pe.UndefinedTable("relation jobs does not exist")).status_code == 503
+    assert console.db_error(pe.InvalidTextRepresentation("bad uuid")).status_code == 400      # what was sent is wrong

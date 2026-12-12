@@ -936,7 +936,7 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
                 if action == "answer":
                     sent = answer_starts_work(c, tid, e["seq"], text)
         except psycopg.Error as err:
-            raise HTTPException(400, str(err).split("\n")[0])
+            raise db_error(err)
         status = c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"]
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"ticket": tid, "seq": e["seq"], "status": status, **sent})
@@ -1549,10 +1549,12 @@ def runner_only(who: str) -> str:
 
 
 def db_error(err: psycopg.Error) -> HTTPException:
-    """A refusal by the database (a rule, a constraint) is the caller's 400; a failure of the database itself (a lost
-    connection, a restart, a deadlock or a serialization failure) is 503, so a sender that keeps what failed for
-    the server (the standby outbox) sends it again instead of setting it aside as refused."""
-    return HTTPException(503 if isinstance(err, psycopg.OperationalError) else 400, str(err).split("\n")[0])
+    """A refusal by the database of what was sent (a ledger rule, which raises P0001; a constraint; a value of the
+    wrong form) is the caller's 400. Anything else is a failure of the server, not of what was sent (a lost connection,
+    a restart, a deadlock, a role missing a permission, a table missing after a bad update): 503, so a sender that
+    keeps what failed for the server (the standby outbox) sends it again instead of setting it aside as refused."""
+    refused = isinstance(err, (psycopg.errors.RaiseException, psycopg.IntegrityError, psycopg.DataError))
+    return HTTPException(400 if refused else 503, str(err).split("\n")[0])
 
 
 def jsonable(row: dict) -> dict:
