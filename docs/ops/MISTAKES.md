@@ -501,3 +501,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: "the same words, or work already waiting, means the same intent"; "an id I derive is mine"; "replay is safe because the database is idempotent" (the database was, the step after it was not).
 - Rule: an owner action carries its own identity (a submission id, the event id) and every step after the store checks that identity, not the words or the queue. A derived job id is checked to be the job made, before saying it was made. A process takes the one lock the database takes, never a second lock of its own for the same thing.
 
+## 2026-12-12: a settings change recorded and then cut off was shown as made
+
+- Expected: the Changes list on the settings page says only what the file holds or held.
+- Happened: the record line is written before the file is replaced (so nothing is ever in force unrecorded), and a stop between the two left a line saying a value was saved that the file never held. Each refused save also left the copy it had made, so refusals piled copies past the number kept.
+- Wrong model: "the record is taken back on failure" covers the failures the code catches, not a machine that stops.
+- Rule: a record written ahead of its effect is read back against the effect (the next change's starting value, or the file now) before it is shown as done; a step that is refused cleans up what it made itself.
+

@@ -395,10 +395,12 @@ def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
     except OSError as e:
         raise ValueError(f"{RECORD_WORDS} {log} cannot be written ({e.strerror or e}); the file is not written over") from None
     tmp = f.with_name(f".settings.json.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    copy, done = None, False
     try:
         if f.is_file():
             try:
-                shutil.copy2(f, kept / f"settings.json.{stamp}.{time.time_ns() % 10**9:09d}")  # several in one second: each kept
+                copy = kept / f"settings.json.{stamp}.{time.time_ns() % 10**9:09d}"   # several in one second: each kept
+                shutil.copy2(f, copy)
             except OSError as e:
                 raise ValueError(f"{KEPT_WORDS} {kept}: the copy kept before a change cannot be written there "
                                  f"({e.strerror or e}); the file is not written over") from None
@@ -428,6 +430,7 @@ def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
                 record.truncate(at)
             raise ValueError(f"{f} cannot be written ({e.strerror or e}); it is not written over") from None
         _cache["mtime"] = None
+        done = True
         # Only now are the oldest kept copies let go: a refused save never pushed one out.
         with contextlib.suppress(OSError):
             for old in sorted(kept.glob("settings.json.*"))[:-KEPT_COPIES]:
@@ -435,6 +438,9 @@ def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
     finally:
         with contextlib.suppress(OSError):
             record.close()
+        if not done and copy is not None:       # a refused save leaves no copy of its own: refusals never pile up
+            with contextlib.suppress(OSError):
+                copy.unlink()
     return True
 
 
@@ -445,11 +451,29 @@ def changes(n: int | None = 15) -> list[dict]:
     if not log or not log.is_file():
         return []
     out = []
-    for line in log.read_text(encoding="utf-8").splitlines()[-n if n else 0:]:
+    for line in log.read_text(encoding="utf-8").splitlines():
         try:
-            out.append(json.loads(line))
+            r = json.loads(line)
         except ValueError:
             continue
+        if isinstance(r, dict):
+            out.append(r)
+    # Whether each change took effect: the next change of the same setting started from it, or, for the last one, the
+    # file holds it now. A record whose save was cut off before the file was replaced (the machine stopped between
+    # the two) is shown as not made, never as a change in force.
+    data = load()
+    runners = data.get("runners") if isinstance(data.get("runners"), dict) else {}
+    later: dict = {}
+    for r in reversed(out):
+        place = (runners.get(r.get("runner")) or {}) if r.get("runner") else data
+        which = (r.get("key"), r.get("runner") or "")
+        after = r.get("after")
+        if which in later:
+            r["made"] = later[which] == after
+        else:
+            r["made"] = (place.get(r.get("key")) if isinstance(place, dict) else None) == after
+        later[which] = r.get("before")
+    out = out[-n:] if n else out
     return out[::-1]
 
 

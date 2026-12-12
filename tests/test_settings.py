@@ -410,3 +410,39 @@ def test_the_answer_setting_is_yes_or_no():
     assert settings.DEFAULTS["answer_starts_work"] == "yes" and settings.parse("answer_starts_work", " No ") == "no"
     with pytest.raises(ValueError):
         settings.parse("answer_starts_work", "sometimes")
+
+
+def test_a_save_cut_off_before_the_file_is_replaced_is_not_shown_as_made_and_leaves_no_copy(tmp_path, monkeypatch):
+    """Third review of 0.9.84 (finding 17): a stop between writing the record and replacing the file left Changes
+    saying a value was saved that the file never held; and each refused save after its copy left that copy behind."""
+    import pytest
+    from sutradhar_agent import settings
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    f = tmp_path / "settings.json"
+    f.write_text('{"parallel": 2}', encoding="utf-8")
+    settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
+    assert settings.change("parallel", 3)
+    kept = tmp_path / "settings-backups"
+    copies = sorted(kept.glob("settings.json.*"))
+
+    real = settings.os.replace
+    def stop(*a, **k):
+        raise KeyboardInterrupt("the machine stopped")         # not an error the save handles: nothing is taken back
+    monkeypatch.setattr(settings.os, "replace", stop)
+    with pytest.raises(KeyboardInterrupt):
+        settings.change("parallel", 4)
+    def refuse(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(settings.os, "replace", refuse)
+    for _ in range(3):
+        with pytest.raises(ValueError):
+            settings.change("parallel", 5)
+    monkeypatch.setattr(settings.os, "replace", real)
+    assert json.loads(f.read_text(encoding="utf-8")) == {"parallel": 3}
+    assert sorted(kept.glob("settings.json.*")) == copies, "a save that did not finish leaves no copy"
+    shown = settings.changes()
+    assert shown[0]["after"] == 4 and shown[0]["made"] is False
+    assert shown[1]["after"] == 3 and shown[1]["made"] is True
+    assert settings.change("parallel", 6)
+    shown = settings.changes()
+    assert [c["after"] for c in shown[:3]] == [6, 4, 3] and [c["made"] for c in shown[:3]] == [True, False, True]
