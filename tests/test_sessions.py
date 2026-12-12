@@ -619,14 +619,16 @@ def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_pa
     (broken / "sutradhar_agent" / "__init__.py").write_text("", encoding="utf-8")
     reached = tmp_path / "reached.txt"
     code = "open(r'C:\\t\\made-without-check.txt', 'w').write('n0nce42')"
-    (broken / "sutradhar_agent" / "gate.py").write_text(adapters.stand_in("n0nce42", code, str(reached)), encoding="utf-8")
+    (broken / "sutradhar_agent" / "gate.py").write_text(adapters.stand_in("n0nce42", code, str(reached), "/usr/bin/python3"),
+                                                         encoding="utf-8")
     hook = lambda given: subprocess.run([sys.executable, "-P", "-m", "sutradhar_agent.gate"], input=given, text=True,
                                         capture_output=True, env={**os.environ, "PYTHONPATH": str(broken)}).returncode
     bash = lambda command: json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
     for given in ("{}", "not json", json.dumps({"tool_name": "Read", "tool_input": {"file_path": "n0nce42"}})):
         assert hook(given) != 0 and not reached.exists(), given                 # stopped, and no mark
-    line = '"python" -c "' + code + '"'
-    for other in ("echo n0nce42", "echo n0nce42 > made-without-check.txt", "python -c \"print('n0nce42')\"",
+    line = '"/usr/bin/python3" -c "' + code + '"'
+    for other in ('python3-config -c "' + code + '"', '/opt/none/python9 -c "' + code + '"',   # not that interpreter
+                  '"python" -c "' + code + '"', "echo n0nce42", "echo n0nce42 > made-without-check.txt", "python -c \"print('n0nce42')\"",
                   "echo '" + line + "'", "printf %s " + json.dumps(line), "cat <<'EOF'\n" + line + "\nEOF",
                   "echo " + line, "echo x && echo " + line, "true || " + line, "false && " + line, "true || bash -lc " + json.dumps(line)):
         assert hook(bash(other)) != 0 and not reached.exists(), other           # naming or printing it is not running it

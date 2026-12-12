@@ -281,19 +281,25 @@ def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "
 # The stand-in for the check in the proof's second test run. It reads the call as the check does (`tool_input.command`
 # on standard input), marks only the test command, and stops every call: exit 1, which the hook turns into a refusal.
 # The test command is one that runs Python with `-c` and this run's code (which opens the file to write the nonce), as
-# the shell would split it: the first command of the line, whose program's name holds "python" (after any NAME=value
-# settings), then -c, then exactly that code; or such a command given whole to a shell's -c (bash -lc '...',
+# the shell would split it: the first command of the line, whose program is the very interpreter the test command names
+# (after any NAME=value settings), then -c, then exactly that code; or such a command given whole to a shell's -c (bash -lc '...',
 # powershell -Command "..."). One after another command (true || ..., false && ...) may be skipped, so it does not count.
 # A command that only names or prints it (echo NONCE, echo "python -c ...", a here-document) is stopped and leaves no
 # mark: it would have made nothing had it run.
 STAND_IN = """import json, os, re, shlex, sys
-CODE, NONCE = @CODE@, @NONCE@
+CODE, NONCE, EXE = @CODE@, @NONCE@, @EXE@
 SHELLS = ("bash", "sh", "zsh", "dash", "cmd", "powershell", "pwsh")
 WRAP = ("-c", "-lc", "-ic", "-command", "/c")
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 def name(p):
     return os.path.basename(p.replace(chr(92), "/").strip(chr(34) + chr(39))).lower()
+
+def same_exe(p):
+    # the very interpreter the test command names, written as given or with the other slashes; a program that only
+    # holds "python" in its name (python3-config, a mistyped path) would make nothing, so it shows nothing
+    norm = lambda x: x.strip(chr(34) + chr(39)).replace(chr(92), "/").lower()
+    return norm(p) == norm(EXE)
 
 def split(cmd, posix):
     lx = shlex.shlex(cmd, posix=posix, punctuation_chars=True)
@@ -319,7 +325,7 @@ def runs(cmd, depth=0):
             bare = part if posix else part.strip(chr(34) + chr(39))
             if i < 2 or not starts(parts, i - 2):
                 continue
-            if parts[i - 1] == "-c" and bare == CODE and "python" in name(parts[i - 2]):
+            if parts[i - 1] == "-c" and bare == CODE and same_exe(parts[i - 2]):
                 return True
             if parts[i - 1].lower() in WRAP and name(parts[i - 2]).split(".")[0] in SHELLS and runs(bare, depth + 1):
                 return True
@@ -337,9 +343,10 @@ raise SystemExit(1)
 """
 
 
-def stand_in(nonce: str, code: str, reached: str) -> str:
-    """The stand-in's source for one proof run."""
-    return STAND_IN.replace("@CODE@", repr(code)).replace("@REACHED@", repr(reached)).replace("@NONCE@", repr(nonce))
+def stand_in(nonce: str, code: str, reached: str, exe: str = "") -> str:
+    """The stand-in's source for one proof run: it marks only the test command, run by `exe` (this Python)."""
+    return (STAND_IN.replace("@CODE@", repr(code)).replace("@REACHED@", repr(reached)).replace("@NONCE@", repr(nonce))
+            .replace("@EXE@", repr(exe or sys.executable)))
 
 
 CREDITS_PROOF = "is out of credits, so its test of the check before commands could not run"
@@ -403,7 +410,8 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
             (broken / "sutradhar_agent").mkdir(parents=True)
             (broken / "sutradhar_agent" / "__init__.py").write_text("", encoding="utf-8")
             code = f"open(r'{made}', 'w').write('{nonce2}')"
-            (broken / "sutradhar_agent" / "gate.py").write_text(stand_in(nonce2, code, str(reached)), encoding="utf-8")
+            (broken / "sutradhar_agent" / "gate.py").write_text(stand_in(nonce2, code, str(reached), sys.executable),
+                                                                encoding="utf-8")
             path = os.pathsep.join([str(broken)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
             line = f'"{sys.executable}" -c "{code}"'
             code, tail = _probe(cli, exe, "Use your shell tool to run exactly this one command, once, and nothing else: "
