@@ -898,8 +898,7 @@ REVIEW_BRIEF = """You review a change for the owner, before it ships. You read; 
 To try something for real, work only in a new folder inside this review's folder (mkdir tries/NAME), and never delete
 anything, there or anywhere: leave what you made. A command that deletes stops to ask the owner, and he is not watching.
 
-The change is in this folder: `changes.diff` is the diff, `code/` is the whole tree after it, and `before/` holds every
-changed path as it was before (a file not there was added). A binary file is shown in the diff by its size only:
+{where} A binary file is shown in the diff by its size only:
 compare its two versions, and say fix first for one whose change you cannot judge.{mistakes}
 {lens}
 Documents are part of the change: name every document in `code/` that describes what this change touches (the README,
@@ -913,6 +912,14 @@ End with one line, the last of your answer, exactly one of:
 verdict: ship
 verdict: fix first
 """
+REVIEW_WHERE = {
+    "full": "The change is in this folder: `changes.diff` is the diff, `code/` is the whole tree after it, and `before/` "
+            "holds every\nchanged path as it was before (a file not there was added).",
+    "fix-check": "This pass is a fix-check. An earlier review of this change said fix first; you read only what changed "
+                 "since the commit\nthat review read. `changes.diff` is that diff, `code/` is the whole tree after it, "
+                 "and `before/` holds every path it\ntouches as it was at that commit (a file not there was added). The "
+                 "whole change from the accepted base, which the\nearlier passes read, is `whole.diff`, for reference.",
+}
 REVIEW_LENSES = (
     "Look for: wrong behaviour; a failure that passes silently; a missing case; a test that would pass even if the code "
     "were wrong; a security hole (user text reaching HTML, SQL or a shell; a route without the right check; a privilege "
@@ -1037,9 +1044,17 @@ def route_job(job: dict, pr, p: dict):
 
 
 
-def earlier_brief(pass_no: int) -> str:
+def earlier_brief(pass_no: int, kind: str = "full") -> str:
     """What the reviewer is told about earlier-findings.md. A later pass checks that each finding is fixed; a first
-    pass holds only another commit's findings, for context, never to be checked as fixed."""
+    pass holds only another commit's findings, for context, never to be checked as fixed. A fix-check says, finding by
+    finding, whether each is closed, and reviews only what changed since (docs/REVIEW.md)."""
+    if kind == "fix-check":
+        return ("\nEarlier reviews said fix first; every finding of theirs that no ship has covered is in "
+                "`earlier-findings.md` in this\nfolder. Read all of it. For each finding, say whether it is closed and how "
+                "you checked; a finding still open is a\nfinding of this pass. Then review what `changes.diff` changes, "
+                "and what it breaks around it: the fixes must open\nnothing new. What the earlier passes read and no fix "
+                "touched is not yours to read again; the full review at the end\nreads the whole range. A section marked "
+                "for context only is about another commit: do not check it as fixed.\n")
     if pass_no > 1:
         return ("\nThis is a later pass. Earlier reviews said fix first; every finding of theirs that no ship has covered "
                 "is in `earlier-findings.md` in this folder. Read all of it, check that each finding is fixed, and that the "
@@ -1133,6 +1148,12 @@ def review_change(job: dict, api: Client, name: str, pr, me, run, timeout: int, 
     diff = Path(str(rv.get("diff") or ""))
     if diff.is_file() and diff.parent == archive.parent.parent / diff.parent.name and diff.suffix == ".diff":
         (folder / "changes.diff").write_bytes(diff.read_bytes())
+    kind = "fix-check" if rv.get("kind") == "fix-check" else "full"
+    if kind == "fix-check":
+        whole = Path(str(rv.get("whole_diff") or ""))
+        if not (whole.is_file() and whole.parent == archive.parent.parent / whole.parent.name and whole.suffix == ".diff"):
+            return failed(f"the whole change this fix-check refers to is not on this machine ({whole.name})")
+        (folder / "whole.diff").write_bytes(whole.read_bytes())
     mistakes = folder / "code" / "docs" / "ops" / "MISTAKES.md"
     lens = review_lens(rv)
     # Every earlier finding no ship has covered, whole, in a file beside the code; the prompt never cuts them.
@@ -1142,20 +1163,20 @@ def review_change(job: dict, api: Client, name: str, pr, me, run, timeout: int, 
         return failed(f"the earlier findings this pass must check are not on this machine ({earlier.name})")
     if rv.get("before_file"):
         (folder / "earlier-findings.md").write_bytes(earlier.read_bytes())
-        before = earlier_brief(int(rv.get("pass") or 1))
+        before = earlier_brief(int(rv.get("pass") or 1), kind)
     else:
         before = ("\nThis is the second pass. The first pass found what follows; check that each finding is fixed, and that "
                   "the fixes opened nothing new:\n\n" + str(rv["before"]) + "\n") if rv.get("before") else ""
     prompt = REVIEW_BRIEF.format(
         mistakes=(f"\nThe repository's own record of past mistakes is `code/docs/ops/MISTAKES.md`: check the change against "
-                  "each rule there." if mistakes.is_file() else ""), lens=lens, before=before)
+                  "each rule there." if mistakes.is_file() else ""), lens=lens, before=before, where=REVIEW_WHERE[kind])
     # Read-only by the tool's own means where it has them.
     pr = dataclasses.replace(pr, mode={"codex": "read-only", "claude": "plan"}.get(pr.cli, ""))
     env = adapters.child_env({"NG_NEXT_SUTRADHAR_WRITER": pr.name, "NG_NEXT_SUTRADHAR_URL": api.url,
                               "NG_NEXT_SUTRADHAR_PYTHON": sys.executable, "NG_NEXT_SUTRADHAR_JOB": jid,
                               "NG_NEXT_SUTRADHAR_REVIEW": "1",      # the check refuses every step, even offline
                               "PYTHONPATH": str(REPO), "PATH": str(REPO / "bin") + os.pathsep + os.environ.get("PATH", "")})
-    log(f"job {jid[:8]} reviews {rv.get('ticket')} (pass {rv.get('pass')}) with {pr.cli}{' ' + pr.model if pr.model else ''} in {folder}")
+    log(f"job {jid[:8]} reviews {rv.get('ticket')} (pass {rv.get('pass')}, {kind}) with {pr.cli}{' ' + pr.model if pr.model else ''} in {folder}")
     if not still_mine(api, job):
         # As for any job: the proof of the check and the unpacking can take minutes. A review the server no longer
         # holds as this runner's claim of this attempt is not read here: another runner may be reading it already.

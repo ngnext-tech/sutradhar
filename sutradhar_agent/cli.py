@@ -31,7 +31,7 @@
   sut agents                             every agent: what it is for, its tool, machine and folder
   sut tools                              whether each tool can run now on each machine, as code keeps it (runs, test
                                          calls, Try now); read it, never guess it (docs/ROUTING.md)
-  sut review T-0001 --repo PATH --range A..B [--author-cli claude] [--author-model opus]
+  sut review T-0001 --repo PATH --range A..B [--author-cli claude] [--author-model opus] [--full]
                                          a second model reviews that change; run again after fixes for the second
                                          pass. The verdict goes on the ticket (docs/REVIEW.md)
   sut handoff AGENT "what to do" --title T [--notes "what was agreed"]
@@ -203,6 +203,24 @@ def review_request(a) -> dict:
     return out
 
 
+def add_since(a, d: dict, since: str) -> str:
+    """A pass after a fix first is a fix-check: it sends the commit the last review read as a third end, and reads only
+    what changed since. Without that commit here (a history rewritten and collected), the pass reads the whole range."""
+    import subprocess
+    if not since or since == d["head"] or getattr(a, "full", False):
+        return ""
+    git = lambda *x: subprocess.run(["git", "-C", a.repo, *x], capture_output=True, check=True).stdout
+    try:
+        d["since_object"] = git("cat-file", "commit", since).decode("utf-8", "surrogateescape")
+        d["since_tree"], d["since_gitlinks"] = committed_tree(a.repo, since)
+    except subprocess.CalledProcessError:
+        d.pop("since_object", None)
+        print(f"the commit the last review read ({since[:12]}) is not in this repository; the whole range is reviewed")
+        return ""
+    d["since"] = since
+    return since
+
+
 def any_text_prints() -> None:
     """Whatever a ticket holds can be printed. On Windows a pipe or a file is written in the machine's old code page,
     which cannot hold an arrow or a name in another script, and printing one stopped `sut` with an error. Such a
@@ -262,6 +280,8 @@ def main() -> int:
     sub.add_parser("tools")
     p = sub.add_parser("review"); p.add_argument("ticket"); p.add_argument("--repo", default=".")
     p.add_argument("--range", required=True, help="BASE..HEAD of the change")
+    p.add_argument("--full", action="store_true", help="read the whole range, even after a fix first (a fix-check reads "
+                                                       "only what changed since the last review)")
     p.add_argument("--author-cli", default=os.environ.get("NG_NEXT_SUTRADHAR_AUTHOR_CLI", ""),
                    help="the tool that wrote the change; not given: the asking agent's own")
     p.add_argument("--author-model", default=os.environ.get("NG_NEXT_SUTRADHAR_AUTHOR_MODEL", ""))
@@ -449,7 +469,9 @@ def main() -> int:
                       f"{r['failed']:>3} {r['turns']:>5} {r['tokens']:>10,} {r['cost_usd']:>7.2f}")
         elif a.cmd == "review":
             d = review_request(a)
-            for end in ("base", "head"):    # both ends go to the server first; it works out the change, and the review runs there
+            since = api.call("GET", f"/api/reviews/since?ticket={a.ticket}&base={d['base']}")["since"]
+            ends = ("base", "head", "since") if add_since(a, d, since) else ("base", "head")
+            for end in ends:                # every end goes to the server first; it works out the change, and the review runs there
                 d[f"{end}_archive"] = api.call_raw("POST", f"/api/files?name={a.ticket}-{end}.tar.gz", d.pop(f"{end}_tree"),
                                                    timeout=900)["path"]
             j = api.call("POST", "/api/reviews", d)
@@ -458,7 +480,9 @@ def main() -> int:
             elif j.get("wait"):
                 print(f"review {j['id']} waits for a limit ({j['why']}); it starts by itself")
             else:
-                print(f"review {j['id']} (pass {j['pass']}{', small' if j['small'] else ''}) queued with "
+                what = (f"fix-check of {j['since'][:7]}..{d['head'][:7]}, what changed since the last review"
+                        if j.get("kind") == "fix-check" else f"{d['base'][:7]}..{d['head'][:7]}")
+                print(f"review {j['id']} ({what}; pass {j['pass']}{', small' if j['small'] else ''}) queued with "
                       f"{j['cli']}{' ' + j['model'] if j['model'] else ''}: {j['how']}. The verdict goes on {a.ticket}.")
         elif a.cmd == "tools":
             rows = api.call("GET", "/api/tools")["tools"]

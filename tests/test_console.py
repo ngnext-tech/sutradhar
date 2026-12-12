@@ -3629,6 +3629,139 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         console.WINDOWS.clear()
 
 
+def test_a_pass_after_fix_first_reads_only_what_changed_since_and_the_full_review_at_the_end_closes(site, monkeypatch, tmp_path):
+    """Every pass of a review read the whole change from the accepted base, so each pass found new rare cases in code
+    the earlier ones had read, and one release took more than eighteen passes. A pass after a fix first is a fix-check:
+    it reads since..head, both ends bound by their hashes, checks each earlier finding, and keeps the whole change's
+    tier. Its ship accepts nothing and closes nothing: the full review from the base, once at the end, does."""
+    client, console, remote, root = site
+    from sutradhar_agent import adapters, runner, settings
+    import subprocess
+    from types import SimpleNamespace as NS
+    from sutradhar_agent import cli
+    agents = root / "data" / "agents"
+    (agents / "code-reviewer.md").write_text('---\nname: code-reviewer\ntitle: "Reviews code"\ncli: codex\n'
+                                             f'runner: runner-t\ncwd: "{tmp_path.as_posix()}"\n---\nYou review.\n', encoding="utf-8")
+    console.WINDOWS.clear()
+    with console.S.pool.connection() as c:
+        for tool in ("claude", "codex", "grok"):
+            c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', %s, 0)", (uuid.uuid4(), tool))
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        tid = c.execute("select next_ticket_id() as t").fetchone()["t"]
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+    g("init", "-q"); g("config", "user.email", "t@example.org"); g("config", "user.name", "t")
+    (repo / "README.md").write_text("r\n"); g("add", "-A"); g("commit", "-qm", "base"); h0 = g("rev-parse", "HEAD")
+    (repo / "bin").mkdir()
+    (repo / "bin" / "tool.py").write_text("print('hi')\n"); (repo / "README.md").write_text("r\nx\n")
+    (repo / "notes.py").write_text("".join(f"n{i} = {i}\n" for i in range(60)))
+    g("add", "-A"); g("commit", "-qm", "one"); h1 = g("rev-parse", "HEAD")
+    (repo / "notes.py").write_text("".join(f"n{i} = {i}\n" for i in range(60)) + "fixed = True\n")
+    g("commit", "-qam", "two"); h2 = g("rev-parse", "HEAD")
+
+    def up(name, data):
+        path = f"/api/files?name={name}"
+        return client.request("POST", path, content=data, headers=signing.sign_request(remote["helper"], "POST", path, data)).json()["path"]
+
+    def ask(rev, since="", full=False, **more):
+        a = NS(repo=str(repo), range=f"{h0}..{rev}", ticket=tid, author_cli="claude", author_model="opus", full=full)
+        d = cli.review_request(a)
+        if since:
+            d["since"] = since
+            d["since_object"] = subprocess.run(["git", "-C", str(repo), "cat-file", "commit", since], check=True,
+                                               capture_output=True).stdout.decode("utf-8", "surrogateescape")
+            d["since_tree"], d["since_gitlinks"] = cli.committed_tree(str(repo), since)
+        for end in ("base", "head", "since") if since else ("base", "head"):
+            d[f"{end}_archive"] = up(f"{tid}-{end}.tar.gz", d.pop(f"{end}_tree"))
+        return signed(client, remote["helper"], "POST", "/api/reviews", {**d, **more})
+
+    def since_now():
+        r = signed(client, remote["helper"], "GET", f"/api/reviews/since?ticket={tid}&base={h0}")
+        assert r.status_code == 200
+        return r.json()["since"]
+
+    seen = {}
+    def reviewer(said):
+        monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda profile, prompt, cwd, env, timeout: (
+            seen.update(prompt=prompt, cwd=pathlib.Path(cwd)) or adapters.Result(True, said, 0, "")))
+    api = Via(client, remote["runner-t"])
+    settings.change("review_baselines", h0)
+    try:
+        assert since_now() == ""                                    # no review yet: the whole range
+        r = ask(h1)
+        assert r.status_code == 200 and r.json()["kind"] == "full" and r.json()["since"] == ""
+        reviewer("1. notes.py:60 is wrong. Case: import it.\nverdict: fix first")
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        runner.handle(job, api, "runner-t", 60)
+        assert since_now() == h1
+        # the commit a fix-check reads from is the last reviewed one, bound like any end; anything else is refused
+        r = ask(h2, since=h0)
+        assert r.status_code == 400 and f"read, when that review said fix first: {h1[:12]}" in r.json()["detail"]
+        r = ask(h1, since=h1)
+        assert r.status_code == 400 and "nothing changed since" in r.json()["detail"]
+        r = ask(h2, since=h1, since_object="tree 0000\n")
+        assert r.status_code == 400 and "commit object" in r.json()["detail"]
+        # the fix-check: only what changed since, the whole change beside it, every earlier finding to check
+        r = ask(h2, since=h1)
+        assert r.status_code == 200 and r.json()["kind"] == "fix-check" and r.json()["since"] == h1 and r.json()["lines"] == 1
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        rv = job["payload"]["review"]
+        assert rv["tier"] == 3 and rv["changed"] == ["notes.py"]    # bin/ in the whole change: still a hard change
+        reviewer("1. finding 1 is closed: notes.py now ends with fixed.\nNo new findings.\nverdict: ship")
+        runner.handle(job, api, "runner-t", 60)
+        diff = (seen["cwd"] / "changes.diff").read_text()
+        assert diff.startswith("Every path this change touches (1):\n  changed: notes.py\n") and "+fixed = True" in diff
+        assert "README.md" not in diff and "README.md" in (seen["cwd"] / "whole.diff").read_text()
+        assert (seen["cwd"] / "before" / "notes.py").read_text() == (repo / "notes.py").read_text().replace("fixed = True\n", "")
+        assert "fix-check" in seen["prompt"] and "`whole.diff`" in seen["prompt"] and "say whether it is closed" in seen["prompt"]
+        assert "notes.py:60 is wrong" in (seen["cwd"] / "earlier-findings.md").read_text()
+        page = client.get(f"/ticket/{tid}").text
+        assert f"Fix-check of {h1[:7]}..{h2[:7]}" in page and f"the full review from {h0[:7]} is next" in page
+        # its ship accepts nothing and closes nothing: the full review is next, and the console says so
+        with console.S.pool.connection() as c:
+            assert not console.accepted_commit(c, h2)
+            assert "the full review" in console.review_blocks_closing(c, tid, [f"commit {h2}"])
+            assert console.unresolved(c, tid)
+        assert since_now() == ""
+        r = ask(h2)
+        assert r.status_code == 200 and r.json()["kind"] == "full" and r.json()["pass"] == 2
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["payload"]["review"]["changed"] == ["README.md", "bin/tool.py", "notes.py"]
+        reviewer("No findings.\nverdict: ship")
+        runner.handle(job, api, "runner-t", 60)
+        assert "fix-check" not in seen["prompt"] and not (seen["cwd"] / "whole.diff").exists()
+        with console.S.pool.connection() as c:
+            assert console.accepted_commit(c, h2) and not console.unresolved(c, tid)
+            assert console.review_blocks_closing(c, tid, [f"commit {h2}"]) == ""
+        # a fix-check whose whole change is missing on the runner fails; it never reads a part as the whole
+        (repo / "notes.py").write_text("x = 1\n"); g("commit", "-qam", "three"); h3 = g("rev-parse", "HEAD")
+        settings.change("review_baselines", f"{h0}, {h2}")
+        r = ask(h3)
+        reviewer("1. x is wrong. Case: run it.\nverdict: fix first")
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        (repo / "notes.py").write_text("x = 2\n"); g("commit", "-qam", "four"); h4 = g("rev-parse", "HEAD")
+        assert since_now() == h3
+        r = ask(h4, since=h3)
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        pathlib.Path(job["payload"]["review"]["whole_diff"]).unlink()
+        runner.handle(job, api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            assert c.execute("select state from code_reviews where id = %s", (job["id"],)).fetchone()["state"] == "failed"
+        # --full reads the whole range even after a fix first; sut review sends no third end then
+        d = {"head": h4}
+        assert cli.add_since(NS(repo=str(repo), full=True), d, h3) == "" and "since" not in d
+        assert cli.add_since(NS(repo=str(repo), full=False), d, h3) == h3 and d["since"] == h3
+        assert cli.add_since(NS(repo=str(repo), full=False), {"head": h4}, "ab" * 20) == ""     # not in this repository
+    finally:
+        settings.change("review_baselines", None)
+        (agents / "code-reviewer.md").unlink(missing_ok=True)
+        console.WINDOWS.clear()
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_the_review_reads_the_size_and_the_verdict_and_sed_only_reads(tmp_path):
     import subprocess
     from types import SimpleNamespace as NS
@@ -4196,6 +4329,7 @@ def test_a_commit_rejected_on_one_ticket_is_not_accepted_through_another(site):
     from sutradhar_agent import runner
     assert "not to be checked as fixed" in runner.earlier_brief(1) and "check that each finding is fixed" not in runner.earlier_brief(1)
     assert "check that each finding is fixed" in runner.earlier_brief(2)
+    assert "say whether it is closed" in runner.earlier_brief(2, "fix-check") and "for context only" in runner.earlier_brief(2, "fix-check")
 
 
 def test_a_tool_out_of_credits_is_passed_over_until_a_run_on_it_succeeds(site, monkeypatch):

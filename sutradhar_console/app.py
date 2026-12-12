@@ -2636,6 +2636,12 @@ def review_line(r: dict, runs: int, tokens: int) -> str:
                 f"{tool_words(r['tool'], r['model']) if r['tool'] else 'reviewer to be picked'}"
                 + (f" ({r['how']})" if r["how"] else "")
                 + (f"; {r['why']}" if r["state"] == "waiting" and r["why"] else "") + ".")
+    if r.get("kind") == "fix-check":
+        return (f"Fix-check of {r['since'][:7]}..{r['head'][:7]}, what changed since the last review, by "
+                f"{tool_words(r['tool'], r['model'])} ({r['how']}" + (f"; {r['why']}" if r["why"] else "") + "). "
+                + (f"The fixes check out; the full review from {r['base'][:7]} is next (sut review)." if r["verdict"] == "ship"
+                   else "Fix first.")
+                + f" {runs} run{'s' if runs != 1 else ''}, {tokens:,} tokens.")
     return (f"Reviewed {r['base'][:7]}..{r['head'][:7]} by {tool_words(r['tool'], r['model'])} ({r['how']}"
             + (f"; {r['why']}" if r["why"] else "") + "). "
             + ("Second pass after fixes. " if r["pass"] > 1 else "")
@@ -2652,7 +2658,9 @@ def ticket_reviews(c: psycopg.Connection, tid: str) -> tuple[list[dict], str]:
     active = [r for r in rows if r["state"] in ("waiting", "running")]
     fin = sorted((r for r in rows if r["state"] in ("done", "failed")), key=lambda r: r["done_at"] or r["created_at"])
     open_ = unresolved(c, tid)          # a fix first no ship has covered stands over any unrelated ship
-    stands = active[-1] if active else open_[-1] if open_ and fin and fin[-1]["verdict"] == "ship" else fin[-1] if fin else rows[-1]
+    checked = bool(fin) and fin[-1]["verdict"] == "ship" and fin[-1]["kind"] == "fix-check"
+    stands = (active[-1] if active else fin[-1] if checked else open_[-1] if open_ and fin and fin[-1]["verdict"] == "ship"
+              else fin[-1] if fin else rows[-1])
     return rows, review_line(stands, len(done), sum(r["tokens"] for r in rows))
 
 
@@ -2689,11 +2697,21 @@ def unresolved(c: psycopg.Connection, tid: str) -> list[dict]:
     """The ticket's fix-first reviews that no later ship from the same base answers, oldest first. The one rule the
     closing gate, the ticket's line and the second pass all read (docs/REVIEW.md). A later ship from the same base
     read the whole change since that base, whatever survived of the rejected commit included; and a closing must
-    name the commit that ship read, so a rejected commit that was set aside is not what ships."""
+    name the commit that ship read, so a rejected commit that was set aside is not what ships. A fix-check's ship
+    answers nothing: it read only what changed since the last review, and the full review still has to say ship."""
     done = c.execute("select verdict, head, base, findings, coalesce(done_at, created_at) as at, * from code_reviews "
                      "where ticket_id = %s and state = 'done' order by at", (tid,)).fetchall()
     return [f for f in done if f["verdict"] == "fix first" and not any(
-        s["verdict"] == "ship" and s["at"] > f["at"] and s["base"] == f["base"] for s in done)]
+        s["verdict"] == "ship" and s["kind"] == "full" and s["at"] > f["at"] and s["base"] == f["base"] for s in done)]
+
+
+def fix_check_since(c: psycopg.Connection, tid: str, base: str) -> str:
+    """The commit a fix-check reads from: the head the ticket's last finished review from this base read, when that
+    review said fix first. "" when the next pass reads the whole range: no review from this base yet, or the last one
+    said ship (after a fix-check's ship comes the full review, once; after a full review's ship, a new change)."""
+    r = c.execute("select verdict, head from code_reviews where ticket_id = %s and base = %s and state = 'done' "
+                  "order by coalesce(done_at, created_at) desc, created_at desc limit 1", (tid, base)).fetchone()
+    return r["head"] if r and r["verdict"] == "fix first" else ""
 
 
 def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None = None) -> str:
@@ -2704,7 +2722,7 @@ def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None
     # cleared a fix first that came in after it).
     if c.execute("select 1 from code_reviews where ticket_id = %s and state in ('waiting', 'running') limit 1", (tid,)).fetchone():
         return "its review has not finished; close it when the review has said ship"
-    r = c.execute("select state, verdict, head from code_reviews where ticket_id = %s and state <> 'not-reviewed' "
+    r = c.execute("select state, verdict, head, kind, base from code_reviews where ticket_id = %s and state <> 'not-reviewed' "
                   "order by coalesce(done_at, created_at) desc, created_at desc limit 1", (tid,)).fetchone()
     if not r:
         return ""
@@ -2712,6 +2730,9 @@ def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None
         return "its review did not finish; ask for it again (sut review)"
     if r["verdict"] == "fix first":
         return "its last review said fix first; fix, ask for the second pass (sut review), and close it when that says ship"
+    if r["kind"] == "fix-check":
+        return (f"its fixes checked out, but a fix-check reads only what changed since the last review; the full review "
+                f"from {r['base'][:12]} must say ship: ask for it (sut review)")
     # Every commit a review said fix first for must be covered by a later ship: a ship for some other commit does
     # not clear it (found by the product's own review of 0.9.75 to 0.9.77).
     # It must also start from the same base: then its diff shows everything since that base, the rejected changes
@@ -2740,7 +2761,8 @@ def accepted_commit(c: psycopg.Connection, sha: str) -> bool:
         return True
     if any(f["head"] == sha for f in unresolved_anywhere(c, head=sha)):
         return False
-    return bool(c.execute("select 1 from code_reviews where head = %s and verdict = 'ship'", (sha,)).fetchone())
+    return bool(c.execute("select 1 from code_reviews where head = %s and verdict = 'ship' and kind = 'full'",
+                          (sha,)).fetchone())
 
 
 def unresolved_anywhere(c: psycopg.Connection, base: str = "", head: str = "") -> list[dict]:
@@ -2749,12 +2771,12 @@ def unresolved_anywhere(c: psycopg.Connection, base: str = "", head: str = "") -
     ship from the base answered. A commit rejected on one ticket stays rejected on every other: a review of it is
     given these findings, and it is not an accepted base until a ship of it answers them. Rejection follows the
     commit id, not the change: the same change under a new id is a new commit (docs/REVIEW.md, Limits)."""
-    rows = c.execute("select r.verdict, r.head, r.base, r.findings, r.ticket_id, coalesce(r.done_at, r.created_at) as at, "
+    rows = c.execute("select r.verdict, r.kind, r.head, r.base, r.findings, r.ticket_id, coalesce(r.done_at, r.created_at) as at, "
                      "coalesce(t.fields->>'status', '') as ticket_status from code_reviews r left join tickets t on t.id = r.ticket_id "
                      "where r.state = 'done' and (r.base = %s or r.head = %s or r.verdict = 'ship') order by at",
                      (base, head)).fetchall()
     def answered(f: dict) -> bool:
-        later = [s for s in rows if s["verdict"] == "ship" and s["at"] > f["at"] and s["base"] == f["base"]]
+        later = [s for s in rows if s["verdict"] == "ship" and s["kind"] == "full" and s["at"] > f["at"] and s["base"] == f["base"]]
         if f["head"] == head:       # this very commit: only a ship of it answers
             return any(s["head"] == f["head"] for s in later)
         # another commit from this base: any later ship from it answers, as on its ticket; and a ticket closed
@@ -2885,7 +2907,9 @@ def api_review_ask(ctx=Depends(signed)):
         if not c.execute("select 1 from tickets where id = %s", (tid,)).fetchone():
             raise HTTPException(404, "no such ticket")
     base, head = bound_end(d, "base"), bound_end(d, "head")
-    changed, lines, diff, special = change_between(base, head)
+    since = bound_end(d, "since") if d.get("since") else None
+    whole = change_between(base, head)
+    changed, lines, diff, special = whole
     rid = uuid.uuid4()
     with S.pool.connection() as c:
         # 1: a ship covers the change it read. After a ticket's first review, a review starts where the ticket's
@@ -2908,6 +2932,19 @@ def api_review_ask(ctx=Depends(signed)):
         if not agent:
             raise HTTPException(400, f"there is no agent named {settings.get('code_reviewer')!r} for reviews; add one, "
                                      "or name another in Settings (code_reviewer)")
+        # A fix-check reads what changed since the commit the last review read, both ends bound by their hashes like
+        # any review; the whole range still sets the tier, so a hard change stays hard (docs/REVIEW.md).
+        kind, wpath = "full", None
+        if since:
+            want = fix_check_since(c, tid, base[0])
+            if since[0] != want:
+                raise HTTPException(400, f"a fix-check starts at the commit the ticket's last review from {base[0][:12]} "
+                                         "read, when that review said fix first" + (f": {want[:12]}" if want else
+                                         "; there is none, so ask for the whole range (sut review --full)"))
+            changed, lines, diff, special = change_between(since, head)
+            if not changed:
+                raise HTTPException(400, f"nothing changed since {since[0][:12]}, the commit the last review read")
+            kind, wpath = "fix-check", files.save(f"{tid}-whole.diff", whole[2] or b"(only modes or links changed)\n")
         dpath = files.save(f"{tid}-changes.diff", diff or b"(only modes or links changed; see code/)\n")
         # The second pass is told every fix first no ship has covered yet, whatever finished after it.
         # All of them, whole, in a file of the review's own: nothing is cut to fit a prompt.
@@ -2938,12 +2975,16 @@ def api_review_ask(ctx=Depends(signed)):
             if not worked:
                 raise HTTPException(400, "who wrote this change is not known: the ticket has no runs, and the caller is "
                                          "not an agent; say which tool wrote it (sut review --author-cli)")
-        tier, tier_why = routing.tier_for("codereview", lines=lines, special=special, paths=changed, second_pass=second)
+        # The tier is the whole change's: a fix-check of a hard change is still read at tier 3. Only a fix-check is
+        # read as one; the full review at the end is read at the tier of a first pass.
+        check = kind == "fix-check"
+        tier, tier_why = routing.tier_for("codereview", lines=whole[1], special=whole[3], paths=whole[0], second_pass=check)
         pick = unrecorded_label(choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked,
-                                                worked_models, tier=tier, raise_by=1 if second else 0, ticket=tid), unrecorded)
+                                                worked_models, tier=tier, raise_by=1 if check else 0, ticket=tid), unrecorded)
         small = review_is_small(lines, special, tier, changed)
         moved = sorted(head[2][p][1].hex() for p in changed if p in head[2] and head[2][p][0] == b"160000")
-        review = {"ticket": tid, "archive": str(head[1]), "base_archive": str(base[1]), "changed": changed,
+        review = {"ticket": tid, "archive": str(head[1]), "base_archive": str((since or base)[1]), "changed": changed,
+                  "kind": kind, "since": since[0] if since else "", "whole_diff": str(wpath or ""),
                   "diff": str(dpath), "worked": worked, "unrecorded": unrecorded, "submodules": moved,
                   "tier": tier, "tier_why": tier_why,
                   "author_cli": str(d.get("author_cli") or ""), "author_model": str(d.get("author_model") or ""),
@@ -2953,15 +2994,24 @@ def api_review_ask(ctx=Depends(signed)):
         payload = {"review": review, **({} if waits else {"cli": pick["cli"], **({"model": pick["model"]} if pick["model"] else {})})}
         store.enqueue_job(c, who, "codereview", agent=agent.name, ticket=tid, runner=agent.runner or None, payload=payload,
                           job_id=rid, not_before=dt.datetime.fromtimestamp(pick["wait"], dt.timezone.utc) if waits else None)
-        c.execute("insert into code_reviews (id, ticket_id, pass, state, tool, model, how, why, head, base, lines, requested_by) "
-                  "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        c.execute("insert into code_reviews (id, ticket_id, pass, state, tool, model, how, why, head, base, lines, "
+                  "requested_by, kind, since) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                   (rid, tid, review["pass"], "waiting" if waits else "running", pick.get("cli", ""), pick.get("model", ""),
-                   pick.get("how", ""), pick["why"][:300], head[0], base[0], lines, who))
+                   pick.get("how", ""), pick["why"][:300], head[0], base[0], lines, who, kind, review["since"]))
         if waits:
             store.append(c, S.console, tid, "ticket.note", {"text": f"Review waiting for a limit until about "
                          f"{when_words(dt.datetime.fromtimestamp(pick['wait'], dt.timezone.utc))}: {pick['why']}."})
     return {"id": str(rid), "pass": review["pass"], "small": small, "lines": lines, "changed": len(changed),
+            "kind": kind, "since": review["since"],
             **({"wait": pick["wait"], "why": pick["why"]} if waits else {"cli": pick["cli"], "model": pick["model"], "how": pick["how"]})}
+
+
+@app.get("/api/reviews/since")
+def api_review_since(ticket: str = "", base: str = "", ctx=Depends(signed)):
+    """The commit `sut review` starts a fix-check from on this ticket and base; "" when the next pass reads the whole
+    range. The console checks it again when the review is asked for."""
+    with S.pool.connection() as c:
+        return {"since": fix_check_since(c, ticket, base.lower())}
 
 
 @app.post("/api/reviews/{rid}/choose")
