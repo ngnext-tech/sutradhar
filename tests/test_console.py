@@ -5060,3 +5060,46 @@ def test_a_final_note_refused_by_a_passing_error_leaves_the_whole_answer_for_the
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert t["status"] == "waiting-owner" and [r["agent"] for r in asked] == ["reviewer"]
     assert len(tries) == runner.NOTE_TRIES and result["unnoted"] == whole            # tried again, then the whole answer kept
+
+
+def test_closing_a_ticket_stops_a_chat_reply_bound_to_it(site):
+    """His Answer's job was stopped when its ticket closed, but the other way his answer queues work was not: a short
+    reply in an agent's chat, bound to the ticket before a runner took the turn. Drop the ticket while the runner is
+    off, and when the runner came back the turn started, told to act on his answer on the ticket he had closed."""
+    client, console, remote, _ = site
+    fetch = {"X-Requested-With": "fetch"}
+    client.post("/login", data={"password": "a long password"})
+    api = Via(client, remote["runner-t"])
+    thread = console.thread_of("helper")
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        for tid, title in (("T-0983", "Send the quote"), ("T-0984", "Book the room")):
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(
+                FIELDS, id=tid, title=title, status="waiting-owner", waiting_on="owner")})
+        jid = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={
+            "thread": thread, "text": "yes", "bound": [{"id": "T-0983", "title": "Send the quote"},
+                                                      {"id": "T-0984", "title": "Book the room"}]})
+
+    def job():
+        with console.S.pool.connection() as c:
+            return c.execute("select state, payload from jobs where id = %s", (jid,)).fetchone()
+
+    def last_note(tid: str) -> str:
+        with console.S.pool.connection() as c:
+            return c.execute("select payload->>'text' as t from events where ticket_id = %s and kind = 'ticket.note' "
+                             "order by seq desc limit 1", (tid,)).fetchone()["t"]
+
+    r = client.post("/ticket/T-0983/answer", data={"action": "drop", "text": "no longer needed"}, headers=fetch)
+    assert r.status_code == 200, r.text
+    j = job()             # still bound to the ticket that is open, no longer to the one he dropped
+    assert j["state"] == "queued" and [b["id"] for b in j["payload"]["bound"]] == ["T-0984"]
+    assert str(jid)[:8] in last_note("T-0983") and "will not act on it here" in last_note("T-0983")
+    # The other closed in a way the console did not see as it happened: the claim hands nothing out, the sweep stops it.
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.console, "T-0984", "ticket.changed", {"set": {"status": "dropped", "evidence": ["booked by phone"]}})
+    assert api.call("POST", "/api/jobs/claim")["job"] is None
+    with console.S.pool.connection() as c:
+        assert console.sweep(c, time.time())["stopped"] >= 1
+        said = c.execute("select body from messages where thread = %s order by recorded_at desc limit 1", (thread,)).fetchone()["body"]
+    assert job()["state"] == "cancelled" and "had not started and will not" in last_note("T-0984")
+    assert "T-0984" in said and "nothing was started" in said

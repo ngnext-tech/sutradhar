@@ -71,7 +71,10 @@ standby it is one signed write, whatever is retried. A new Answer while the job 
 replaces that job, and the new job reads the whole log, his earlier words included. Known limit, kept for 0.9.85
 (T-0214): when the new Answer is a question, the replacing job only answers it, so the earlier go-ahead waits for his
 next word. Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
-begun cancels that job, and the ticket says so; a runner never takes such a job.
+begun cancels that job, and the ticket says so; a runner never takes such a job. The same holds for the other way
+his answer starts work, a short reply in an agent's chat bound to tickets before a runner took the turn: a ticket
+closed in the meantime is taken off that turn, with a note on the ticket, and a turn left bound to nothing open is
+cancelled and its chat says so.
 
 A job that carries a ticket (a call or a chat turn, his reply bound to tickets included) is told to write its outcome
 to the ticket before it finishes: done with evidence, or in his hands with one clear question. Whatever it does, the

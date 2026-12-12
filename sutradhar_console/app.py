@@ -765,7 +765,42 @@ def closed_stops_answers(c: psycopg.Connection, tid: str | None = None) -> int:
     for r in rows:
         store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": f"Job {str(r['id'])[:8]} for {r['agent']}, from "
                      f"his answer, had not started and will not: the ticket is {r['status']}.", "job": str(r["id"])})
-    return len(rows)
+    return len(rows) + closed_unbinds_replies(c, tid)
+
+
+def closed_unbinds_replies(c: psycopg.Connection, tid: str | None = None) -> int:
+    """The other way his answer queues work: a short reply in a chat, bound to tickets (payload.bound) before a runner
+    took the turn. A bound ticket closed since is taken off the turn, which would otherwise be told to act on his answer
+    there; a turn left bound to nothing open is cancelled, and its thread says so. tid None: every closed ticket (the
+    sweep). The claim refuses a turn whose bound tickets are all closed (migration 0023). Returns how many turns were
+    changed or stopped."""
+    n = 0
+    for j in c.execute("select j.id, j.agent, j.payload from jobs j where j.state = 'queued' and j.kind = 'talk' "
+                       "and j.created_by = 'owner' and jsonb_typeof(j.payload->'bound') = 'array' and exists ("
+                       "select 1 from jsonb_array_elements(j.payload->'bound') b join tickets t on t.id = b->>'id' "
+                       "where t.status in ('done', 'dropped') and (%s::text is null or t.id = %s)) for update of j",
+                       (tid, tid)).fetchall():
+        p = j["payload"] or {}
+        bound = [b for b in p["bound"] if isinstance(b, dict)]
+        status = {r["id"]: r["status"] for r in c.execute("select id, status from tickets where id = any(%s)",
+                                                          ([str(b.get("id")) for b in bound],)).fetchall()}
+        closed = [b for b in bound if status.get(str(b.get("id"))) in ("done", "dropped")]
+        keep = [b for b in bound if b not in closed]
+        if keep:
+            c.execute("update jobs set payload = jsonb_set(payload, '{bound}', %s) where id = %s", (Jsonb(keep), j["id"]))
+        else:
+            c.execute("update jobs set state = 'cancelled', finished_at = now() where id = %s", (j["id"],))
+        short = str(j["id"])[:8]
+        for b in closed:
+            store.append(c, S.console, str(b["id"]), "ticket.note", {"job": str(j["id"]), "text": (
+                f"His chat reply to {j['agent']} was bound to this ticket; the ticket is {status[str(b['id'])]}, so turn "
+                f"{short} " + ("will not act on it here." if keep else "had not started and will not."))})
+        if not keep and p.get("thread"):
+            store.say(c, S.console, "owner", p["thread"], "Your reply was taken as your answer on "
+                      + ", ".join(f"{b['id']} ({b.get('title') or ''})" for b in closed)
+                      + ", which " + ("is" if len(closed) == 1 else "are") + " now closed, so nothing was started for it.")
+        n += 1
+    return n
 
 
 ANSWER_JOBS = uuid.UUID("2f7c1e0a-84d4-4c55-9a8e-0b9840000984")      # one job per answer, whoever retries

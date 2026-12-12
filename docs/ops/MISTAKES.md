@@ -613,3 +613,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: once the second test run needed positive evidence to pass, every run that showed nothing (the model answered DONE without calling its shell, a network error, a usage limit) was kept as a failed proof for ten minutes, and every job for that tool on that machine failed in that time and was not tried again.
 - Wrong model: "not proven" and "shown broken" were one state; the first run had already shown the check is called.
 - Rule: a check has three outcomes, pass, fail and unsure; only a shown fault stops the work, and unsure only shortens the time before the check is asked again.
+
+## 2026-12-12: an undo covered one of the two ways the action was taken
+
+- Expected: closing a ticket stops whatever his answer on it had queued.
+- Happened: closing stopped the job of his Answer button, but his answer can also be a short reply in an agent's chat, bound to the ticket before the turn starts; that turn stayed queued and later started, told to act on his answer on a ticket he had closed.
+- Wrong model: "his answer queues one kind of job"; the rule "the action that undoes cancels what the action queued" was applied to the path in front of me, not to every path that queues work from the same decision.
+- Rule: when adding an undo, list every place that acts on the decision being undone (search for who reads it), and cover each one with a test.
