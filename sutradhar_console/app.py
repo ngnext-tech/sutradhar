@@ -843,8 +843,10 @@ def closed_stops_answers(c: psycopg.Connection, tid: str | None = None) -> int:
     begun: that job is cancelled, and the ticket says so. It would otherwise start later, on a ticket he has closed,
     told that he approved the work. tid None: every closed ticket (the sweep). The claim refuses such a job too
     (migration 0021), for the moments between the closing and this. Returns how many were stopped."""
+    # (a question is still answered: it changes nothing, and is answered from the ticket as it stands, closed included)
     rows = c.execute("update jobs j set state = 'cancelled', finished_at = now() from tickets t "
                      "where j.state = 'queued' and j.created_by = 'owner' and j.payload ? 'answer' and t.id = j.ticket_id "
+                     "and not coalesce((j.payload->>'answer_only')::boolean, false) "
                      "and t.status in ('done', 'dropped') and (%s::text is null or j.ticket_id = %s) "
                      "returning j.id, j.agent, j.ticket_id, t.status", (tid, tid)).fetchall()
     for r in rows:
@@ -2192,6 +2194,9 @@ def api_ticket(tid: str, log: int = 8, since: int | None = None, ctx=Depends(sig
                           (tid, since, S.owner.name)).fetchone() if since is not None else None
         ev = c.execute("select seq, at, writer, kind, payload from events where ticket_id = %s "
                        "order by seq desc limit %s", (tid, max(1, min(log, 50)))).fetchall()
+        # his answers on this ticket that a job of their own is acting on now, so other work on it is told so
+        in_hand = c.execute("select count(*) as n from jobs where ticket_id = %s and created_by = %s and payload ? 'answer' "
+                            "and state in ('queued', 'claimed')", (tid, S.owner.name)).fetchone()["n"]
     lines = []
     for e in ev[::-1]:
         if e["kind"] == "ticket.imported":      # the file's own log, last few lines only
@@ -2200,9 +2205,6 @@ def api_ticket(tid: str, log: int = 8, since: int | None = None, ctx=Depends(sig
         else:
             lines.append({"seq": e["seq"], "writer": e["writer"], "at": e["at"].isoformat(),
                           "text": describe(e)})
-        # his answers on this ticket that a job of their own is acting on now, so other work on it is told so
-        in_hand = c.execute("select count(*) as n from jobs where ticket_id = %s and created_by = %s and payload ? 'answer' "
-                            "and state in ('queued', 'claimed')", (tid, S.owner.name)).fetchone()["n"]
     return {"id": t["id"], "fields": t["fields"], "last_seq": t["last_seq"], "log": lines,
             "answers_in_hand": in_hand, "questions_answer_first": settings.questions_answer_first(),
             **({"changed_by": after["writer"] if after else ""} if since is not None else {})}

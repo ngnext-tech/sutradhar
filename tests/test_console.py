@@ -5502,6 +5502,28 @@ def test_a_question_after_a_go_ahead_is_answered_after_its_work_and_a_stale_go_a
     with console.S.pool.connection() as c:
         states = [c.execute("select state from jobs where id = %s", (uuid.UUID(j),)).fetchone()["state"] for j in (go["job"], q["job"])]
     assert states == ["done", "done"] and len(prompts) == 2 and "Which address will you use?" in prompts[1]
+    # the go-ahead's own prompt says his later answer in the log has a job of its own, and a question is answered only
+    assert "Another answer of the owner's on this ticket has a job of its own" in prompts[0]
+    assert "A question of the owner's in this log is answered by its own job, never acted on." in prompts[0]
+    # when the go-ahead's work closes the ticket, his question is still answered
+    def closing(pr, prompt, cwd, env, t):
+        prompts.append(prompt)
+        if "Go ahead and close it" in prompt:
+            client.post(f"/ticket/{tid}/answer", data={"action": "done", "text": "closed by the work", "seen": seen_now(console, tid)}, headers=fetch)
+        return adapters.Result(True, "Done.", 0)
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", closing)
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner"}, "note": "reopened"})
+    go2, q2 = answer("Go ahead and close it"), answer("Will you tell the client?")
+    for jid in (go2["job"], q2["job"]):
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job and job["id"] == jid
+        runner.handle(job, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        assert c.execute("select state from jobs where id = %s", (uuid.UUID(q2["job"]),)).fetchone()["state"] == "done"
+        assert c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"] == "done"
+        store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner"}, "note": "reopened"})
     # a go-ahead that waits, then someone else changes the ticket, then he answers again on the ticket as it now stands
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")

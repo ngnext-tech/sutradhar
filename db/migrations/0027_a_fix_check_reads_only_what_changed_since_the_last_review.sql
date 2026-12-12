@@ -19,7 +19,8 @@ alter table code_reviews
 alter table code_reviews drop constraint if exists code_reviews_findings_check;
 alter table code_reviews add constraint code_reviews_findings_check check (length(findings) <= 1000000);
 
--- A job waiting for a usage window to reset (docs/ROUTING.md) waits as a job held for a limit does: it keeps no
+-- A question of his is answered even when the work before it closed the ticket (it changes nothing): the claim refuses
+-- only a go-ahead on a closed ticket. And a job waiting for a usage window to reset (docs/ROUTING.md) waits as a job held for a limit does: it keeps no
 -- other job connected to it waiting behind it, the owner's own Answer on the same ticket included. Otherwise as 0025.
 create or replace function claim_next(p_runner text, p_per_agent integer, p_only text default null) returns setof jobs
 language plpgsql security definer set search_path = sutradhar, pg_temp as $$
@@ -34,7 +35,7 @@ begin
       where j.state = 'queued' and j.not_before <= now()
         and (p_only is null or j.kind = p_only)
         and (j.runner is null or j.runner = p_runner)
-        and not (j.created_by = 'owner' and j.payload ? 'answer'
+        and not (j.created_by = 'owner' and j.payload ? 'answer' and not coalesce((j.payload->>'answer_only')::boolean, false)
                  and exists (select 1 from tickets t where t.id = j.ticket_id and t.status in ('done', 'dropped')))
         and not coalesce(j.created_by = 'owner' and j.kind = 'talk' and jsonb_typeof(j.payload->'bound') = 'array'
                  and exists (select 1 from jsonb_array_elements(j.payload->'bound') b
@@ -49,7 +50,7 @@ begin
                            where q.state = 'queued' and q.id <> j.id and q.links && j.links
                              and (j.kind <> 'codereview' or q.kind = 'codereview')
                              and not (q.not_before > now() and (q.result ? 'held_cli' or q.result ? 'waits_window' or q.kind = 'codereview'))
-                             and not (q.created_by = 'owner' and q.payload ? 'answer'
+                             and not (q.created_by = 'owner' and q.payload ? 'answer' and not coalesce((q.payload->>'answer_only')::boolean, false)
                                       and exists (select 1 from tickets t where t.id = q.ticket_id and t.status in ('done', 'dropped')))
                              and not coalesce(q.created_by = 'owner' and q.kind = 'talk' and jsonb_typeof(q.payload->'bound') = 'array'
                                       and exists (select 1 from jsonb_array_elements(q.payload->'bound') b

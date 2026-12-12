@@ -108,7 +108,8 @@ job that writes. A job a runner took, or one held for a limit, may have done par
 Jobs on one ticket wait for each other, except one held for a limit or waiting for a usage window, which waits by
 itself.
 Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
-begun cancels that job, and the ticket says so; a runner never takes such a job. The same holds for the other way
+begun cancels that job when it is a go-ahead, and the ticket says so; a runner never takes such a job. A question of his
+is still answered, from the ticket as it stands, closed included (0.9.87). The same holds for the other way
 his answer starts work, a short reply in an agent's chat bound to tickets before a runner took the turn: a ticket
 closed in the meantime is taken off that turn, with a note on the ticket, and a turn left bound to nothing open is
 cancelled and its chat says so. Until the console has taken a closed ticket off (when it closes through the console,

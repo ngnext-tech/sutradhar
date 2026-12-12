@@ -613,12 +613,12 @@ def answer_stands(job: dict, api: Client) -> tuple[str, str]:
     status, by = ticket_since(api, tid, since)
     if status is None or by is None:
         return "unread", f"{tid} could not be read to check that it still stands as he answered it; not acted on"
+    if (job.get("payload") or {}).get("answer_only"):
+        # His question is answered read-only, from the ticket as it stands now, closed or not: a change since he asked
+        # approves nothing it did not, so it is not refused for one (only an approval of his is bound to what he read).
+        return "", ""
     if status in ("done", "dropped"):
         return "closed", f"Not run: {tid} was closed ({status}) after his Answer, before this run of the job began."
-    if (job.get("payload") or {}).get("answer_only"):
-        # His question is answered read-only, from the ticket as it stands now: a change since he asked approves
-        # nothing it did not, so it is not refused for one (only an approval of his is bound to what he read).
-        return "", ""
     if by and by == job.get("agent"):
         # Its own earlier attempt (cut off, or held for a limit) may have changed it, or another session of the same
         # agent: the two cannot be told apart, and a fresh session would read his Yes against the ticket as it now
@@ -802,10 +802,10 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
             f"## The ticket: {t['id']}\n\n" + "\n".join(f"{k}: {f.get(k)}" for k in (
                 "title", "status", "lane", "ask", "done_means", "next_step", "waiting_on", "due", "evidence"))
             + f"\n\nLast log lines:\n{lines}"
-            + ("" if (p.get("answer") and job.get("created_by") == "owner") else
-               ("\n\nAn answer of the owner's on this ticket is being acted on now by a job of its own: it is not yours "
-                "to act on." if t.get("answers_in_hand") else "")
-               + ("\n\nA question of the owner's in this log is answered, never acted on." if t.get("questions_answer_first") else "")))
+            + ("\n\nAnother answer of the owner's on this ticket has a job of its own: act only on what you were asked "
+               "here, not on an answer of his in this log that is not quoted in it."
+               if int(t.get("answers_in_hand") or 0) > (1 if (p.get("answer") and job.get("created_by") == "owner") else 0) else "")
+            + ("\n\nA question of the owner's in this log is answered by its own job, never acted on." if t.get("questions_answer_first") else ""))
     ask = p.get("instruction", "")
     parts.append(bound_part(p))
     if p.get("thread"):
