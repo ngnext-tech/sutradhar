@@ -315,6 +315,9 @@ def test_each_cli_keeps_its_own_complaint_apart_from_the_work(monkeypatch, tmp_p
     printed = "exec pytest\nERROR: API error (status 402 Payment Required)\n1 failed in 0.2s\ncodex\nThe test failed.\ntokens used\n9,120"
     monkeypatch.setattr(adapters, "run_process", lambda *a, **k: (1, "", printed))
     assert adapters.run_codex(profiles.Profile(name="x", cli="codex"), "go", str(tmp_path), {}, 60).said == ""
+    both = "exec pytest\nERROR: API error (status 402 Payment Required)\nERROR: network disconnected\ntokens used\n9,120"
+    monkeypatch.setattr(adapters, "run_process", lambda *a, **k: (1, "", both))      # the work's line, then codex's own
+    assert adapters.run_codex(profiles.Profile(name="x", cli="codex"), "go", str(tmp_path), {}, 60).said == "ERROR: network disconnected"
     stopped = "exec pytest\nERROR: API error (status 402 Payment Required): usage balance exhausted"
     monkeypatch.setattr(adapters, "run_process", lambda *a, **k: (-9, "", stopped))      # cut off by the time limit
     assert adapters.run_codex(profiles.Profile(name="x", cli="codex"), "go", str(tmp_path), {}, 60).said == ""
