@@ -446,3 +446,24 @@ def test_a_save_cut_off_before_the_file_is_replaced_is_not_shown_as_made_and_lea
     assert settings.change("parallel", 6)
     shown = settings.changes()
     assert [c["after"] for c in shown[:3]] == [6, 4, 3] and [c["made"] for c in shown[:3]] == [True, False, True]
+
+
+def test_a_save_replaced_by_a_hand_edit_is_marked_not_in_force_and_the_documents_say_so(tmp_path, monkeypatch):
+    """Known limit, to be lifted in 0.9.85: a save made on the page and later replaced by a hand edit of the file is
+    marked Not in force, with the reason that its save was cut off, which is then wrong. The settings and console
+    documents say so; when the limit is lifted, the test and that text change together."""
+    from pathlib import Path
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
+    f = tmp_path / "settings.json"
+    f.write_text('{"parallel": 2}', encoding="utf-8")
+    settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
+    assert settings.change("parallel", 3)
+    f.write_text('{"parallel": 4}', encoding="utf-8")                  # the owner's hand edit, after the save
+    settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
+    assert settings.changes()[0]["after"] == 3 and settings.changes()[0]["made"] is False
+    docs = Path(__file__).resolve().parent.parent / "docs"
+    assert "to be lifted in 0.9.85: the same mark is put on the last change of a key when the file was later edited " \
+           "by hand" in (docs / "SETTINGS.md").read_text(encoding="utf-8")
+    assert "to be lifted in 0.9.85: a save that was made and later replaced by a hand edit of the file" in \
+           (docs / "CONSOLE.md").read_text(encoding="utf-8")
+

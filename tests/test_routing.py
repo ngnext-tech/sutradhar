@@ -332,3 +332,21 @@ def test_the_fast_model_respects_the_never_list(data, monkeypatch):
     settings.change("model_never", "grok-4.7-build-fast")
     job = {"kind": "talk", "agent": "a", "created_by": "owner", "attempts": 1}
     assert runner.route_job(job, profiles.Profile(name="a", cli="grok"), {})[0].model == "grok-4.7"
+
+
+def test_a_broader_rule_before_the_rule_for_reviews_hides_its_ceiling_and_the_document_says_so(data):
+    """Known limit, to be lifted in 0.9.85: only the first rule of his that covers a review is read. A rule with no
+    kind before the rule for reviews covers the review first, names no effort, and the review's ceiling is lost. The
+    routing document says so where it promises the ceiling; when the limit is lifted, the test and that text change."""
+    from pathlib import Path
+    from sutradhar_agent import routing
+    sonnet = routing.row_of("claude", "sonnet")
+    words = "reviews do not need more than medium"
+    (data / "routing-rules.json").write_text(json.dumps([
+        {"scope": {}, "use": {"cli": "codex"}, "owner_words": "use codex"},
+        {"scope": {"kind": "codereview"}, "use": {"effort": "medium"}, "owner_words": words}]), encoding="utf-8")
+    assert routing.review_effort(3, sonnet, agent="reviewer") == ("high", "")
+    doc = (Path(__file__).resolve().parent.parent / "docs" / "ROUTING.md").read_text(encoding="utf-8")
+    assert "to be lifted in 0.9.85: only the first of his rules that covers a review is read" in doc
+    assert "Put a rule for reviews before any broader rule." in doc
+

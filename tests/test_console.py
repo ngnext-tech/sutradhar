@@ -5103,3 +5103,15 @@ def test_closing_a_ticket_stops_a_chat_reply_bound_to_it(site):
         said = c.execute("select body from messages where thread = %s order by recorded_at desc limit 1", (thread,)).fetchone()["body"]
     assert job()["state"] == "cancelled" and "had not started and will not" in last_note("T-0984")
     assert "T-0984" in said and "nothing was started" in said
+
+
+def test_a_length_of_time_over_a_year_is_refused_and_the_settings_document_says_so(site):
+    """Known limit, to be lifted in 0.9.85: a count may be up to 100,000,000, but a length of time typed with its unit
+    is refused past a year, so "9000 hours" (32,400,000 seconds) is refused. The settings document says so beside the
+    range; when the limit is lifted, the test and that text change together."""
+    _, console, _, _ = site
+    with pytest.raises(ValueError, match="a year or less"):
+        console.parse_duration("9000 hours", "seconds")
+    doc = (pathlib.Path(__file__).resolve().parent.parent / "docs" / "SETTINGS.md").read_text(encoding="utf-8")
+    assert '"9000 hours" is refused as over a year' in doc and "the two bounds are not yet one" in doc
+

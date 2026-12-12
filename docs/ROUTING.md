@@ -44,6 +44,7 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
    - It rises one step for a retried job or a later pass of a review, at most to `high`, or to `xhigh` on tier 3.
    - A review is never read above `high`, whatever its tier or pass: a later pass of a tier 3 review stays at `high` (0.9.84). A review at `xhigh` used about twice the plan's window of one at `high`.
    - For a review, an effort in a routing rule of the owner's (section 5; scope kind `codereview`, or a rule with no kind) is a ceiling, not a fixed value: a review that would be read above it is read at it, a review below it stays where it is, and no rule lifts a review above `high`. When a rule lowered a review, the review's line on its ticket says so, with his words.
+   - Known limit, to be lifted in 0.9.85: only the first of his rules that covers a review is read, as for any work. A rule with no kind that stands before the rule for reviews (for example one that only picks a tool for everything) covers the review first; it names no effort, so no ceiling applies and a tier 3 review is read at `high` even when the rule for reviews below it says `medium`. Put a rule for reviews before any broader rule.
    - `max` is used only when the owner names it.
    - Each CLI is given its effort in its own words:
      - Claude: `--effort`;
