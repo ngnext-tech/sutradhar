@@ -5947,18 +5947,18 @@ def test_a_write_whose_response_was_lost_and_was_sent_again_still_counts_as_show
     from sutradhar_console import decisions, standby
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
-        store.append(c, console.S.owner, "T-0932", "ticket.created", {"fields": dict(FIELDS, id="T-0932", title="Deploy", status="open")})
-        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0932", runner="runner-t", payload={"instruction": "look"})
+        store.append(c, console.S.owner, "T-9932", "ticket.created", {"fields": dict(FIELDS, id="T-9932", title="Deploy", status="open")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-9932", runner="runner-t", payload={"instruction": "look"})
         c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
     helper = Via(client, remote["helper"])
-    deploy = signing.make_body("helper", "T-0932", "ticket.changed", {"set": {
+    deploy = signing.make_body("helper", "T-9932", "ticket.changed", {"set": {
         "status": "waiting-owner", "waiting_on": "owner", "next_step": "Deploy?"}}, uuid.uuid4())
     env_x = helper._envelope(helper.w, deploy)
     helper.send("/api/events", env_x)                                  # stored; its response lost, it stays queued
-    seen = seen_now(console, "T-0932")                                 # synced after it
+    seen = seen_now(console, "T-9932")                                 # synced after it
     helper.send("/api/events", env_x)                                  # sent again on replay: a no-op
     kind, payload = decisions.owner_change({"status": "waiting-owner"}, "answer", "Yes")
-    body = signing.make_body(console.S.owner.name, "T-0932", kind, {
+    body = signing.make_body(console.S.owner.name, "T-9932", kind, {
         **payload, "seen": seen, "seen_writes": [f"{json.loads(deploy)['id']}:{standby.body_digest(deploy)}"]})
     env = {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id}
     r = signed(client, remote["runner-t"], "POST", "/api/events", env)
@@ -6172,7 +6172,7 @@ def test_a_request_from_work_whose_ticket_is_closed_starts_nothing_when_tapped(s
     running). A request of work on a closed ticket is withdrawn, and a tap on it is refused with the reason."""
     client, console, remote, _ = site
     client.post("/login", data={"password": "a long password"})
-    tid = "T-0931"
+    tid = "T-9931"
     with console.S.pool.connection() as c:
         store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
         job = store.enqueue_job(c, "runner-t", "call", agent="helper", ticket=tid, payload={"instruction": "release"})
@@ -6192,8 +6192,8 @@ def test_a_request_from_work_whose_ticket_is_closed_starts_nothing_when_tapped(s
     assert a["state"] == "withdrawn" and tid in a["answer"]
     # refusing it is still allowed while it is open; a request of an open ticket is untouched
     with console.S.pool.connection() as c:
-        store.append(c, console.S.owner, "T-0932", "ticket.created", {"fields": {**FIELDS, "id": "T-0932", "status": "open"}})
-        other = store.enqueue_job(c, "runner-t", "call", agent="helper", ticket="T-0932", payload={"instruction": "x"})
+        store.append(c, console.S.owner, "T-9932", "ticket.created", {"fields": {**FIELDS, "id": "T-9932", "status": "open"}})
+        other = store.enqueue_job(c, "runner-t", "call", agent="helper", ticket="T-9932", payload={"instruction": "x"})
         c.execute("update jobs set state = 'done' where id = %s", (other,))
         keep = uuid.uuid4()
         c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, first_of_type, "
@@ -6211,7 +6211,7 @@ def test_the_owner_sees_what_a_long_job_is_doing_is_told_once_and_can_stop_it(si
     told = []
     monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: told.append((a, kw)))
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_LONG_JOB_MINUTES", "30")
-    tid = "T-0933"
+    tid = "T-9933"
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
         store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
