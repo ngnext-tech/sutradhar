@@ -68,8 +68,8 @@ tab) do not count.
 
 The same submission sent again (its response lost, the button pressed twice) starts nothing, on either console: on the
 standby it is one signed write, whatever is retried. A new Answer while the job of his earlier one has not started
-replaces that job, and the new job reads the whole log, his earlier words included. Known limit, kept for 0.9.85
-(T-0214): when the new Answer is a question, the replacing job only answers it, so the earlier go-ahead waits for his
+replaces that job, and the new job reads the whole log, his earlier words included. Known limit, to be lifted in 0.9.85:
+when the new Answer is a question, the replacing job only answers it, so the earlier go-ahead waits for his
 next word. Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
 begun cancels that job, and the ticket says so; a runner never takes such a job. The same holds for the other way
 his answer starts work, a short reply in an agent's chat bound to tickets before a runner took the turn: a ticket

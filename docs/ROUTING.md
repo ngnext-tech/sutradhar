@@ -64,7 +64,7 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
 
    The run's reason says which applied ("model chosen by you", "effort chosen by you", "by the owner's word: ...", "the model its profile names", "the cheapest ... that can run now").
 
-6. **A tool out of credits** (T-0205):
+6. **A tool out of credits**:
    - It is passed over until a run on it succeeds, or the owner presses Try now. Credits never come back by themselves.
    - Work held for it waits for Try now (at most eight days), not a retry every few hours. The same reading decides it for every kind of job: a review that meets an empty balance moves to another tool at once.
    - A review's line says the tool is out of credits, not that it has not run lately.

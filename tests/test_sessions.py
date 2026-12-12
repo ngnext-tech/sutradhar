@@ -441,7 +441,7 @@ def test_the_windows_wrapper_carries_only_absolute_entries_of_the_python_path(tm
 
 
 def test_a_windows_spelling_in_the_python_path_is_not_a_folder_of_the_job_on_linux(tmp_path):
-    """Review 2038ed37 #12: `bin/sut` kept a UNC entry (\\\\fileserver\\tools) and a drive entry (C:\\x) on Linux, where
+    """`bin/sut` kept a UNC entry (\\\\fileserver\\tools) and a drive entry (C:\\x) on Linux, where
     Python reads each as a folder name relative to the job's current folder: a checkout holding such a folder supplied
     the ledger command's imports."""
     import os

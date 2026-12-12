@@ -143,3 +143,24 @@ def test_the_names_file_claims_the_project_name_and_not_the_bare_word():
     assert "we claim nothing over their use of it" in names
     assert 'the name "Sutradhar by NG-NeXT" or NG-NeXT' in names
 
+
+def test_no_text_points_at_one_installations_tickets_or_reviews():
+    """A document, the mistakes log, a code comment or a test's docstring named a ticket of the installation the work
+    was done for, or a review run there by its id and finding number: a stranger reading the repository finds neither,
+    so the text says nothing to him. It describes the case instead. Not read: docs/state/ (one installation's own state) and db/migrations/."""
+    review = re.compile(r"\b[Rr]eviews? [0-9a-f]{8}\b")
+    ticket = re.compile(r"\(T-\d{4}[;) ]|\"\"\"T-\d{4}|\bkept for 0\.\d+\.\d+ \(T-")
+    finding = re.compile(r"^- Happened \(#\d", re.M)
+    found = []
+    for path in sorted(REPO.rglob("*")):
+        rel = path.relative_to(REPO).as_posix()
+        if path.suffix not in (".md", ".py", ".html", ".cmd", ".sh") or not path.is_file() or rel.startswith(
+                ("docs/state/", "db/migrations/", ".venv/", ".git/")) or "__pycache__" in rel:
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for rx in (review, ticket, finding):
+            m = rx.search(text)
+            if m:
+                found.append(f"{rel}:{text.count(chr(10), 0, m.start()) + 1}: {m.group(0)}")
+    assert not found, "describe the case instead of naming a ticket or review of one installation: " + "; ".join(found)
+

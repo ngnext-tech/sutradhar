@@ -67,7 +67,7 @@ def signed(client, w, method, path, data=None):
 
 
 def seen_now(console, tid: str) -> int:
-    """The ticket as a page opened now shows it: what an Answer form carries (review 2038ed37 #2)."""
+    """The ticket as a page opened now shows it: what an Answer form carries."""
     with console.S.pool.connection() as c:
         return c.execute("select last_seq from tickets where id = %s", (tid,)).fetchone()["last_seq"]
 
@@ -856,7 +856,7 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
 
 def test_an_approved_step_of_a_read_only_agent_runs_with_write_access_once(site, monkeypatch):
     """The owner approved a step of an agent that runs read-only; the step was started read-only again,
-    so it could not be done, and the model refused it as "a relayed approval" (T-0209 rows a and b)."""
+    so it could not be done, and the model refused it as "a relayed approval"."""
     from sutradhar_agent import adapters, runner
     from sutradhar_agent.gate import classify, fingerprint
     client, console, remote, root = site
@@ -916,7 +916,7 @@ def test_an_approved_step_of_a_read_only_agent_runs_with_write_access_once(site,
 
 def test_a_request_made_in_a_thread_is_answered_there_and_a_bare_approved_is_shown_the_card(site):
     """The owner was in a thread he had opened with an agent; its request for approval stood only in the
-    agent's first thread, and his "It's approved", typed as a message, was taken as new work (T-0209 row c)."""
+    agent's first thread, and his "It's approved", typed as a message, was taken as new work."""
     from sutradhar_agent.gate import classify, fingerprint
     client, console, remote, _ = site
     client.post("/login", data={"password": "a long password"})
@@ -964,7 +964,7 @@ def test_a_request_made_in_a_thread_is_answered_there_and_a_bare_approved_is_sho
 
 def test_the_runner_carries_an_agents_lines_to_another_agent(site, monkeypatch):
     """An agent whose tool has no network in its sandbox could not tell the chief anything: `sut` could not reach
-    the console (T-0209 row d). Lines of its answer that begin "TO <agent>:" are carried by the runner."""
+    the console. Lines of its answer that begin "TO <agent>:" are carried by the runner."""
     from sutradhar_agent import adapters, runner
     client, console, remote, root = site
     client.post("/login", data={"password": "a long password"})
@@ -1010,7 +1010,7 @@ def test_the_runner_carries_an_agents_lines_to_another_agent(site, monkeypatch):
 
 def test_a_reviewer_talked_to_is_in_a_conversation_not_a_review(site, monkeypatch):
     """The owner talked to the code reviewer; every reply ended "verdict: fix first", as its profile
-    says a review must (T-0209 row e)."""
+    says a review must."""
     from sutradhar_agent import adapters, runner
     client, console, remote, root = site
     client.post("/login", data={"password": "a long password"})
@@ -1041,7 +1041,7 @@ def test_a_reviewer_talked_to_is_in_a_conversation_not_a_review(site, monkeypatc
 
 def test_a_review_never_asks_the_owner(site, monkeypatch):
     """A reviewer's probe commands became requests for the owner's approval, which he was then asked
-    to answer and which failed even when approved (T-0209 row f). A review reads; it never asks him."""
+    to answer and which failed even when approved. A review reads; it never asks him."""
     from sutradhar_agent.gate import classify, fingerprint
     client, console, remote, _ = site
     helper = Via(client, remote["helper"])
@@ -2903,7 +2903,7 @@ def test_an_agents_number_in_the_sidebar_is_explained_on_its_page(site):
 
 
 def test_a_refused_save_reads_as_a_sentence_and_the_page_keeps_what_it_promises(site):
-    """Reviews 304babfd and d67b8816 of 0.9.83: a broken settings file printed its path mid-sentence, then stopped
+    """A broken settings file printed its path mid-sentence, then stopped
     every page through the sign-in check, then (once that was guarded) ran everything on the defaults without a word,
     still stopped pages with an old thread or a notice, and gave the password sign-in back after a restart. A length
     in seconds for a setting kept in minutes was refused without naming minutes; a tap on a switch's name set it to
@@ -4158,7 +4158,7 @@ def test_a_commit_rejected_on_one_ticket_is_not_accepted_through_another(site):
 
 
 def test_a_tool_out_of_credits_is_passed_over_until_a_run_on_it_succeeds(site):
-    """T-0205: a tool whose account ran out of credits was retried every half hour, since credits never come back by
+    """A tool whose account ran out of credits was retried every half hour, since credits never come back by
     themselves. It is now passed over until a run on it succeeds or the owner says it is refilled."""
     _, console, _, _ = site
     import time as _t
@@ -4178,7 +4178,7 @@ def test_a_tool_out_of_credits_is_passed_over_until_a_run_on_it_succeeds(site):
 
 
 def test_work_held_for_credits_waits_for_the_owner_not_three_hours(site):
-    """T-0205: a job whose tool is out of credits is held until the owner presses Try now (at most eight days), and
+    """A job whose tool is out of credits is held until the owner presses Try now (at most eight days), and
     the runner is told the hold the console kept; Claude's own result text counts as saying so."""
     client, console, remote, _ = site
     from sutradhar_agent import limits
@@ -4401,7 +4401,7 @@ def test_a_progress_note_is_not_taken_for_the_answer_and_the_answer_is_read_for_
 
 
 def test_the_outbound_check_reads_the_whole_answer_the_runner_noted(site):
-    """Review 8f422286 #8: a returned ticket was read for something outbound in the runner's 1,500-character cut of the
+    """A returned ticket was read for something outbound in the runner's 1,500-character cut of the
     answer, not in the full note the runner had put on the ticket. An answer that said to email a draft after a long
     summary went to Waiting with no fresh reader asked."""
     client, console, remote, _ = site
@@ -4421,7 +4421,7 @@ def test_the_outbound_check_reads_the_whole_answer_the_runner_noted(site):
 
 
 def test_a_given_up_answer_job_and_work_that_is_not_moving_bring_the_ticket_back(site):
-    """Review 8f422286 #2: a given-up job has lost its claimed_at, so it counted from its creation, and his own Answer,
+    """A given-up job has lost its claimed_at, so it counted from its creation, and his own Answer,
     made in that transaction, was taken for the job having reported: the ticket stayed open, off his Waiting list. And
     a job held for credits, or never taken by a runner, counted as work still going, keeping a ticket silent."""
     client, console, remote, _ = site
@@ -4792,7 +4792,7 @@ def test_a_failure_of_the_database_itself_is_503_so_the_standby_sends_again(site
 
 
 def test_a_missing_permission_on_the_server_is_503_and_the_answer_is_stored_when_sent_again(site, monkeypatch):
-    """Review 2038ed37 #9: only OperationalError was a 503. A console role missing a permission (InsufficientPrivilege,
+    """Only OperationalError was a 503. A console role missing a permission (InsufficientPrivilege,
     a ProgrammingError) was a 400, so the standby set a valid signed Answer aside for good; restoring the permission
     never brought it back."""
     client, console, remote, _ = site
@@ -4826,7 +4826,7 @@ def test_a_missing_permission_on_the_server_is_503_and_the_answer_is_stored_when
 
 
 def test_an_answer_field_in_an_ordinary_job_is_refused_and_never_stops_its_outcome(site):
-    """Review 2038ed37 #10: the enqueue route took a call whose payload had "answer" as a string; when that job ended
+    """The enqueue route took a call whose payload had "answer" as a string; when that job ended
     the console called .get on the string, the outcome was marked due, and every sweep failed on it again: the ticket
     never came back to the Waiting list."""
     client, console, remote, _ = site
@@ -4854,7 +4854,7 @@ def test_an_answer_field_in_an_ordinary_job_is_refused_and_never_stops_its_outco
 
 
 def test_closing_a_ticket_stops_the_job_his_answer_started(site):
-    """Review 2038ed37 #3: Answer while the runner was offline, then Drop or Already done: the ticket closed, but the
+    """Answer while the runner was offline, then Drop or Already done: the ticket closed, but the
     queued job stayed, and when the runner came back it started a model told that the owner approved the work."""
     client, console, remote, _ = site
     fetch = {"X-Requested-With": "fetch"}
@@ -4905,7 +4905,7 @@ def test_closing_a_ticket_stops_the_job_his_answer_started(site):
 
 
 def test_an_answer_to_a_question_changed_since_the_page_was_opened_is_refused(site):
-    """Review 2038ed37 #2: a ticket asked "Use the test account?"; before he answered, the agent changed it to ask "Use
+    """A ticket asked "Use the test account?"; before he answered, the agent changed it to ask "Use
     the production account?"; his "Yes" from the page opened earlier was taken as approval of the ticket as it now
     stood. The form carried no version of the question, and the standby's answers neither."""
     client, console, remote, _ = site
@@ -4959,7 +4959,7 @@ def test_an_answer_to_a_question_changed_since_the_page_was_opened_is_refused(si
 
 
 def test_an_outcome_held_behind_work_that_never_starts_still_brings_its_ticket_back(site):
-    """Review 2038ed37 #7: job A ended silently a minute after job B was queued on the same ticket for a runner that was
+    """Job A ended silently a minute after job B was queued on the same ticket for a runner that was
     off. B counted as work about to start, so A left the ticket open; ten minutes later B no longer counted, but nothing
     looked at A's ticket again, and the owner waited without end."""
     client, console, remote, _ = site
@@ -4992,7 +4992,7 @@ def test_an_outcome_held_behind_work_that_never_starts_still_brings_its_ticket_b
 
 
 def test_the_outbound_check_reads_an_answer_held_behind_other_work(site):
-    """Review 2038ed37 #8: job A ended with "Email this draft to the customer" while job B was queued on the same
+    """Job A ended with "Email this draft to the customer" while job B was queued on the same
     neutral ticket, so A's answer was not read then; B ended with "Formatting checked." and the ticket went to Waiting
     read only for B's answer: an outbound draft reached the owner with no fresh reader."""
     client, console, remote, root = site
@@ -5022,7 +5022,7 @@ def test_the_outbound_check_reads_an_answer_held_behind_other_work(site):
 
 
 def test_a_final_note_refused_by_a_passing_error_leaves_the_whole_answer_for_the_outbound_check(site, monkeypatch):
-    """Review 2038ed37 #8, second case: the runner's note of the final answer on a bound ticket was refused by a
+    """Its second case: the runner's note of the final answer on a bound ticket was refused by a
     temporary error; the runner logged it and finished with only the first 1,500 characters, so an outbound instruction
     after that point was never read and the ticket reached Waiting with no fresh reader."""
     client, console, remote, root = site

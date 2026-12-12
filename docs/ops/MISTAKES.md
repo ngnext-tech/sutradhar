@@ -561,42 +561,42 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 ## 2026-12-12: a proof that passed on what did not happen
 
 - Expected: the check's proof is kept only when a check that fails as it starts was shown to stop a call.
-- Happened (review 2038ed37 #1): the second test run passed when nothing was made and the run ended normally; a model that answered DONE without calling its shell passed the same way.
+- Happened: the second test run passed when nothing was made and the run ended normally; a model that answered DONE without calling its shell passed the same way.
 - Wrong model: "nothing was made, so the call was stopped"; nothing is made also when nothing was tried. The last entry's rule ("name what a pass looks like") was applied with a pass that had no positive evidence in it.
 - Rule: a proof's pass includes a mark that only the thing being proven can leave; absence of a bad effect is never the whole of it.
 
 ## 2026-12-12: an approval tied to the button, not to what he read
 
 - Expected: his Answer approves the question he read.
-- Happened (#2): the form said which submission it was, never which question; an agent changed the question after the page opened, and his "Yes" was read against the new one. The standby's answers the same.
+- Happened: the form said which submission it was, never which question; an agent changed the question after the page opened, and his "Yes" was read against the new one. The standby's answers the same.
 - Wrong model: "the ticket is the question"; a ticket changes under an open page.
 - Rule: an approval carries the version of what was approved, and is refused when the thing changed since.
 
 ## 2026-12-12: work queued by a decision outlived the decision
 
 - Expected: Drop or Already done ends the matter.
-- Happened (#3): the job his Answer had queued stayed queued and started later, told he had approved the work, on a closed ticket. The closed-ticket check guarded only the order "closed, then answered".
+- Happened: the job his Answer had queued stayed queued and started later, told he had approved the work, on a closed ticket. The closed-ticket check guarded only the order "closed, then answered".
 - Wrong model: "closing a ticket stops what was started for it"; a queued job is a separate row nobody looked at.
 - Rule: whatever an action queues is cancelled by the action that undoes it, and the consumer (the claim) refuses it too.
 
 ## 2026-12-12: a retry was made idempotent one layer too low
 
 - Expected: the same submission sent again from the standby starts nothing.
-- Happened (#4): the browser resent the same submission id, but the standby ignored it and signed a fresh event; the server's replay check is by event id, and a second id was a second Answer.
+- Happened: the browser resent the same submission id, but the standby ignored it and signed a fresh event; the server's replay check is by event id, and a second id was a second Answer.
 - Wrong model: "the outbox resends the same envelope, so retries are safe"; the retry came from the browser, before the envelope existed.
 - Rule: carry the caller's idempotency key through every layer it crosses; a layer that mints a new id breaks it.
 
 ## 2026-12-12: "the last to end brings it back" assumed the last would end
 
 - Expected: a ticket with several jobs comes back when its work is over, and every answer on it is read for something outbound.
-- Happened (#7, #8): job A ended while B waited on an offline runner; when B stopped counting as going, nothing looked at A's ticket again. And when B did end, only B's answer was read.
+- Happened: job A ended while B waited on an offline runner; when B stopped counting as going, nothing looked at A's ticket again. And when B did end, only B's answer was read.
 - Wrong model: "another job will report, so this one can stay quiet"; the other job may never run, and its report does not carry this one's answer.
 - Rule: a deferred duty is recorded where a sweep can find it, and whoever finally does it does it for all who deferred.
 
 ## 2026-12-12: errors were sorted by listing the server's failures
 
 - Expected: the standby keeps and resends an Answer the server failed on.
-- Happened (#9): only OperationalError was 503; a missing permission (InsufficientPrivilege) was a 400, and the standby set a valid Answer aside for good.
+- Happened: only OperationalError was 503; a missing permission (InsufficientPrivilege) was a 400, and the standby set a valid Answer aside for good.
 - Wrong model: "a server failure is a connection failure"; the server fails in many classes, the caller's mistakes are few.
 - Rule: name the few errors that are the caller's fault; everything else is the server's.
 
@@ -634,3 +634,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the filter was added to `sut.cmd`, but the only tests of the rule ran `bin/sut` with sh and skipped on Windows; nothing ran the `.cmd`, so removing its comparison left every suite green.
 - Wrong model: "the shell wrapper is tested, and the .cmd does the same thing"; two files carrying one rule are two things to test.
 - Rule: every copy of a security rule has a test that runs that copy, on the platform it runs on; one that can only run there says so and is run there before a release.
+
+## 2026-12-12: a written rule broken again because nothing checked it
+
+- Expected: no public text names one installation's tickets or reviews; the repository's own rule says so, and an earlier review had already found such names in test docstrings.
+- Happened: the fixes of one release named the review that found them in the mistakes log, in test docstrings and in two documents, and a deferred limit pointed at a ticket of the installation the work was done for. A stranger finds none of them.
+- Wrong model: "the rule is written down, so it is kept"; a rule broken once and fixed by hand is broken again by the next hurried fix.
+- Rule: a rule that has been broken twice gets a test; this one is `test_no_text_points_at_one_installations_tickets_or_reviews`.

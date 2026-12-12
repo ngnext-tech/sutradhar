@@ -196,7 +196,7 @@ def test_a_request_through_the_tunnel_counts_as_this_machine(site):
 
 
 def test_an_answer_says_which_version_of_the_ticket_it_was_given_on(site):
-    """Review 2038ed37 #2: an Answer kept on the standby carried no version of the question, so the server could not
+    """An Answer kept on the standby carried no version of the question, so the server could not
     tell that the ticket had changed after the copy it was given on. The copy's event number goes with his words."""
     standby, client, root, _ = site
     register(standby)
@@ -232,7 +232,7 @@ def test_the_sync_keeps_each_tickets_event_number_and_fetches_all_once_for_it(tm
 
 
 def test_one_submission_sent_again_is_one_signed_write(site):
-    """Review 2038ed37 #4: the standby saved an Answer, the browser lost the response and sent the same submission
+    """The standby saved an Answer, the browser lost the response and sent the same submission
     again, and the standby signed a second write with a fresh id. Both reached the server, and each started the work."""
     standby, client, root, _ = site
     register(standby)

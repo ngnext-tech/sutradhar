@@ -2293,7 +2293,7 @@ def api_agent_new(ctx=Depends(signed)):
 REVIEW_HOW = {"tool": "another tool", "model": "another model of the same tool", "fresh": "the same model in a fresh session"}
 
 
-CREDITS_OUT: dict[str, float] = {}     # tool -> when its account was found out of credits (T-0205)
+CREDITS_OUT: dict[str, float] = {}     # tool -> when its account was found out of credits
 
 
 def credits_out(c: psycopg.Connection, cli: str) -> bool:
@@ -3892,7 +3892,7 @@ def api_gate_check(ctx=Depends(signed)):
     with S.pool.connection() as c:
         # A review reads; it never acts and never asks him. Any step the check classifies is refused at once, before
         # any rule or approval could let it through: a "never ask" rule and an approval given for another run are not
-        # for a review (T-0209; found by the reviews of 0.9.81).
+        # for a review (found by the reviews of 0.9.81).
         if job and c.execute("select 1 from jobs where id = %s and kind = 'codereview'", (job,)).fetchone():
             return {"allow": False, "reason":
                     f"BLOCKED by Sutradhar: this is a '{typ}' action, and a review never acts: a review reads. Do not "
@@ -3977,7 +3977,7 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                 store.enqueue_job(c, "owner", "call", agent=j["agent"], ticket=j["ticket_id"], front=True,
                                   runner=(j["claimed_by"] if session else None) or j["runner"], payload={
                     # His own answer, not a relay: a model that reads "approved" from another agent rightly refuses it,
-                    # so the step says where the approval was given and names its record (T-0209).
+                    # so the step says where the approval was given and names its record.
                     "instruction": "The owner approved this action, which you were stopped on earlier: "
                                    f"{json.dumps(a['detail'], ensure_ascii=False)}\nThis is your owner's own answer on the "
                                    f"console, recorded and signed in his name (approval {aid}); it is not relayed by another "

@@ -184,7 +184,7 @@ def test_a_runner_takes_its_values_from_the_server_and_leaves_its_own_alone(tmp_
 
 
 def test_a_runners_entry_that_is_not_an_object_is_passed_over(tmp_path, monkeypatch):
-    """Review 163f5978 of 0.9.83: "runners": {"runner-t": 5} stopped settings.get for that runner, and with it the
+    """The setting "runners": {"runner-t": 5} stopped settings.get for that runner, and with it the
     runner's own loop."""
     from sutradhar_agent import settings
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
@@ -196,7 +196,7 @@ def test_a_runners_entry_that_is_not_an_object_is_passed_over(tmp_path, monkeypa
 
 
 def test_a_runner_says_once_that_its_own_settings_file_cannot_be_read_and_tells_the_console(tmp_path, monkeypatch):
-    """Review 050b0460 of 0.9.83: the runner's half of the broken-file line had no test; taking the field out of the
+    """The runner's half of the broken-file line had no test; taking the field out of the
     claim, or the log line, left the suite green."""
     import inspect
     from sutradhar_agent import runner, settings
@@ -224,7 +224,7 @@ def test_a_runner_says_once_that_its_own_settings_file_cannot_be_read_and_tells_
 
 
 def test_a_value_for_a_runner_is_refused_when_runners_is_not_an_object(tmp_path, monkeypatch):
-    """Review 050b0460 of 0.9.83: the write side of "runners": 5 raised AttributeError, a 500 on the page."""
+    """The write side of "runners": 5 raised AttributeError, a 500 on the page."""
     import pytest
     from sutradhar_agent import settings
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
@@ -237,14 +237,14 @@ def test_a_value_for_a_runner_is_refused_when_runners_is_not_an_object(tmp_path,
 
 
 def test_the_check_command_fails_below_python_3_11():
-    """Review 82f65456 of 0.9.83: below 3.11 `python -P` cannot start, so no agent work runs; a warning was not enough."""
+    """Below 3.11 `python -P` cannot start, so no agent work runs; a warning was not enough."""
     from sutradhar_agent import doctor
     assert doctor.python_line((3, 10, 12))[0] == "FAIL" and "3.11 or later" in doctor.python_line((3, 10, 12))[2]
     assert doctor.python_line((3, 11, 0))[0] == "ok" and doctor.python_line((3, 12, 3))[0] == "ok"
 
 
 def test_a_change_is_refused_when_its_copy_or_its_record_cannot_be_written(tmp_path, monkeypatch):
-    """Review 82f65456 of 0.9.83: a full disk or a folder of another user gave a 500, or a value stored unrecorded."""
+    """A full disk or a folder of another user gave a 500, or a value stored unrecorded."""
     import pytest
     from sutradhar_agent import settings
     if os.name == "nt" or os.geteuid() == 0:

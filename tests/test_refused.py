@@ -148,7 +148,7 @@ def test_a_cli_in_its_own_install_folder_is_found_without_it_being_on_path(tmp_p
 
 
 def test_the_check_loads_the_installed_package_never_one_in_the_runs_folder(tmp_path):
-    """Review c0bed7ef of 0.9.83: started as `python -m sutradhar_agent.gate`, the check ran whatever package of that
+    """Started as `python -m sutradhar_agent.gate`, the check ran whatever package of that
     name stood in the run's current folder: a review's copy of the code under review, or one an agent wrote."""
     import subprocess
     import sys
@@ -174,7 +174,7 @@ def test_the_check_loads_the_installed_package_never_one_in_the_runs_folder(tmp_
     safe = subprocess.run([sys.executable, "-P", "-c", probe], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert "the copy in the folder ran" in plain.stderr                  # what happened before
     assert safe.returncode == 0 and Path(safe.stdout.strip()).resolve().parent.parent == repo, safe
-    # review 31b69fff: a job's PYTHONPATH ended in an empty entry, which Python reads as the current folder even under -P,
+    # a job's PYTHONPATH ended in an empty entry, which Python reads as the current folder even under -P,
     # so a json.py in the job's folder was imported by the check. Built as a job gets it, with the stock service's
     # environment (no PYTHONPATH of its own), from a folder that also holds a hostile json.py.
     (tmp_path / "json.py").write_text('raise SystemExit("the json.py in the folder ran")', encoding="utf-8")

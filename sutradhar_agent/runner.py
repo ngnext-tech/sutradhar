@@ -611,7 +611,7 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
         parts.append(questions.NOTE)
     elif p.get("read_only_told"):
         parts.append(READ_ONLY_NOTE)
-    if reviews(pr):         # a review is only ever a codereview job; this is not one (T-0209)
+    if reviews(pr):         # a review is only ever a codereview job; this is not one
         parts.append(CONVERSATION)
     parts.append(f"## The ask, from {job['created_by']}\n\n{ask}")
     return "\n\n".join(x for x in parts if x), ask
@@ -1076,7 +1076,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     if approved_step(job):
         # He approved this exact step on the console: it runs once in the tool's writing mode, named on the command line
         # whatever the agent's own mode (a resumed session given none returns to the one it began in, plan for a
-        # question); the check still lets only that step through (T-0209).
+        # question); the check still lets only that step through.
         log(f"job {jid[:8]} is a step the owner approved: {pr.cli} with write access for this run, not {pr.mode}")
         pr = dataclasses.replace(pr, mode=WRITE_MODE.get(pr.cli, ""))
     unproven = gate_unproven(pr.cli)   # no agent work unless the check is shown to be called by this CLI

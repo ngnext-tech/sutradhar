@@ -135,7 +135,7 @@ def test_a_script_is_run_without_a_model(data):
 
 
 def test_the_tools_that_read_settings_alone_stop_with_the_reason(tmp_path, monkeypatch):
-    """Review 163f5978 of 0.9.83: the mail watcher and the ticket import read settings.json on their own. A file that
+    """The mail watcher and the ticket import read settings.json on their own. A file that
     cannot be read, or a zone the machine does not know, stops them with a sentence; never a guessed UTC."""
     import importlib.util
     import pytest
@@ -180,7 +180,7 @@ def test_the_tools_that_read_settings_alone_stop_with_the_reason(tmp_path, monke
 
 
 def test_a_watch_report_names_the_zone_its_times_are_in(tmp_path, monkeypatch, capsys):
-    """Review 050b0460 of 0.9.83: with no --tz the report's first line read "times are ;"."""
+    """With no --tz the report's first line read "times are ;"."""
     import importlib.util
     import sys
     from pathlib import Path
