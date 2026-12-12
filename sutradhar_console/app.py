@@ -2195,8 +2195,10 @@ def api_ticket(tid: str, log: int = 8, since: int | None = None, ctx=Depends(sig
         ev = c.execute("select seq, at, writer, kind, payload from events where ticket_id = %s "
                        "order by seq desc limit %s", (tid, max(1, min(log, 50)))).fetchall()
         # his answers on this ticket that a job of their own is acting on now, so other work on it is told so
-        in_hand = c.execute("select count(*) as n from jobs where ticket_id = %s and created_by = %s and payload ? 'answer' "
-                            "and state in ('queued', 'claimed')", (tid, S.owner.name)).fetchone()["n"]
+        hand = c.execute("select count(*) as n, count(*) filter (where coalesce((payload->>'answer_only')::boolean, false)) "
+                         "as q from jobs where ticket_id = %s and created_by = %s and payload ? 'answer' "
+                         "and state in ('queued', 'claimed')", (tid, S.owner.name)).fetchone()
+        in_hand, questions_in_hand = hand["n"], hand["q"]
     lines = []
     for e in ev[::-1]:
         if e["kind"] == "ticket.imported":      # the file's own log, last few lines only
@@ -2206,7 +2208,7 @@ def api_ticket(tid: str, log: int = 8, since: int | None = None, ctx=Depends(sig
             lines.append({"seq": e["seq"], "writer": e["writer"], "at": e["at"].isoformat(),
                           "text": describe(e)})
     return {"id": t["id"], "fields": t["fields"], "last_seq": t["last_seq"], "log": lines,
-            "answers_in_hand": in_hand, "questions_answer_first": settings.questions_answer_first(),
+            "answers_in_hand": in_hand, "questions_in_hand": questions_in_hand,
             **({"changed_by": after["writer"] if after else ""} if since is not None else {})}
 
 

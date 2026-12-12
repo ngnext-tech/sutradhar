@@ -805,7 +805,11 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
             + ("\n\nAnother answer of the owner's on this ticket has a job of its own: act only on what you were asked "
                "here, not on an answer of his in this log that is not quoted in it."
                if int(t.get("answers_in_hand") or 0) > (1 if (p.get("answer") and job.get("created_by") == "owner") else 0) else "")
-            + ("\n\nA question of the owner's in this log is answered by its own job, never acted on." if t.get("questions_answer_first") else ""))
+            # only when a job of its own is answering a question of his now (never said of one nobody answers)
+            + ("\n\nA question of the owner's on this ticket is being answered by a job of its own: answer it only if "
+               "you were asked to, and never act on it."
+               if int(t.get("questions_in_hand") or 0) > (1 if (p.get("answer") and job.get("created_by") == "owner"
+                                                                and p.get("answer_only")) else 0) else ""))
     ask = p.get("instruction", "")
     parts.append(bound_part(p))
     if p.get("thread"):
@@ -1392,7 +1396,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         most = int(p.get("max_model_runs_a_day") or 12)
         if used >= most:
             return fail(f"routine {p.get('routine')} has already started a model {used} times today (its limit is {most}). "
-                        f"What the script found on an earlier try:\n{str(p['found'])[:1500]}")
+                        f"What the script found on an earlier try:\n{str(p['found'])[:20000]}")
         job = {**job, "payload": {**p, "instruction": f"{p['instruction']}\n\n## What the script found\n\n{p['found']}"}}
     elif job.get("kind") == "routine" and p.get("script"):
         try:

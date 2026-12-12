@@ -1746,6 +1746,20 @@ def test_a_session_job_goes_to_the_machine_the_owner_names(site, monkeypatch):
                          "order by recorded_at desc limit 1").fetchone()
     assert (last["sender"], last["recipient"]) == ("helper", "owner")
     assert "Session Helper-1 is open" in last["body"] and "tmux attach" in last["body"]
+    # an agent's session is never quiet: taken off as it is queued, and at the claim for one queued before 0.9.87
+    job["payload"] = {"on": "runner-t", "folder": "/work/here", "quiet": True}
+    quiet = signed(client, helper, "POST", "/api/jobs", job).json()["id"]
+    with console.S.pool.connection() as c:
+        assert "quiet" not in c.execute("select payload from jobs where id = %s", (quiet,)).fetchone()["payload"]
+        c.execute("update jobs set payload = payload || '{\"quiet\": true}' where id = %s", (quiet,))
+    monkeypatch.setattr(sessions, "open_session", lambda *a: {"name": "Helper-2", "session_id": "s2", "folder": "/work/here",
+                                                              "pid": 8, "trust_recorded": True})
+    claimed = api.call("POST", "/api/jobs/claim")["job"]
+    assert claimed["id"] == quiet and "quiet" not in claimed["payload"]
+    runner.handle(claimed, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        last = c.execute("select body from messages where thread = 'agent/helper' order by recorded_at desc limit 1").fetchone()
+    assert "Session Helper-2 is open" in last["body"] and "The folder was marked trusted for it." in last["body"]
 
     monkeypatch.setattr(sessions, "open_session", lambda *a: (_ for _ in ()).throw(sessions.Failed("no such folder")))
     signed(client, helper, "POST", "/api/jobs", job)
@@ -1753,6 +1767,70 @@ def test_a_session_job_goes_to_the_machine_the_owner_names(site, monkeypatch):
     with console.S.pool.connection() as c:
         st = c.execute("select state, result from jobs order by created_at desc limit 1").fetchone()
     assert st["state"] == "failed" and "no such folder" in st["result"]["error"]
+
+
+def test_fixes_of_the_release_review_each_have_a_test_that_fails_without_them(site, monkeypatch, tmp_path):
+    """The review of 0.9.87 found fixes no test would miss: the day's cap on a resumed routine, the 409 of a review
+    result already taken, the marker of a file with no last newline, a hold on another runner, the kept model a machine
+    no longer offers, the windows that hold a whole account, and the data folder named through its variable."""
+    client, console, remote, root = site
+    from sutradhar_agent import adapters, gate, routing, runner
+    api = Via(client, remote["runner-t"])
+    # a resumed routine keeps the day's cap: another run of it already started a model today
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        done = store.enqueue_job(c, "console", "routine", agent="helper", payload={"routine": "capped"})
+        c.execute("insert into runs (id, runner, cli, exit_code, job_id) values (%s, 'runner-t', 'claude', 0, %s)", (uuid.uuid4(), done))
+        c.execute("update jobs set state = 'done' where id = %s", (done,))
+    console.queue_routine(profiles_of(console, "helper"), uuid.uuid4(), {"routine": "capped", "script": "x.py", "instruction": "x",
+                                                                          "found": "3 new mails", "max_model_runs_a_day": 1})
+    ran = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: ran.append(1) or adapters.Result(True, "x", 0))
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    runner.handle(job, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        j = c.execute("select state, result->>'error' as error from jobs where id = %s", (job["id"],)).fetchone()
+    assert ran == [] and j["state"] == "failed" and "already started a model 1 times today" in j["error"]
+    # a file with no last newline is marked, so the next path's header never runs into its last line
+    import io, tarfile
+    def arc(files: dict, name: str):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for p, data in files.items():
+                info = tarfile.TarInfo(p); info.size = len(data); tf.addfile(info, io.BytesIO(data))
+        path = pathlib.Path(console.files.save(name, buf.getvalue()))
+        from sutradhar_agent import gittree
+        return ("x", path, gittree.archive_index(path, {})[1])
+    _, _, diff, _ = console.change_between(arc({"a.py": b"x = 1", "b.py": b"y\n"}, "nl-a.tar"),
+                                           arc({"a.py": b"x = 2", "b.py": b"z\n"}, "nl-b.tar"))
+    text = diff.decode("utf-8")
+    assert "\\ No newline at end of file\ndiff b.py" in text
+    # a hold on another runner does not keep a reviewer from this one
+    with console.S.pool.connection() as c:
+        c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', 'codex', 0)", (uuid.uuid4(),))
+        held = store.enqueue_job(c, "helper", "call", agent="helper", payload={"instruction": "x"})
+        c.execute("update jobs set not_before = now() + interval '1 hour', result = %s where id = %s",
+                  (console.Jsonb({"held": "limit", "held_cli": "codex", "held_by": "runner-u", "held_model": ""}), held))
+    console.WINDOWS.clear()
+    assert console.tool_can_run("codex", "", "runner-t")[0] and not console.tool_can_run("codex", "", "runner-u")[0]
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = %s", (held,))
+    # every codex window and claude's 5-hour and plain weekly ones hold the whole account; a model's own does not
+    assert console.account_window("codex", "1-hour") and console.account_window("claude", "5-hour")
+    assert console.account_window("claude", "weekly") and not console.account_window("claude", "weekly opus")
+    # a kept model this machine no longer offers is not used after the wait
+    monkeypatch.setattr(routing, "offered_check", lambda cli, model: model != "gpt-6.2-sol")
+    assert not runner.kept_model_usable("codex", "gpt-6.2-sol") and runner.kept_model_usable("codex", "gpt-6.3-astra")
+    # the data folder named through its variable, as an agent's command writes it
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", "/srv/teamdata")
+    for cmd in ("sed -i s/a/b/ $NG_NEXT_SUTRADHAR_DATA/models.json", 'cat > "${NG_NEXT_SUTRADHAR_DATA}/rules/team.md"',
+                "${NG_NEXT_SUTRADHAR_DATA:-/x}/models.json", "$NG_NEXT_SUTRADHAR_DATA/./models.json",
+                "Set-Content $env:NG_NEXT_SUTRADHAR_WORKING_COPY\\models.json x", "type %NG_NEXT_SUTRADHAR_DATA%\\settings.json",
+                'Join-Path $env:NG_NEXT_SUTRADHAR_DATA "models.json"', "Join-Path $env:NG_NEXT_SUTRADHAR_DATA models.json",
+                'Join-Path -Path $env:NG_NEXT_SUTRADHAR_DATA -ChildPath "models.json"',
+                'Set-Content ($env:NG_NEXT_SUTRADHAR_DATA + "\\models.json") x'):
+        assert gate.protected(cmd), cmd
+    assert not gate.protected("echo $NG_NEXT_SUTRADHAR_DATA/notes.md") and not gate.protected("/home/me/teamdata/agents/a.md")
 
 
 def test_a_routine_run_reaches_the_owner_unless_there_is_nothing_to_say(site, monkeypatch):
@@ -3790,6 +3868,17 @@ def test_a_pass_after_fix_first_reads_only_what_changed_since_and_the_full_revie
             row = c.execute("select state, why from code_reviews where id = %s", (job["id"],)).fetchone()
             state = c.execute("select state from jobs where id = %s", (job["id"],)).fetchone()["state"]
         assert row["state"] == "failed" and "more than the record keeps" in row["why"] and state == "failed"
+        # a result the console already took (a lost response, the review asked again): the job writes no verdict of
+        # the runner's own, since the console's may differ
+        r = ask(h4, since=h3)
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        api.call("POST", f"/api/reviews/{job['id']}/result", {"text": "1. still wrong.\nverdict: fix first"})
+        reviewer("No findings.\nverdict: ship")
+        runner.handle(job, api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            res = c.execute("select result from jobs where id = %s", (job["id"],)).fetchone()["result"]
+            rec = c.execute("select verdict from code_reviews where id = %s", (job["id"],)).fetchone()["verdict"]
+        assert "review" not in res and res.get("not_taken") and rec == "fix first"
         # --full reads the whole range even after a fix first; sut review sends no third end then
         d = {"head": h4}
         assert cli.add_since(NS(repo=str(repo), full=True), d, h3) == "" and "since" not in d
@@ -5504,7 +5593,7 @@ def test_a_question_after_a_go_ahead_is_answered_after_its_work_and_a_stale_go_a
     assert states == ["done", "done"] and len(prompts) == 2 and "Which address will you use?" in prompts[1]
     # the go-ahead's own prompt says his later answer in the log has a job of its own, and a question is answered only
     assert "Another answer of the owner's on this ticket has a job of its own" in prompts[0]
-    assert "A question of the owner's in this log is answered by its own job, never acted on." in prompts[0]
+    assert "A question of the owner's on this ticket is being answered by a job of its own" in prompts[0]
     # when the go-ahead's work closes the ticket, his question is still answered
     def closing(pr, prompt, cwd, env, t):
         prompts.append(prompt)
@@ -5538,6 +5627,8 @@ def test_a_question_after_a_go_ahead_is_answered_after_its_work_and_a_stale_go_a
     runner.handle(job, api, "runner-t", 60)
     with console.S.pool.connection() as c:
         assert c.execute("select state from jobs where id = %s", (uuid.UUID(again["job"]),)).fetchone()["state"] == "done"
+    # with no question of his in hand, no job is told one is being answered (it would leave it unanswered)
+    assert "being answered by a job of its own" not in prompts[-1] and "has a job of its own" not in prompts[-1]
 
 
 def test_the_consoles_reason_for_a_rejection_and_the_diff_limit_in_bytes(site):

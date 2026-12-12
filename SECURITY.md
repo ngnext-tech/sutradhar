@@ -13,3 +13,7 @@ Sutradhar is made by NG-NeXT Tech Private Limited and is in daily use by its mak
 ## Which version
 
 Only the newest version gets fixes. The version is in `VERSION` and in the status line of `README.md`.
+
+## Known gaps
+
+Stated where they are: in the limits of `docs/GATE.md`, and in `docs/SESSIONS.md`. The one a reader of this page most needs: a session an agent opens (`sut open`) marks the folder it names as trusted in the CLI's own file at launch. The owner is always told, with the folder and who queued it, but after it opens; a check that his own word named the folder first is planned for a later release.
