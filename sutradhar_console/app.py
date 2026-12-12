@@ -1009,12 +1009,27 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
             # draft only in its final answer: that answer is read for something outbound too, as any ticket put in his
             # hands is, whatever the ticket's status is by now (he may have answered already). Once per ticket and job:
             # not when a fresh reader was already asked for it since the job began.
+            # The answers held for this ticket (jobs that ended while other work on it was going, this one included
+            # when the sweep brings it here) are read with it, and put on the ticket when it does not hold them: this
+            # outcome decides the ticket, so nothing else would read them.
             reviewer = proof.reviewer()
             put = c.execute("select 1 from events where ticket_id = %s and kind = 'ticket.changed' and writer = %s "
                             "and payload->'set'->>'status' = 'waiting-owner' and recorded_at > %s and seq > %s limit 1",
                             (tid, j["agent"] or "", since, after if made_for.get("ticket") == tid else 0)).fetchone()
-            if put and said and reviewer in profiles.all_profiles() and reviewer != j["agent"] \
-                    and proof.is_outbound(said) and not c.execute(
+            read = [said] if said and (put or only) else []
+            for h in c.execute("select id, kind, agent, ticket_id, payload, created_at, claimed_at, created_by, state, result "
+                               "from jobs where id <> %s and state = 'done' and result->'outcome_waits' ? %s "
+                               "order by finished_at", (jid, tid)).fetchall():
+                h_said, h_noted = final_answer(c, tid, h, h["result"] or {})
+                if h_said:
+                    read.append(h_said)
+                    if not h_noted:
+                        store.append(c, S.console, tid, "ticket.note", {"job": str(h["id"]), "text": (
+                            f"Job {str(h['id'])[:8]} ({h['agent'] or 'a job'}) ended while other work on this ticket was "
+                            f"going; its answer: {h_said[:1500]}")})
+                waits_on(c, h["id"], tid, False)
+            if read and reviewer in profiles.all_profiles() and reviewer != j["agent"] \
+                    and proof.is_outbound(" ".join(read)) and not c.execute(
                         "select 1 from jobs where ticket_id = %s and agent = %s and payload->>'review' = 'true' "
                         "and created_at >= %s limit 1", (tid, reviewer, since)).fetchone():
                 last = c.execute("select last_seq from tickets where id = %s", (tid,)).fetchone()["last_seq"]
