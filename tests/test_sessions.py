@@ -440,6 +440,40 @@ def test_the_windows_wrapper_carries_only_absolute_entries_of_the_python_path(tm
     assert r.returncode == 0 and "hostile" not in r.stdout + r.stderr, r.stdout + r.stderr
 
 
+def test_the_shell_wrapper_under_git_bash_carries_only_absolute_windows_entries(tmp_path):
+    """`bin/sut` started from Git Bash hands the path to a Windows Python: it turns its own folder into C:\\... with
+    cygpath, joins with ";", and keeps only a drive or a share entry of PYTHONPATH. Nothing ran that branch: the
+    Linux tests skip on Windows and the Windows test runs sut.cmd, so a wrong separator or a dropped filter left every
+    suite green. Run with Git Bash's sh, so on Windows only, where Git for Windows is installed."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    if os.name != "nt":
+        pytest.skip("the Git Bash branch runs on Windows")
+    sh = shutil.which("sh") or next((str(p) for p in (Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git" / "bin" / "sh.exe",)
+                                     if p.is_file()), None)
+    if not sh:
+        pytest.skip("Git Bash (sh) is not installed here")
+    repo = Path(__file__).resolve().parent.parent
+    keep = tmp_path / "kept"
+    keep.mkdir()
+    (tmp_path / "rel").mkdir()
+    for d in (tmp_path, tmp_path / "rel"):
+        (d / "json.py").write_text("raise SystemExit('hostile json imported')\n", encoding="utf-8")
+    given = f".;;rel;{keep}"
+    # 1. A stand-in for Python that prints the path it was handed: the repository as Windows spells it, then the entry.
+    shim = tmp_path / "py.sh"
+    shim.write_text('#!/bin/sh\necho "PATH=[$PYTHONPATH]"\n', encoding="utf-8", newline="\n")
+    env = {**os.environ, "PYTHONPATH": given, "NG_NEXT_SUTRADHAR_PYTHON": shim.as_posix()}
+    r = subprocess.run([sh, (repo / "bin" / "sut").as_posix(), "--version"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.stdout.strip() == f"PATH=[{repo};{keep}]", r.stdout + r.stderr
+    # 2. The real Python, run in a folder holding a json.py of its own: the ledger command does not import it.
+    env = {**os.environ, "PYTHONPATH": given, "NG_NEXT_SUTRADHAR_PYTHON": Path(sys.executable).as_posix()}
+    r = subprocess.run([sh, (repo / "bin" / "sut").as_posix(), "--version"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and "hostile" not in r.stdout + r.stderr, r.stdout + r.stderr
+
+
 def test_a_windows_spelling_in_the_python_path_is_not_a_folder_of_the_job_on_linux(tmp_path):
     """`bin/sut` kept a UNC entry (\\\\fileserver\\tools) and a drive entry (C:\\x) on Linux, where
     Python reads each as a folder name relative to the job's current folder: a checkout holding such a folder supplied

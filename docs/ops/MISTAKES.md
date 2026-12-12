@@ -704,3 +704,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: "402 Payment Required" and `"http_status": 402` were read anywhere in a failed run's output, so an agent's curl of a payments API that answered 402 held its job for eight days, passed its tool over, and told the owner to refill a full account.
 - Wrong model: "402 means payment required, so it is about our payment"; the run's output is mostly the work's own text.
 - Rule: a signal about the tool is read only in the tool's own framing of it, never in the text of the work it was doing.
+
+## 2026-12-12: the rule applied to the copy in view, not to every copy
+
+- Expected: after "every copy of a security rule has a test that runs that copy", every copy of the path filter has one.
+- Happened: the test was added for `sut.cmd`, but `bin/sut` has a third copy of the rule, its Git Bash branch (cygpath, ";" and the drive filter), which no test ran on any platform.
+- Wrong model: "the shell wrapper is tested on Linux"; one file with two branches for two platforms is two copies.
+- Rule: list the copies of a rule by platform and branch before saying each has a test.
