@@ -451,8 +451,9 @@ def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
         # is never in force unrecorded, and never recorded unmade.
         at = record.tell()
         try:
-            record.write(json.dumps({"id": uuid.uuid4().hex, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "who": who,
-                                     "key": key, "runner": runner, "before": before, "after": value},
+            rid = uuid.uuid4().hex
+            record.write(json.dumps({"id": rid, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "who": who,
+                                     "key": key, "runner": runner, "before": before, "after": value, "marks": 1},
                                     ensure_ascii=False) + "\n")
             record.flush()
         except OSError as e:
@@ -469,6 +470,11 @@ def _change(key: str, value, runner: str = "", who: str = "owner") -> bool:
             raise ValueError(f"{f} cannot be written ({e.strerror or e}); it is not written over") from None
         _cache["mtime"] = None
         done = True
+        # The file now holds it: said in the record, so a value changed later by hand is never taken for a save that
+        # was not written. A mark that cannot be written leaves the change in force, said as either of the two.
+        with contextlib.suppress(OSError):
+            record.write(json.dumps({"written": rid}) + "\n")
+            record.flush()
         # Only now are the oldest kept copies let go: a refused save never pushed one out.
         with contextlib.suppress(OSError):
             for old in sorted(kept.glob("settings.json.*"))[:-KEPT_COPIES]:
@@ -488,14 +494,20 @@ def changes(n: int | None = 15) -> list[dict]:
     log = f.parent / "settings-backups" / "changes.jsonl" if f else None
     if not log or not log.is_file():
         return []
-    out = []
+    out, written = [], set()
     for line in log.read_text(encoding="utf-8").splitlines():
         try:
             r = json.loads(line)
         except ValueError:
             continue
-        if isinstance(r, dict):
+        if isinstance(r, dict) and "written" in r:
+            written.add(str(r["written"]))
+        elif isinstance(r, dict):
             out.append(r)
+    # Whether its save was written: True (the file held it), False (cut off before the file was written), or None for
+    # a change recorded before saves were marked (0.9.87), which cannot be told.
+    for r in out:
+        r["written"] = (str(r.get("id")) in written) if r.get("marks") else None
     # Whether each change is held: the next change of the same setting started from it (later), or, for the last one,
     # the file holds it now. One that is not is shown as not held, never as a change in force. Why is not known here:
     # its save may have been cut off before the file was replaced, or the file changed outside the page (a hand edit)

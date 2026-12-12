@@ -393,10 +393,10 @@ def test_the_fast_model_respects_the_never_list(data, monkeypatch):
     assert runner.route_job(job, profiles.Profile(name="a", cli="grok"), {})[0].model == "grok-4.7"
 
 
-def test_a_broader_rule_before_the_rule_for_reviews_hides_its_ceiling_and_the_document_says_so(data):
-    """Known limit, to be lifted in a later release: only the first rule of his that covers a review is read. A rule with no
-    kind before the rule for reviews covers the review first, names no effort, and the review's ceiling is lost. The
-    routing document says so where it promises the ceiling; when the limit is lifted, the test and that text change."""
+def test_a_broader_rule_before_the_rule_for_reviews_does_not_hide_its_ceiling(data):
+    """Only the first rule of his that covered a review was read: a rule with no kind before the rule for reviews
+    covered the review first, named no effort, and the review's ceiling was lost. Only an effort is read for a review,
+    so the first covering rule that names one is read, and the routing document says so."""
     from pathlib import Path
     from sutradhar_agent import routing
     sonnet = routing.row_of("claude", "sonnet")
@@ -404,10 +404,10 @@ def test_a_broader_rule_before_the_rule_for_reviews_hides_its_ceiling_and_the_do
     (data / "routing-rules.json").write_text(json.dumps([
         {"scope": {}, "use": {"cli": "codex"}, "owner_words": "use codex"},
         {"scope": {"kind": "codereview"}, "use": {"effort": "medium"}, "owner_words": words}]), encoding="utf-8")
-    assert routing.review_effort(3, sonnet, agent="reviewer") == ("high", "")
+    effort, why = routing.review_effort(3, sonnet, agent="reviewer")
+    assert effort == "medium" and words in why
     doc = (Path(__file__).resolve().parent.parent / "docs" / "ROUTING.md").read_text(encoding="utf-8")
-    assert "to be lifted in a later release: only the first of his rules that covers a review is read" in doc
-    assert "Put a rule for reviews before any broader rule." in doc
+    assert "the first that names an effort is read" in doc and "limit:review-effort" not in doc
 
 
 

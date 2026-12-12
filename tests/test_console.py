@@ -4288,6 +4288,13 @@ def test_the_review_chooser_stops_at_high_and_reads_his_rule_for_reviews_as_a_ce
                                       "owner_words": "this one quickly"}]), encoding="utf-8")
         assert console.choose_reviewer("claude", "opus", ["claude"], ["opus"], tier=3, ticket="T-0001")["effort"] == "low"
         assert console.choose_reviewer("claude", "opus", ["claude"], ["opus"], tier=3, ticket="T-0002")["effort"] == "high"
+        # a broader rule before it that names only a tool does not hide the rule for reviews: only an effort is read
+        # for a review, so the first covering rule that names one
+        rules.write_text(json.dumps([{"scope": {}, "use": {"cli": "codex"}, "owner_words": "work on codex"},
+                                     {"scope": {"kind": "codereview"}, "use": {"effort": "medium"},
+                                      "owner_words": "reviews at medium at most"}]), encoding="utf-8")
+        p = console.choose_reviewer("claude", "opus", ["claude"], ["opus"], tier=3, raise_by=1, ticket="T-0001")
+        assert p["effort"] == "medium" and "reviews at medium at most" in p["why"], p
     finally:
         rules.unlink(missing_ok=True)
 
@@ -5144,6 +5151,17 @@ def test_an_answer_keeps_its_own_job_mode_and_submission(site):
         old = c.execute("select state from jobs where id = %s", (uuid.UUID(q["job"]),)).fetchone()["state"]
         new = c.execute("select payload from jobs where id = %s", (uuid.UUID(go["job"]),)).fetchone()["payload"]
     assert old == "cancelled" and "answer_only" not in new
+    assert new["words"] == ["Can you change the address?", "Go ahead and change it"]
+    # A question after it, while that go-ahead still waits, never takes it back: the one job carries every answer in
+    # order and stays work to do, and the page says it went with the earlier answer.
+    which = answer("Which address will you use?").json()
+    with console.S.pool.connection() as c:
+        gone = c.execute("select state from jobs where id = %s", (uuid.UUID(go["job"]),)).fetchone()["state"]
+        last = c.execute("select payload from jobs where id = %s", (uuid.UUID(which["job"]),)).fetchone()["payload"]
+    assert gone == "cancelled" and "answer_only" not in last
+    assert last["words"] == ["Can you change the address?", "Go ahead and change it", "Which address will you use?"]
+    assert "1. Can you change the address?\n\n2. Go ahead and change it\n\n3. Which address will you use?" in last["instruction"]
+    assert "with your earlier answer, which had not started yet" in which["said"]
 
     # 5. The same submission sent again after its work has ended starts nothing new.
     with console.S.pool.connection() as c:

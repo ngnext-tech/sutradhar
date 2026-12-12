@@ -892,6 +892,7 @@ NOBODY = ("Nobody can act on an answer to {tid}: no agent has worked this ticket
 ANSWER_JOBS = uuid.UUID("2f7c1e0a-84d4-4c55-9a8e-0b9840000984")      # one job per answer, whoever retries
 # The kinds of job that do work on a ticket: what an answer is sent on to, and what reports its outcome back.
 WORK_KINDS = ("talk", "call")
+ANSWER_EARLIER = "His answers on this ticket, oldest first; none of them had been acted on yet:\n\n"
 ANSWER_ASK = (
     "The owner answered on ticket {tid} ({title}) with the Answer button, in his own words:\n\n{text}\n\n"
     "Read the ticket and its log with `sut ticket {tid}`, then do what his answer says, for this ticket only and "
@@ -951,13 +952,22 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
     t = c.execute("select title from tickets where id = %s", (tid,)).fetchone()
     if not t:
         return {}
-    # An earlier answer's job not yet started carries his earlier words and their mode (a question answered only, or
-    # work to do): it is replaced by this one (shown the ticket's last eight log lines), never left to stand for it. Other work
-    # waiting on the ticket (an agent's call) keeps its own instruction and permissions and does not take his answer.
+    # An earlier answer's job not yet started is replaced by one job for every answer not yet acted on: it carries
+    # each of his answers in order, and stays work to do if any of them was (a later question never takes back a
+    # go-ahead that has not started). Other work waiting on the ticket (an agent's call) keeps its own instruction and
+    # permissions and does not take his answer.
+    earlier, was_work = [], False
     for old in c.execute("update jobs set state = 'cancelled' where state = 'queued' and created_by = 'owner' "
-                         "and ticket_id = %s and payload ? 'answer' returning id, agent", (tid,)).fetchall():
+                         "and ticket_id = %s and payload ? 'answer' returning id, agent, payload, created_at",
+                         (tid,)).fetchall():
+        p = old["payload"] or {}
+        said = p.get("words") if isinstance(p.get("words"), list) else [str(p.get("instruction") or "")]
+        earlier.append((old["created_at"], [str(w) for w in said if str(w).strip()]))
+        was_work = was_work or not p.get("answer_only")
         store.append(c, S.console, tid, "ticket.note", {"text": f"Job {str(old['id'])[:8]} for {old['agent']}, from an "
-                     "earlier answer, was waiting to run: it is replaced by the job for this answer.", "job": str(old["id"])})
+                     "earlier answer, was waiting to run: it is replaced by the job for this answer, which carries both "
+                     "answers.", "job": str(old["id"])})
+    words = [w for _, ws in sorted(earlier, key=lambda x: x[0]) for w in ws] + [text.strip()]
     agent = worker_of(c, tid)
     if not agent:
         # Recorded and sent to nobody, the ticket would leave his list with nothing to move it on. Refused instead, in
@@ -965,9 +975,10 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
         raise HTTPException(409, NOBODY.format(tid=tid))
     pr = profiles.all_profiles()[agent]
     jid = uuid.uuid5(ANSWER_JOBS, f"answer:{tid}:{seq}")
-    payload = {"instruction": ANSWER_ASK.format(tid=tid, title=t["title"], text=text.strip()),
+    said = text.strip() if len(words) == 1 else ANSWER_EARLIER + "\n\n".join(f"{n}. {w}" for n, w in enumerate(words, 1))
+    payload = {"instruction": ANSWER_ASK.format(tid=tid, title=t["title"], text=said), "words": words,
                "reply_thread": thread_of(agent), "for_owner": True, "answer": {"ticket": tid, "seq": seq},
-               **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) else {})}
+               **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) and not was_work else {})}
     store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid, runner=pr.runner or None, payload=payload, job_id=jid)
     if not answer_job(c, jid, tid, seq):
         # The id was already taken by a job that is not this answer's (a writer may choose its jobs' ids): this answer
@@ -975,7 +986,8 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
         jid = store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid, runner=pr.runner or None, payload=payload)
     store.append(c, S.console, tid, "ticket.note", {"text": f"Answer sent to {agent}, job {str(jid)[:8]}. "
                                                             "The outcome comes back to this ticket.", "job": str(jid)})
-    return {"sent_to": agent, "job": str(jid), "said": f"Sent to {agent}; the outcome will come back to this ticket."}
+    return {"sent_to": agent, "job": str(jid), "said": f"Sent to {agent}" + (", with your earlier answer, which had not "
+            "started yet" if len(words) > 1 else "") + "; the outcome will come back to this ticket."}
 
 
 def answer_of(job: dict) -> dict:

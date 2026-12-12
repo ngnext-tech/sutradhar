@@ -195,7 +195,9 @@ def review_effort(tier: int, row: dict | None, *, raise_by: int = 0, agent: str 
     its tier or pass. An effort in a routing rule of his for reviews (scope kind `codereview`) is a ceiling, not a
     fixed value: it lowers a review that would have been read above it, and never raises one below it."""
     plain = effort_for(tier, row, raise_by=raise_by, ceiling="high", work=work)
-    rule = owner_rule(agent, "codereview", ticket, today) or {}
+    # Only the effort of a rule is read for a review (its tool and model are not used), so the first covering rule
+    # that names one: a rule before it naming only a tool must not hide it.
+    rule = owner_rule(agent, "codereview", ticket, today, names="effort") or {}
     cap = str((rule.get("use") or {}).get("effort") or "").strip().lower()
     if cap not in EFFORTS:
         return plain, ""
@@ -215,9 +217,10 @@ def candidates(cli: str, tier: int, role: str = "", today: dt.date | None = None
     return sorted(rows, key=lambda r: 0 if work and work in (r.get("effort_by_work") or {}) else 1)   # a stable sort
 
 
-def owner_rule(agent: str, kind: str, ticket: str = "", today: dt.date | None = None) -> dict | None:
+def owner_rule(agent: str, kind: str, ticket: str = "", today: dt.date | None = None, names: str = "") -> dict | None:
     """The first routing rule written from the owner's words that covers this work, or None. A rule without his
-    quoted words is not applied: the chief may write a rule only from what he said."""
+    quoted words is not applied: the chief may write a rule only from what he said. With `names` ("effort", say), the
+    first covering rule that says that: a broader rule before it that says only a tool does not hide it."""
     path = profiles.data_dir() / "routing-rules.json"
     try:
         rules = json.loads(path.read_text(encoding="utf-8"))
@@ -234,6 +237,8 @@ def owner_rule(agent: str, kind: str, ticket: str = "", today: dt.date | None = 
         except ValueError:
             r = {**r, "until_unread": until}       # applied, and the run's reason says its end could not be read
         if any(scope.get(k) and scope.get(k) != v for k, v in (("agent", agent), ("kind", kind), ("ticket", ticket))):
+            continue
+        if names and not str(use.get(names) or "").strip():
             continue
         return r
     return None

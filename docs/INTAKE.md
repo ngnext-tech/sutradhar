@@ -99,10 +99,9 @@ the page's script runs; on the standby it is then one signed write, whatever is 
 limit, to be lifted in a later release) the forms carry no submission id, on either console: the same form sent again after a
 lost response is a second write, and can start a second job (on the main console, once the first job has ended with the
 ticket still open; on the standby, once a runner has taken the first). A new Answer while the job of his earlier one is waiting to run (not started yet, held for a limit, or put back)
-replaces that job; the new job is shown the ticket's last eight log lines, which hold his earlier words unless more
-than eight entries came after them (it can read the rest with `sut ticket`), and is not told them otherwise. <!-- limit:question-replaces-go-ahead --> Known limit, to be lifted in a later release:
-when the new Answer is a question, the replacing job only answers it, so the earlier go-ahead waits for his
-next word. Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
+replaces that job with one that carries every answer of his not yet acted on, oldest first in its own words; it is
+work to do if any of them was, so a question never takes back a go-ahead that has not started (0.9.87). The ticket's
+log says which job it replaced, and the page says it went with the earlier answer. Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
 begun cancels that job, and the ticket says so; a runner never takes such a job. The same holds for the other way
 his answer starts work, a short reply in an agent's chat bound to tickets before a runner took the turn: a ticket
 closed in the meantime is taken off that turn, with a note on the ticket, and a turn left bound to nothing open is

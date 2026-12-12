@@ -484,11 +484,12 @@ def test_a_save_cut_off_before_the_file_is_replaced_is_not_shown_as_made_and_lea
     assert [c["after"] for c in shown[:3]] == [6, 4, 3] and [c["made"] for c in shown[:3]] == [True, False, True]
 
 
-def test_a_change_the_file_does_not_hold_is_said_without_a_cause_the_page_cannot_know(tmp_path, monkeypatch):
+def test_a_change_the_file_does_not_hold_says_which_cause_when_the_record_knows(tmp_path, monkeypatch):
     """A save made on the page and later replaced by a hand edit of the file was marked Not in force, "this save was
     cut off before the file was written, so the file never held it": false, the file held it and the hand edit
-    replaced it. The record of a cut-off save and of a later hand edit is the same, so the page says both causes and
-    names neither as the one."""
+    replaced it. A save now marks the record once the file holds it, so the page says which: written and changed
+    outside the page since, or cut off before it was written. A change recorded before saves were marked is said
+    with both causes, since its record cannot tell them apart."""
     from pathlib import Path
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path))
     f = tmp_path / "settings.json"
@@ -498,16 +499,31 @@ def test_a_change_the_file_does_not_hold_is_said_without_a_cause_the_page_cannot
     f.write_text('{"parallel": 4}', encoding="utf-8")                  # the owner's hand edit, after the save
     settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
     last = settings.changes()[0]
-    assert last["after"] == 3 and last["made"] is False and last["later"] is False
+    assert last["after"] == 3 and last["made"] is False and last["later"] is False and last["written"] is True
     assert settings.change("parallel", 5)
     earlier = settings.changes()[1]
-    assert earlier["after"] == 3 and earlier["made"] is False and earlier["later"] is True
+    assert earlier["after"] == 3 and earlier["made"] is False and earlier["later"] is True and earlier["written"] is True
+    # a save cut off between the record and the file: recorded, never marked written
+    import pytest
+    real = settings.os.replace
+    def cut(*a, **k):
+        raise KeyboardInterrupt                     # the process stopped there: nothing after it ran
+    monkeypatch.setattr(settings.os, "replace", cut)
+    with pytest.raises(KeyboardInterrupt):
+        settings.change("parallel", 7)
+    monkeypatch.setattr(settings.os, "replace", real)
+    settings._cache.update(file=None, mtime=None, data={}, good=None, error="")
+    shown = settings.changes()[0]
+    assert shown["after"] == 7 and shown["made"] is False and shown["written"] is False
+    # a record from before saves were marked: both causes, never one of them
+    log = tmp_path / "settings-backups" / "changes.jsonl"
+    log.write_text(log.read_text(encoding="utf-8") + json.dumps({"id": "old", "at": "2026-12-01T00:00:00+0000", "who": "owner",
+                   "key": "per_agent", "runner": "", "before": 2, "after": 3}) + "\n", encoding="utf-8")
+    assert settings.changes()[0]["written"] is None and settings.changes()[0]["made"] is False
     repo = Path(__file__).resolve().parent.parent
     page = (repo / "sutradhar_console" / "templates" / "settings.html").read_text(encoding="utf-8")
-    assert "cut off" not in page and "never held" not in page
+    assert "<b>Changed since:</b> this save was written" in page and "<b>Not written:</b> this save was cut off" in page
     assert "Either this save was not written, or the setting was changed outside this page; this page cannot tell which." in page
     for doc in ("SETTINGS.md", "CONSOLE.md"):
         text = (repo / "docs" / doc).read_text(encoding="utf-8")
-        assert "**Not held**" in text and "this page cannot tell which" in text, doc
-        assert "cut off before the file was written" not in text and "edited by hand" not in text \
-            and "replaced by a hand edit of the file gets" not in text, doc
+        assert "**Changed since**" in text and "**Not written**" in text and "**Not held**" in text, doc

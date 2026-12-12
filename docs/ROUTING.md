@@ -47,7 +47,7 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
    - It rises one step for a retried job, at most to `high`, or to `xhigh` on tier 3. A fix-check is not raised: it is read at the effort the catalog gives that work, else its tier's (tier 2, medium, for an ordinary change; tier 3, high, for a hard one).
    - A review is never read above `high`, whatever its tier or pass. A review at `xhigh` used about twice the plan's window of one at `high`.
    - For a review, an effort in a routing rule of the owner's (section 5; scope kind `codereview`, or a rule with no kind) is a ceiling, not a fixed value: a review that would be read above it is read at it, a review below it stays where it is, and no rule lifts a review above `high`. When a rule lowered a review, the review's line on its ticket says so, with his words.
-   - <!-- limit:review-effort --> Known limit, to be lifted in a later release: only the first of his rules that covers a review is read, as for any work. A rule with no kind that stands before the rule for reviews (for example one that only picks a tool for everything) covers the review first; it names no effort, so no ceiling applies and a tier 3 review is read at `high` even when the rule for reviews below it says `medium`. Put a rule for reviews before any broader rule.
+   - Of his rules that cover a review, the first that names an effort is read (0.9.87). A rule with no kind that stands before the rule for reviews and only picks a tool (for everything, say) does not hide it: a tier 3 review is read at `medium` when the rule for reviews below it says so.
    - `max` is used only when the owner names it.
    - Each CLI is given its effort in its own words:
      - Claude: `--effort`;
@@ -64,7 +64,7 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
 
    So an effort chosen alone keeps the rule's or the picker's model, and a tool chosen for a message is not replaced by a rule.
 
-   A review is not routed this way: who reviews is chosen by the console (`choose_reviewer`), by the tool and the models that wrote the change and by `review_with`. Of a routing rule that covers a review, the chooser reads the effort only, as a ceiling (section 3); a tool or a model in such a rule is not used for the review.
+   A review is not routed this way: who reviews is chosen by the console (`choose_reviewer`), by the tool and the models that wrote the change and by `review_with`. Of the routing rules that cover a review, the chooser reads the first that names an effort, and that effort only, as a ceiling (section 3); a broader rule before it that names only a tool does not hide it (0.9.87); a tool or a model in such a rule is not used for the review.
 
    The run's reason says which applied ("model chosen by you", "effort chosen by you", "by the owner's word: ...", "the model its profile names", "the ... model its makers name for ... work that can run now", "the catalog's ... model for it that can run now").
 
