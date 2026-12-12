@@ -407,12 +407,14 @@ The restore shown goes into a scratch database, which is how a dump is proven. T
 
 Before updating to 0.9.83 or later, check that every machine with a runner has Python 3.11 or later in the environment the runner uses (`~/sutradhar/venv/bin/python -V` on the server, not `python3 -V`, which may be another Python; on Windows the runner's `.venv\Scripts\python.exe -V`). From 0.9.83 the check before commands is started with `python -P`, which an older Python refuses: no agent work would start on that machine, and the reason shown would blame the CLI.
 
+A machine with a standby console (section on the standby above): let its outbox empty first (the server reachable, the runner running), as an answer kept there by an older standby may be refused or only recorded by the new server.
+
 1. Wait until no job is running (below).
 2. Take a dump.
 3. Bring `~/sutradhar/app` to the new commit (`git pull`; if it was cloned from another folder on the machine, bring that folder up to date first). Install any new packages from `requirements.txt`.
 4. `sh deploy/install-console.sh`. It applies new migrations (`python -m sutradhar_db init`; each migration runs in one transaction and is recorded in `sutradhar.schema_migrations`), keeps the address and port the console listens on, and restarts the console. (The header of the first migration file names a command `migrate`; there is none, `init` is the one.)
 5. `sudo systemctl restart sutradhar-runner` on the server.
-6. A second machine runs from its own checkout: bring that checkout to the same commit and restart its runner there, after the console (Settings, Updates shows the version it reports when it next asks for work).
+6. A second machine runs from its own checkout: bring that checkout to the same commit and restart its runner there, after the console (Settings, Updates shows the version it reports when it next asks for work). If it has a standby console, restart that too (`Stop-ScheduledTask` then `Start-ScheduledTask -TaskName 'Sutradhar standby'`): a standby left running keeps the code it started with, and one from before 0.9.84 records an Answer without starting any work. From 0.9.84 a standby whose files were updated while it ran refuses answers until it is restarted, and says so.
 7. Run the check command (`python -m sutradhar_agent.doctor`): `console answers` shows the new version and `ledger` is `ok`. From 0.9.83 its `python` line fails below Python 3.11, which every machine with a runner needs.
 
 Coming from a version before 0.9.49: runners copied session transcripts to the server without asking. From 0.9.49 a runner copies nothing until `copy_transcripts` is set in its machine's `settings.json` (section 8). To keep the copies going without a gap, put `"copy_transcripts": "all"` into the file on each machine before step 4; to stop them, put `"none"`. What was copied before stays where it is.

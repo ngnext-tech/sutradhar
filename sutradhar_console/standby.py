@@ -307,11 +307,28 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
     return page(request, "standby_ticket.html", t=t, tid=tid)
 
 
+def stale_code() -> str:
+    """Why this standby takes no answer, or "": its files were updated to another version while it kept running the
+    code it started with. That code may record his Answer in a way the server no longer acts on (before 0.9.84 an
+    Answer was only recorded, and started no work), so it is restarted first."""
+    try:
+        on_disk = (Path(about.__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    if on_disk and on_disk != about.VERSION:
+        return (f"This standby console runs {about.VERSION}, but its files are now {on_disk}. Your answer was not "
+                "taken: restart the standby (the scheduled task \"Sutradhar standby\") and answer again.")
+    return ""
+
+
 @app.post("/ticket/{tid}/answer")
 def answer(request: Request, tid: str, action: str = Form(...), text: str = Form(""), seen: str = Form(""),
            sub: str = Form(""), _: str = Depends(owner)):
     if home_reachable():
         raise HTTPException(409, f"{settings.Server()} is reachable again. Answer in the main console.")
+    stale = stale_code()
+    if stale:
+        raise HTTPException(409, stale)
     if not key_registered():
         raise HTTPException(409, f"This machine's owner key is not registered on {settings.server()} yet, "
                                  "so an answer given here could not be stored.")

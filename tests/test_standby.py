@@ -306,3 +306,21 @@ def test_an_answer_names_the_queued_writes_its_page_showed(site):
     assert body["payload"]["seen"] == 12 and body["payload"]["seen_writes"] == [str(agent)]
     assert fetch(client, "T-0007", "answer", "Yes", seen="12+not-an-id").status_code == 409     # not a write's id
 
+
+def test_a_standby_updated_on_disk_but_not_restarted_takes_no_answer(site, monkeypatch):
+    """A standby left running through an update kept the code it started with: one from before answers started work
+    recorded his Answer only, the ticket stayed open with nothing queued, and nothing said so. A standby whose files
+    are now another version than the one it runs refuses an Answer and says to restart it."""
+    from sutradhar_agent import about
+    standby, client, root, _ = site
+    register(standby)
+    (root / "state").mkdir(exist_ok=True)
+    (root / "state" / "sync.json").write_text(json.dumps({"cursor": "", "reserved": [], "seqs": {"T-0007": 7}}), encoding="utf-8")
+    running = about.VERSION
+    monkeypatch.setattr(about, "VERSION", "0.9.1")              # the code in memory, from before the update
+    r = fetch(client, "T-0007", "answer", "Launch on the tenth")
+    assert r.status_code == 409 and "restart the standby" in r.json()["detail"] and "0.9.1" in r.json()["detail"]
+    assert not list((root / "state" / "outbox").glob("*.json")) if (root / "state" / "outbox").exists() else True
+    monkeypatch.setattr(about, "VERSION", running)              # restarted: the code is the files' version
+    assert fetch(client, "T-0007", "answer", "Launch on the tenth").status_code == 200
+

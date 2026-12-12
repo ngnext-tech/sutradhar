@@ -669,3 +669,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: once a server failure kept the write instead of setting it aside, a failure that lasted (a missing permission) held the head of the outbox: every write behind it waited, every new write from that machine queued though the server answered, and the log said nothing because nothing was sent or refused.
 - Wrong model: "keep it in order" meant one order for everything; only writes on the same ticket or thread need it.
 - Rule: a retry keeps what depends on it waiting and nothing more, and says each round what it is waiting on.
+
+## 2026-12-12: an update that left one process on the old code
+
+- Expected: after the update steps every part of the installation runs the new version.
+- Happened: the update steps restarted the console and the runners but not a standby console, which keeps running the code it started with; one from before this release records an Answer without starting work, the very failure the release fixes, and nothing said so. The warning to empty its outbox first stood only in the standby section, not where someone updating reads.
+- Wrong model: "the update steps cover the services"; every long-running process is a service, whether systemd or a scheduled task starts it.
+- Rule: the update steps name every process that runs the code, and a process that can tell its files changed under it refuses the work that would differ.
