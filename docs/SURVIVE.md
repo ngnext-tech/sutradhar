@@ -61,7 +61,7 @@ What follows from running at once:
 
 - An agent is told, at the start of each run, what else of its own is running or waiting (ticket and folder), so that it does not start it again and can say so when asked.
 - Answers can arrive in any order. Each answer about a ticket shows the ticket's number in the thread, and the line under the thread names everything that is running.
-- A waiting job is held by an older connected job even when that one cannot start yet (held for a subscription limit, or for a runner that is away): order inside a ticket or a thread is kept over speed.
+- A waiting job is held by an older connected job that is waiting for a runner, even one that is away: order inside a ticket or a thread is kept over speed. An older job held for a subscription limit or for credits does not hold it (see "A held job does not hold back other work" above).
 
 ## Limits
 

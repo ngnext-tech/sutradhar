@@ -74,10 +74,11 @@ tab) do not count. Not guaranteed yet (known limit, to be lifted in 0.9.85): a w
 server then refuses (its writer's key retired while that machine was away, for one) is still left out of the check, so
 that Answer can be taken against the question before it.
 
-The same submission sent again (its response lost, the button pressed twice) starts nothing, on either console: on the
-standby it is one signed write, whatever is retried, while the page's script runs. With the script off (known limit, to
-be lifted in 0.9.85) the standby's plain forms carry no submission id: the same form sent again after a lost response is
-a second signed write, and can start a second job. A new Answer while the job of his earlier one has not started
+The same submission sent again (its response lost, the button pressed twice) starts nothing, on either console, while
+the page's script runs; on the standby it is then one signed write, whatever is retried. With the script off (known
+limit, to be lifted in 0.9.85) the forms carry no submission id, on either console: the same form sent again after a
+lost response is a second write, and can start a second job (on the main console, once the first job has ended with the
+ticket still open; on the standby, once a runner has taken the first). A new Answer while the job of his earlier one has not started
 replaces that job, and the new job reads the whole log, his earlier words included. Known limit, to be lifted in 0.9.85:
 when the new Answer is a question, the replacing job only answers it, so the earlier go-ahead waits for his
 next word. Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
@@ -128,6 +129,9 @@ for days.
 
 - An answer goes to the agent that last worked the ticket, which may not be the best one for what he now asks. He can
   name another in a chat.
+- A job his Answer started whose agent's runner is away waits for that runner; until it takes the job, the ticket
+  stays open and off his Waiting list, and nothing brings it back sooner. The sweep brings a ticket back only for a
+  job that has ended while other work on the ticket was not moving. Known limit, to be lifted in 0.9.85.
 - A ticket taken off a queued chat turn's binding stays among that turn's links (set when it was queued), so new work on
   the ticket waits for the turn, even while the turn's runner is away. Known limit, to be lifted in 0.9.85.
 

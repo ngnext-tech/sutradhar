@@ -760,3 +760,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: it read five suffixes; `bin/sut` (no suffix), the console's `app.js` and new migrations were never read.
 - Wrong model: "the text files are .md and .py"; a list of kinds misses the kinds not thought of.
 - Rule: read everything and list what is skipped (images, applied migrations), not what is read.
+
+## 2026-12-12: a promise written into a document from how it should work
+
+- Expected: the chief document says what happens to an Answer whose agent's runner is away.
+- Happened: it said the ticket comes back to the owner after ten minutes; the sweep brings a ticket back only for a job that has ended, so a lone queued Answer job leaves the ticket off his list until the runner returns.
+- Wrong model: "the sweep covers work that is not moving"; it covers ended jobs waiting on such work, not the work itself.
+- Rule: before a document promises a recovery, find the line of code that does it and name it; no line, no promise.
+
+## 2026-12-12: internal marks kept in the same map as the data they describe
+
+- Expected: the standby page's version mark comes from the last refresh.
+- Happened: queued changes were applied to the ticket map that also held the page's own marks (_seq, _seen), so an agent's queued set of _seq rewrote the version his Answer carried.
+- Wrong model: "a change sets fields of the ticket"; any key it names is set.
+- Rule: apply outside input only to the keys it may set; keep a page's own marks where input cannot reach them.
