@@ -956,6 +956,17 @@ def limit_of(res) -> dict | None:
     return lim
 
 
+def hold_body(res, lim: dict, cli: str) -> dict:
+    """What a run that met a limit tells the console, the same for every kind of job, reviews included: how long, the
+    tool and model, the window and whether it holds the tool's whole account (`scope`), how, and the tool's words."""
+    wait = limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(own_report(res))
+    if lim.get("how") == "credits":     # does not pass by itself: the console holds it until Try now
+        wait = max(wait or 0, limits.CREDITS_WAIT_MINUTES)
+    return {"minutes": wait, "cli": cli, "model": lim.get("model") or res.model, "window": lim.get("window", ""),
+            "scope": lim.get("scope", ""), "how": lim.get("how", ""),
+            "reason": (lim.get("said") or res.error or res.text).strip()[-200:]}
+
+
 def route_job(job: dict, pr, p: dict):
     """The profile to run a job with, and why. Each piece (tool, model, effort) comes from the first that gives it:
     the owner's explicit choice in the message; a routing rule written from his words; the agent's profile; the
@@ -1172,10 +1183,7 @@ def review_change(job: dict, api: Client, name: str, pr, me, run, timeout: int, 
     if not res.ok:
         lim = limit_of(res)
         if lim:
-            api.call("POST", f"/api/jobs/{jid}/hold", {
-                "minutes": limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(own_report(res)),
-                "cli": pr.cli, "model": lim.get("model") or res.model, "how": lim.get("how", ""),
-                "reason": (lim.get("said") or res.error or res.text).strip()[-200:]})
+            api.call("POST", f"/api/jobs/{jid}/hold", hold_body(res, lim, pr.cli))
             return
         return failed(res.error or res.text or f"{pr.cli} exited with {res.exit_code} and said nothing")
     said = read_verdict(res.text)
@@ -1490,12 +1498,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         # A usage limit, as the CLI reported it; else as its words say it. Either way not a failure: it waits.
         lim = limit_of(res)
         if lim:
-            wait = limits.minutes_until(lim["resets_at"]) if lim.get("resets_at") else adapters.limit_minutes(own_report(res))
-            if lim.get("how") == "credits":     # does not pass by itself: the console holds it until Try now
-                wait = max(wait or 0, limits.CREDITS_WAIT_MINUTES)
-            held = api.call("POST", f"/api/jobs/{jid}/hold", {
-                "minutes": wait, "cli": pr.cli, "model": lim.get("model") or res.model, "window": lim.get("window", ""),
-                "how": lim.get("how", ""), "reason": (lim.get("said") or res.error or res.text).strip()[-200:]})
+            held = api.call("POST", f"/api/jobs/{jid}/hold", hold_body(res, lim, pr.cli))
             if held.get("ok"):
                 log(f"job {jid[:8]} " + (f"carried on with {held['carried']} by the owner's choice: the {pr.cli} limit was reached"
                                          if held.get("carried") else

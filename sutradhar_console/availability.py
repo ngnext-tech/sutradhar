@@ -46,7 +46,8 @@ def wait_after(fails: int, runner: str = "") -> int:
     return steps[min(max(fails, 0), len(steps) - 1)]
 
 
-def went_out(c, runner: str, cli: str, model: str, how: str, minutes: int | None, reason: str = "", window: str = "") -> None:
+def went_out(c, runner: str, cli: str, model: str, how: str, minutes: int | None, reason: str = "", window: str = "",
+             scope: str = "") -> None:
     """A run or a test of the check met a limit (`how` "credits" for an empty account, anything else a timed limit
     of `minutes`). Out of credits is the account's; a timed limit is the model's when the tool named one."""
     evidence = Jsonb({"said": (reason or "")[:500], "how": how or "", "window": window or ""})
@@ -63,12 +64,14 @@ def went_out(c, runner: str, cli: str, model: str, how: str, minutes: int | None
                   (runner, cli, evidence, wait_after(0, runner)))
         return
     minutes = max(1, int(minutes or 30))
-    # The 5-hour window holds every model of the tool: the account is marked too, so a review is not sent on to a
-    # sibling model into the same limit. A weekly window may be one model's own (claude's recorded case: "You've hit
-    # your Fable limit ... Switch to another model", with the account's weekly window still allowed), so only that
-    # model is marked; so too whenever the tool's own words name the model or point to another one.
+    # A window of the tool's whole account (as the tool reports it: `scope`; with no report, the 5-hour window) holds
+    # every model: the account is marked too, so a review is not sent on to a sibling model into the same limit. One
+    # model's own window (claude's recorded case: "You've hit your Fable limit ... Switch to another model", the
+    # account's weekly window still allowed) marks that model only; so too whenever the tool's own words name the
+    # model or point to another one.
     said = (reason or "").lower()
-    whole = window == "5-hour" and bool(short(model)) and short(model) not in said and "another model" not in said
+    account = scope == "account" or (not scope and window == "5-hour")
+    whole = account and bool(short(model)) and short(model) not in said and "another model" not in said
     for key in ([short(model)] + ([""] if whole and short(model) else [])):
         _limited(c, runner, cli, key, minutes, evidence)
 

@@ -75,6 +75,9 @@ def _records(out: str) -> list:
     return [r for r in (d if isinstance(d, list) else [d]) if isinstance(r, dict)]
 
 
+ACCOUNT_WINDOWS = ("five_hour", "seven_day")      # claude's windows that hold every model of the account
+
+
 def claude(out: str) -> dict:
     """From the output of `claude -p --output-format json`:
     {"model": "Fable", "windows": [...], "limit": {...} or None}. Empty when the output is not that."""
@@ -102,8 +105,11 @@ def claude(out: str) -> dict:
     if stopped:
         hit = next((w for w in windows if w["stopped"]), None)
         resets = int((info or {}).get("resetsAt") or (hit or {}).get("resets_at") or 0)
+        key = (hit or {}).get("key") or str((info or {}).get("rateLimitType") or "")
         limit = {"model": model_name(model), "window": hit["window"] if hit else window_name((info or {}).get("rateLimitType", "")),
-                 "resets_at": resets, "said": str(result.get("result") or "")[:300], "how": "reported"}
+                 "resets_at": resets, "said": str(result.get("result") or "")[:300], "how": "reported",
+                 # the plain 5-hour and weekly windows are the account's; any other (one model's, an overage) is not
+                 "scope": "account" if key in ACCOUNT_WINDOWS else "model" if key else ""}
     return {"model": model_name(model), "windows": windows, "limit": limit}
 
 
@@ -173,7 +179,8 @@ def codex(header: str, model: str = "", home: Path | None = None, now: float | N
     limit = None
     if hit:
         w = max(hit, key=lambda x: x["resets_at"])
-        limit = {"model": name, "window": w["window"], "resets_at": w["resets_at"], "said": "", "how": "reported"}
+        limit = {"model": name, "window": w["window"], "resets_at": w["resets_at"], "said": "", "how": "reported",
+                 "scope": "account"}          # codex's windows are its account's
     # Codex names the limit it reached in the same record ("workspace_member_credits_depleted" when a team member's
     # allowance is used up, with no window full): a credits kind is out of credits, any other a limit.
     reached = str(last.get("rate_limit_reached_type") or "")

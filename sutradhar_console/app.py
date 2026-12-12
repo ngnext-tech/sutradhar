@@ -3814,7 +3814,7 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
         # First, whatever happens to the job: the record says the tool is out, so the review picker and the runners'
         # test calls know (a carry below must not keep them from knowing). Migration 0026.
         if c.execute("select 1 from jobs where id = %s and claimed_by = %s and state = 'claimed'", (jid, who)).fetchone():
-            availability.went_out(c, who, cli, model, how, minutes, reason, window)
+            availability.went_out(c, who, cli, model, how, minutes, reason, window, str(d.get("scope") or "")[:10])
     other = carry_for(cli, model)
     with S.pool.connection() as c:
         # A review is not moved by a carry: it is chosen again at once (the tool carried on with is asked first there,
@@ -4051,7 +4051,13 @@ def came_back(c, runner: str, cli: str, models: list[str], how: str) -> dict:
     # A review that waits is asked again who can do it: this tool may be the one it waited for.
     c.execute("update jobs set not_before = now() where kind = 'codereview' and state = 'queued' and not_before > now()")
     rules = carries()
-    ended = [r for r in rules if r.get("cli") == cli and (account or availability.short(str(r.get("model") or "")) in named)]
+    still = {r["model"] for r in c.execute("select model from tool_state where runner = %s and cli = %s and model <> '' "
+                                           "and state <> 'usable' and coalesce(until, now() + interval '1 second') > now()",
+                                           (runner, cli)).fetchall()}
+    # A carry set for one model ends when that model is back, or when the account is back and the model has no limit
+    # of its own still standing (a Fable weekly limit outlives the account's 5-hour one).
+    ended = [r for r in rules if r.get("cli") == cli and (availability.short(str(r.get("model") or "")) in named or (
+        account and availability.short(str(r.get("model") or "")) not in still))]
     if ended:
         save_carries([r for r in rules if r not in ended])
     for key in [k for k in TOLD_LIMIT if k[:2] == (runner, cli)]:

@@ -6538,9 +6538,14 @@ def test_a_stopped_turn_of_a_thread_leaves_the_thread_in_its_session(site, monke
     t = r.headers["location"].rsplit("=", 1)[1]
     thread = f"agent/helper/{t}"
     api = Via(client, remote["runner-t"])
-    monkeypatch.setattr(runner, "session_here", lambda cwd, sid, cli="claude": sid == "s-stop")
-    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, timeout: adapters.Result(
-        False, "", -15, env.get("NG_NEXT_SUTRADHAR_RESUME") or "s-stop", error="stopped by the owner"))
+    given = []
+    monkeypatch.setattr(runner, "session_here", lambda cwd, sid, cli="claude": sid in given)
+
+    def stopped_run(pr, prompt, cwd, env, timeout):
+        sid = env.get("NG_NEXT_SUTRADHAR_RESUME") or env.get("NG_NEXT_SUTRADHAR_SESSION_ID")
+        given.append(sid)
+        return adapters.Result(False, "", -15, sid, error="stopped by the owner")
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", stopped_run)
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
@@ -6551,6 +6556,72 @@ def test_a_stopped_turn_of_a_thread_leaves_the_thread_in_its_session(site, monke
         return signed(client, remote["runner-t"], "GET", f"/api/threads/state?thread={thread}").json()
 
     st = turn("A long first ask.")                                  # stopped: the session it started is the thread's
-    assert (st["session"], st["session_cli"]) == ("s-stop", "claude"), st
-    st = turn("Carry on, but skip the tests.")                       # continued, stopped again: not forgotten
-    assert st["session"] == "s-stop", st
+    first = given[-1]
+    assert (st["session"], st["session_cli"]) == (first, "claude") and st["session_cwd"], st
+    st = turn("Carry on, but skip the tests.")                       # his next message carries on in that session
+    assert given[-1] == first, given
+    assert st["session"] == first, st                                # stopped again: not forgotten
+
+
+
+def _claude_limit_record(window_key: str) -> str:
+    """The recorded claude limit, with the window it rejected changed to `window_key`."""
+    import json as _j
+    import pathlib
+    text = (pathlib.Path(__file__).parent / "data" / "claude-limit-reached.json").read_text(encoding="utf-8")
+    recs = _j.loads(text)
+    for r in recs if isinstance(recs, list) else []:
+        info = r.get("rate_limit_info") if isinstance(r, dict) else None
+        if info:
+            info["rateLimitType"] = window_key
+            info["unifiedWindows"] = {window_key: {"utilization": 1, "resetsAt": info["resetsAt"], "status": "rejected"}}
+        if isinstance(r, dict) and r.get("type") == "result":
+            r["result"] = "You've hit your limit · resets 10:30pm (Asia/Kolkata)."
+    return _j.dumps(recs)
+
+
+def test_a_reviews_own_hold_carries_its_window_and_the_account_is_marked_from_the_tools_report(site, monkeypatch):
+    """Found in review: a review's hold sent no window, so a review that met the account's 5-hour limit was sent on to a
+    sibling model; and which window holds the account is in claude's own record. One function builds every hold."""
+    import pathlib
+    from sutradhar_agent import adapters, limits, runner
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: None)
+    recorded = (pathlib.Path(__file__).parent / "data" / "claude-limit-reached.json").read_text(encoding="utf-8")
+    for text, account in ((recorded, False), (_claude_limit_record("five_hour"), True), (_claude_limit_record("seven_day"), True)):
+        seen = limits.claude(text)
+        res = adapters.Result(False, "", 1, limit=seen["limit"], model=seen["model"], said="")
+        body = runner.hold_body(res, seen["limit"], "claude")
+        assert body["window"] and body["scope"] == ("account" if account else "model"), body
+        rid = uuid.uuid4()
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            c.execute("update tool_state set state = 'usable', until = null where cli = 'claude'")
+            c.execute("insert into jobs (id, kind, agent, runner, payload, created_by) values (%s, 'codereview', 'helper', 'runner-t', %s, 'owner')",
+                      (rid, console.Jsonb({"instruction": "review"})))
+        assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(rid)
+        assert api.call("POST", f"/api/jobs/{rid}/hold", body)["minutes"] == 0       # the review is chosen again at once
+        assert tool_row(console, "claude", "fable")["state"] == "limited"
+        assert (tool_row(console, "claude", "")["state"] == "limited") is account, (text[:40], account)
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where id = %s", (rid,))
+
+
+def test_the_account_back_does_not_end_a_carry_set_for_a_model_whose_own_limit_stands(site, monkeypatch, tmp_path):
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: None)
+    monkeypatch.setattr(console, "carry_file", lambda: tmp_path / "carry-on.json")
+    (tmp_path / "carry-on.json").write_text(json.dumps([{"cli": "claude", "model": "Fable", "tool": "codex", "until": 9e12},
+                                                        {"cli": "claude", "model": "", "tool": "codex", "until": 9e12}]))
+    with console.S.pool.connection() as c:
+        c.execute("update tool_state set state = 'usable', until = null where cli = 'claude'")
+        console.availability.went_out(c, "runner-t", "claude", "Fable", "reported", 7 * 1440, "Fable limit", "weekly", "model")
+        console.availability.went_out(c, "runner-t", "claude", "Opus", "reported", 120, "", "5-hour", "account")
+    rid = str(uuid.uuid4())                                   # a sonnet run after the 5-hour reset succeeds
+    api.call("POST", "/api/runs", {"id": rid, "cli": "claude", "agent": "helper"})
+    api.call("POST", f"/api/runs/{rid}/end", {"exit_code": 0, "model": "claude-sonnet-5-5"})
+    kept = json.loads((tmp_path / "carry-on.json").read_text())
+    assert [r["model"] for r in kept] == ["Fable"], kept        # the account's carry ended; Fable's stands
+    assert tool_row(console, "claude", "fable")["state"] == "limited"
