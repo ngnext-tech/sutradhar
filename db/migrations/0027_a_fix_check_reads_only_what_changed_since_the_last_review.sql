@@ -19,6 +19,15 @@ alter table code_reviews
 alter table code_reviews drop constraint if exists code_reviews_findings_check;
 alter table code_reviews add constraint code_reviews_findings_check check (length(findings) <= 1000000);
 
+-- Before 0.9.87 any writer could queue a job of a kind only the console makes: a routine (whose script a runner runs
+-- under its own name), intake, or a turn of the owner's chat. One an agent queued and that still waits is cancelled,
+-- with the reason, so an upgrade never runs it.
+update jobs set state = 'cancelled', finished_at = now(),
+       result = coalesce(result, '{}'::jsonb) || jsonb_build_object('error',
+         'cancelled at the upgrade to 0.9.87: an agent queued a kind of job only the console makes')
+ where state = 'queued' and kind in ('routine', 'intake', 'talk')
+   and created_by in (select name from writers where kind = 'agent');
+
 -- A job waiting for a usage window to reset (docs/ROUTING.md) waits as a job held for a limit does: it keeps no
 -- other job connected to it waiting behind it, the owner's own Answer on the same ticket included. Otherwise as 0025.
 create or replace function claim_next(p_runner text, p_per_agent integer, p_only text default null) returns setof jobs

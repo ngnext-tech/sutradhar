@@ -19,7 +19,7 @@ Status: agreed with the owner on 2026-12-03 and built since: the database is the
 
 - **Console.** One self-hosted web app, installable to a phone home screen. It is the owner's single point of interaction and is independent of which model answers. The vendors' own apps and remote-control features remain as side doors and must keep working, because they read the same ledger.
 - **Runner.** A small program on each machine. It asks the server for jobs, starts the official model CLI locally in the right folder, and reports the result. Supporting another model means adding one adapter.
-- **Models run where the runner is.** The CLIs are whatever is installed and current on that machine. Nothing about a model lives on the server except its runner.
+- **Models run where the runner is.** The CLIs are whatever is installed and current on that machine. The server keeps the installation's model catalog (which models exist, what each is good at, the effort for each kind of work; `docs/ROUTING.md`), and each runner's sync brings it to that machine; the model itself runs where the runner is.
 
 ## Decisions
 

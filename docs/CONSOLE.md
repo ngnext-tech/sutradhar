@@ -76,7 +76,7 @@ The pinned agents are kept in `state/pins.json` in the data folder: a list of na
 
 - The sidebar's counts and dots follow what happens while a page stands open, as the thread and its panel do.
 - A runner's state is known from its requests for work since the console last started. Right after a restart every runner reads as asleep for a few seconds.
-- Usage per tool is what runners reported since the console last started. A tool no runner has reported reads "not reported".
+- Usage per tool is what runners last reported; the record keeps it over a console restart (migration 0026). A tool no runner has reported reads "not reported".
 - Files lists paths named in the agent's last 80 messages, as links; a file on another machine is not reachable until that agent attaches it.
 
 ## Activity: running jobs, and Stop (0.9.86)

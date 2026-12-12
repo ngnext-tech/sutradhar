@@ -93,9 +93,15 @@ def catalog_problem(got) -> str:
     model. One that cannot is passed over for the next, never read as a catalog with nothing in it."""
     if not isinstance(got, dict) or not isinstance(got.get("models"), list):
         return "it is not a catalog (an object with a list of models)"
-    bad = [i for i, r in enumerate(got["models"]) if not (isinstance(r, dict) and isinstance(r.get("cli"), str)
-                                                         and isinstance(r.get("model"), str))]
-    return f"model {bad[0] + 1} is not a model (an object with its cli and model)" if bad else ""
+    def fits(r) -> bool:
+        return (isinstance(r, dict) and isinstance(r.get("cli"), str) and isinstance(r.get("model"), str)
+                and all(isinstance(r.get(k, []), list) for k in ("tiers", "roles", "efforts"))
+                and all(isinstance(r.get(k, {}), dict) for k in ("effort_by_work",))
+                and all(isinstance(r.get(k, ""), str) for k in ("retires", "never", "fast_model", "replaced_by", "good_at"))
+                and all(isinstance(t, int) for t in r.get("tiers", [])))
+    bad = [i for i, r in enumerate(got["models"]) if not fits(r)]
+    return (f"model {bad[0] + 1} is not a model (an object with its cli and model, lists of tiers, roles and efforts, "
+            "and its efforts by kind of work as an object)") if bad else ""
 
 
 def catalog_unreadable() -> str:
@@ -328,6 +334,8 @@ def offered_here(max_age: float = 3600) -> dict[str, list[str]]:
 
 def offered_check(cli: str, model: str) -> bool:
     """Whether this machine's CLI offers a model; True when its list is unknown."""
+    if cli == "claude":                 # no list of its own: the catalog's word, as it is now (a sync may have changed it)
+        return True
     have = offered_here().get(cli)
     return True if have is None else model in have
 

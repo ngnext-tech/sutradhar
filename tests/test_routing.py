@@ -483,3 +483,15 @@ def test_the_shipped_catalog_says_what_each_model_it_offers_is_good_at_from_its_
         for work, effort in (r.get("effort_by_work") or {}).items():
             assert work in routing.WORK_KINDS and effort in (r.get("efforts") or routing.EFFORTS), (r["model"], work)
     assert any((r.get("effort_by_work") or {}).get("release_review") for r in offered)
+
+
+def test_the_owners_files_are_protected_wherever_the_data_folder_is(monkeypatch):
+    """The check knew the owner's files (rules, profiles, routines, settings, the model catalog) only under a data
+    folder named sutradhar-data, while the install guide lets an installation keep it anywhere."""
+    from sutradhar_agent import gate
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", r"C:\Work\TeamData")
+    for path in (r"C:\Work\TeamData\working-copy\models.json", "C:/Work/TeamData/models.json",
+                 r"C:\Work\TeamData\rules\team.md", r"C:\Work\TeamData\settings.json"):
+        assert gate.protected(path), path
+    assert not gate.protected(r"C:\Work\TeamData\notes\today.md") and not gate.protected(r"C:\Work\Other\models.json")
+    assert gate.protected(r"D:\x\sutradhar-data\models.json")           # the usual name still counts

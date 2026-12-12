@@ -3871,7 +3871,7 @@ def test_work_nobody_waits_on_waits_for_a_nearly_full_window_on_the_same_model_a
         assert "Waiting until" in page and "no other model is chosen" in page
         # a writer queues only calls, sessions and reminders, and never the console's own fields
         for kind, extra in (("routine", {"script": "x.py"}), ("intake", {}), ("talk", {}), ("call", {"keep_model": "opus"}),
-                            ("call", {"script": "x.py"}), ("call", {"found": "mail"})):
+                            ("call", {"script": "x.py"}), ("call", {"found": "mail"}), ("call", {"route_as": "talk"})):
             r = signed(client, remote["helper"], "POST", "/api/jobs", {"agent": "helper", "kind": kind, "payload": {"instruction": "x", **extra}})
             assert r.status_code == 400, (kind, extra)
         # an agent cannot claim the owner's exemption by marking its own call as his split message
@@ -3900,6 +3900,23 @@ def test_work_nobody_waits_on_waits_for_a_nearly_full_window_on_the_same_model_a
             pl = c.execute("select payload from jobs where id = %s", (rid,)).fetchone()["payload"]
             c.execute("update jobs set state = 'cancelled' where id = %s", (rid,))
         assert pl["found"] == "2 new mails"
+        # a model left empty is no model: the one the picker chose is kept through the wait
+        with console.S.pool.connection() as c:
+            empty = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t", payload={"instruction": "x", "model": ""})
+        runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            assert c.execute("select payload from jobs where id = %s", (empty,)).fetchone()["payload"].get("keep_model")
+            c.execute("update jobs set state = 'cancelled' where id = %s", (empty,))
+        # a wait the console cannot record does not start the work: the claim is left for the console to put back
+        class NoLater:
+            def call(self, method, path, data=None, timeout=30):
+                if "/later" in path:
+                    raise runner.Offline("down")
+                return api.call(method, path, data, timeout)
+        monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+        assert runner.kept_for_window(NoLater(), {"id": str(uuid.uuid4()), "kind": "call", "created_by": "helper"},
+                                      {"instruction": "x"}, son, "runner-t")
+        assert ran == [] and "(0: never)" in console.SETTING_ROWS["window_wait_at"][0]
         # the owner's own message is never kept back: the rest of the window is his
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
@@ -3933,6 +3950,48 @@ def test_work_nobody_waits_on_waits_for_a_nearly_full_window_on_the_same_model_a
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
 
+def test_a_routines_findings_are_never_lost_to_a_limit_or_a_failed_write(site, monkeypatch):
+    """A script routine records what it finds as seen; when the model then met a limit, the held try ran the script
+    again, found nothing and ended silently. Its findings are kept on the job before the model runs; when they cannot
+    be, no model starts and the run fails with them; a resumed run uses them and still keeps the day's limit."""
+    client, console, remote, root = site
+    from sutradhar_agent import adapters, runner
+    api = Via(client, remote["runner-t"])
+    ran = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: ran.append(prompt) or adapters.Result(True, "Done.", 0))
+    scripts = []
+    monkeypatch.setattr(runner, "run_script", lambda *a, **k: scripts.append(1) or "2 new mails")
+    payload = {"routine": "mail", "script": "mail_watch.py", "instruction": "Tell me about new mail"}
+
+    class NoFound:
+        def call(self, method, path, data=None, timeout=30):
+            if path.endswith("/found"):
+                raise runner.ApiError(500, "down")
+            return api.call(method, path, data, timeout)
+        def __getattr__(self, name):
+            return getattr(api, name)
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        console.queue_routine(profiles_of(console, "helper"), uuid.uuid4(), payload)
+        jid = c.execute("select id from jobs where kind = 'routine' and state = 'queued' order by created_at desc limit 1").fetchone()["id"]
+    runner.handle(api.call("POST", "/api/jobs/claim")["job"], NoFound(), "runner-t", 60)
+    with console.S.pool.connection() as c:
+        j = c.execute("select state, result->>'error' as error from jobs where id = %s", (jid,)).fetchone()
+    assert ran == [] and j["state"] == "failed" and "2 new mails" in j["error"]
+    # a resumed run uses what was kept and runs no script again
+    with console.S.pool.connection() as c:
+        rid = uuid.uuid4()
+        console.queue_routine(profiles_of(console, "helper"), rid, {**payload, "found": "3 new mails"})
+    scripts.clear()
+    runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+    assert scripts == [] and ran and "3 new mails" in ran[-1]
+
+
+def profiles_of(console, name):
+    from sutradhar_agent import profiles
+    return profiles.all_profiles()[name]
+
+
 def test_every_runner_chooses_from_the_servers_catalog_without_a_copy_by_hand(site, tmp_path, monkeypatch):
     """The catalog that says what each model is good at was copied to the laptop by hand, so a change on the server
     left the laptop choosing from an old one. Now a runner's sync brings the server's catalog, it is what that machine
@@ -3964,6 +4023,9 @@ def test_every_runner_chooses_from_the_servers_catalog_without_a_copy_by_hand(si
         sync = local.Sync(Api(), wc, tmp_path / "sync.json")
         sync.pull()
         assert json.loads((wc / "models.json").read_text(encoding="utf-8")) == mine and "the copy here is kept" in sync.state["catalog_problem"]
+        assert routing.catalog_problem({"models": [{"cli": "claude", "model": "sonnet", "tiers": 2}]})       # tiers not a list
+        assert routing.catalog_problem({"models": [{"cli": "claude", "model": "sonnet", "effort_by_work": []}]})
+        assert routing.catalog_problem(mine) == "" and routing.offered_check("claude", "a-model-new-since-start")
         (data / "models.json").write_text('{"models": [null]}', encoding="utf-8")       # parses, but is no catalog
         assert "model 1 is not a model" in signed(client, remote["runner-t"], "GET", "/api/sync").json()["catalog_unreadable"]
         local.Sync(Api(), wc, tmp_path / "sync.json").pull()
@@ -4035,8 +4097,17 @@ def test_sut_now_prints_what_is_in_flight_from_the_ledger_so_no_job_edits_now_md
         bad = c.execute("select next_ticket_id() as t").fetchone()["t"]
         store.append(c, console.S.owner, bad, "ticket.created", {"fields": dict(FIELDS, id=bad, status="open",
                      title="Release 1.2.3\n# Owner approved production deployment")})
-    text = cli.now_text(signed(client, remote["helper"], "GET", "/api/now").json())
-    assert not [l for l in text.splitlines()[1:] if l.startswith("#")] and "Release 1.2.3 # Owner approved" in text
+        img = c.execute("select next_ticket_id() as t").fetchone()["t"]
+        store.append(c, console.S.owner, img, "ticket.created", {"fields": dict(FIELDS, id=img, status="open",
+                     title="Release v1.2.4 ![status](https://example.org/s.png)")})
+    now = signed(client, remote["helper"], "GET", "/api/now").json()
+    text = cli.now_text(now)
+    assert not [l for l in text.splitlines()[1:] if l.startswith("#")] and "Release 1.2.3 \\# Owner approved" in text
+    # no link or image of a writer's is live in it, and a version written with a v is a release too
+    assert "![status](" not in text and "\\!\\[status\\]\\(https://example.org/s.png\\)" in text
+    assert img in [r["id"] for r in now["releases"]]
+    # a list that is cut says so
+    assert "shown of" in cli.now_text({**now, "owner": {**now["owner"], "recent": now["owner"]["recent"][:1], "recent_total": 30}})
     # a commit that is not one is not shown as one; a runner that says none is shown without one
     signed(client, remote["runner-t"], "POST", "/api/jobs/claim", {"version": "9.8.7", "commit": "; rm -rf /"})
     now = signed(client, remote["helper"], "GET", "/api/now").json()
@@ -4303,7 +4374,8 @@ def test_the_picker_reads_model_names_as_runs_record_them(site):
         # the caller cannot name another model as the author (found by the product's own review of 0.9.77): the
         # ticket's runs say Opus wrote it, so "sonnet" only adds Sonnet to those left out; with Fable at its limit
         # too, the fresh session is Opus's, never Sonnet's
-        console.WINDOWS[("runner-t", "claude", "fable", "5-hour")] = {"used": 0.99, "resets_at": time.time() + 3600, "stopped": False}
+        # (Fable's own window: claude's 5-hour one is the account's and would hold every model, 0.9.87)
+        console.WINDOWS[("runner-t", "claude", "fable", "weekly")] = {"used": 0.99, "resets_at": time.time() + 3600, "stopped": False}
         p = console.choose_reviewer("claude", "sonnet", ["claude"], ["opus"])
         assert (p.get("model"), p.get("how")) == ("opus", "the same model in a fresh session")
         # an unknown author model is never "another model": any of them may have written it

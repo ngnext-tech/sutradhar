@@ -997,6 +997,7 @@ def kept_for_window(api: Client, job: dict, p: dict, pr, name: str) -> bool:
         return False
     # His own: his message, an ask split from his message (marked only by a runner's intake or the console, as
     # route_job reads it: an agent cannot claim it), or a step he approved.
+    # (the console takes route_as from a runner alone, so a writer named like one cannot set it)
     split = p.get("route_as") == "talk" and job.get("kind") == "call" and (
         str(job.get("created_by") or "").startswith("runner-") or job.get("created_by") == "owner")
     his = job.get("created_by") == "owner" or split or approved_step(job)
@@ -1012,10 +1013,23 @@ def kept_for_window(api: Client, job: dict, p: dict, pr, name: str) -> bool:
         what = f"{pr.cli}{' ' + pr.model if pr.model else ''}"
         reason = (f"{what} is at {round(float(full['used']) * 100)}% of its {full['window']} usage window on {name}; this "
                   "work waits for it to reset rather than use up the rest, and no other model is chosen for it")
-        ok = api.call("POST", f"/api/jobs/{job['id']}/later", {"until": full["until"], "cli": pr.cli, "model": pr.model,
-                                                                "window": full["window"], "reason": reason}).get("ok")
     except (ApiError, Offline, KeyError, TypeError, ValueError):
         return False                    # the console could not say: the work runs, and meets the limit if it comes
+    ok = False
+    for attempt in range(3):            # the window is known to be nearly full: the work must not start on it
+        try:
+            ok = bool(api.call("POST", f"/api/jobs/{job['id']}/later", {"until": full["until"], "cli": pr.cli,
+                                                                         "model": pr.model, "window": full["window"],
+                                                                         "reason": reason}).get("ok"))
+            break
+        except (ApiError, Offline) as e:
+            log(f"job {str(job['id'])[:8]}: the wait for {what}'s window could not be recorded ({e})")
+            time.sleep(2 * (attempt + 1))
+    else:
+        # Not recorded: the work still does not start on the window. The claim is left to lapse; the console puts the
+        # job back by itself, and the next runner to take it asks again.
+        log(f"job {str(job['id'])[:8]} not started: {reason}; left for the console to put back")
+        return True
     if ok:
         log(f"job {str(job['id'])[:8]} waits until {time.strftime('%H:%M', time.localtime(float(full['until'])))}: {reason}")
     return bool(ok)
@@ -1285,6 +1299,7 @@ def review_change(job: dict, api: Client, name: str, pr, me, run, timeout: int, 
             if attempt == 3:
                 return failed(f"the result of the review could not be recorded: {e}")
         time.sleep(5 * (attempt + 1))
+    said = str(out.get("verdict") or "") or said      # the verdict the console recorded (a submodule can turn a ship)
     log(f"job {jid[:8]} review of {rv.get('ticket')}: {said or 'no verdict line (fix first)'}")
     finish({"model": True, "review": said or "fix first", "usage": res.usage, "line": out.get("line", "")})
 
@@ -1339,7 +1354,12 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     found = ""
     if job.get("kind") == "routine" and p.get("script") and p.get("found"):
         # its script ran on an earlier try and found this: the model runs on it, the script is not run again (it may
-        # have marked what it found as seen)
+        # have marked what it found as seen); the day's limit of model runs holds for it as for any run
+        used = api.call("GET", f"/api/routines/{p.get('routine')}/model-runs-today")["count"]
+        most = int(p.get("max_model_runs_a_day") or 12)
+        if used >= most:
+            return fail(f"routine {p.get('routine')} has already started a model {used} times today (its limit is {most}). "
+                        f"What the script found on an earlier try:\n{str(p['found'])[:1500]}")
         job = {**job, "payload": {**p, "instruction": f"{p['instruction']}\n\n## What the script found\n\n{p['found']}"}}
     elif job.get("kind") == "routine" and p.get("script"):
         try:
@@ -1360,9 +1380,13 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
             return fail(f"routine {p.get('routine')} has already started a model {used} times today (its limit is {most}). "
                         f"What the script found this time:\n{found[:1500]}")
         try:                                # kept on the job first: a limit met by the model must not lose it
-            api.call("POST", f"/api/jobs/{jid}/found", {"text": found})
+            kept = api.call("POST", f"/api/jobs/{jid}/found", {"text": found}).get("ok")
         except (ApiError, Offline) as e:
+            kept = False
             log(f"job {jid[:8]} routine {p.get('routine')}: what the script found could not be kept on the job ({e})")
+        if not kept:                        # never run a model on findings a held retry would lose: they go in the failure
+            return fail(f"what the script of routine {p.get('routine')} found could not be kept on its job, so no model "
+                        f"was started. What it found:\n{found[:1500]}")
         job = {**job, "payload": {**p, "instruction": f"{p['instruction']}\n\n## What the script found\n\n{found}"}}
         p = job["payload"]
 

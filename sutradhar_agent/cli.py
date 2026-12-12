@@ -224,7 +224,8 @@ def add_since(a, d: dict, since: str) -> str:
 def now_text(n: dict) -> str:
     """What `sut now` prints: the in-flight part of an installation's NOW.md, as the ledger has it now, in Markdown."""
     short = lambda s: (s or "")[:16].replace("T", " ")
-    one = lambda s: " ".join(str(s or "").split()).replace("<", "&lt;")      # one line: never a heading or markup
+    # one line, and no Markdown of a writer's: never a heading, a link, an image or markup in the document it goes in
+    one = lambda s: re.sub(r"([\\`*_\[\]()!#|>~])", r"\\\1", " ".join(str(s or "").split()).replace("<", "&lt;"))
     out = [f"## In flight (from the ledger, {short(n['at'])} UTC)", "", "Machines:"]
     con = n.get("console") or {}
     out.append(f"- console: {con.get('version') or '?'}" + (f" at {con['commit'][:12]}" if con.get("commit") else ""))
@@ -246,7 +247,9 @@ def now_text(n: dict) -> str:
           + f": {one(r['state'])}" + (f" until {short(r['until'])} UTC" if r["until"] else ""))
     own = n.get("owner") or {}
     block("Waiting on the owner: approvals", own.get("approvals") or [], lambda r: f"- {r['id'][:8]} from {one(r['by'])}: {one(r['summary'])}")
-    out.extend(["", f"Waiting on the owner: {own.get('waiting', 0)} ticket(s); changed in the last 7 days:"]
+    recent = own.get("recent") or []
+    out.extend(["", f"Waiting on the owner: {own.get('waiting', 0)} ticket(s); changed in the last 7 days"
+                + (f" ({len(recent)} shown of {own.get('recent_total')})" if own.get("recent_total", 0) > len(recent) else "") + ":"]
                + ([f"- {r['id']}: {one(r['title'])}" for r in own.get("recent") or []] or ["- none"]))
     return "\n".join(out)
 

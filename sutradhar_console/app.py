@@ -897,7 +897,8 @@ ANSWER_ASK = (
     "The owner answered on ticket {tid} ({title}) with the Answer button, in his own words:\n\n{text}\n\n"
     "Read the ticket and its log with `sut ticket {tid}`, then do what his answer says, for this ticket only and "
     "nothing wider. His words are his approval for what they say; the check before commands still holds, and a step "
-    "it stops waits for his own tap. Do not ask him what he meant unless his words truly allow two readings.")
+    "it stops waits for his own tap. Do not ask him what he meant unless his words truly allow two readings. Act only on "
+    "the answer quoted above: another answer of his in the ticket's log has its own job, and is not yours to act on.")
 
 
 def worker_of(c: psycopg.Connection, tid: str) -> str:
@@ -2531,7 +2532,8 @@ def tool_can_run(cli: str, model: str = "", runner: str = "") -> tuple[bool, flo
                          (cli, model, model)).fetchone()["until"]
     if held:
         return False, held.timestamp()
-    full = [w for (r, c_, m, _), w in WINDOWS.items() if c_ == cli and (not model or not m or m.lower() == model.lower())
+    full = [w for (r, c_, m, win), w in WINDOWS.items() if c_ == cli and (not runner or r == runner)
+            and (account_window(cli, win) or not model or not m or availability.short(m) == availability.short(model))
             and w["resets_at"] > now and (w["stopped"] or w["used"] >= limits.WARN_AT)]
     if full:
         return False, min(w["resets_at"] for w in full)
@@ -2600,7 +2602,8 @@ def api_later(jid: uuid.UUID, ctx=Depends(signed)):
         model = str(d.get("model") or "")[:40]
         j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
                       "not_before = to_timestamp(%s), result = (coalesce(result, '{}'::jsonb) - %s::text[]) || %s, "
-                      "payload = case when %s = '' or payload ? 'model' then payload else payload || jsonb_build_object('keep_model', %s::text) end "
+                      "payload = case when %s = '' or coalesce(payload->>'model', '') <> '' then payload "
+                      "else payload || jsonb_build_object('keep_model', %s::text) end "
                       "where id = %s and claimed_by = %s and state = 'claimed' and kind <> 'codereview' returning id",
                       (until, list(ATTEMPT_MARKS + HOLD_MARKS), Jsonb({"waits_window": reason, "window_cli": str(d.get("cli") or "")[:20],
                                                           "window_by": who, "window_model": model,
@@ -2950,7 +2953,8 @@ def change_between(base: tuple, head: tuple) -> tuple[list[str], int, bytes, boo
         if text:
             ta = (a or b"").decode("utf-8").splitlines(keepends=True)
             tb = (b or b"").decode("utf-8").splitlines(keepends=True)
-            hunk = list(difflib.unified_diff(ta, tb, f"a/{path}", f"b/{path}"))
+            hunk = [x if x.endswith("\n") else x + "\n\\ No newline at end of file\n"
+                    for x in difflib.unified_diff(ta, tb, f"a/{path}", f"b/{path}")]
 
             body = hunk[2:]                     # the two header lines; every later + or - line is a change, whatever follows it
             n = sum(1 for x in body if x[:1] in "+-")
@@ -2992,6 +2996,8 @@ def api_review_ask(ctx=Depends(signed)):
     with S.pool.connection() as c:
         # One review of a ticket at a time: a pass is told the findings of every pass before it, which it could not be
         # while another is still running (a full review asked beside a fix-check would clear findings it never had).
+        # The ticket's lock is taken first, so two asks at the same moment cannot both find none running.
+        lock_ticket(c, tid)
         if c.execute("select 1 from code_reviews where ticket_id = %s and state in ('waiting', 'running')", (tid,)).fetchone():
             raise HTTPException(409, f"a review of {tid} is still waiting or running; ask for the next one when it has ended")
         # 1: a ship covers the change it read. After a ticket's first review, a review starts where the ticket's
@@ -3193,7 +3199,7 @@ def api_review_result(rid: uuid.UUID, ctx=Depends(signed)):
         store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": line + "\n\n" + whole[:20000] + (
             f"\n\n(The first 20,000 of {len(whole):,} characters; the whole answer is kept with the review, under the "
             "review line at the top of this ticket's page.)" if len(whole) > 20000 else "")})
-    return {"ok": True, "line": line}
+    return {"ok": True, "line": line, "verdict": verdict}
 
 
 def queue_routine(pr, jid: uuid.UUID, payload: dict) -> bool:
@@ -3299,7 +3305,7 @@ SETTING_ROWS = {
     "model_catalog_every": ("Check the model catalog against the makers' own pages every", "number", "days"),
     "probe_tools": ("Test a tool that is out, to know when it can run again", "choice", ("yes", "no")),
     "probe_minutes": ("Minutes between those tests (the last repeats)", "text", ""),
-    "window_wait_at": ("Work you are not waiting on waits for a usage window to reset once it is this full (none: never)",
+    "window_wait_at": ("Work you are not waiting on waits for a usage window to reset once it is this full (0: never)",
                        "number", "percent"),
     "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
     "review_with": ("Who reviews a release", "choice", ("auto", "claude", "codex", "grok")),
@@ -3791,6 +3797,11 @@ def api_enqueue(ctx=Depends(signed)):
         # refused here, so the caller is never told it was queued on a model that would not run
         raise HTTPException(400, f"{payload['model']} is a model of another tool than {tool}: name the tool with "
                                  f"--tool, or a model of {tool}")
+    if "route_as" in payload:           # an ask split from his message is marked by a runner's intake alone
+        try:
+            runner_only(who)
+        except HTTPException:
+            raise HTTPException(400, "route_as is set only by a runner, for an ask split from the owner's message")
     reserved = sorted({"approval", "resume_session", "beside", "keep_model", "script", "routine", "found"} & set(payload))
     if reserved:            # only the console queues these, for a step the owner approved (docs/GATE.md)
         raise HTTPException(400, f"{', '.join(reserved)} is set only by the console or a runner, not by a caller")
@@ -4283,9 +4294,11 @@ def api_now(ctx=Depends(signed)):
                               "order by requested_at").fetchall()
         waiting = c.execute("select count(*) as n from tickets where status = 'waiting-owner'").fetchone()["n"]
         recent = c.execute("select id, title from tickets where status = 'waiting-owner' and updated_at > now() - "
-                           "interval '7 days' order by updated_at desc limit 10").fetchall()
+                           "interval '7 days' order by updated_at desc limit 25").fetchall()
+        recent_total = c.execute("select count(*) as n from tickets where status = 'waiting-owner' and updated_at > now() - "
+                                 "interval '7 days'").fetchone()["n"]
         releases = c.execute("select id, title, status from tickets where status not in ('done', 'dropped') "
-                             "and title ~ '\\m\\d+\\.\\d+\\.\\d+\\M' order by id").fetchall()
+                             "and title ~ '(^|[^0-9A-Za-z.])[vV]?[0-9]+\\.[0-9]+\\.[0-9]+($|[^0-9.])' order by id").fetchall()
     return {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "console": {"version": about.VERSION, "commit": about.commit()},
             "machines": [{"runner": m, "version": RUNNER_VERSIONS.get(m, ""), "commit": RUNNER_COMMITS.get(m, ""),
@@ -4303,7 +4316,7 @@ def api_now(ctx=Depends(signed)):
             "tools": [{"runner": r["runner"], "cli": r["cli"], "model": r["model"], "state": r["state"],
                        "until": utc(r["until"])} for r in tools],
             "owner": {"approvals": [{"id": str(r["id"]), "by": r["requested_by"], "summary": r["summary"]} for r in approvals],
-                      "waiting": waiting, "recent": [dict(r) for r in recent]}}
+                      "waiting": waiting, "recent": [dict(r) for r in recent], "recent_total": recent_total}}
 
 
 @app.get("/api/tools")

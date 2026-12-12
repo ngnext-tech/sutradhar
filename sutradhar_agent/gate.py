@@ -91,6 +91,23 @@ PROTECTED = re.compile(
     r"|sutradhar-data[\\/]+(working-copy[\\/]+)?models\.json"
     r"|[\\/]\.config[\\/]+sutradhar(?![\w.-])"
     r"|gate-rules\.json|sutradhar_agent[\\/]+gate\.py|[\\/]\.grok[\\/]+hooks[\\/]+sutradhar-gate", re.I)
+def data_protected() -> re.Pattern | None:
+    """The same files under the data folder this installation names (NG_NEXT_SUTRADHAR_DATA), whatever it is called:
+    PROTECTED above knows the folder by its usual name only, and an installation may keep it anywhere."""
+    d = os.environ.get("NG_NEXT_SUTRADHAR_DATA", "").strip().rstrip("\\/")
+    parts = [x for x in re.split(r"[\\/]+", d) if x]
+    if not parts:
+        return None
+    return re.compile(r"[\\/]+".join(re.escape(x) for x in parts) + r"[\\/]+(working-copy[\\/]+)?"
+                      r"(rules|agents|routines|tickets|settings-backups|settings\.json|models\.json)(?![\w.-])", re.I)
+
+
+def protected(text: str) -> bool:
+    """Whether a path or a command names what only the owner changes."""
+    extra = data_protected()
+    return bool(PROTECTED.search(text) or (extra and extra.search(text)))
+
+
 CANARY = re.compile(r"sutradhar-gate-canary\s+([A-Za-z0-9]{8,64})")
 WRAPPERS = {"sudo": {"-u", "-g", "-h", "-p"}, "doas": {"-u"}, "env": {"-u", "-C"}, "command": set(), "builtin": set(),
             "exec": {"-a"}, "nohup": set(), "time": set(), "nice": {"-n"}, "ionice": {"-c", "-n"}, "stdbuf": set(),
@@ -440,7 +457,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
         files = re.findall(r"^\*\*\* (Add|Update|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", cmd, re.M)
         paths = [(a, b or c) for a, b, c in files]
         cwd = tool_input.get("_cwd") or ""
-        if any(PROTECTED.search(p) or PROTECTED.search(os.path.normpath(os.path.join(cwd, p))) for _, p in paths):
+        if any(protected(p) or protected(os.path.normpath(os.path.join(cwd, p))) for _, p in paths):
             return "protect.rules", f"{tool}: {', '.join(p for _, p in paths)}"[:200], {"tool": tool, "paths": [p for _, p in paths]}
         gone = [p for a, p in paths if a == "Delete"]
         if gone:
@@ -463,13 +480,13 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
                 if paths and all(TEMP.search(" " + p) for p in paths):
                     typ = "delete.temp"
             return typ, " ".join(cmd.split())[:200], {"tool": tool, "command": cmd}
-        if any(PROTECTED.search(t) for t in texts):
+        if any(protected(t) for t in texts):
             return "protect.rules", " ".join(cmd.split())[:200], {"tool": tool, "command": cmd}
         return None
     if name in EDIT_TOOLS and isinstance(tool_input, dict):
         path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or "")
         full = os.path.normpath(os.path.join(tool_input.get("_cwd") or "", path)) if path else ""
-        if PROTECTED.search(path) or PROTECTED.search(full):
+        if protected(path) or protected(full):
             return "protect.rules", f"{tool}: {path}"[:200], {"tool": tool, "path": path}
         return None
     short = name.split("__")[-1]
