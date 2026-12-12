@@ -63,6 +63,14 @@ def went_out(c, runner: str, cli: str, model: str, how: str, minutes: int | None
                   (runner, cli, evidence, wait_after(0, runner)))
         return
     minutes = max(1, int(minutes or 30))
+    # A window that does not name the model (the 5-hour or weekly window of the account) holds every model of the tool:
+    # the account is marked too, so a review is not sent on to a sibling model into the same limit.
+    whole = bool(window) and bool(short(model)) and short(model) not in window.lower()
+    for key in ([short(model)] + ([""] if whole and short(model) else [])):
+        _limited(c, runner, cli, key, minutes, evidence)
+
+
+def _limited(c, runner: str, cli: str, model: str, minutes: int, evidence) -> None:
     c.execute("insert into tool_state (runner, cli, model, state, until, source, evidence, next_probe_at, probe_fails) "
               "values (%s, %s, %s, 'limited', now() + make_interval(mins => %s), 'hold', %s, "
               "now() + make_interval(mins => %s), 0) "
@@ -70,7 +78,7 @@ def went_out(c, runner: str, cli: str, model: str, how: str, minutes: int | None
               "since = case when tool_state.state = 'limited' then tool_state.since else now() end, "
               "state = 'limited', until = excluded.until, next_probe_at = excluded.next_probe_at, probe_fails = 0, "
               "checked_at = now(), source = 'hold', evidence = excluded.evidence",
-              (runner, cli, short(model), minutes, evidence, minutes))
+              (runner, cli, model, minutes, evidence, minutes))
 
 
 def worked(c, runner: str, cli: str, model: str = "", source: str = "run", evidence: dict | None = None,
@@ -108,10 +116,12 @@ def probed(c, runner: str, cli: str, model: str, outcome: str, minutes: int | No
     if outcome == "ok":
         return worked(c, runner, cli, model, "probe", ev)
     if outcome == "unsure":
+        row = c.execute("select probe_fails from tool_state where runner = %s and cli = %s and model = %s",
+                        (runner, cli, model)).fetchone()
         c.execute("update tool_state set probe_fails = probe_fails + 1, checked_at = now(), "
                   "evidence = evidence || %s, next_probe_at = now() + make_interval(mins => %s) "
                   "where runner = %s and cli = %s and model = %s",
-                  (Jsonb({"last_test": ev}), wait_after(1, runner), runner, cli, model))
+                  (Jsonb({"last_test": ev}), wait_after((row["probe_fails"] if row else 0) + 1, runner), runner, cli, model))
         return []
     if outcome == "limited":
         went_out(c, runner, cli, model, "said", minutes, said)

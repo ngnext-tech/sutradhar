@@ -142,9 +142,11 @@ def tier_for(kind: str, *, answer_only: bool = False, lines: int = 0, special: b
     """The tier of a piece of work, and why, from facts the console holds."""
     hard = [p for p in paths if hard_path(str(p))]
     if kind == "codereview":
-        if second_pass:
+        if second_pass and not hard:
             # A pass that checks whether the last pass's findings are fixed is its own kind of work: not a release
-            # read again at the top tier (the owner's word of 12 Dec 2026: by what each model is good at).
+            # read again at the top tier (the owner's word of 12 Dec 2026: by what each model is good at). A hard
+            # change stays at tier 3 on every pass: what changed since the last pass is not compared, so a fix-first
+            # left open must not let a later hard change pass below the strong model (MISTAKES, 2026-12-09).
             return 2, "a later pass, which checks that the findings of the last one are fixed and nothing new is opened"
         if hard:
             return 3, f"it changes {hard[0]}"

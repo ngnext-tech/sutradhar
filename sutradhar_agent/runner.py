@@ -1504,7 +1504,10 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         stopped = res.exit_code == -15 and "stopped by the owner" in (res.error or "")
         if go_on and not stopped:   # a session that cannot be continued is not tried again: the next turn starts from the notes
             keep_thread(api, thread, {"forget": True})
-        # (a turn he stopped is whole up to where it stopped: its session is kept, and his next message carries on in it)
+        if stopped and in_thread and res.session_id:
+            # A turn he stopped is whole up to where it stopped: the session it ran in (a new one too) is the thread's
+            # now, and his next message carries on in it. A tool that named no session leaves the next turn to the notes.
+            keep_thread(api, thread, {"session": res.session_id, "cli": pr.cli, "cwd": cwd, "rules": rules_mark(pr)})
         return fail(res.error or res.text or f"{pr.cli} exited with {res.exit_code} and said nothing")
     said = res.text
     if in_thread:

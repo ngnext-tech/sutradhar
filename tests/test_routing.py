@@ -435,8 +435,8 @@ def test_the_model_its_makers_name_for_the_work_runs_it_at_their_effort_and_pric
     assert routing.work_for("codereview", 3, second_pass=True) == "fix_check"
     assert routing.work_for("talk", 1, answer_only=True) == "question" and routing.work_for("call", 3, chief=True) == "plan"
     assert routing.work_for("intake", 0) == "light" and routing.work_for("call", 2) == "code"
-    # a later pass of a review is tier 2 whatever its paths: not a release read again at tier 3
-    assert routing.tier_for("codereview", lines=3, paths=["sutradhar_agent/gate.py"], second_pass=True)[0] == 2
+    # a later pass of an ordinary change is tier 2: not a release read again at tier 3 (a hard one stays tier 3)
+    assert routing.tier_for("codereview", lines=300, paths=["web/page.html"], second_pass=True)[0] == 2
     assert routing.light("claude")["model"] == "light-one"
 
 
@@ -456,3 +456,12 @@ def test_the_catalog_is_checked_as_often_as_the_owner_set_weekly_unless_he_chang
     monkeypatch.setattr(modelwatch, "report", lambda: {**base, "catalog_age_days": 3})
     modelwatch.main(["--if-due"])
     assert "Model watch" in capsys.readouterr().out
+
+
+def test_a_later_pass_of_a_hard_change_stays_with_the_strong_model(data):
+    """Found in review: with a later pass always tier 2, an open fix first on a ticket let a hard change added after it
+    be read only by a tier 2 model."""
+    from sutradhar_agent import routing
+    assert routing.tier_for("codereview", lines=600, paths=["sutradhar_agent/gate.py"], second_pass=True)[0] == 3
+    assert routing.tier_for("codereview", lines=600, paths=["web/page.html"], second_pass=True)[0] == 2
+    assert routing.work_for("codereview", 3, second_pass=True) == "fix_check"

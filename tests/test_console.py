@@ -6400,7 +6400,7 @@ def test_a_later_pass_on_a_small_hard_change_still_gets_the_whole_list(site):
     from sutradhar_agent import routing
     _, console, _, _ = site
     tier = routing.tier_for("codereview", lines=3, paths=["sutradhar_agent/gate.py"], second_pass=True)[0]
-    assert tier == 2 and console.review_is_small(3, False, tier, ["sutradhar_agent/gate.py"]) is False
+    assert tier == 3 and console.review_is_small(3, False, 2, ["sutradhar_agent/gate.py"]) is False
     assert console.review_is_small(3, False, 1, ["docs/README-like.txt"]) is True
     assert console.review_is_small(3, False, 2, ["web/page.html"]) is True       # a later pass on an ordinary small change
 
@@ -6494,3 +6494,19 @@ def test_a_request_of_a_job_still_running_stays_open_after_its_ticket_closes(sit
         assert console.stale_approvals(c) == 0
         c.execute("update jobs set state = 'done' where id = %s", (job,))
         assert console.stale_approvals(c) == 1                 # once its job has ended
+
+
+def test_a_limit_of_the_accounts_window_keeps_every_model_of_the_tool_from_a_review(site):
+    """Found in review: a claude review that met the account's 5-hour limit on one model was sent at once to a sibling
+    model, into the same limit. A window that does not name the model marks the account; one that does marks that model."""
+    client, console, remote, _ = site
+    with console.S.pool.connection() as c:
+        c.execute("insert into runs (id, runner, cli, exit_code) values (%s, 'runner-t', 'claude', 0)", (uuid.uuid4(),))
+        console.availability.went_out(c, "runner-t", "claude", "Opus", "reported", 120, "limit", window="5-hour")
+    assert tool_row(console, "claude", "")["state"] == "limited"
+    assert console.tool_can_run("claude", "fable", "runner-t")[0] is False
+    with console.S.pool.connection() as c:
+        c.execute("update tool_state set state = 'usable', until = null where cli = 'claude'")
+        console.availability.went_out(c, "runner-t", "claude", "Fable", "reported", 120, "limit", window="weekly Fable")
+    assert tool_row(console, "claude", "fable")["state"] == "limited" and tool_row(console, "claude", "")["state"] == "usable"
+    assert console.tool_can_run("claude", "opus", "runner-t")[0] is True
