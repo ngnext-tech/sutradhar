@@ -93,7 +93,8 @@ A job that carries a ticket (a call or a chat turn, his reply bound to tickets i
 to the ticket before it finishes: done with evidence, or in his hands with one clear question. Whatever it does, the
 agent's final answer is put on the ticket, and on each ticket his reply was bound to. When it fails, or ends without
 anyone but the console, since it started, moving the ticket's status to another than it had or giving it evidence it
-did not have (a status set to what it already was, an empty evidence list, a changed next step or another field alone
+did not have (an item its evidence did not hold; a status set to what it already was, an empty evidence list, its old
+evidence again in another order, a changed next step or another field alone
 is progress, not an outcome; a decision on a ticket is its status: done, in his hands, dropped), the console puts the
 reason it failed there, and a ticket still open goes back on
 his Waiting list with the next step "Read the outcome of job ID and say what next". "Since it started" is by the server's clock, and his own Answer that

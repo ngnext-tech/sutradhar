@@ -937,8 +937,9 @@ def waits_on(c: psycopg.Connection, jid, tid: str, waiting: bool) -> None:
 
 
 # An event that decided where its ticket stands (outcome_back): a status other than the one the ticket had just before
-# it, or evidence that is a list with something in it and other than what it had. What it had is the last earlier
-# event that gave that field (its creation or import, or a change that set it).
+# it, or evidence holding an item the ticket's evidence did not hold (the same items in another order, or fewer, are
+# nothing new). What it had is the last earlier event that gave that field (its creation or import, or a change that
+# set it).
 REPORTED = (
     "select 1 from events e where e.ticket_id = %s and e.kind in ('ticket.changed', 'ticket.imported') "
     "and e.writer <> %s and e.recorded_at > %s and (e.ticket_id <> %s or e.seq > %s) and ("
@@ -947,11 +948,12 @@ REPORTED = (
     "     where p.ticket_id = e.ticket_id and p.seq < e.seq and p.kind in ('ticket.created', 'ticket.imported', 'ticket.changed')"
     "     and coalesce(p.payload->'set', p.payload->'fields') ? 'status' order by p.seq desc limit 1))"
     " or (jsonb_typeof(coalesce(e.payload->'set', e.payload->'fields')->'evidence') = 'array'"
-    "   and jsonb_array_length(coalesce(e.payload->'set', e.payload->'fields')->'evidence') > 0"
-    "   and coalesce(e.payload->'set', e.payload->'fields')->'evidence'"
-    "   is distinct from (select coalesce(p.payload->'set', p.payload->'fields')->'evidence' from events p"
-    "     where p.ticket_id = e.ticket_id and p.seq < e.seq and p.kind in ('ticket.created', 'ticket.imported', 'ticket.changed')"
-    "     and coalesce(p.payload->'set', p.payload->'fields') ? 'evidence' order by p.seq desc limit 1))"
+    "   and exists (select 1 from jsonb_array_elements(coalesce(e.payload->'set', e.payload->'fields')->'evidence') x"
+    "     where not coalesce((select case when jsonb_typeof(coalesce(p.payload->'set', p.payload->'fields')->'evidence') = 'array'"
+    "                                then coalesce(p.payload->'set', p.payload->'fields')->'evidence' end from events p"
+    "       where p.ticket_id = e.ticket_id and p.seq < e.seq and p.kind in ('ticket.created', 'ticket.imported', 'ticket.changed')"
+    "       and coalesce(p.payload->'set', p.payload->'fields') ? 'evidence' order by p.seq desc limit 1), '[]'::jsonb)"
+    "       @> jsonb_build_array(x)))"
     ") limit 1")
 
 
