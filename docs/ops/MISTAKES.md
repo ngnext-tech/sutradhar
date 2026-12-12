@@ -865,3 +865,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: it was printed to stderr; the laptop's runner is started by pythonw.exe with --log, has no stderr, and wrote nothing; and the & form added for PowerShell was read for every shell, though bash runs nothing for it.
 - Wrong model: "stderr is the log"; each install writes its log its own way. And "a form one shell needs is harmless elsewhere".
 - Rule: say a thing through the component's own log function, and test it with that install's way of logging; read a shell's syntax only for that shell.
+
+## 2026-12-12: a test run that ended part way read as one that passed
+
+- Expected: the full suite runs to its summary every time.
+- Happened: a test ran the check in the test process; the check's 22-second time limit then ended the whole process, so later runs stopped part way with no summary, and a run whose output was cut short looked like one with nothing to report.
+- Wrong model: "no failure shown means none"; a test run is read by its summary line, and a missing one is a failure of its own.
+- Rule: read the suite's summary and exit code, never the dots; a guard that ends its process is never started inside the test process without a limit set for it.
