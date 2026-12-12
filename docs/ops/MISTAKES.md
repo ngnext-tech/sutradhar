@@ -774,3 +774,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: queued changes were applied to the ticket map that also held the page's own marks (_seq, _seen), so an agent's queued set of _seq rewrote the version his Answer carried.
 - Wrong model: "a change sets fields of the ticket"; any key it names is set.
 - Rule: apply outside input only to the keys it may set; keep a page's own marks where input cannot reach them.
+
+## 2026-12-12: an approval checked when given, not when acted on
+
+- Expected: his Answer acts on the question he read.
+- Happened: the Answer was checked against the ticket's version when he gave it; the job waited for a runner, an agent changed the question meanwhile, and the runner acted on his Yes against the ticket as it then stood. A ticket closed after the claim still had the job run.
+- Wrong model: "checked at the door is checked"; time passes between the approval and the act.
+- Rule: check an approval again where it is used, against the same identity it was given on.
+
+## 2026-12-12: a proof that a command was refused, read from text that only names it
+
+- Expected: the stand-in's mark means the test command would have run.
+- Happened: first any call, then the nonce, then four substrings were taken for the command; each time a command that only printed it passed.
+- Wrong model: "the words are there, so the command is there"; text that names a command is not a command.
+- Rule: recognise a command as the shell would run it (program, flag, argument, at a command's start), never by what it contains.

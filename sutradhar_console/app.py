@@ -871,7 +871,7 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
     if not t:
         return {}
     # An earlier answer's job not yet started carries his earlier words and their mode (a question answered only, or
-    # work to do): it is replaced by this one, which reads the whole log, never left to stand for it. Other work
+    # work to do): it is replaced by this one (shown the ticket's last eight log lines), never left to stand for it. Other work
     # waiting on the ticket (an agent's call) keeps its own instruction and permissions and does not take his answer.
     for old in c.execute("update jobs set state = 'cancelled' where state = 'queued' and created_by = 'owner' "
                          "and ticket_id = %s and payload ? 'answer' returning id, agent", (tid,)).fetchall():

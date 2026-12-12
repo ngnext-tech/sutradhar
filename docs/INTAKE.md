@@ -82,7 +82,8 @@ the page's script runs; on the standby it is then one signed write, whatever is 
 limit, to be lifted in 0.9.85) the forms carry no submission id, on either console: the same form sent again after a
 lost response is a second write, and can start a second job (on the main console, once the first job has ended with the
 ticket still open; on the standby, once a runner has taken the first). A new Answer while the job of his earlier one has not started
-replaces that job, and the new job reads the whole log, his earlier words included. Known limit, to be lifted in 0.9.85:
+replaces that job; the new job is shown the ticket's last eight log lines, which hold his earlier words unless more
+than eight entries came after them (it can read the rest with `sut ticket`), and is not told them otherwise. Known limit, to be lifted in 0.9.85:
 when the new Answer is a question, the replacing job only answers it, so the earlier go-ahead waits for his
 next word. Closing the ticket (**Drop**, **Already done**, or anyone's closing) before the job his Answer started has
 begun cancels that job, and the ticket says so; a runner never takes such a job. The same holds for the other way
@@ -135,6 +136,11 @@ for days.
 - A job his Answer started whose agent's runner is away waits for that runner; until it takes the job, the ticket
   stays open and off his Waiting list, and nothing brings it back sooner. The sweep brings a ticket back only for a
   job that has ended while other work on the ticket was not moving. Known limit, to be lifted in 0.9.85.
+- Who "last worked" a ticket counts a job that was claimed and failed before its model started: a call another
+  writer queued on the ticket for agent B, failing at once, makes his next Answer go to B. Known limit, to be lifted
+  in 0.9.85.
+- On the main console, a Yes to a new question sent while the job of his previous Yes still runs can be answered
+  "Already sent" before the new version is checked. Known limit, to be lifted in 0.9.85.
 - A ticket taken off a queued chat turn's binding stays among that turn's links (set when it was queued), so new work on
   the ticket waits for the turn, even while the turn's runner is away. Known limit, to be lifted in 0.9.85.
 
