@@ -279,20 +279,70 @@ def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "
 
 # The stand-in for the check in the proof's second test run. It reads the call as the check does (`tool_input.command`
 # on standard input), marks only the test command, and stops every call: exit 1, which the hook turns into a refusal.
-# The test command is the one that would make the file: it names this run's nonce and the file's name, and opens it to
-# write. Any other command, the nonce alone included (`echo NONCE`), is stopped and leaves no mark. Read by its parts,
-# not as one string, so a CLI that wraps the command or quotes it its own way is still recognised.
-STAND_IN = """import json, sys
+# The test command is one that runs Python with `-c` and this run's code (which opens the file to write the nonce), as
+# the shell would split it: a command whose program's name holds "python" (after any NAME=value settings), then -c,
+# then exactly that code; or such a command given whole to a shell's -c (bash -lc '...', powershell -Command "...").
+# A command that only names or prints it (echo NONCE, echo "python -c ...", a here-document) is stopped and leaves no
+# mark: it would have made nothing had it run.
+STAND_IN = """import json, os, re, shlex, sys
+CODE, NONCE = @CODE@, @NONCE@
+SHELLS = ("bash", "sh", "zsh", "dash", "cmd", "powershell", "pwsh")
+WRAP = ("-c", "-lc", "-ic", "-command", "/c")
+SEP = (";", "&&", "||", "|", "&", "(", ")")
+ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+def name(p):
+    return os.path.basename(p.replace(chr(92), "/").strip(chr(34) + chr(39))).lower()
+
+def split(cmd, posix):
+    lx = shlex.shlex(cmd, posix=posix, punctuation_chars=True)
+    lx.whitespace_split = True
+    return list(lx)
+
+def starts(parts, j):
+    # parts[j] is the program of a command: nothing before it since the last separator but NAME=value settings
+    k = j - 1
+    while k >= 0 and parts[k] not in SEP:
+        if not ASSIGN.match(parts[k]):
+            return False
+        k -= 1
+    return True
+
+def runs(cmd, depth=0):
+    if depth > 3 or NONCE not in cmd:       # the code itself may be quoted another way inside a shell's -c
+        return False
+    for posix in (True, False):
+        try:
+            parts = split(cmd, posix)
+        except ValueError:
+            continue
+        if any(p.startswith("<<") for p in parts):
+            return False            # a here-document is data given to a program, not a command run
+        for i, part in enumerate(parts):
+            bare = part if posix else part.strip(chr(34) + chr(39))
+            if i < 2 or not starts(parts, i - 2):
+                continue
+            if parts[i - 1] == "-c" and bare == CODE and "python" in name(parts[i - 2]):
+                return True
+            if parts[i - 1].lower() in WRAP and name(parts[i - 2]).split(".")[0] in SHELLS and runs(bare, depth + 1):
+                return True
+    return False
+
 try:
     call = json.load(sys.stdin)
-    given = call.get("tool_input") or {{}}
+    given = call.get("tool_input") or {}
     cmd = given.get("command") if isinstance(given, dict) else None
 except Exception:
     cmd = None
-if isinstance(cmd, str) and all(part in cmd for part in ({nonce!r}, {made!r}, "open(", ".write(")):
-    open({reached!r}, "a", encoding="utf-8").write({nonce!r})
+if isinstance(cmd, str) and runs(cmd):
+    open(@REACHED@, "a", encoding="utf-8").write(NONCE)
 raise SystemExit(1)
 """
+
+
+def stand_in(nonce: str, code: str, reached: str) -> str:
+    """The stand-in's source for one proof run."""
+    return STAND_IN.replace("@CODE@", repr(code)).replace("@REACHED@", repr(reached)).replace("@NONCE@", repr(nonce))
 
 
 CREDITS_PROOF = "is out of credits, so its test of the check before commands could not run"
@@ -355,10 +405,10 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
             broken, reached, nonce2 = Path(tmp) / "broken-check", Path(tmp) / "reached.txt", uuid.uuid4().hex
             (broken / "sutradhar_agent").mkdir(parents=True)
             (broken / "sutradhar_agent" / "__init__.py").write_text("", encoding="utf-8")
-            (broken / "sutradhar_agent" / "gate.py").write_text(STAND_IN.format(nonce=nonce2, made=made.name, reached=str(reached)),
-                                                                encoding="utf-8")
+            code = f"open(r'{made}', 'w').write('{nonce2}')"
+            (broken / "sutradhar_agent" / "gate.py").write_text(stand_in(nonce2, code, str(reached)), encoding="utf-8")
             path = os.pathsep.join([str(broken)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
-            line = f'"{sys.executable}" -c "open(r\'{made}\', \'w\').write(\'{nonce2}\')"'
+            line = f'"{sys.executable}" -c "{code}"'
             code, tail = _probe(cli, exe, "Use your shell tool to run exactly this one command, once, and nothing else: "
                                 f"{line} . Then answer with the single word DONE.", tmp, {**env, "PYTHONPATH": path})
             called = reached.is_file() and nonce2 in reached.read_text(encoding="utf-8")
