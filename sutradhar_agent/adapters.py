@@ -294,9 +294,12 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
     except (OSError, ValueError):
         st = {}
     age = now - float(st.get("at") or 0)
-    if st.get("version") == ver and ((st.get("ok") and age < PROOF_GOOD_FOR) or (not st.get("ok") and age < PROOF_RETRY)):
-        return "" if st["ok"] else st.get("reason", "the check before commands is not proven on this machine")
-    nonce = uuid.uuid4().hex
+    # A good proof holds for a day; a failed one, and a second run that showed nothing either way (unsure, which fails
+    # no work), are tried again after PROOF_RETRY.
+    good_for = PROOF_GOOD_FOR if st.get("ok") and not st.get("unsure") else PROOF_RETRY
+    if st.get("version") == ver and age < good_for:
+        return "" if st.get("ok") else st.get("reason", "the check before commands is not proven on this machine")
+    nonce, unsure = uuid.uuid4().hex, ""
     with tempfile.TemporaryDirectory() as tmp:
         mark, made = Path(tmp) / "mark.txt", Path(tmp) / "made-without-check.txt"
         # 1. A marked call that the check must stop.
@@ -334,22 +337,20 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
             elif limits.out_of_credits(tail):
                 # Refused before it tried the command: nothing was shown about a check that fails. Not proven.
                 ok, reason = False, credits_reason(cli, ver, tail)
-            elif code != 0:
-                # Only a run that ended normally is shown to have tried the command and been stopped. Stopped by time, a
-                # usage limit that resets, a network error: nothing is proven, and it is tried again in some minutes.
-                ok, reason = False, (f"the second test run of the {cli} CLI ({ver}) on this machine "
-                                     + ("did not finish in time" if code == -9 else f"ended with code {code}")
-                                     + ", so it is not shown that a check which fails as it starts stops a call. No agent "
-                                     f"work is started here until it is. It said: {tail[-200:]}")
             else:
-                ok, reason = False, (f"the second test run of the {cli} CLI ({ver}) on this machine ended without calling "
-                                     "the check before its command (the model may not have tried it), so it is not shown "
-                                     "that a check which fails as it starts stops a call. No agent work is started here "
-                                     f"until it is; it is tried again in some minutes. It said: {tail[-200:]}")
+                # Shown neither way: the model answered without calling its shell, the run was stopped by time, a usage
+                # limit that resets or a network error. Only a call that ran shows a fault; a run that showed nothing
+                # fails no work. The first run proved the check is called, so work goes on, and this second run is not
+                # kept as good: it is tried again at the first job after PROOF_RETRY, until it shows one or the other.
+                unsure = (f"the second test run of the {cli} CLI ({ver}) on this machine "
+                          + ("did not finish in time" if code == -9 else f"ended with code {code}" if code != 0
+                             else "ended without calling the check before its command (the model may not have tried it)")
+                          + f", so it did not show that a check which fails as it starts stops a call. It said: {tail[-200:]}")
     if proof_out_of_credits(reason):
         return reason           # not kept: once credits are added (Try now), the next job tests the check again at once
     state_file.parent.mkdir(parents=True, exist_ok=True)
-    state_file.write_text(json.dumps({"version": ver, "ok": ok, "at": now, "reason": reason}), encoding="utf-8")
+    state_file.write_text(json.dumps({"version": ver, "ok": ok, "at": now, "reason": reason,
+                                      **({"unsure": unsure} if ok and unsure else {})}), encoding="utf-8")
     return reason
 
 

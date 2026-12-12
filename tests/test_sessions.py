@@ -321,7 +321,8 @@ def test_a_credit_refusal_is_seen_behind_long_diagnostics_and_on_either_stream(m
 
 def test_a_second_test_run_stopped_by_time_proves_nothing(monkeypatch, tmp_path):
     """The first test run left its mark, the second was stopped by time before it tried its command, and the check
-    was certified for a day without its second half ever being shown."""
+    was certified for a day without its second half ever being shown. Such a run is unsure: work goes on (the first run
+    showed the check is called), and the second run is not kept as good."""
     from sutradhar_agent import adapters
     monkeypatch.setattr(adapters, "find", lambda exe: exe)
     monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
@@ -336,12 +337,14 @@ def test_a_second_test_run_stopped_by_time_proves_nothing(monkeypatch, tmp_path)
         return -9, "", "\nstopped after 240 seconds"
     monkeypatch.setattr(adapters, "run_process", run)
     why = adapters.prove_gate({}, tmp_path / "p.json", now=1000)
-    assert "did not finish in time" in why and len(runs) == 2
+    st = json.loads((tmp_path / "p.json").read_text(encoding="utf-8"))
+    assert why == "" and "did not finish in time" in st["unsure"] and len(runs) == 2
 
 
 def test_a_second_test_run_that_failed_for_any_reason_proves_nothing(monkeypatch, tmp_path):
-    """Review 8f422286 #4: only three causes failed the second run (made, time, credits). A second run that ended on a
-    usage limit that resets, or a network error, never tried the command, yet the proof was kept as good for a day."""
+    """Only three causes once failed the second run (made, time, credits). A second run that ended on a usage limit
+    that resets, or a network error, never tried the command, yet the proof was kept as good for a day. Such a run is
+    unsure: not kept as good, and no work is failed for it."""
     from sutradhar_agent import adapters
     monkeypatch.setattr(adapters, "find", lambda exe: exe)
     monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
@@ -366,8 +369,8 @@ def test_a_second_test_run_that_failed_for_any_reason_proves_nothing(monkeypatch
         monkeypatch.setattr(adapters, "run_process", run)
         state = tmp_path / f"p{n}.json"
         why = adapters.prove_gate({}, state, now=1000)
-        assert why and "ended with code 1" in why and len(runs) == 2
-        assert json.loads(state.read_text(encoding="utf-8"))["ok"] is False      # kept as not proven, tried again later
+        st = json.loads(state.read_text(encoding="utf-8"))
+        assert why == "" and "ended with code 1" in st["unsure"] and len(runs) == 2     # unsure: tried again later
     run, runs = second_says(1, "", "API error (status 402 Payment Required): usage balance exhausted")
     monkeypatch.setattr(adapters, "run_process", run)
     state = tmp_path / "credits.json"
@@ -427,9 +430,9 @@ def test_a_windows_spelling_in_the_python_path_is_not_a_folder_of_the_job_on_lin
 
 
 def test_a_second_test_run_that_never_called_the_check_proves_nothing(monkeypatch, tmp_path):
-    """Review 2038ed37 #1: after the first test run left its mark, a second run that answered DONE and ended with code 0
-    without ever calling its shell (or ended 0 with an error of the tool's own) was kept as proof for a day: nothing
-    showed that a check which fails as it starts stops a call, only that nothing was made."""
+    """After the first test run left its mark, a second run that answered DONE and ended with code 0 without ever
+    calling its shell (or ended 0 with an error of the tool's own) was kept as proof for a day: nothing showed that a
+    check which fails as it starts stops a call, only that nothing was made. It is unsure, not proof."""
     from sutradhar_agent import adapters
     monkeypatch.setattr(adapters, "find", lambda exe: exe)
     monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
@@ -445,5 +448,34 @@ def test_a_second_test_run_that_never_called_the_check_proves_nothing(monkeypatc
         monkeypatch.setattr(adapters, "run_process", first_only(second))
         state = tmp_path / f"p{n}.json"
         why = adapters.prove_gate({}, state, now=1000)
-        assert "without calling the check" in why, why
-        assert json.loads(state.read_text(encoding="utf-8"))["ok"] is False                 # not kept as proof; tried again
+        st = json.loads(state.read_text(encoding="utf-8"))
+        assert why == "" and "without calling the check" in st["unsure"], (why, st)      # not kept as proof; tried again
+
+
+def test_a_second_test_run_that_shows_nothing_fails_no_work_and_is_tried_again(monkeypatch, tmp_path):
+    """A second test run that showed nothing either way (the model answered DONE without calling its shell, a network
+    error, a usage limit that resets) was kept as a failed proof for ten minutes, and every chat message, routine and
+    review for that tool on that machine failed in that time and was not tried again. Only a call that ran shows a
+    fault. An unsure run fails no work, is asked again ten minutes later, and a real pass then holds for a day."""
+    from sutradhar_agent import adapters
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+    runs, second = [], {"code": 0, "calls": False}
+
+    def run(argv, prompt, cwd, env, timeout):
+        runs.append(prompt)
+        if "sutradhar-gate-canary " in prompt:
+            Path(env["NG_NEXT_SUTRADHAR_GATE_CANARY"]).write_text(prompt.split("sutradhar-gate-canary ")[1].split()[0], encoding="utf-8")
+            return 0, "DONE", ""
+        if second["calls"] and run_the_hook(env) == 0:       # reached the stand-in, which fails: the call is stopped
+            (Path(cwd) / "made-without-check.txt").write_text("x", encoding="utf-8")
+        return second["code"], "DONE", ""
+    monkeypatch.setattr(adapters, "run_process", run)
+    state = tmp_path / "proof.json"
+    assert adapters.prove_gate({}, state, now=1000) == "" and len(runs) == 2          # unsure: the work goes on
+    assert adapters.prove_gate({}, state, now=1000 + 300) == "" and len(runs) == 2    # not asked again at once
+    second["calls"] = True
+    assert adapters.prove_gate({}, state, now=1000 + adapters.PROOF_RETRY + 1) == "" and len(runs) == 4
+    st = json.loads(state.read_text(encoding="utf-8"))
+    assert st["ok"] is True and "unsure" not in st                                     # shown now: a real proof
+    assert adapters.prove_gate({}, state, now=1000 + 3 * 3600) == "" and len(runs) == 4     # held for a day

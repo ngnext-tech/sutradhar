@@ -606,3 +606,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: a job queued two minutes after a long one on the same ticket was aged from its creation; when the long one ended fifteen minutes later, the queued one already looked ten minutes old and unwanted, and the ticket went to the owner just as it started. A job put back after its runner went quiet kept its creation time the same way.
 - Wrong model: "a queued job's time is when it was queued"; a job cannot start while a connected one runs, so its wait begins when that one ends, or when it was put back.
 - Rule: "waiting too long" is measured from when the thing could first have happened, never from when it was asked for.
+
+## 2026-12-12: a proof that could not tell failed the work it was guarding
+
+- Expected: the check's proof stops work only when it has shown a fault.
+- Happened: once the second test run needed positive evidence to pass, every run that showed nothing (the model answered DONE without calling its shell, a network error, a usage limit) was kept as a failed proof for ten minutes, and every job for that tool on that machine failed in that time and was not tried again.
+- Wrong model: "not proven" and "shown broken" were one state; the first run had already shown the check is called.
+- Rule: a check has three outcomes, pass, fail and unsure; only a shown fault stops the work, and unsure only shortens the time before the check is asked again.
