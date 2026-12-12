@@ -452,7 +452,20 @@ def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Resul
                   seen.get("limit"), seen.get("windows") or [], seen.get("model") or "", own.strip()[-800:])
 
 
-CODEX_OWN = re.compile(r"^ERROR: .*$", re.M)     # codex's own error lines; its session output carries the work's
+def codex_own(code: int, err: str, out: str) -> str:
+    """Codex's own report of why it stopped: the ERROR lines it ends its output with (after them only its "tokens used"
+    count). Its output also carries the work's (a command's output, a failing test's lines), which can hold an
+    "ERROR: ..." line of its own anywhere above; only the closing ones are codex's. A run stopped by the runner's time
+    limit (-9) said nothing of its own: its last line is whatever the work printed."""
+    if code == -9:
+        return ""
+    lines = [ln.rstrip() for ln in f"{err or ''}\n{out or ''}".splitlines()]
+    while lines and (not lines[-1].strip() or re.fullmatch(r"tokens used.*|[\d,]+", lines[-1].strip())):
+        lines.pop()
+    own = []
+    while lines and lines[-1].startswith("ERROR: "):
+        own.insert(0, lines.pop())
+    return "\n".join(own)
 
 
 def run_codex(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
@@ -471,7 +484,7 @@ def run_codex(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result
     m = re.search(r"tokens used\s*\n?\s*([\d,]+)", (err or "") + "\n" + (out or ""))
     usage = {"tokens": int(m.group(1).replace(",", ""))} if m else None
     seen = limits.codex((err or "") + "\n" + (out or ""), profile.model)
-    own = "\n".join(CODEX_OWN.findall(f"{err or ''}\n{out or ''}"))
+    own = codex_own(code, err, out)
     return Result(code == 0 and bool(text) and not seen.get("limit"), text, code, sid, "", (err or out).strip()[-800:], usage,
                   seen.get("limit"), seen.get("windows") or [], seen.get("model") or "", own[-800:])
 

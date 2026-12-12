@@ -300,7 +300,8 @@ def test_a_credits_message_in_the_work_is_not_the_tools_account(data, work):
 
 
 def test_each_cli_keeps_its_own_complaint_apart_from_the_work(monkeypatch, tmp_path):
-    """What each adapter gives as the CLI's own report: codex's ERROR lines, not its session output; claude's result
+    """What each adapter gives as the CLI's own report: codex's closing ERROR lines, not an ERROR line of the work's in
+    its session output; claude's result
     only when its record says error; grok's error field and stderr, not the model's text."""
     from sutradhar_agent import adapters, profiles
     work = "exec pytest\nFAILED test_pay - API error (status 402 Payment Required): usage balance exhausted"
@@ -309,6 +310,13 @@ def test_each_cli_keeps_its_own_complaint_apart_from_the_work(monkeypatch, tmp_p
     res = adapters.run_codex(profiles.Profile(name="x", cli="codex"), "go", str(tmp_path), {}, 60)
     assert res.said == "ERROR: Your workspace is out of credits." and "402" in res.error
     monkeypatch.setattr(adapters, "run_process", lambda *a, **k: (1, "", work))
+    assert adapters.run_codex(profiles.Profile(name="x", cli="codex"), "go", str(tmp_path), {}, 60).said == ""
+    # A failing test's own "ERROR:" line in the session output is the work's, not codex's: only the closing ones count.
+    printed = "exec pytest\nERROR: API error (status 402 Payment Required)\n1 failed in 0.2s\ncodex\nThe test failed.\ntokens used\n9,120"
+    monkeypatch.setattr(adapters, "run_process", lambda *a, **k: (1, "", printed))
+    assert adapters.run_codex(profiles.Profile(name="x", cli="codex"), "go", str(tmp_path), {}, 60).said == ""
+    stopped = "exec pytest\nERROR: API error (status 402 Payment Required): usage balance exhausted"
+    monkeypatch.setattr(adapters, "run_process", lambda *a, **k: (-9, "", stopped))      # cut off by the time limit
     assert adapters.run_codex(profiles.Profile(name="x", cli="codex"), "go", str(tmp_path), {}, 60).said == ""
     answer = json.dumps({"type": "result", "is_error": False, "result": work})
     monkeypatch.setattr(adapters, "run_process", lambda *a, **k: (0, answer, ""))
