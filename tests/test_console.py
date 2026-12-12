@@ -5237,6 +5237,40 @@ def test_a_reply_bound_to_two_tickets_is_not_handed_out_while_one_is_closed(site
     assert runner.outcome_part({**told, "ticket_id": None}, told["payload"]) == ""
 
 
+def test_a_job_taken_back_while_its_check_was_proven_is_not_run(site, monkeypatch):
+    """The proof of the check can take minutes; nothing said the job was alive meanwhile, the sweep put it back, another
+    runner could take it, and the first went on and ran it too: the same approved work twice. The claim is kept alive
+    while the check is proven, and a runner whose claim the server no longer holds does not start the model."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    from sutradhar_agent import adapters, runner
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "deploy"})
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    assert got and got["id"] == str(jid)
+    beats = []
+    monkeypatch.setattr(runner, "BEAT_SECONDS", 0.05)
+
+    def slow_proof(cli):
+        with console.S.pool.connection() as c:
+            first = c.execute("select heartbeat_at from jobs where id = %s", (jid,)).fetchone()["heartbeat_at"]
+        time.sleep(0.4)
+        with console.S.pool.connection() as c:
+            beats.append(c.execute("select heartbeat_at from jobs where id = %s", (jid,)).fetchone()["heartbeat_at"] > first)
+            # then the sweep puts it back anyway (its runner looked quiet): the claim is no longer this runner's
+            c.execute("update jobs set state = 'queued', claimed_by = null where id = %s", (jid,))
+        return ""
+    monkeypatch.setattr(runner, "gate_unproven", slow_proof)
+    ran = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda *a, **k: ran.append(a) or adapters.Result(True, "Done.", 0))
+    runner.handle(got, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        state = c.execute("select state from jobs where id = %s", (jid,)).fetchone()["state"]
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert beats == [True] and ran == [] and state == "queued"
+
+
 def test_a_turn_whose_every_bound_ticket_closed_after_the_claim_is_not_run(site, monkeypatch, tmp_path):
     """A runner took his "yes" bound to one ticket; the ticket closed before the prompt was built. The runner took the
     binding off and went on with "yes" as an ordinary chat turn, in a session that may already know what it approved.

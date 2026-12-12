@@ -734,6 +734,9 @@ def own_report(res) -> str:
     return str(res.error or "") if said is None else str(said)
 
 
+BEAT_SECONDS = 30          # how often a running job, and a job whose check is being proven, says it is alive
+
+
 def limit_of(res) -> dict | None:
     """The usage limit a failed run met, as its CLI reported it or as its own words say; marked "credits" when the
     account is out of credits, which does not pass by itself. None when the failure was no limit. One reading for
@@ -1124,7 +1127,21 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         # question); the check still lets only that step through.
         log(f"job {jid[:8]} is a step the owner approved: {pr.cli} with write access for this run, not {pr.mode}")
         pr = dataclasses.replace(pr, mode=WRITE_MODE.get(pr.cli, ""))
-    unproven = gate_unproven(pr.cli)   # no agent work unless the check is shown to be called by this CLI
+    # No agent work unless the check is shown to be called by this CLI. Its test runs can take minutes: the claim is
+    # kept alive meanwhile, so the sweep does not put the job back and hand it to another runner while it is proven.
+    proving = threading.Event()
+
+    def keep_claim() -> None:
+        while not proving.wait(BEAT_SECONDS):
+            try:
+                api.call("POST", f"/api/jobs/{jid}/heartbeat")
+            except (ApiError, Offline):
+                pass
+    threading.Thread(target=keep_claim, daemon=True).start()
+    try:
+        unproven = gate_unproven(pr.cli)
+    finally:
+        proving.set()
     if unproven and held_for_credits(api, jid, pr.cli, pr.model, unproven):
         return
     if unproven:
@@ -1179,7 +1196,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     stop = threading.Event()
 
     def beat() -> None:
-        while not stop.wait(30):
+        while not stop.wait(BEAT_SECONDS):
             try:
                 api.call("POST", f"/api/jobs/{jid}/heartbeat")
             except (ApiError, Offline):
@@ -1241,9 +1258,15 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         prompt = again(ask, p, pr, job)
         log(f"job {jid[:8]} continues the {pr.cli} session {str(st['session'])[:8]} of {thread}")
     try:
-        api.call("POST", f"/api/jobs/{jid}/heartbeat", {"cwd": cwd})
+        mine = api.call("POST", f"/api/jobs/{jid}/heartbeat", {"cwd": cwd})
     except (ApiError, Offline):
-        pass
+        mine = None             # not known: the server cannot be asked, and the work goes on as before
+    if isinstance(mine, dict) and mine.get("ok") is False:
+        # The server no longer counts this job as claimed by this runner (put back after a heartbeat went missing,
+        # cancelled, or taken by another runner): running it now could do the same work twice.
+        stop.set()
+        log(f"job {jid[:8]} is no longer this runner's claim; not run")
+        return
     log(f"job {jid[:8]} {job['kind']} for {agent} via {pr.cli} in {cwd}" + (f" ({why})" if cwd != home else ""))
     try:
         res = run(pr, prompt, cwd, env, timeout)
