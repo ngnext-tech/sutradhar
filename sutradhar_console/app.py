@@ -1007,9 +1007,13 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
             waits_on(c, jid, tid, False)
             # It put the ticket in his hands itself, perhaps in neutral words ("please check the result"), and gave the
             # draft only in its final answer: that answer is read for something outbound too, as any ticket put in his
-            # hands is. Once per ticket and job: not when a fresh reader was already asked for it since the job began.
+            # hands is, whatever the ticket's status is by now (he may have answered already). Once per ticket and job:
+            # not when a fresh reader was already asked for it since the job began.
             reviewer = proof.reviewer()
-            if t["status"] == "waiting-owner" and said and reviewer in profiles.all_profiles() and reviewer != j["agent"] \
+            put = c.execute("select 1 from events where ticket_id = %s and kind = 'ticket.changed' and writer = %s "
+                            "and payload->'set'->>'status' = 'waiting-owner' and recorded_at > %s and seq > %s limit 1",
+                            (tid, j["agent"] or "", since, after if made_for.get("ticket") == tid else 0)).fetchone()
+            if put and said and reviewer in profiles.all_profiles() and reviewer != j["agent"] \
                     and proof.is_outbound(said) and not c.execute(
                         "select 1 from jobs where ticket_id = %s and agent = %s and payload->>'review' = 'true' "
                         "and created_at >= %s limit 1", (tid, reviewer, since)).fetchone():

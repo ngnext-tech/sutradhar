@@ -5161,6 +5161,27 @@ def test_a_draft_in_the_final_answer_is_read_when_the_agent_put_the_ticket_in_hi
         t = c.execute("select status from tickets where id = 'T-0878'").fetchone()
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert t["status"] == "waiting-owner" and [r["agent"] for r in asked] == ["reviewer"]
+    # He answers before the job ends: the ticket is open again, and the draft is still read.
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-0879", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0879", status="open", title="Quarterly numbers", next_step="Carry on")})
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0879", runner="runner-t",
+                                payload={"instruction": "finish it"})
+
+    def answered_meanwhile(pr, prompt, cwd, env, t):
+        helper.event("T-0879", "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
+                                                           "next_step": "Please check the result"}})
+        with console.S.pool.connection() as c:
+            store.append(c, console.S.owner, "T-0879", "ticket.changed", {"set": {"status": "open", "waiting_on": ""}, "note": "ok"})
+        return adapters.Result(True, draft, 0)
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", answered_meanwhile)
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == str(jid)
+    runner.handle(job, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        asked = c.execute("select agent from jobs where ticket_id = 'T-0879' and payload->>'review' = 'true'").fetchall()
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert [r["agent"] for r in asked] == ["reviewer"]
 
 
 def test_closing_a_ticket_stops_a_chat_reply_bound_to_it(site):
