@@ -20,6 +20,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -83,24 +84,101 @@ def find(exe: str) -> str:
     return p
 
 
-def run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int) -> tuple[int, str, str]:
+RUNNING: dict = {}          # job id -> the process a run of it started, so the owner's Stop can end it
+STOPPED: set = set()        # job ids whose process the owner stopped
+_RUNNING_LOCK = threading.Lock()
+
+
+def _kill_tree(p: subprocess.Popen) -> None:
+    """The process and everything it started: a CLI's own children (a test run, a build) must not outlive it."""
+    try:
+        if os.name == "posix":
+            os.killpg(p.pid, signal.SIGKILL)
+        else:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+    except (OSError, ProcessLookupError):
+        pass
+
+
+def stop_job(job_id: str) -> bool:
+    """The owner pressed Stop on a running job: its process tree ends now, and the run reports "stopped by the owner".
+    False when no process of that job runs here."""
+    with _RUNNING_LOCK:
+        p = RUNNING.get(job_id)
+        if p is None or p.poll() is not None:
+            return False
+        STOPPED.add(job_id)
+    _kill_tree(p)
+    return True
+
+
+def run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int | None) -> tuple[int, str, str]:
+    """Runs one CLI. `timeout` 0 or None: no time limit (the setting job_timeout_seconds, "none"); the owner can still
+    stop it (`stop_job`, by the job named in NG_NEXT_SUTRADHAR_JOB)."""
     kw = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
               cwd=cwd, env=env, text=True, encoding="utf-8", errors="replace")
     if os.name == "posix":
         kw["start_new_session"] = True
     else:
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+    job = str((env or {}).get("NG_NEXT_SUTRADHAR_JOB") or "")
     p = subprocess.Popen(argv, **kw)
+    if job:
+        with _RUNNING_LOCK:
+            RUNNING[job] = p
     try:
-        out, err = p.communicate(prompt, timeout=timeout)
-        return p.returncode, out, err
+        out, err = p.communicate(prompt, timeout=timeout if timeout and timeout > 0 else None)
+        code = p.returncode
     except subprocess.TimeoutExpired:
-        if os.name == "posix":
-            os.killpg(p.pid, signal.SIGKILL)
-        else:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+        _kill_tree(p)
         out, err = p.communicate()
         return -9, out, (err or "") + f"\nstopped after {timeout} seconds"
+    finally:
+        if job:
+            with _RUNNING_LOCK:
+                if RUNNING.get(job) is p:
+                    RUNNING.pop(job, None)
+    if job and job in STOPPED:
+        STOPPED.discard(job)
+        return -15, out, (err or "") + "\nstopped by the owner"
+    return code, out, err
+
+
+def claude_transcript(cwd: str, sid: str) -> Path:
+    """Where claude writes the session `sid` started in `cwd`."""
+    slug = "".join(c if c.isalnum() else "-" for c in str(Path(cwd).resolve()))
+    return Path.home() / ".claude" / "projects" / slug / f"{sid}.jsonl"
+
+
+def last_step(transcript: Path, most: int = 160) -> str:
+    """What a claude session is doing now, from the end of its transcript: its last tool call (the tool and what it was
+    given: a command, a file, a pattern) or else the start of its last words. "" when nothing can be read yet."""
+    try:
+        with open(transcript, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 262144))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+    for line in reversed(lines):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        msg = d.get("message") if isinstance(d, dict) else None
+        if d.get("type") != "assistant" or not isinstance(msg, dict) or not isinstance(msg.get("content"), list):
+            continue
+        for part in reversed(msg["content"]):
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "tool_use":
+                inp = part.get("input") if isinstance(part.get("input"), dict) else {}
+                what = next((str(inp[k]) for k in ("description", "command", "file_path", "pattern", "path", "url", "prompt")
+                             if inp.get(k)), "")
+                return " ".join(f"{part.get('name') or 'a tool'}: {what}".split())[:most]
+            if part.get("type") == "text" and str(part.get("text") or "").strip():
+                return " ".join(str(part["text"]).split())[:most]
+    return ""
 
 
 def gate_settings() -> dict:

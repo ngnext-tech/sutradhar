@@ -209,18 +209,29 @@ def held_not_failed(api: Client, jid: str, cli: str, model: str, unproven: str) 
     return held_for_credits(api, jid, cli, model, unproven) or held_for_limit(api, jid, cli, model, unproven)
 
 
-def keep_claim(api: Client, jid: str) -> threading.Event:
+def keep_claim(api: Client, jid: str, progress=None) -> threading.Event:
     """Says every BEAT_SECONDS that a claimed job is alive, so the sweep does not put it back and hand it to another
     runner, until the event it returns is set. The one place this is done: the proof of the check, a review from its
-    first step to its last, and a model's run all call it."""
+    first step to its last, and a model's run all call it. With `progress` (a function giving what the run is doing
+    now) each beat carries that step, for the owner to see; when the console answers that the owner pressed Stop, the
+    job's process tree is ended (`adapters.stop_job`)."""
     stop = threading.Event()
 
     def beat() -> None:
+        stopped = False
         while not stop.wait(BEAT_SECONDS):
             try:
-                api.call("POST", f"/api/jobs/{jid}/heartbeat")
+                step = progress() if progress else ""
+            except Exception:           # reading a transcript must never end the beat
+                step = ""
+            try:
+                got = api.call("POST", f"/api/jobs/{jid}/heartbeat", {"step": step} if step else None)
             except (ApiError, Offline):
-                pass
+                continue
+            if isinstance(got, dict) and got.get("stop") and not stopped:
+                stopped = adapters.stop_job(jid)
+                log(f"job {jid[:8]} stopped by the owner" if stopped else
+                    f"job {jid[:8]}: the owner pressed Stop, but no process of it runs here now")
     threading.Thread(target=beat, daemon=True).start()
     return stop
 
@@ -1368,7 +1379,6 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     rid = str(uuid.uuid4())
     api.call("POST", "/api/runs", {"id": rid, "job_id": jid, "ticket": job.get("ticket_id"), "agent": agent,
                                    "cli": pr.cli, "model": pr.model, "cwd": cwd})
-    stop = keep_claim(api, jid)
     env = adapters.child_env({
         "NG_NEXT_SUTRADHAR_WRITER": agent, "NG_NEXT_SUTRADHAR_URL": api.url, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable,
         "NG_NEXT_SUTRADHAR_JOB": jid, "NG_NEXT_SUTRADHAR_RUN": rid, "NG_NEXT_SUTRADHAR_THREAD": str(p.get("thread") or ""),
@@ -1423,6 +1433,11 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
         prompt = again(ask, p, pr, job)
         log(f"job {jid[:8]} continues the {pr.cli} session {str(st['session'])[:8]} of {thread}")
+    # What the run is doing now, read from its own session file, goes with each heartbeat (claude: the session's file
+    # is known before it starts; codex and grok name theirs only when they end, so they show no step).
+    sid = env.get("NG_NEXT_SUTRADHAR_RESUME") or env.get("NG_NEXT_SUTRADHAR_SESSION_ID") or ""
+    watch = adapters.claude_transcript(cwd, sid) if pr.cli == "claude" and sid else None
+    stop = keep_claim(api, jid, (lambda: adapters.last_step(watch)) if watch else None)
     if not still_mine(api, job, {"cwd": cwd}):
         # Not shown to be this runner's claim of this attempt (put back after a heartbeat went missing, cancelled,
         # taken again, by this runner too, or the server could not say): running it now could do the same work twice.

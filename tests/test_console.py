@@ -6200,3 +6200,44 @@ def test_a_request_from_work_whose_ticket_is_closed_starts_nothing_when_tapped(s
                   "needed) values (%s, 'post.code', %s, 'push', '{}', 'helper', %s, false, 1)", (keep, "e" * 64, other))
         assert console.stale_approvals(c) == 0
         c.execute("update approvals set state = 'withdrawn' where id = %s", (keep,))
+
+
+def test_the_owner_sees_what_a_long_job_is_doing_is_told_once_and_can_stop_it(site, monkeypatch):
+    """12 Dec 2026: the time limit on a job was lifted at the owner's word, on condition that he is told when one runs
+    long, sees what it is doing, and can interrupt it."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    client.post("/login", data={"password": "a long password"})
+    told = []
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: told.append((a, kw)))
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_LONG_JOB_MINUTES", "30")
+    tid = "T-0933"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", ticket=tid, payload={"instruction": "x"})
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+    beat = api.call("POST", f"/api/jobs/{jid}/heartbeat", {"step": "Bash: Run the suite"})
+    assert beat["ok"] and "stop" not in beat
+    page = client.get("/activity").text
+    assert "Now: Bash: Run the suite" in page and f'action="/jobs/{jid}/stop"' in page
+    with console.S.pool.connection() as c:
+        assert console.long_jobs(c) == 0                                  # 30 minutes have not passed
+        c.execute("update jobs set claimed_at = now() - interval '31 minutes' where id = %s", (jid,))
+        assert console.long_jobs(c) == 1 and console.long_jobs(c) == 0    # told once
+    text = str(told[-1][0])
+    assert "for 31 min" in text and "Now: Bash: Run the suite" in text and "press Stop" in text
+    r = client.post(f"/jobs/{jid}/stop", headers={"X-Requested-With": "fetch"})
+    assert r.json() == {"stopping": True}
+    assert client.post(f"/jobs/{jid}/stop", headers={"X-Requested-With": "fetch"}).json() == {"stopping": False}   # once
+    assert api.call("POST", f"/api/jobs/{jid}/heartbeat")["stop"] is True
+    assert "Stopping: its runner ends it" in client.get("/activity").text
+    with console.S.pool.connection() as c:
+        notes = [e["payload"]["text"] for e in c.execute("select payload from events where ticket_id = %s and kind = 'ticket.note'",
+                                                         (tid,)).fetchall()]
+    assert any("The owner stopped the running job" in n for n in notes), notes
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_LONG_JOB_MINUTES", "0")
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set result = result - 'long_told' where id = %s", (jid,))
+        assert console.long_jobs(c) == 0                                  # none: never told
+        c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))

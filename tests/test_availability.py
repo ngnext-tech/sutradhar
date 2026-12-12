@@ -145,3 +145,68 @@ def test_the_waits_between_test_calls_are_a_setting_checked_when_typed(monkeypat
     from sutradhar_console import availability
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_PROBE_MINUTES", "5, 10")
     assert [availability.wait_after(n) for n in range(4)] == [5, 10, 10, 10]
+
+
+# ---------------------------------------------------------------- long jobs: no limit, what they do now, Stop
+
+
+def test_a_run_with_no_time_limit_is_ended_with_everything_it_started_when_the_owner_stops_it():
+    import sys
+    import time
+    env = {**__import__("os").environ, "NG_NEXT_SUTRADHAR_JOB": "job-long-1"}
+    out = {}
+    code = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
+    t = threading.Thread(target=lambda: out.setdefault("r", adapters.run_process([sys.executable, "-c", code], "", ".", env, 0)))
+    started = time.time()
+    t.start()
+    for _ in range(100):
+        if "job-long-1" in adapters.RUNNING:
+            break
+        time.sleep(0.05)
+    assert adapters.stop_job("job-long-1") is True
+    t.join(20)
+    assert not t.is_alive() and time.time() - started < 20          # not the 60 seconds it asked for: no limit, but stopped
+    code_, _, err = out["r"]
+    assert code_ == -15 and "stopped by the owner" in err
+    assert "job-long-1" not in adapters.RUNNING and adapters.stop_job("job-long-1") is False
+
+
+def test_what_a_claude_run_is_doing_now_is_read_from_the_end_of_its_session_file(tmp_path):
+    import json
+    f = tmp_path / "s.jsonl"
+    rows = [{"type": "user", "message": {"content": "go"}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "Running the tests now."}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
+                                                           "input": {"command": "pytest -q tests", "description": "Run the suite"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "content": "..."}]}}]
+    f.write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n", encoding="utf-8")
+    assert adapters.last_step(f) == "Bash: Run the suite"
+    f.write_text(json.dumps(rows[1]) + "\n", encoding="utf-8")
+    assert adapters.last_step(f) == "Running the tests now."
+    assert adapters.last_step(tmp_path / "none.jsonl") == ""
+    assert adapters.claude_transcript(str(tmp_path), "abc").name == "abc.jsonl"
+
+
+def test_the_heartbeat_carries_the_step_and_a_stop_from_the_owner_ends_the_job(monkeypatch):
+    monkeypatch.setattr(runner, "BEAT_SECONDS", 0.01)
+    sent, stopped = [], []
+    monkeypatch.setattr(adapters, "stop_job", lambda jid: stopped.append(jid) or True)
+
+    class Api:
+        def call(self, method, path, data=None, timeout=30):
+            sent.append(data)
+            return {"ok": True, "attempts": 1, **({"stop": True} if len(sent) >= 2 else {})}
+    done = runner.keep_claim(Api(), "job-9", lambda: "Bash: Run the suite")
+    for _ in range(300):
+        if stopped:
+            break
+        threading.Event().wait(0.01)
+    done.set()
+    assert stopped == ["job-9"] and {"step": "Bash: Run the suite"} in sent
+
+
+def test_no_time_limit_is_a_setting_typed_in_words():
+    assert settings.parse("job_timeout_seconds", "none") == 0 and settings.parse("long_job_minutes", "never") == 0
+    assert settings.parse("long_job_minutes", "90") == 90
+    with pytest.raises(ValueError):
+        settings.parse("job_timeout_seconds", "forever")

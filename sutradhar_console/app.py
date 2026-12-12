@@ -202,6 +202,8 @@ def sweep(c, now: float) -> dict:
         did["gave_up"] += 1
     # His Answer's job not yet started on a ticket closed since by a way that did not stop it: stopped now.
     did["stopped"] = closed_stops_answers(c)
+    # A job running longer than the owner's mark: he is told once, with what it is doing now, and that he can stop it.
+    did["long"] = long_jobs(c)
     # A request for his word about a step of work on a ticket that has been closed since: withdrawn, so a tap on it
     # later starts nothing (the work it was part of is over).
     did["stale"] = stale_approvals(c)
@@ -248,6 +250,26 @@ def said_repeat(c, who: str, jid, error: str) -> None:
                    f"a usage limit Sutradhar knows: {error[:200]} . The jobs are marked failed and are not tried again. If this is a limit, "
                    "say so and its words are added; meanwhile another model or tool can be picked for a message.",
                    title=f"{cli or 'A model CLI'} keeps failing on {who}", tag=f"repeat-{who}-{cli}", urgent=True)
+
+
+def long_jobs(c) -> int:
+    """Jobs running longer than `long_job_minutes` (0: never told): the owner is told once each, with what the job is
+    doing now and where to stop it. A job has no time limit when job_timeout_seconds is 0, so this is how he knows."""
+    mark = settings.get("long_job_minutes")
+    if mark <= 0:
+        return 0
+    rows = c.execute("select id, agent, ticket_id, kind, claimed_by, claimed_at, payload, result->>'step' as step from jobs "
+                     "where state = 'claimed' and claimed_at < now() - make_interval(mins => %s) "
+                     "and not coalesce(result ? 'long_told', false)", (min(mark, YEAR_SECONDS // 60),)).fetchall()
+    for j in rows:
+        what = j["ticket_id"] or (j["payload"] or {}).get("routine") or j["kind"]
+        tell_owner(c, j["agent"] or "", f"{j['agent'] or 'A job'} has been working on {what} on {j['claimed_by']} for "
+                   f"{_for((dt.datetime.now(dt.timezone.utc) - j['claimed_at']).total_seconds())}. "
+                   + (f"Now: {j['step']}. " if j["step"] else "")
+                   + "It goes on until it ends; if it should not, press Stop on its line on the Activity page.",
+                   j["ticket_id"] or "", title=f"{j['agent'] or 'A job'} is running long", tag=f"long-{j['id']}")
+        c.execute("update jobs set result = coalesce(result, '{}'::jsonb) || '{\"long_told\": true}'::jsonb where id = %s", (j["id"],))
+    return len(rows)
 
 
 STALE_WHY = "withdrawn: its ticket {tid} was closed before it was answered, so the step it asked for is not started"
@@ -1744,8 +1766,9 @@ def activity(request: Request, _: str = Depends(owner)):
             "where e.recorded_at > now() - interval '30 days' and e.kind <> 'ticket.imported' "
             "order by e.recorded_at desc limit 60").fetchall()
         jobs = c.execute(
-            "select j.id, j.kind, j.agent, j.ticket_id, j.runner, j.state, j.created_at, j.claimed_by, "
+            "select j.id, j.kind, j.agent, j.ticket_id, j.runner, j.state, j.created_at, j.claimed_by, j.claimed_at, "
             "j.finished_at, j.attempts, j.result->>'error' as error, j.payload->>'routine' as routine, "
+            "j.result->>'step' as step, j.result ? 'stop_asked' as stop_asked, "
             "(select r.summary from runs r where r.job_id = j.id order by r.started_at desc limit 1) as summary "
             "from jobs j order by j.created_at desc limit 40").fetchall()
         counts = c.execute("select status, count(*) as n from tickets group by status").fetchall()
@@ -1762,6 +1785,23 @@ def activity(request: Request, _: str = Depends(owner)):
         e["what"] = describe(e)
     return page(request, "activity.html", events=events, jobs=jobs, runners=runners, shipped=shipped, devices=devices,
                 counts={r["status"]: r["n"] for r in counts}, statuses=store.STATUSES)
+
+
+@app.post("/jobs/{jid}/stop")
+def job_stop(request: Request, jid: uuid.UUID, _: str = Depends(owner)):
+    """The owner stops a running job: its runner ends the job's process tree at its next heartbeat (within half a
+    minute), the job ends as failed with "stopped by the owner", and its ticket says he stopped it."""
+    with S.pool.connection() as c:
+        j = c.execute("update jobs set result = coalesce(result, '{}'::jsonb) || jsonb_build_object('stop_asked', now()::text) "
+                      "where id = %s and state = 'claimed' and not coalesce(result ? 'stop_asked', false) "
+                      "returning ticket_id, agent, claimed_by", (jid,)).fetchone()
+        if j and j["ticket_id"]:
+            store.append(c, S.owner, j["ticket_id"], "ticket.note",
+                         {"text": f"The owner stopped the running job {str(jid)[:8]} of {j['agent'] or 'an agent'} on "
+                                  f"{j['claimed_by']}; its runner ends it within half a minute."})
+    if request.headers.get("x-requested-with") == "fetch":
+        return JSONResponse({"stopping": bool(j)})
+    return RedirectResponse(f"/activity#job-{jid}", status_code=303)
 
 
 # ---------------------------------------------------------------- notifications on the owner's devices
@@ -3057,7 +3097,8 @@ SETTING_ROWS = {
     "source_url": ("Where the Source link at the foot of a page leads", "text", ""),
     "parallel": ("Jobs a machine works on at once", "number", ""),
     "per_agent": ("Jobs one agent works on at once", "number", ""),
-    "job_timeout_seconds": ("Stop a job that runs longer than", "number", "seconds"),
+    "job_timeout_seconds": ("Stop a job that runs longer than (none: never stop it)", "text", "seconds"),
+    "long_job_minutes": ("Tell me when a job has run for (none: never)", "text", "minutes"),
     "stale_job_minutes": ("Hand a job back when its runner goes quiet for", "number", "minutes"),
     "runner_quiet_seconds": ("Tell me when a runner with work waiting has been quiet for", "number", "seconds"),
     "poll_seconds": ("An idle runner looks for work every", "number", "seconds"),
@@ -3081,7 +3122,7 @@ CHOICE_LABELS = {"auto": "Sutradhar picks (another tool if one is free)", "claud
 SETTING_SECTIONS = (
     ("general", "General", (("Names and links", ("server_name", "source_url")),)),
     ("machines", "Machines", (("Work at once", ("parallel", "per_agent")),
-                              ("When something hangs", ("job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds")),
+                              ("When something hangs", ("job_timeout_seconds", "long_job_minutes", "stale_job_minutes", "runner_quiet_seconds")),
                               ("Checking for work", ("poll_seconds",)))),
     ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),
                         ("Your questions and answers", ("questions_answer_first", "answer_starts_work")),
@@ -3677,10 +3718,13 @@ def api_alongside(job: uuid.UUID, ctx=Depends(signed)):
 @app.post("/api/jobs/{jid}/heartbeat")
 def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
     who = runner_only(ctx[0])
-    extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd", "routing", "ran_model", "ran_effort")} if isinstance(ctx[1], dict) else {}
+    extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd", "routing", "ran_model", "ran_effort", "step")} if isinstance(ctx[1], dict) else {}
+    if extra.get("step"):
+        extra["step_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
     with S.pool.connection() as c:
         j = c.execute("update jobs set heartbeat_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
-                      "where id = %s and claimed_by = %s and state = 'claimed' returning agent, attempts", (Jsonb(extra), jid, who)).fetchone()
+                      "where id = %s and claimed_by = %s and state = 'claimed' returning agent, attempts, "
+                      "coalesce(result ? 'stop_asked', false) as stop", (Jsonb(extra), jid, who)).fetchone()
         # The project folder a job turned out to work in connects it to other work in that
         # folder. The agent's own folder connects nothing: it is where unplaced work starts.
         if j and extra.get("cwd"):
@@ -3689,7 +3733,8 @@ def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
             if not pr or same(pr.cwd) != same(extra["cwd"]):
                 c.execute("update jobs set links = array_append(links, folder_link(%s)) "
                           "where id = %s and not (folder_link(%s) = any(links))", (extra["cwd"], jid, extra["cwd"]))
-    return {"ok": bool(j), "attempts": j["attempts"] if j else 0}
+    # The owner pressed Stop on it: the runner ends its process tree (`keep_claim`).
+    return {"ok": bool(j), "attempts": j["attempts"] if j else 0, **({"stop": True} if j and j["stop"] else {})}
 
 
 @app.post("/api/jobs/{jid}/hold")

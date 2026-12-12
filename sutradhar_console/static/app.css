@@ -409,3 +409,5 @@ details.notices > summary { cursor: pointer; padding: .35rem .75rem; font-size: 
 .waitwrap:empty { display: none; }
 /* 5: on a narrow screen a notice wraps, so its count and time are read */
 @media (max-width: 600px) { .limit .lt { white-space: normal; overflow: visible; text-overflow: clip; } }
+form.stop { margin: .35rem 0 0; }
+form.stop button { padding: .15rem .7rem; font-size: .85rem; }

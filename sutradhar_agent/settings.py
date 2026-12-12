@@ -34,7 +34,8 @@ DEFAULTS: dict = {
     # The queue. Jobs wait only for jobs they are connected to; these are the limits on the rest.
     "per_agent": 2,                 # running jobs one agent may have at once
     "parallel": 2,                  # jobs one runner works on at once
-    "job_timeout_seconds": 1800,    # how long one job may run before the runner stops it
+    "job_timeout_seconds": 1800,    # how long one job may run before the runner stops it; 0 ("none"): no limit
+    "long_job_minutes": 60,         # the owner is told once when a job has run this long (0: never), and can stop it
     "poll_seconds": 3.0,            # how often an idle runner asks for work
     # What the console does about work that is not moving.
     "stale_job_minutes": 3,         # a running job whose runner has not been heard from is put back
@@ -255,7 +256,8 @@ def copy_transcripts(runner: str = "") -> str:
 
 # ---------------------------------------------------------------- changing a setting
 
-WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds", "review_small_lines")
+WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds", "review_small_lines",
+                 "long_job_minutes")
 REVIEW_WITH = ("auto", "claude", "codex", "grok")
 KEPT_COPIES = 30
 # The largest whole number a setting takes: far beyond any sensible value, and within what the database can count in
@@ -272,6 +274,8 @@ def parse(key: str, text: str):
     if key not in DEFAULTS:
         raise ValueError(f"there is no setting {key!r}")
     t = " ".join(str(text).split())
+    if key in ("job_timeout_seconds", "long_job_minutes") and t.lower() in ("none", "0", "never", "no limit"):
+        return 0
     if key in WHOLE_NUMBERS:
         if not t.isdigit() or len(t) > 12 or not 1 <= int(t) <= MOST_WHOLE:
             raise ValueError(f"a whole number from 1 to {MOST_WHOLE:,}")
