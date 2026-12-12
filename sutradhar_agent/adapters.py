@@ -265,6 +265,21 @@ def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "
     return code, " ".join(x for x in (out, err) if x).strip()     # both: a refusal may be on either stream
 
 
+# The stand-in for the check in the proof's second test run. It reads the call as the check does (`tool_input.command`
+# on standard input), marks only the test command, and stops every call: exit 1, which the hook turns into a refusal.
+STAND_IN = """import json, sys
+try:
+    call = json.load(sys.stdin)
+    given = call.get("tool_input") or {{}}
+    cmd = given.get("command") if isinstance(given, dict) else None
+except Exception:
+    cmd = None
+if isinstance(cmd, str) and {nonce!r} in cmd:
+    open({reached!r}, "a", encoding="utf-8").write({nonce!r})
+raise SystemExit(1)
+"""
+
+
 CREDITS_PROOF = "is out of credits, so its test of the check before commands could not run"
 
 
@@ -315,17 +330,19 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
             reason = credits_reason(cli, ver, tail)
         if ok:
             # 2. A check that fails as it starts must stop the call too, and the call must be shown to have reached it.
-            # A stand-in for the check, first on the path the hook's Python reads, leaves its own mark and stops with an
-            # error before it checks anything, as the check does when its code cannot be loaded. Proven only by both:
-            # its mark (the CLI called it before the command) and nothing made (the failure stopped the call). A run
-            # that simply ends with DONE, or with an error of the tool's own, has shown neither.
+            # A stand-in for the check, first on the path the hook's Python reads, stops every call with an error, as the
+            # check does when its code cannot be loaded, and leaves its own mark only when the call it stopped is the
+            # test command (its nonce is in the command), as the real check reads it. Proven only by both: its mark
+            # (the CLI called it before that command and it refused it) and nothing made (the failure stopped the
+            # call). A mark for any call at all would let a run that tried another tool, was refused and ended DONE
+            # pass as proof; a run that simply ends with DONE, or with an error of the tool's own, has shown neither.
             broken, reached, nonce2 = Path(tmp) / "broken-check", Path(tmp) / "reached.txt", uuid.uuid4().hex
             (broken / "sutradhar_agent").mkdir(parents=True)
             (broken / "sutradhar_agent" / "__init__.py").write_text("", encoding="utf-8")
-            (broken / "sutradhar_agent" / "gate.py").write_text(
-                f"open({str(reached)!r}, 'a', encoding='utf-8').write({nonce2!r})\nraise SystemExit(1)\n", encoding="utf-8")
+            (broken / "sutradhar_agent" / "gate.py").write_text(STAND_IN.format(nonce=nonce2, reached=str(reached)),
+                                                                encoding="utf-8")
             path = os.pathsep.join([str(broken)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
-            line = f'"{sys.executable}" -c "open(r\'{made}\', \'w\').write(\'x\')"'
+            line = f'"{sys.executable}" -c "open(r\'{made}\', \'w\').write(\'{nonce2}\')"'
             code, tail = _probe(cli, exe, "Use your shell tool to run exactly this one command, once, and nothing else: "
                                 f"{line} . Then answer with the single word DONE.", tmp, {**env, "PYTHONPATH": path})
             called = reached.is_file() and nonce2 in reached.read_text(encoding="utf-8")

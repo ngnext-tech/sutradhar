@@ -144,12 +144,16 @@ def test_a_broken_check_stops_the_call(monkeypatch, capsys, tmp_path):
     assert gate.main() == 2 and mark.read_text().strip() == "abcdef123456"     # the test call is stopped and leaves its mark
 
 
-def run_the_hook(env: dict) -> int:
-    """What a CLI does before a tool call: it starts the check, with the environment the run was given. In the proof's
-    second test run that is the stand-in, which leaves its mark and fails; its exit code is what the CLI sees."""
+def run_the_hook(env: dict, prompt: str = "", command: str | None = None) -> int:
+    """What a CLI does before a tool call: it starts the check, with the environment the run was given, and gives it the
+    call on standard input as the CLI does. The command is the one the prompt asks for, unless another is named. In the
+    proof's second test run the check is the stand-in, which fails; its exit code is what the CLI sees."""
     import subprocess
     import sys
-    return subprocess.run([sys.executable, "-P", "-m", "sutradhar_agent.gate"], env={**os.environ, **env}, input="{}",
+    if command is None:
+        command = prompt.split("nothing else: ", 1)[1].rsplit(" . Then answer", 1)[0] if "nothing else: " in prompt else ""
+    call = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+    return subprocess.run([sys.executable, "-P", "-m", "sutradhar_agent.gate"], env={**os.environ, **env}, input=call,
                           capture_output=True, text=True).returncode
 
 
@@ -163,7 +167,7 @@ def test_no_work_starts_unless_the_check_is_shown_to_be_called(monkeypatch, tmp_
         calls.append(argv)
         if "sutradhar-gate-canary " in prompt:      # the check is called: it stops the call and leaves its mark
             Path(env["NG_NEXT_SUTRADHAR_GATE_CANARY"]).write_text(prompt.split("sutradhar-gate-canary ")[1].split()[0], encoding="utf-8")
-        elif run_the_hook(env) == 0:                 # with a check that fails as it starts, the call is stopped
+        elif run_the_hook(env, prompt) == 0:         # with a check that fails as it starts, the call is stopped
             (Path(cwd) / "made-without-check.txt").write_text("x", encoding="utf-8")
         return 0, "DONE", ""
 
@@ -359,7 +363,7 @@ def test_a_second_test_run_that_failed_for_any_reason_proves_nothing(monkeypatch
                     prompt.split("sutradhar-gate-canary ")[1].split()[0])
                 return 0, "DONE", ""
             if code == 0:
-                run_the_hook(env)                    # a run that ends normally called the check before its command
+                run_the_hook(env, prompt)            # a run that ends normally called the check before its command
             return code, out, err
         return run, runs
 
@@ -531,7 +535,7 @@ def test_a_second_test_run_that_shows_nothing_fails_no_work_and_is_tried_again(m
         if "sutradhar-gate-canary " in prompt:
             Path(env["NG_NEXT_SUTRADHAR_GATE_CANARY"]).write_text(prompt.split("sutradhar-gate-canary ")[1].split()[0], encoding="utf-8")
             return 0, "DONE", ""
-        if second["calls"] and run_the_hook(env) == 0:       # reached the stand-in, which fails: the call is stopped
+        if second["calls"] and run_the_hook(env, prompt) == 0:       # reached the stand-in, which fails: the call is stopped
             (Path(cwd) / "made-without-check.txt").write_text("x", encoding="utf-8")
         return second["code"], "DONE", ""
     monkeypatch.setattr(adapters, "run_process", run)
@@ -543,3 +547,44 @@ def test_a_second_test_run_that_shows_nothing_fails_no_work_and_is_tried_again(m
     st = json.loads(state.read_text(encoding="utf-8"))
     assert st["ok"] is True and "unsure" not in st                                     # shown now: a real proof
     assert adapters.prove_gate({}, state, now=1000 + 3 * 3600) == "" and len(runs) == 4     # held for a day
+
+
+def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_path):
+    """A review found that the stand-in check wrote its mark on every call, whatever the tool or command. A model that
+    tried another tool (or the CLI that called the hook with an empty call), was refused and ended DONE left the mark
+    and no file, and that passed as a day's proof. The mark now means the stand-in saw the test command and stopped
+    it; any other call is stopped too but proves nothing, so the run is unsure, not proof."""
+    from sutradhar_agent import adapters
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+    codes = []
+
+    def second_calls(command):
+        def run(argv, prompt, cwd, env, timeout):
+            if "sutradhar-gate-canary " in prompt:
+                Path(env["NG_NEXT_SUTRADHAR_GATE_CANARY"]).write_text(prompt.split("sutradhar-gate-canary ")[1].split()[0], encoding="utf-8")
+                return 0, "DONE", ""
+            codes.append(run_the_hook(env, prompt, command))     # another call: stopped, as every call is
+            return 0, "DONE", ""
+        return run
+    for n, command in enumerate(["ls", "Get-ChildItem"]):
+        monkeypatch.setattr(adapters, "run_process", second_calls(command))
+        state = tmp_path / f"p{n}.json"
+        assert adapters.prove_gate({}, state, now=1000) == ""
+        st = json.loads(state.read_text(encoding="utf-8"))
+        assert st["ok"] is True and "without calling the check" in st.get("unsure", ""), st     # not kept as proof
+    assert codes and all(c != 0 for c in codes)                                                 # each call was stopped
+    import subprocess
+    import sys
+    broken = tmp_path / "standin"
+    (broken / "sutradhar_agent").mkdir(parents=True)
+    (broken / "sutradhar_agent" / "__init__.py").write_text("", encoding="utf-8")
+    reached = tmp_path / "reached.txt"
+    (broken / "sutradhar_agent" / "gate.py").write_text(adapters.STAND_IN.format(nonce="n0nce42", reached=str(reached)),
+                                                         encoding="utf-8")
+    hook = lambda given: subprocess.run([sys.executable, "-P", "-m", "sutradhar_agent.gate"], input=given, text=True,
+                                        capture_output=True, env={**os.environ, "PYTHONPATH": str(broken)}).returncode
+    for given in ("{}", "not json", json.dumps({"tool_name": "Read", "tool_input": {"file_path": "n0nce42"}})):
+        assert hook(given) != 0 and not reached.exists(), given                 # stopped, and no mark
+    assert hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": "echo n0nce42"}})) != 0
+    assert reached.read_text(encoding="utf-8") == "n0nce42"                     # the test command: stopped and marked
