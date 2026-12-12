@@ -4540,6 +4540,59 @@ def test_a_review_asked_from_inside_a_job_does_not_wait_for_that_job(site):
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
 
+def test_a_runner_with_every_place_taken_still_takes_the_review_its_builder_waits_for(site, monkeypatch):
+    """Third review of 0.9.84 (finding 10): on the only runner, with one place, a builder that asked for its review
+    held the place, the runner stopped asking for work, and the review was never claimed. A full runner now asks for
+    one code review only, and the console hands it a review and nothing else."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0862", "ticket.created", {"fields": dict(FIELDS, id="T-0862", status="open", title="Build")})
+        build = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0862", runner="runner-t", payload={"instruction": "build"})
+        other = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "unrelated"})
+    try:
+        assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(build)
+        assert api.call("POST", "/api/jobs/claim", {"only": "codereview"})["job"] is None     # the other work is not a review
+        with console.S.pool.connection() as c:
+            review = store.enqueue_job(c, "helper", "codereview", agent="code-reviewer", ticket="T-0862", runner="runner-t",
+                                       payload={"review": {}})
+        assert api.call("POST", "/api/jobs/claim", {"only": "codereview"})["job"]["id"] == str(review)
+    finally:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+    # The runner itself, one place, a builder running: it asks for a review only, takes it, and then stops asking.
+    from sutradhar_agent import runner
+    import threading
+    hold, said = threading.Event(), []
+    jobs = [{"id": "b", "kind": "call", "agent": "helper"}, {"id": "r", "kind": "codereview", "agent": "code-reviewer"}]
+
+    class Stop(Exception):
+        pass
+
+    class Fake:
+        url = "fake"
+        def __init__(self, *a, **k):
+            pass
+        def call(self, method, path, body=None):
+            said.append(dict(body or {}))
+            if len(said) > 2:               # a third ask comes only once both jobs have ended
+                raise Stop()
+            return {"job": jobs.pop(0) if jobs else None}
+    monkeypatch.setattr(runner, "Client", Fake)
+    monkeypatch.setattr(runner, "work", lambda job, *a: hold.wait(0.5))
+    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+    monkeypatch.setattr(runner.sys, "argv", ["runner", "--name", "runner-t", "--parallel", "1", "--poll", "0", "--no-archive"])
+    try:
+        with pytest.raises(Stop):
+            runner.main()
+    finally:
+        hold.set()
+    assert said[0].get("only") is None and said[1].get("only") == "codereview" and not jobs   # the review taken beside
+    assert said[2].get("only") is None            # with both ended, any work again
+
+
 def test_an_answer_keeps_its_own_job_mode_and_submission(site):
     """Third review of 0.9.84 (findings 2, 5, 6): an Answer was absorbed by an agent's queued call and kept that call's
     write access and words; the same form submission sent again after its work had ended started the work again; and

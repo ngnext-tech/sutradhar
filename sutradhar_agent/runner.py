@@ -1344,17 +1344,25 @@ def main() -> int:
         threading.Thread(target=shipper.Shipper(Client(a.name)).run_forever,
                          kwargs={"log": log}, daemon=True).start()
     offline = False
-    active: dict = {}                    # job id -> (thread, agent)
+    active: dict = {}                    # job id -> (thread, agent, kind)
     told_file = ""                       # what the log last said about this machine's settings file
+    review_look = 0.0                    # when a full runner next asks for a code review only
     while True:
         told_file = file_note(told_file, log)
-        for k in [k for k, (t, _) in active.items() if not t.is_alive()]:
+        for k in [k for k, (t, _, _) in active.items() if not t.is_alive()]:
             del active[k]
+        body = claim_body(told_file)
         if len(active) >= parallel() and not a.once:
-            time.sleep(1)
-            continue
+            # Every place is taken: one code review may still run beside them (a builder may be waiting for it,
+            # and this may be the only runner that can take it). Asked at the poll interval, one review at a time.
+            if len(active) > parallel() or time.time() < review_look or any(
+                    kind == "codereview" for _, _, kind in active.values()):
+                time.sleep(1)
+                continue
+            review_look = time.time() + poll()
+            body["only"] = "codereview"
         try:
-            job = api.call("POST", "/api/jobs/claim", claim_body(told_file))["job"]
+            job = api.call("POST", "/api/jobs/claim", body)["job"]
             if offline:
                 log("console reachable again")
                 offline = False
@@ -1373,7 +1381,7 @@ def main() -> int:
         elif job:
             # Each job has its own connection to the console and its own thread.
             t = threading.Thread(target=work, args=(job, Client(a.name), a.name, timeout()), daemon=True)
-            active[job["id"]] = (t, job.get("agent") or "")
+            active[job["id"]] = (t, job.get("agent") or "", job.get("kind") or "")
             t.start()
         if a.once:
             return 0

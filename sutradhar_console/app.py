@@ -3292,7 +3292,10 @@ def api_claim(ctx=Depends(signed)):
         if who in TOLD_DOWN:
             TOLD_DOWN.discard(who)
             tell_owner(c, "", f"{who} is back and taking work again.")
-        j = c.execute("select * from claim_next(%s, %s)", (who, max(1, settings.get("per_agent")))).fetchone()
+        # A runner with every place taken asks only for a code review (migration 0020): a builder waiting on its
+        # review must not hold the one place the review could run in.
+        only = "codereview" if isinstance(ctx[1], dict) and ctx[1].get("only") == "codereview" else None
+        j = c.execute("select * from claim_next(%s, %s, %s)", (who, max(1, settings.get("per_agent")), only)).fetchone()
     return {"job": jsonable(j) if j else None}
 
 

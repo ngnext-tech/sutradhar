@@ -508,3 +508,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: "the record is taken back on failure" covers the failures the code catches, not a machine that stops.
 - Rule: a record written ahead of its effect is read back against the effect (the next change's starting value, or the file now) before it is shown as done; a step that is refused cleans up what it made itself.
 
+## 2026-12-12: the review's order was fixed in the database, but the runner never asked for it
+
+- Expected: after migration 0019 a builder's review runs while the builder waits for it.
+- Happened: on the only runner with one place, the builder held the place and the runner asks for work only with a free place, so the review stayed queued. The test called the claim API directly, which is what the runner never did.
+- Wrong model: "the database hands it out, so it runs"; whether anything asks is the runner's loop, not the query.
+- Rule: a fix to who gets work is tested through the runner's own loop, with its real limits (one place, one runner), not only through the claim call.
+
