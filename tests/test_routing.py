@@ -28,7 +28,7 @@ def test_the_work_decides_the_tier_and_the_cheapest_fit_runs_it(data):
     assert routing.tier_for("codereview", lines=3, paths=["db/migrations/0020_x.sql"])[0] == 3
     assert routing.tier_for("talk", answer_only=True)[0] == 1 and routing.tier_for("talk")[0] == 2
     assert routing.tier_for("routine")[0] == 1 and routing.tier_for("call", chief=True)[0] == 3
-    # cheapest first inside a tier, by the catalog
+    # inside a tier, the catalog's own order (no model in the shipped catalog names its work yet)
     assert routing.pick("claude", 0)["model"] == "haiku" and routing.pick("claude", 2)["model"] == "sonnet"
     assert routing.pick("codex", 1)["model"] == "gpt-6.1-terra" and routing.pick("codex", 3)["model"] == "gpt-6.2-astra"
     # a model that cannot run here is passed over for the next
@@ -120,7 +120,7 @@ def test_the_owners_word_comes_first_and_a_rule_needs_his_words(data):
     assert (got.model, got.effort) == ("fable", "medium") and "profile names" in why
     # 4. otherwise the picker
     got, why = runner.route_job(job, pr, {})
-    assert (got.model, got.effort) == ("sonnet", "medium") and "cheapest" in why
+    assert (got.model, got.effort) == ("sonnet", "medium") and "the catalog's claude model" in why
     # a retry is harder than it looked: one step more effort
     got, _ = runner.route_job({**job, "attempts": 2}, pr, {})
     assert got.effort == "high"
@@ -260,7 +260,7 @@ def test_an_effort_chosen_alone_still_lets_the_picker_choose_the_model(data):
     from sutradhar_agent import profiles, runner
     got, why = runner.route_job({"kind": "call", "agent": "a", "created_by": "owner", "attempts": 1},
                                 profiles.Profile(name="a", cli="claude"), {"effort": "high"})
-    assert (got.model, got.effort) == ("sonnet", "high") and "effort chosen by you" in why and "cheapest" in why
+    assert (got.model, got.effort) == ("sonnet", "high") and "effort chosen by you" in why and "the catalog's claude model" in why
 
 
 def test_a_rule_never_puts_one_tools_model_on_another(data):
@@ -407,3 +407,52 @@ def test_a_broader_rule_before_the_rule_for_reviews_hides_its_ceiling_and_the_do
     assert "to be lifted in a later release: only the first of his rules that covers a review is read" in doc
     assert "Put a rule for reviews before any broader rule." in doc
 
+
+
+def test_the_model_its_makers_name_for_the_work_runs_it_at_their_effort_and_price_plays_no_part(data):
+    """The owner's word of 12 Dec 2026: model and effort are chosen by what each model is good at, from the makers'
+    own pages, not by price. A fix-check pass is its own kind of work, not a release read again at the top tier."""
+    import json
+    from sutradhar_agent import routing
+    own = {"tiers": {"1": {"effort": "low"}, "2": {"effort": "medium"}, "3": {"effort": "high"}}, "models": [
+        {"cli": "codex", "model": "cheap-generalist", "tiers": [2], "in": 0.1, "out": 0.1},
+        {"cli": "codex", "model": "dear-but-right", "tiers": [2], "in": 99, "out": 99,
+         "effort_by_work": {"code": "medium", "review": "medium", "fix_check": "medium"}},
+        {"cli": "codex", "model": "cheap-planner", "tiers": [3], "in": 0.1, "out": 0.1},
+        {"cli": "codex", "model": "release-reader", "tiers": [3], "in": 50, "out": 50,
+         "effort_by_work": {"release_review": "high", "plan": "high"}},
+        {"cli": "claude", "model": "light-one", "tiers": [0], "effort_by_work": {"light": "low"}}]}
+    (data / "models.json").write_text(json.dumps(own), encoding="utf-8")
+    assert routing.pick("codex", 2, work="code")["model"] == "dear-but-right"          # named for the work, though dearer
+    assert "its makers name for code work" in routing.pick("codex", 2, work="code")["why"]
+    assert routing.pick("codex", 2)["model"] == "cheap-generalist"                     # no work named: the catalog's order
+    assert routing.pick("codex", 3, work="plan")["model"] == "release-reader"
+    assert routing.pick("codex", 3, work="plan")["effort"] == "high"
+    assert routing.effort_for(2, routing.row_of("codex", "dear-but-right"), work="fix_check") == "medium"
+    assert routing.effort_for(2, routing.row_of("codex", "cheap-generalist"), work="fix_check") == "medium"   # the tier's
+    # the kind of work, from the facts the tier is made of
+    assert routing.work_for("codereview", 3) == "release_review" and routing.work_for("codereview", 2) == "review"
+    assert routing.work_for("codereview", 3, second_pass=True) == "fix_check"
+    assert routing.work_for("talk", 1, answer_only=True) == "question" and routing.work_for("call", 3, chief=True) == "plan"
+    assert routing.work_for("intake", 0) == "light" and routing.work_for("call", 2) == "code"
+    # a later pass of a review is tier 2 whatever its paths: not a release read again at tier 3
+    assert routing.tier_for("codereview", lines=3, paths=["sutradhar_agent/gate.py"], second_pass=True)[0] == 2
+    assert routing.light("claude")["model"] == "light-one"
+
+
+def test_the_catalog_is_checked_as_often_as_the_owner_set_weekly_unless_he_changes_it(data, monkeypatch, capsys):
+    """The owner's word of 12 Dec 2026: the catalog and its rule update by themselves, how often a setting, weekly by
+    default. The routine runs daily; its script starts the model only when the check is due."""
+    from sutradhar_agent import modelwatch, settings
+    base = {"versions": {}, "new": {}, "gone": {}, "retiring": [], "sources": {}}
+    assert settings.get("model_catalog_every") == 7
+    assert not modelwatch.due({**base, "catalog_age_days": 6}) and modelwatch.due({**base, "catalog_age_days": 7})
+    assert modelwatch.due({**base, "catalog_age_days": None})                       # never checked
+    assert modelwatch.due({**base, "catalog_age_days": 1, "new": {"codex": ["gpt-7"]}})   # something changed: now
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_MODEL_CATALOG_EVERY", "1")
+    assert modelwatch.due({**base, "catalog_age_days": 1})
+    monkeypatch.setattr(modelwatch, "report", lambda: {**base, "catalog_age_days": 0})
+    assert modelwatch.main(["--if-due"]) == 0 and capsys.readouterr().out == ""      # not due: nothing, so no model starts
+    monkeypatch.setattr(modelwatch, "report", lambda: {**base, "catalog_age_days": 3})
+    modelwatch.main(["--if-due"])
+    assert "Model watch" in capsys.readouterr().out

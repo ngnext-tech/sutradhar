@@ -3,8 +3,11 @@
 
 """Which model, at which effort and speed, does a piece of work (docs/ROUTING.md).
 
-The work gets a tier from what it is: light, routine, standard or hard. Inside the tier the cheapest model of the
-catalog that fits it, and that the machine can run now, does it, at the tier's effort. The owner overrides this, and
+The work gets a tier from what it is (light, routine, standard or hard) and a kind (`work_for`: light, question,
+routine, code, plan, review, fix_check, release_review). Inside the tier the model the catalog says is good at that
+kind of work (its `effort_by_work`, from the makers' own pages), and that the machine can run now, does it, at the
+effort the makers recommend for that work; else the catalog's first model for the tier. Price never decides: the
+catalog's order and its makers' word do. A usage window is a limit on when a model runs, not a reason to pick another. The owner overrides this, and
 the first that applies wins:
 
 1. an explicit choice in his message (the tool, model or effort beside Send, or `sut call --tool/--model/--effort`);
@@ -101,12 +104,13 @@ def tier_walk(tier: int) -> list[int]:
     return [tier, *range(tier + 1, 4), *range(tier - 1, -1, -1)]
 
 
-def fit_models(cli: str, tier: int, role: str = "", can_run=lambda cli, model: True, today: dt.date | None = None) -> list[str]:
-    """The catalog models of a tool for a tier, cheapest first, then those of the stronger tiers, that can run. Never a
-    lighter tier: a review is not done by a weaker model than its tier asks for."""
+def fit_models(cli: str, tier: int, role: str = "", can_run=lambda cli, model: True, today: dt.date | None = None,
+               work: str = "") -> list[str]:
+    """The catalog models of a tool for a tier, those good at the work first, then those of the stronger tiers, that
+    can run. Never a lighter tier: a review is not done by a weaker model than its tier asks for."""
     out: list[str] = []
     for t in range(tier, 4):
-        out += [r["model"] for r in candidates(cli, t, role, today) if r["model"] not in out and can_run(cli, r["model"])]
+        out += [r["model"] for r in candidates(cli, t, role, today, work) if r["model"] not in out and can_run(cli, r["model"])]
     return out
 
 
@@ -115,11 +119,33 @@ def row_of(cli: str, model: str) -> dict | None:
     return next((r for r in catalog().get("models", []) if r.get("cli") == cli and str(r.get("model", "")).lower() == m), None)
 
 
+WORK_KINDS = ("light", "question", "routine", "code", "plan", "review", "fix_check", "release_review", "second_opinion")
+
+
+def work_for(kind: str, tier: int, *, answer_only: bool = False, chief: bool = False, second_pass: bool = False) -> str:
+    """The kind of work, as the catalog's `effort_by_work` names it, from the same facts as the tier."""
+    if kind == "codereview":
+        return "fix_check" if second_pass else "release_review" if tier >= 3 else "review"
+    if kind == "intake" or tier == 0:
+        return "light"
+    if answer_only:
+        return "question"
+    if kind == "routine":
+        return "routine"
+    if chief:
+        return "plan"
+    return "code"
+
+
 def tier_for(kind: str, *, answer_only: bool = False, lines: int = 0, special: bool = False, paths=(),
              second_pass: bool = False, chief: bool = False) -> tuple[int, str]:
     """The tier of a piece of work, and why, from facts the console holds."""
     hard = [p for p in paths if hard_path(str(p))]
     if kind == "codereview":
+        if second_pass:
+            # A pass that checks whether the last pass's findings are fixed is its own kind of work: not a release
+            # read again at the top tier (the owner's word of 12 Dec 2026: by what each model is good at).
+            return 2, "a later pass, which checks that the findings of the last one are fixed and nothing new is opened"
         if hard:
             return 3, f"it changes {hard[0]}"
         if lines < int(settings.get("review_small_lines")) and not special:
@@ -136,10 +162,12 @@ def tier_for(kind: str, *, answer_only: bool = False, lines: int = 0, special: b
     return 2, "work on a ticket or a message"
 
 
-def effort_for(tier: int, row: dict | None, *, raise_by: int = 0, ceiling: str = "") -> str:
-    """The tier's effort, raised a step for each sign the work is harder than it looked, within what the model offers.
-    A ceiling only ever lowers: the effort is the tier's or the ceiling, whichever is less."""
-    base = str((catalog().get("tiers", {}).get(str(tier)) or {}).get("effort") or "medium")
+def effort_for(tier: int, row: dict | None, *, raise_by: int = 0, ceiling: str = "", work: str = "") -> str:
+    """The effort the model's makers recommend for this kind of work (its `effort_by_work` in the catalog), else the
+    tier's, raised a step for each sign the work is harder than it looked, within what the model offers. A ceiling
+    only ever lowers: the effort is that one or the ceiling, whichever is less."""
+    said = str(((row or {}).get("effort_by_work") or {}).get(work) or "") if work else ""
+    base = said if said in EFFORTS else str((catalog().get("tiers", {}).get(str(tier)) or {}).get("effort") or "medium")
     top = EFFORTS.index("xhigh" if tier >= 3 else "high")
     if ceiling in EFFORTS:
         top = min(top, EFFORTS.index(ceiling))
@@ -151,28 +179,29 @@ def effort_for(tier: int, row: dict | None, *, raise_by: int = 0, ceiling: str =
 
 
 def review_effort(tier: int, row: dict | None, *, raise_by: int = 0, agent: str = "", ticket: str = "",
-                  today: dt.date | None = None) -> tuple[str, str]:
+                  today: dt.date | None = None, work: str = "") -> tuple[str, str]:
     """A review's effort, and what to say when the owner's word lowered it. A review never reads above `high`, whatever
     its tier or pass. An effort in a routing rule of his for reviews (scope kind `codereview`) is a ceiling, not a
     fixed value: it lowers a review that would have been read above it, and never raises one below it."""
-    plain = effort_for(tier, row, raise_by=raise_by, ceiling="high")
+    plain = effort_for(tier, row, raise_by=raise_by, ceiling="high", work=work)
     rule = owner_rule(agent, "codereview", ticket, today) or {}
     cap = str((rule.get("use") or {}).get("effort") or "").strip().lower()
     if cap not in EFFORTS:
         return plain, ""
-    got = effort_for(tier, row, raise_by=raise_by, ceiling=EFFORTS[min(EFFORTS.index(cap), EFFORTS.index("high"))])
+    got = effort_for(tier, row, raise_by=raise_by, ceiling=EFFORTS[min(EFFORTS.index(cap), EFFORTS.index("high"))], work=work)
     if got == plain:
         return got, ""
     return got, f"effort no higher than {cap}, by the owner's word: \"{str(rule.get('owner_words'))[:120]}\""
 
 
-def candidates(cli: str, tier: int, role: str = "", today: dt.date | None = None) -> list[dict]:
-    """The catalog's models of one tool that fit a tier (and role), cheapest first."""
+def candidates(cli: str, tier: int, role: str = "", today: dt.date | None = None, work: str = "") -> list[dict]:
+    """The catalog's models of one tool that fit a tier (and role): first those whose makers name this kind of work
+    (`effort_by_work`), then the rest, each group in the catalog's own order. Price plays no part."""
     rows = [r for r in catalog().get("models", []) if r.get("cli") == cli and tier in (r.get("tiers") or []) and usable(r, today)]
     if role:
         fit = [r for r in rows if role in (r.get("roles") or [])]
         rows = fit or rows
-    return sorted(rows, key=lambda r: (float(r.get("out") or 0), float(r.get("in") or 0)))
+    return sorted(rows, key=lambda r: 0 if work and work in (r.get("effort_by_work") or {}) else 1)   # a stable sort
 
 
 def owner_rule(agent: str, kind: str, ticket: str = "", today: dt.date | None = None) -> dict | None:
@@ -200,20 +229,24 @@ def owner_rule(agent: str, kind: str, ticket: str = "", today: dt.date | None = 
 
 
 def pick(cli: str, tier: int, *, role: str = "", fixed_model: str = "", raise_by: int = 0,
-         can_run=lambda cli, model: True, today: dt.date | None = None) -> dict:
+         can_run=lambda cli, model: True, today: dt.date | None = None, work: str = "") -> dict:
     """Model, effort and the reason, for work on one tool. A model the agent's profile names (the owner's own
-    choice) stands, with the tier's effort; otherwise the cheapest catalog model of the tier that can run now.
-    {"model": "" } means the tool's own default, when the catalog has nothing for it."""
+    choice) stands, with the effort for the work; otherwise the catalog model of the tier whose makers say it is good
+    at this kind of work, else the tier's first, that can run now. {"model": "" } means the tool's own default, when
+    the catalog has nothing for it."""
     if fixed_model:
         row = row_of(cli, fixed_model)
-        return {"model": fixed_model, "effort": effort_for(tier, row, raise_by=raise_by),
+        return {"model": fixed_model, "effort": effort_for(tier, row, raise_by=raise_by, work=work),
                 "why": f"tier {tier}; the model its profile names"}
     for t in tier_walk(tier):
-        for row in candidates(cli, t, role, today):
+        for row in candidates(cli, t, role, today, work):
             if can_run(cli, row["model"]):
                 near = "" if t == tier else f" (it has none for tier {tier}; tier {t}'s)"
-                return {"model": row["model"], "effort": effort_for(tier, row, raise_by=raise_by),
-                        "why": f"tier {tier}; the cheapest {cli} model for it that can run now{near}"}
+                fits = work and work in (row.get("effort_by_work") or {})
+                return {"model": row["model"], "effort": effort_for(tier, row, raise_by=raise_by, work=work),
+                        "why": f"tier {tier}; " + (f"the {cli} model its makers name for {work.replace('_', ' ')} work"
+                                                   if fits else f"the catalog's {cli} model for it")
+                               + f" that can run now{near}"}
     if catalog_knows(cli):              # every model it lists is excluded or absent here: refuse, never the bare default
         return {"model": "", "effort": "", "refuse": True,
                 "why": f"every {cli} model the catalog lists is retired, marked never, on your never list or not offered here"}
@@ -261,14 +294,15 @@ def offered_check(cli: str, model: str) -> bool:
 
 
 def light(cli: str) -> dict:
-    """The model for Sutradhar's own small jobs: the tool's tier 0 model, else its cheapest model of any tier, at low
-    effort. {"model": ""} only when the catalog has nothing usable for the tool."""
-    got = pick(cli, 0, can_run=offered_check)
+    """The model for Sutradhar's own small jobs: the tool's tier 0 model (the one its makers name for light work
+    first), else its model of the lowest tier the catalog gives it, at low effort. {"model": ""} only when the catalog
+    has nothing usable for the tool."""
+    got = pick(cli, 0, can_run=offered_check, work="light")
     if got["model"] or got.get("refuse"):
         return got
     rows = sorted((r for r in catalog().get("models", []) if r.get("cli") == cli and r.get("tiers") and usable(r)
-                   and offered_check(cli, r["model"])), key=lambda r: (float(r.get("out") or 0), float(r.get("in") or 0)))
-    return {"model": rows[0]["model"], "effort": "low", "why": "the tool has no light model; its cheapest"} if rows else got
+                   and offered_check(cli, r["model"])), key=lambda r: min(r.get("tiers") or [9]))
+    return {"model": rows[0]["model"], "effort": "low", "why": "the tool has no light model; its lowest tier's"} if rows else got
 
 
 def belongs_elsewhere(cli: str, model: str) -> bool:

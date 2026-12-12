@@ -964,6 +964,8 @@ def route_job(job: dict, pr, p: dict):
     tier, why_tier = routing.tier_for(as_kind, answer_only=bool(p.get("answer_only") or (split and p.get("was_question"))),
                                       chief=bool(getattr(pr, "chief", False)))
     raise_by = 1 if int(job.get("attempts") or 1) > 1 else 0
+    work = routing.work_for(as_kind, tier, answer_only=bool(p.get("answer_only") or (split and p.get("was_question"))),
+                            chief=bool(getattr(pr, "chief", False)))
     asked_by = "you" if his else str(job.get("created_by") or "the caller")
     rule = routing.owner_rule(str(job.get("agent") or ""), as_kind, str(job.get("ticket_id") or ""))
     use = routing.apply_rule(rule) if rule else {"cli": "", "model": "", "effort": "", "why": ""}
@@ -985,7 +987,7 @@ def route_job(job: dict, pr, p: dict):
     elif pr.model and cli == pr.cli and not routing.belongs_elsewhere(cli, pr.model):
         model, src = pr.model, "the model its profile names"
     else:
-        got = routing.pick(cli, tier, raise_by=raise_by, can_run=routing.offered_check)
+        got = routing.pick(cli, tier, raise_by=raise_by, can_run=routing.offered_check, work=work)
         if got.get("refuse"):
             raise RefusedRoute(got["why"])
         model, src = got["model"], got["why"]
@@ -1006,7 +1008,7 @@ def route_job(job: dict, pr, p: dict):
     elif pr.effort:
         effort = pr.effort
     else:
-        effort = routing.effort_for(tier, routing.row_of(cli, model), raise_by=raise_by)
+        effort = routing.effort_for(tier, routing.row_of(cli, model), raise_by=raise_by, work=work)
     if rule and rule.get("until_unread"):
         whys.append(f"the rule's end date {rule['until_unread']!r} is not a date, so it has no end")
     return dataclasses.replace(pr, cli=cli, model=model, effort=effort), "; ".join(whys) + f" ({why_tier})"

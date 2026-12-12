@@ -23,7 +23,7 @@ import shutil
 import subprocess
 import sys
 
-from . import routing
+from . import routing, settings
 
 
 def _run(argv: list[str], timeout: int = 60) -> str:
@@ -95,9 +95,21 @@ def words(r: dict) -> str:
     return "\n".join(lines)
 
 
+def due(r: dict) -> bool:
+    """Whether the catalog is due its check: older than `model_catalog_every` days, never checked, or something on this
+    machine already says it is out of date (a new model, one gone, one retiring)."""
+    every = max(1, int(settings.get("model_catalog_every")))
+    age = r.get("catalog_age_days")
+    return age is None or age >= every or bool(r.get("new") or r.get("gone") or r.get("retiring"))
+
+
 def main(argv: list[str] | None = None) -> int:
+    """`--if-due`: print nothing unless the catalog is due its check (`due`), so a routine run every day starts its
+    model only when the setting `model_catalog_every` says so, or when something changed (docs/ROUTINES.md)."""
     argv = sys.argv[1:] if argv is None else argv
     r = report()
+    if "--if-due" in argv and not due(r):
+        return 0
     print(json.dumps(r, indent=2) if "--json" in argv else words(r))
     return 0
 

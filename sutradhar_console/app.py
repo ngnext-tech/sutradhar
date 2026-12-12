@@ -2514,8 +2514,9 @@ def out_words(cli: str, model: str = "", runner: str = "") -> str:
 def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None = None, worked_models: list | None = None,
                     tier: int = 2, raise_by: int = 0, ticket: str = "") -> dict:
     """Who reviews a change written with author_cli/author_model: {"cli", "model", "effort", "how", "why"}, or
-    {"wait": time, "why"} when every allowed choice is at its limit or near it. Inside each step the cheapest catalog
-    model that fits the review's tier (docs/ROUTING.md); grok only as a second opinion on a hard change. The effort is
+    {"wait": time, "why"} when every allowed choice is at its limit or near it. Inside each step the catalog model
+    its makers name for the review's kind of work (a release, a review, a fix-check pass), else the first that fits the
+    tier (docs/ROUTING.md); grok only as a second opinion on a hard change. The effort is
     never above `high`, and an effort in a routing rule of the owner's for reviews is a ceiling on it."""
     want = settings.get("review_with")
     # The ticket's own runs say which model wrote it; what the caller says only adds to the models left out.
@@ -2525,7 +2526,8 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
     own_cli, own_model = (agent.cli, agent.model) if agent else ("", "")
     author_cli, author_model = (author_cli or "claude").lower(), (author_model or "").lower()
     worked_models = list(worked_models or ()) + ([told] if told else [])
-    fit = lambda t: routing.fit_models(t, tier, "review", routing.offered_check)
+    work = routing.work_for("codereview", tier, second_pass=raise_by > 0)
+    fit = lambda t: routing.fit_models(t, tier, "review", routing.offered_check, work=work)
     # The reviewing agent's own model goes first when the catalog lets it do this tier's work; otherwise the catalog
     # decides (a model marked never, retired, or not fit for the tier is not used because a profile names it).
     # A tool the catalog knows but whose every model is excluded is passed over; only a tool it does not know at all
@@ -2573,7 +2575,8 @@ def choose_reviewer(author_cli: str, author_model: str = "", worked: list | None
     for cli, model, how in cands:
         ok, free = tool_can_run(cli, model, agent.runner if agent else "")
         if ok:
-            effort, capped = routing.review_effort(tier, routing.row_of(cli, model), raise_by=raise_by,
+            # a fix-check pass is read at the effort its makers give that work, not raised as a harder read
+            effort, capped = routing.review_effort(tier, routing.row_of(cli, model), raise_by=0 if work == "fix_check" else raise_by, work=work,
                                                    agent=agent.name if agent else "", ticket=ticket)
             why = "; ".join(([below] if below else []) + passed + ([capped] if capped else []))
             return {"cli": cli, "model": model, "how": REVIEW_HOW[how], "why": why, "effort": effort}
@@ -2898,7 +2901,7 @@ def api_review_ask(ctx=Depends(signed)):
             if not worked:
                 raise HTTPException(400, "who wrote this change is not known: the ticket has no runs, and the caller is "
                                          "not an agent; say which tool wrote it (sut review --author-cli)")
-        tier, tier_why = routing.tier_for("codereview", lines=lines, special=special, paths=changed)
+        tier, tier_why = routing.tier_for("codereview", lines=lines, special=special, paths=changed, second_pass=second)
         pick = unrecorded_label(choose_reviewer(str(d.get("author_cli") or ""), str(d.get("author_model") or ""), worked,
                                                 worked_models, tier=tier, raise_by=1 if second else 0, ticket=tid), unrecorded)
         small = lines < settings.get("review_small_lines") and not special and tier < 3     # a hard change: the whole list
@@ -3110,6 +3113,7 @@ SETTING_ROWS = {
     "answer_starts_work": ("Your answer on a ticket is sent to an agent who acts on it", "choice", ("yes", "no")),
     "model_never": ("Models never to use", "text", ""),
     "fast_when": ("The faster, dearer speed", "choice", ("never", "live")),
+    "model_catalog_every": ("Check the model catalog against the makers' own pages every", "number", "days"),
     "probe_tools": ("Test a tool that is out, to know when it can run again", "choice", ("yes", "no")),
     "probe_minutes": ("Minutes between those tests (the last repeats)", "text", ""),
     "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
@@ -3126,7 +3130,7 @@ SETTING_SECTIONS = (
                               ("Checking for work", ("poll_seconds",)))),
     ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),
                         ("Your questions and answers", ("questions_answer_first", "answer_starts_work")),
-                        ("Which model does the work", ("model_never", "fast_when")),
+                        ("Which model does the work", ("model_never", "fast_when", "model_catalog_every")),
                         ("Whether a tool can run now", ("probe_tools", "probe_minutes")))),
     ("permissions", "Permissions", (("What runners may reach", ("blocked_sites", "refuse_browser_name")),
                                     ("Session transcripts", ("copy_transcripts",)))),

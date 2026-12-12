@@ -77,6 +77,9 @@ DEFAULTS: dict = {
     "review_baselines": "none",
     "model_never": "none",              # models the picker never chooses, with commas between them (docs/ROUTING.md)
     "fast_when": "never",               # "never", or "live": the faster speed when the owner waits on a message
+    # How many days between checks of the model catalog against the makers' own pages (the model watch routine, run
+    # every day, starts its model only when this many days have passed or something changed on the machine).
+    "model_catalog_every": 7,
     # Whether a runner sends a small test call to a tool that is out (of credits, past its reset, or broken), to know
     # by the tool's own report when it can run again (docs/ROUTING.md, "Whether a tool can run now").
     "probe_tools": "yes",               # "yes" or "no"
@@ -257,7 +260,7 @@ def copy_transcripts(runner: str = "") -> str:
 # ---------------------------------------------------------------- changing a setting
 
 WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds", "review_small_lines",
-                 "long_job_minutes")
+                 "long_job_minutes", "model_catalog_every")
 REVIEW_WITH = ("auto", "claude", "codex", "grok")
 KEPT_COPIES = 30
 # The largest whole number a setting takes: far beyond any sensible value, and within what the database can count in
