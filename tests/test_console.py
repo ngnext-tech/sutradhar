@@ -6172,7 +6172,7 @@ def test_a_request_from_work_whose_ticket_is_closed_starts_nothing_when_tapped(s
     running). A request of work on a closed ticket is withdrawn, and a tap on it is refused with the reason."""
     client, console, remote, _ = site
     client.post("/login", data={"password": "a long password"})
-    tid = "T-9931"
+    tid = "T-9861"
     with console.S.pool.connection() as c:
         store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
         job = store.enqueue_job(c, "runner-t", "call", agent="helper", ticket=tid, payload={"instruction": "release"})
@@ -6192,8 +6192,8 @@ def test_a_request_from_work_whose_ticket_is_closed_starts_nothing_when_tapped(s
     assert a["state"] == "withdrawn" and tid in a["answer"]
     # refusing it is still allowed while it is open; a request of an open ticket is untouched
     with console.S.pool.connection() as c:
-        store.append(c, console.S.owner, "T-9932", "ticket.created", {"fields": {**FIELDS, "id": "T-9932", "status": "open"}})
-        other = store.enqueue_job(c, "runner-t", "call", agent="helper", ticket="T-9932", payload={"instruction": "x"})
+        store.append(c, console.S.owner, "T-9862", "ticket.created", {"fields": {**FIELDS, "id": "T-9862", "status": "open"}})
+        other = store.enqueue_job(c, "runner-t", "call", agent="helper", ticket="T-9862", payload={"instruction": "x"})
         c.execute("update jobs set state = 'done' where id = %s", (other,))
         keep = uuid.uuid4()
         c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, first_of_type, "
@@ -6211,7 +6211,7 @@ def test_the_owner_sees_what_a_long_job_is_doing_is_told_once_and_can_stop_it(si
     told = []
     monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: told.append((a, kw)))
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_LONG_JOB_MINUTES", "30")
-    tid = "T-9933"
+    tid = "T-9863"
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
         store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
