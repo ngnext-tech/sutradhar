@@ -641,3 +641,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the fixes of one release named the review that found them in the mistakes log, in test docstrings and in two documents, and a deferred limit pointed at a ticket of the installation the work was done for. A stranger finds none of them.
 - Wrong model: "the rule is written down, so it is kept"; a rule broken once and fixed by hand is broken again by the next hurried fix.
 - Rule: a rule that has been broken twice gets a test; this one is `test_no_text_points_at_one_installations_tickets_or_reviews`.
+
+## 2026-12-12: a mark of the past read as the present state
+
+- Expected: a job whose hold has ended (the limit reset, or Try now) counts as about to start.
+- Happened: the "a job's age" fix kept a second test, "no held mark in its result", but a hold's mark stays in the result after the hold ends; such a job counted as not moving, and its ticket went to the owner just before it started.
+- Wrong model: "a held mark means held"; it means "was held once". The present state (its time still ahead) was already in not_before.
+- Rule: decide the present from the field that changes with it, never from a record of history left beside it.

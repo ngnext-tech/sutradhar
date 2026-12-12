@@ -4493,6 +4493,26 @@ def test_a_job_queued_behind_a_long_one_on_its_ticket_counts_from_when_it_could_
         assert console.work_waiting(c, "T-0982", running=True)["id"] == back
 
 
+def test_a_job_whose_hold_has_ended_is_about_to_start_not_stuck(site):
+    """A job held for a limit keeps the mark of its hold in its result after the hold ends (the limit reset, or the
+    owner pressed Try now, which only moves its time). The mark made it count as not moving: when another job on the
+    ticket ended without a word, the ticket went to the owner's Waiting list, and the held job started seconds later."""
+    client, console, remote, _ = site
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0985", "ticket.created", {"fields": dict(FIELDS, id="T-0985", title="Held", status="open")})
+        ran = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0985", payload={"instruction": "a"})
+        held = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0985", payload={"instruction": "b"})
+        c.execute("update jobs set state = 'done', claimed_at = now() - interval '5 minutes', finished_at = now() where id = %s", (ran,))
+        c.execute("update jobs set not_before = now() + interval '1 hour', result = %s::jsonb where id = %s",
+                  (json.dumps({"held": "usage limit", "held_cli": "claude", "held_by": "runner-t"}), held))
+        assert console.work_waiting(c, "T-0985", but=ran, running=True) is None           # held: not moving
+        c.execute("update jobs set not_before = now() where id = %s", (held,))            # Try now, or the limit reset
+        assert console.work_waiting(c, "T-0985", but=ran, running=True)["id"] == held
+        assert console.outcome_back(c, ran, "done", {"said": "Done a."}) == []             # it starts now: it brings it back
+        assert c.execute("select status from tickets where id = 'T-0985'").fetchone()["status"] == "open"
+
+
 def test_the_agent_that_reads_for_others_still_counts_as_the_worker_of_its_own_work(site):
     """Second-model review of 0.9.84: the agent set as fresh reader did ordinary work on a ticket, and an Answer there
     skipped it as if it had only read, telling the owner nobody had worked the ticket. Only its reading runs are skipped."""

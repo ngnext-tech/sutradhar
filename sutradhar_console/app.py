@@ -833,14 +833,16 @@ def worker_of(c: psycopg.Connection, tid: str) -> str:
 def work_waiting(c: psycopg.Connection, tid: str, but: uuid.UUID | None = None, running: bool = False) -> dict | None:
     """Work on this ticket not yet started (and, with running, started and not ended): a job, or a chat turn his reply
     was bound to. A fresh reader's or a reviewer's run is not work on it. With running, work that is not moving is not
-    counted: a job held for a limit or credits, or one free to start for ten minutes that no runner took (its machine
-    is off or full), as the sweep tells it; a ticket is never kept silent behind it. A job is free to start from the
-    latest of its own time (not_before, which a job put back after its runner went quiet carries from then) and the
-    end of the last job connected to it (claim_next starts none while a connected one runs); while a connected job
-    runs it waits behind that, and counts as moving. The job `but` (the one ending now) is neither."""
+    counted: a job held for a limit or credits (its not_before still ahead), or one free to start for ten minutes that
+    no runner took (its machine is off or full), as the sweep tells it; a ticket is never kept silent behind it. A job
+    is free to start from the latest of its own time (not_before: the end of its hold, the moment Try now or a carry
+    freed it, or the moment it was put back after its runner went quiet) and the end of the last job connected to it
+    (claim_next starts none while a connected one runs); while a connected job runs it waits behind that, and counts
+    as moving. The `held` mark a hold leaves in its result is history and decides nothing here: a hold that has ended
+    is a job about to start. The job `but` (the one ending now) is neither."""
     return c.execute("select j.id, j.agent from jobs j where j.state = any(%(states)s) and j.kind = any(%(kinds)s) "
                      "and j.id is distinct from %(but)s and coalesce(j.payload->>'review', '') <> 'true' "
-                     + ("and (j.state = 'claimed' or (j.result->>'held' is null and j.not_before <= now() and ("
+                     + ("and (j.state = 'claimed' or (j.not_before <= now() and ("
                         "exists (select 1 from jobs e where e.state = 'claimed' and e.id <> j.id "
                         "and e.id is distinct from %(but)s and e.links && j.links) "
                         "or greatest(j.not_before, (select max(e.finished_at) from jobs e where e.id <> j.id "
