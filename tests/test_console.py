@@ -4295,6 +4295,30 @@ def test_a_reply_bound_in_a_chat_reaches_its_ticket_and_the_last_job_brings_it_b
     assert t["status"] == "waiting-owner" and t["fields"]["next_step"] == f"Read the outcome of job {str(later)[:8]} and say what next"
 
 
+def test_a_binding_an_agent_put_on_its_own_call_is_not_taken_as_the_owners_answer(site, monkeypatch):
+    """Second-model review of 0.9.84: a call queued by an agent before the upgrade, carrying a ticket binding of its
+    own making, was told the owner had answered that ticket, and its answer was copied there. Only a binding the
+    console made on his own chat reply counts."""
+    client, console, remote, _ = site
+    from sutradhar_agent import adapters, runner
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0851", "ticket.created", {"fields": dict(FIELDS, id="T-0851", status="open", title="Other")})
+        jid = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t",
+                                payload={"instruction": "tidy up", "bound": [{"id": "T-0851", "title": "Other"}]})
+    seen = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude",
+                        lambda pr, prompt, cwd, env, t: seen.append(prompt) or adapters.Result(True, "Tidied.", 0))
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == str(jid)
+    runner.handle(job, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        t = c.execute("select status from tickets where id = 'T-0851'").fetchone()
+        notes = c.execute("select count(*) as n from events where ticket_id = 'T-0851' and writer = 'helper'").fetchone()["n"]
+    assert notes == 0 and t["status"] == "open" and seen and "What his reply was bound to" not in seen[0]
+
+
 def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_reaches_its_ticket(site):
     """Second-model review of 0.9.84: the same Answer sent twice (a lost response, a second tab) queued two jobs; an
     old Answer form reopened a ticket he had dropped; a caller could bind any ticket to its call; and a job that failed

@@ -784,12 +784,15 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
     started), its answer is put there too, and a ticket still open goes back to the owner's Waiting list, unless other
     work on it is still queued or running (the last to end brings it back), and with the same check for something
     outbound as any ticket put in his hands. Returns the tickets brought back."""
-    j = c.execute("select id, kind, agent, ticket_id, payload, created_at, claimed_at from jobs where id = %s", (jid,)).fetchone()
+    j = c.execute("select id, kind, agent, ticket_id, payload, created_at, claimed_at, created_by from jobs where id = %s",
+                  (jid,)).fetchone()
     p = (j or {}).get("payload") or {}
     if not j or j["kind"] not in WORK_KINDS or p.get("review"):
         return []
+    # A binding counts only on the owner's own chat reply, where the console made it (not one an agent supplied).
+    mine = j["kind"] == "talk" and j["created_by"] == "owner"
     tids = ([j["ticket_id"]] if j["ticket_id"] else []) + [
-        str(b.get("id")) for b in (p.get("bound") or []) if isinstance(b, dict) and b.get("id")]
+        str(b.get("id")) for b in ((p.get("bound") if mine else None) or []) if isinstance(b, dict) and b.get("id")]
     since, short, who = j["claimed_at"] or j["created_at"], str(j["id"])[:8], j["agent"] or "the job"
     back = []
     for tid in dict.fromkeys(tids):

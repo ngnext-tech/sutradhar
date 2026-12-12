@@ -955,8 +955,17 @@ def handle_codereview(job: dict, api: Client, name: str, pr, me, run, timeout: i
     finish({"model": True, "review": said or "fix first", "usage": res.usage, "line": out.get("line", "")})
 
 
+def owner_bound(job: dict) -> bool:
+    """Whether a job's ticket binding is the owner's: only the console makes one, on his own chat reply. A binding
+    on any other job (one queued by an agent before 0.9.84 refused the field) is not his answer and is dropped."""
+    return job.get("kind") == "talk" and job.get("created_by") == "owner"
+
+
 def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     HELPER_SAID["runner"] = name
+    if (job.get("payload") or {}).get("bound") and not owner_bound(job):
+        job = {**job, "payload": {k: v for k, v in job["payload"].items() if k != "bound"}}
+        log(f"job {str(job['id'])[:8]}: a ticket binding not made by the console was dropped")
     jid, agent = job["id"], job.get("agent") or ""
     p = job.get("payload") or {}
     thread = p.get("thread") or p.get("reply_thread") or ""
