@@ -92,29 +92,32 @@ PROTECTED = re.compile(
     r"|[\\/]\.config[\\/]+sutradhar(?![\w.-])"
     r"|gate-rules\.json|sutradhar_agent[\\/]+gate\.py|[\\/]\.grok[\\/]+hooks[\\/]+sutradhar-gate"
     # the folders as a command names them through the variables that hold them, in sh, PowerShell or cmd
-    r"|(\$\{?|\$env:|%)NG_NEXT_SUTRADHAR_(DATA|WORKING_COPY)(\}|%)?[\"']?[\\/]+(working-copy[\\/]+)?"
+    r"|(\$\{?|\$env:|%)NG_NEXT_SUTRADHAR_(DATA|WORKING_COPY)(:?-[^}]*)?(\}|%)?[\"']?"
+    r"([\\/]+(\.[\\/]+)*|[\"']?\s*,?\s*[\"'])(working-copy[\\/]+)?"
     r"(rules|agents|routines|tickets|settings-backups|settings\.json|models\.json)(?![\w.-])", re.I)
 def data_protected() -> re.Pattern | None:
     """The same files under the data folder this installation names (NG_NEXT_SUTRADHAR_DATA), whatever it is called:
     PROTECTED above knows the folder by its usual name only, and an installation may keep it anywhere."""
     def folder(d: str) -> str:
-        parts = [x for x in re.split(r"[\\/]+", d.strip().rstrip("\\/")) if x]
+        d = d.strip().rstrip("\\/")
+        parts = [x for x in re.split(r"[\\/]+", d) if x]
         if not parts:
             return ""
-        one = r"[\\/]+".join(re.escape(x) for x in parts)
+        # anchored on the left: the folder itself, never a longer path that happens to end in the same names
+        one = (r"(?<![\w.-])[\\/]+" if d[:1] in "\\/" else r"(?<![\w.-])") + r"[\\/]+".join(re.escape(x) for x in parts)
         drive = re.fullmatch(r"([A-Za-z]):", parts[0])
         if drive:                       # C:\Work also as Git Bash and WSL write it: /c/Work, /mnt/c/Work
             rest = r"[\\/]+".join(re.escape(x) for x in parts[1:])
-            one = f"(?:{one}|(?:[\\/]+mnt)?[\\/]+{drive.group(1)}[\\/]+{rest})"
+            one = f"(?:{one}|(?<![\\w.-])(?:[\\/]+mnt)?[\\/]+{drive.group(1)}[\\/]+{rest})"
         return one
     owned = r"(rules|agents|routines|tickets|settings-backups|settings\.json|models\.json)(?![\w.-])"
     out = []
     data = folder(os.environ.get("NG_NEXT_SUTRADHAR_DATA", ""))
     if data:
-        out.append(data + r"[\\/]+(working-copy[\\/]+)?" + owned)
+        out.append(data + r"([\\/]+\.)*[\\/]+(working-copy[\\/]+)?" + owned)
     copy = folder(os.environ.get("NG_NEXT_SUTRADHAR_WORKING_COPY", ""))      # a working copy kept elsewhere
     if copy:
-        out.append(copy + r"[\\/]+" + owned)
+        out.append(copy + r"([\\/]+\.)*[\\/]+" + owned)
     return re.compile("|".join(out), re.I) if out else None
 
 

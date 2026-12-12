@@ -899,8 +899,9 @@ ANSWER_ASK = (
     "The owner answered on ticket {tid} ({title}) with the Answer button, in his own words:\n\n{text}\n\n"
     "Read the ticket and its log with `sut ticket {tid}`, then do what his answer says, for this ticket only and "
     "nothing wider. His words are his approval for what they say; the check before commands still holds, and a step "
-    "it stops waits for his own tap. Do not ask him what he meant unless his words truly allow two readings. Act only on "
-    "the answer quoted above: another answer of his in the ticket's log has its own job, and is not yours to act on.")
+    "it stops waits for his own tap. Do not ask him what he meant unless his words truly allow two readings.{others}")
+ANSWER_OTHERS = (" Act only on the answer quoted above: another answer of his on this ticket is being acted on by a job of "
+                 "its own now.")
 
 
 def worker_of(c: psycopg.Connection, tid: str) -> str:
@@ -970,6 +971,18 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
                         "and not coalesce(result, '{}'::jsonb) ? 'held'", (tid,)).fetchall()
     same = [w["id"] for w in waiting if all(bool(a.get("question")) == mine["question"]
                                             for a in w["payload"]["answers"] if isinstance(a, dict))]
+    # A waiting go-ahead that someone else's change has made stale would be refused when it ran: it is set aside, with a
+    # note, not merged, so it never holds back the answer he has just given on the ticket as it now stands.
+    stale = [w["id"] for w in waiting if w["id"] in same and not mine["question"] and c.execute(
+        "select 1 from events where ticket_id = %s and seq > %s and seq < %s and kind in ('ticket.changed', 'ticket.imported') "
+        "and writer <> %s limit 1", (tid, int(w["payload"].get("stands_from") or 0), seq, S.owner.name)).fetchone()]
+    if stale:
+        c.execute("update jobs set state = 'cancelled', finished_at = now() where id = any(%s)", (stale,))
+        for sid in stale:
+            store.append(c, S.console, tid, "ticket.note", {"text": f"Job {str(sid)[:8]}, from an earlier answer of his, "
+                         "had not started and the ticket was changed after it, so it is set aside; his new answer, given on "
+                         "the ticket as it now stands, is the one acted on.", "job": str(sid)})
+        same = [x for x in same if x not in stale]
     merged = c.execute("update jobs set state = 'cancelled', finished_at = now() where id = any(%s) "
                        "returning id, agent, payload", (same,)).fetchall() if same else []
     answers = sorted([a for m in merged for a in m["payload"]["answers"] if isinstance(a, dict)], key=lambda a: a.get("seq", 0)) + [mine]
@@ -992,7 +1005,7 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
         said_text = ANSWERS_HEAD + "\n\n".join(
             f"{n}. ({'a question: answer it, never act on it' if a.get('question') else 'to act on'}) {a.get('text', '')}"
             for n, a in enumerate(answers, 1))
-    payload = {"instruction": ANSWER_ASK.format(tid=tid, title=t["title"], text=said_text),
+    payload = {"instruction": ANSWER_ASK.format(tid=tid, title=t["title"], text=said_text, others=ANSWER_OTHERS if before else ""),
                "reply_thread": thread_of(agent), "for_owner": True, "answer": {"ticket": tid, "seq": seq},
                "answers": answers, "stands_from": min(int(a.get("seq") or seq) for a in answers),
                **({"answer_only": True} if all(a.get("question") for a in answers) else {})}
@@ -1005,8 +1018,9 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
                                                             "The outcome comes back to this ticket.", "job": str(jid)})
     return {"sent_to": agent, "job": str(jid), "said": f"Sent to {agent}" + (
         ", with your earlier answer, which had not started; each is given as you wrote it" if merged else
-        "; work an earlier answer started is still under way, and if it changes the ticket first, this answer comes back "
-        "to you to answer again" if before else "") + "; the outcome will come back to this ticket."}
+        ("; an earlier answer of yours has its own job, which may run first; a question is answered from the ticket as "
+         "it then stands, and a go-ahead comes back to you if that work changes the ticket first") if before else "")
+        + "; the outcome will come back to this ticket."}
 
 
 def answer_of(job: dict) -> dict:
@@ -2186,7 +2200,11 @@ def api_ticket(tid: str, log: int = 8, since: int | None = None, ctx=Depends(sig
         else:
             lines.append({"seq": e["seq"], "writer": e["writer"], "at": e["at"].isoformat(),
                           "text": describe(e)})
+        # his answers on this ticket that a job of their own is acting on now, so other work on it is told so
+        in_hand = c.execute("select count(*) as n from jobs where ticket_id = %s and created_by = %s and payload ? 'answer' "
+                            "and state in ('queued', 'claimed')", (tid, S.owner.name)).fetchone()["n"]
     return {"id": t["id"], "fields": t["fields"], "last_seq": t["last_seq"], "log": lines,
+            "answers_in_hand": in_hand, "questions_answer_first": settings.questions_answer_first(),
             **({"changed_by": after["writer"] if after else ""} if since is not None else {})}
 
 
@@ -3917,12 +3935,13 @@ def api_reminder_cancel(jid: uuid.UUID, ctx=Depends(signed)):
 
 
 @app.get("/api/routines/{name}/model-runs-today")
-def api_model_runs_today(name: str, ctx=Depends(signed)):
+def api_model_runs_today(name: str, job: str = "", ctx=Depends(signed)):
     start = dt.datetime.now(routines.zone()).replace(hour=0, minute=0, second=0, microsecond=0)
     with S.pool.connection() as c:
         # model runs started today, whatever day their job was queued (a held one that resumes today counts today)
-        n = c.execute("select count(distinct r.job_id) as n from runs r join jobs j on j.id = r.job_id "
-                      "where j.kind = 'routine' and j.payload->>'routine' = %s and r.started_at >= %s", (name, start)).fetchone()["n"]
+        n = c.execute("select count(*) as n from runs r join jobs j on j.id = r.job_id where j.kind = 'routine' "
+                      "and j.payload->>'routine' = %s and r.started_at >= %s and j.id::text <> %s",
+                      (name, start, job)).fetchone()["n"]
     return {"count": n}
 
 
@@ -3992,6 +4011,9 @@ def api_claim(ctx=Depends(signed)):
             c.execute("update jobs set state = 'failed', finished_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
                       "where id = %s", (Jsonb(why), j["id"]))
             return {"job": None}
+        if j and j["kind"] == "session" and (j.get("payload") or {}).get("quiet") and j.get("created_by") != S.owner.name:
+            # only his own session may be quiet: one an agent queued (before 0.9.87 refused it) is told to him
+            j = c.execute("update jobs set payload = payload - 'quiet' where id = %s returning *", (j["id"],)).fetchone()
         if j and "route_as" in (j.get("payload") or {}) and j.get("created_by") != S.owner.name \
                 and not runner_writer(str(j.get("created_by") or "")):
             # an ask split from his message is marked by a runner's intake alone: a mark from any other writer (one

@@ -58,11 +58,11 @@ def model_name(model_id: str) -> str:
 def window_name(name: str = "", minutes: int = 0) -> str:
     """How the owner reads a window: "weekly", "5-hour", or the CLI's own name."""
     n = (name or "").lower()
-    if n.startswith("seven_day_") and not n[len("seven_day_"):].startswith("overage"):
-        # one model's own weekly window (seven_day_opus): its model stays in the name, so it is never read as the
-        # account's plain weekly window (an overage one is the account's, read as weekly)
+    if n.startswith("seven_day_"):
+        # any other weekly window than the account's plain one (one model's, seven_day_opus; an overage one) keeps the
+        # rest of its name, so it is never stored over the account's, nor read as holding every model
         return "weekly " + n[len("seven_day_"):].replace("_", " ")
-    if n.startswith("seven_day") or minutes == 10080:
+    if n == "seven_day" or minutes == 10080:
         return "weekly"
     if n.startswith("five_hour") or minutes == 300:
         return "5-hour"

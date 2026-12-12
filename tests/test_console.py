@@ -5465,6 +5465,86 @@ def test_an_answer_keeps_its_own_job_mode_and_submission(site):
     assert j["created_by"] == "owner" and j["ticket_id"] == "T-0861" and j["payload"]["answer"]["seq"] == seq
 
 
+def test_a_question_after_a_go_ahead_is_answered_after_its_work_and_a_stale_go_ahead_is_set_aside(site, monkeypatch):
+    """A question he asked after a go-ahead that had not started was kept as its own job, ran after the go-ahead's
+    work had changed the ticket, and was refused as stale: never answered. A question is answered read-only from the
+    ticket as it then stands, so it runs. And a waiting go-ahead that someone else's change made stale was merged into
+    his new go-ahead, so the new one, given on the ticket as it stood, was refused too: the stale one is set aside."""
+    client, console, remote, _ = site
+    from sutradhar_agent import adapters, runner
+    client.post("/login", data={"password": "a long password"})
+    fetch = {"X-Requested-With": "fetch"}
+    api, helper = Via(client, remote["runner-t"]), Via(client, remote["helper"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        tid = "T-9871"                         # a number of its own: later tests make tickets with fixed numbers
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, title="Address", status="waiting-owner")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+
+    def answer(text):
+        return client.post(f"/ticket/{tid}/answer", data={"action": "answer", "text": text, "seen": seen_now(console, tid)},
+                           headers=fetch).json()
+    prompts = []
+
+    def model(pr, prompt, cwd, env, t):
+        prompts.append(prompt)
+        if "Go ahead" in prompt:                # the go-ahead's work changes the ticket, as every ticket job is told to
+            helper.event(tid, "ticket.changed", {"set": {"next_step": "Address changed to Mumbai"}, "note": "Changed it."})
+        return adapters.Result(True, "Done.", 0)
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", model)
+    go, q = answer("Go ahead and change the address"), answer("Which address will you use?")
+    assert go["job"] != q["job"] and "may run first" in q["said"]
+    for jid in (go["job"], q["job"]):
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["id"] == jid
+        runner.handle(job, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        states = [c.execute("select state from jobs where id = %s", (uuid.UUID(j),)).fetchone()["state"] for j in (go["job"], q["job"])]
+    assert states == ["done", "done"] and len(prompts) == 2 and "Which address will you use?" in prompts[1]
+    # a go-ahead that waits, then someone else changes the ticket, then he answers again on the ticket as it now stands
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    first = answer("Go ahead with Delhi")
+    helper.event(tid, "ticket.changed", {"set": {"next_step": "Delhi is closed; Pune instead?"}, "note": "Delhi office closed."})
+    again = answer("Go ahead with Pune")
+    with console.S.pool.connection() as c:
+        set_aside = c.execute("select state from jobs where id = %s", (uuid.UUID(first["job"]),)).fetchone()["state"]
+        now = c.execute("select payload from jobs where id = %s", (uuid.UUID(again["job"]),)).fetchone()["payload"]
+    assert set_aside == "cancelled" and [a["text"] for a in now["answers"]] == ["Go ahead with Pune"]
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    runner.handle(job, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        assert c.execute("select state from jobs where id = %s", (uuid.UUID(again["job"]),)).fetchone()["state"] == "done"
+
+
+def test_the_consoles_reason_for_a_rejection_and_the_diff_limit_in_bytes(site):
+    """The next pass was told why a tool was passed over as if it were why the console rejected the change; and the
+    5 MB limit counted characters, so a diff of three-byte characters over 5 MB was accepted."""
+    _, console, _, _ = site
+    assert console.console_reason("codex at its limit until 14:05") == ""
+    assert console.console_reason("codex at its limit; a submodule moved to a commit no review accepted (ab); review it "
+                                  "where it lives first") == "a submodule moved to a commit no review accepted (ab)"
+    assert console.console_reason("the review ended without a verdict line, so it counts as fix first").startswith("the review ended")
+    import io, tarfile
+    def arc(tmp: dict) -> tuple:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for name, data in tmp.items():
+                info = tarfile.TarInfo(name); info.size = len(data); tf.addfile(info, io.BytesIO(data))
+        path = pathlib.Path(console.files.save("bytes-test.tar", buf.getvalue()))
+        from sutradhar_agent import gittree
+        return ("x", path, gittree.archive_index(path, {})[1])
+    wide = ("\u0905" * 4000 + "\n").encode("utf-8")              # 4,001 characters, 12,001 bytes
+    most = console.MOST_DIFF_BYTES
+    console.MOST_DIFF_BYTES = 10_000
+    try:
+        with pytest.raises(console.HTTPException):
+            console.change_between(arc({"a.txt": b"x\n"}), arc({"a.txt": wide}))
+    finally:
+        console.MOST_DIFF_BYTES = most
+
+
 def test_a_binding_on_an_agents_job_does_not_decide_who_gets_his_answer(site):
     """A job of an agent's carrying a binding (one made before the upgrade) sent his
     Answer on that ticket to that agent. Only a chat turn of his own binds a ticket."""
@@ -7105,7 +7185,7 @@ def test_a_limit_of_the_accounts_window_keeps_every_model_of_the_tool_from_a_rev
     # the recorded case, read as the runner reads it
     rec = limits.claude((pathlib.Path(__file__).parent / "data" / "claude-limit-reached.json").read_text(encoding="utf-8"))
     lim = rec["limit"]
-    assert (lim["model"], lim["window"]) == ("Fable", "weekly")
+    assert (lim["model"], lim["window"]) == ("Fable", "weekly overage included")
     with console.S.pool.connection() as c:
         console.availability.went_out(c, "runner-t", "claude", lim["model"], lim["how"], 120, lim["said"], window=lim["window"])
     assert tool_row(console, "claude", "fable")["state"] == "limited" and tool_row(console, "claude", "")["state"] == "usable"

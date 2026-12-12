@@ -25,7 +25,7 @@ def test_a_limit_is_read_from_the_record_claude_reports_not_its_sentence():
     seen = limits.claude(out)
     assert seen["model"] == "Fable"
     lim = seen["limit"]
-    assert lim["how"] == "reported" and lim["model"] == "Fable" and lim["window"] == "weekly" and lim["resets_at"] == 1797094800
+    assert lim["how"] == "reported" and lim["model"] == "Fable" and lim["window"] == "weekly overage included" and lim["resets_at"] == 1797094800
     assert limits.minutes_until(lim["resets_at"], AT) == (1797094800 - int(AT)) // 60 + 2
     # the same record with the sentence changed beyond recognition is still a limit
     recs = json.loads(out)
@@ -33,7 +33,8 @@ def test_a_limit_is_read_from_the_record_claude_reports_not_its_sentence():
         if r["type"] == "result":
             r["result"] = "Something else entirely."
     assert limits.claude(json.dumps(recs))["limit"]["resets_at"] == 1797094800
-    assert {w["window"]: w["stopped"] for w in seen["windows"]} == {"weekly": True}       # both windows are weekly; one is stopped
+    # the account's plain weekly window and the overage one are kept apart: only the overage one is stopped
+    assert {w["window"]: w["stopped"] for w in seen["windows"]} == {"weekly": False, "weekly overage included": True}
     assert sorted(round(w["used"], 2) for w in seen["windows"]) == [0.64, 1.0]
 
 
@@ -184,4 +185,5 @@ def test_claudes_plain_weekly_window_is_the_accounts_and_a_models_own_keeps_its_
     Sonnet run reporting the account's weekly window at 93% left Opus free for a review on that account."""
     from sutradhar_agent import limits
     assert limits.window_name("seven_day") == "weekly" and limits.window_name("seven_day_opus") == "weekly opus"
-    assert limits.window_name("seven_day_overage_included") == "weekly" and limits.window_name("five_hour") == "5-hour"
+    # the overage window is one model's too (limits reads its scope as the model's): never stored over the account's
+    assert limits.window_name("seven_day_overage_included") == "weekly overage included" and limits.window_name("five_hour") == "5-hour"

@@ -920,8 +920,8 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 
 - Expected: a second Answer while the first one's job waits keeps everything he said; a question after "go ahead" asks something more, it does not take the go-ahead back.
 - Happened: the new Answer cancelled the waiting job and queued one for the latest words alone, read-only when they held a question, so the earlier go-ahead waited for yet another word from him. The first fix merged every answer into one writable job; the review found that it carried an approval to a question he had not read, let a question ride on a go-ahead, and redid work a held job had already begun.
-- Wrong model: "the newest message is the whole instruction", then "merge them as one go-ahead", then "keep them apart"; kept apart, the first answer's work changed the ticket and the second was refused as stale.
-- Rule: answers given before any of them started go in one job, each in his words and marked as he gave it (a question is answered only), standing from the earliest; work already begun is never replaced. Test it by running the jobs to their end, not by reading what was stored.
+- Wrong model: "the newest message is the whole instruction", then "merge them as one go-ahead", then "keep them apart"; kept apart, the first answer's work changed the ticket and the second was refused as stale. The freshness check guards an approval; it was also applied to a question, which approves nothing.
+- Rule: put only answers of the same kind together; bind a go-ahead to the ticket as he read it, set aside one that went stale before it ran, and answer a question from the ticket as it stands. Test it by running the jobs to their end, one after the other, not by reading what was stored.
 
 ## 2026-12-13: each review pass read the whole release again
 

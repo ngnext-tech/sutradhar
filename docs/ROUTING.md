@@ -87,7 +87,7 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
      the window is the owner's. His own message, what it was split into (only a runner's intake or the console marks
      that), and a step he approved run at once; a writer can queue only calls, sessions and reminders. A routine whose
      script has run is not kept back, and what its script found is kept on the job before the model runs, so a limit
-     met then does not lose it. A weekly window is not waited for: work meets it as a limit and is held as above. Claude's plain weekly window is the account's, as its 5-hour one is; a model's own weekly window keeps the model in its name ("weekly opus") and holds that model only. A
+     met then does not lose it. A weekly window is not waited for: work meets it as a limit and is held as above. Claude's plain weekly window is the account's, as its 5-hour one is; any other weekly window (one model's, an overage one) keeps the rest of its name ("weekly opus", "weekly overage included") and holds only the model it was reported for. A
      job waiting so keeps no other job on its ticket waiting behind it (migration 0027). A review is chosen by the
      console and is not kept back this way.
 
