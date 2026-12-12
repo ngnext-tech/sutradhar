@@ -68,7 +68,9 @@ opened before this check existed is refused the same way. On the standby console
 machine's last refresh; an Answer given there and sent later is refused by the server for the same reason, and the
 standby keeps it aside in its list of refused writes, with the reason. The standby's page shows a ticket with the
 writes queued on that machine already applied (an agent's question asked while the server was away), and its Answer
-names those writes: they reach the server first, and are not counted as changed after he read the ticket. A write
+names those writes: they reach the server first, and are not counted as changed after he read the ticket. Only the
+writes the page applied are named (a change, a new ticket); a queued import is not shown there, so it is not named, and
+it refuses his Answer as any change after he read the ticket does. A write
 queued after the page was drawn is not named, and still refuses it. His own changes (a note, an answer in another
 tab) do not count. The same is asked again as the job starts and once more just before the model starts (the proof of the check before
 commands can take minutes in between): when anyone but him changed the ticket after his Answer (the job waited for a

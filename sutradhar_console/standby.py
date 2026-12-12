@@ -221,7 +221,10 @@ def tickets() -> dict[str, dict]:
         # What this page shows, said in its Answer: the event number of the last refresh, and the queued writes of
         # others it already applied ("12+id,id"). The server does not count those as changed after he read it; a
         # write queued after the page was drawn is not in the list, and still refuses his answer.
-        ids = [str(e.get("id")) for e in t.get("_queued", []) if e.get("writer") != "owner" and e.get("id")]
+        # Only writes this page applied (a change, a new ticket): a queued import is not shown, so it is not named, and
+        # the server counts it as a change after he read the ticket.
+        ids = [str(e.get("id")) for e in t.get("_queued", []) if e.get("writer") != "owner" and e.get("id")
+               and e.get("kind") in ("ticket.changed", "ticket.created")]
         t["_seen"] = (str(t["_seq"]) + ("+" + ",".join(ids) if ids else "")) if t.get("_seq") is not None else None
     return out
 

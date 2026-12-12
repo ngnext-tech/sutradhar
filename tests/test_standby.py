@@ -346,6 +346,26 @@ def test_a_field_named_almost_like_the_question_cannot_show_over_it(site):
     assert t["next_step"] == "Owner names the date" and not any(k.strip() == "next_step" and k != "next_step" for k in t)
 
 
+def test_a_queued_import_the_page_does_not_show_is_not_named_as_read(site):
+    """An agent queued a signed import of T-0007 changing "Use staging?" to "Use production?" while the server was away.
+    The page applies only queued changes, so it still showed staging, yet it named the import among the writes he had
+    read; on replay the server left it out of the check and took his Yes against production. Only writes the page
+    applied are named."""
+    from sutradhar_agent import local
+    from sutradhar_db import signing
+    standby, client, root, _ = site
+    register(standby)
+    (root / "state").mkdir(exist_ok=True)
+    (root / "state" / "sync.json").write_text(json.dumps({"cursor": "", "reserved": [], "seqs": {"T-0007": 12}}), encoding="utf-8")
+    imp, chg = uuid.uuid4(), uuid.uuid4()
+    local.Outbox().add("/api/events", {"body": signing.make_body("helper", "T-0007", "ticket.imported", {
+        "fields": {"id": "T-0007", "next_step": "Use production?"}, "file": {"text": ""}}, event_id=imp), "sig": "", "key_id": ""})
+    local.Outbox().add("/api/events", {"body": signing.make_body("helper", "T-0007", "ticket.changed", {
+        "set": {"due": "Friday"}}, event_id=chg), "sig": "", "key_id": ""})
+    t = standby.tickets()["T-0007"]
+    assert t["_seen"] == f"12+{chg}" and str(imp) not in t["_seen"]
+
+
 def test_a_standby_updated_on_disk_but_not_restarted_takes_no_answer(site, monkeypatch):
     """A standby left running through an update kept the code it started with: one from before answers started work
     recorded his Answer only, the ticket stayed open with nothing queued, and nothing said so. A standby whose files
