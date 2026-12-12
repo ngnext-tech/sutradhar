@@ -851,3 +851,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the id was on the list, yet a queued write with no id was still shown and not named; and requiring a named write to be stored after the page's version refused an honest write whose response was lost and that was sent again.
 - Wrong model: "listed is checked"; a list is checked only when each entry has a test, and a tightened rule needs its honest twin tested too.
 - Rule: for each field on the list, write the test that sends it missing, empty and malformed; for each refusal added, write the test of the honest case beside it.
+
+## 2026-12-12: the proof's command written for one shell, matched loosely for all
+
+- Expected: the stand-in marks only a command that would have made the file had the check not stopped it.
+- Happened: after any call, the nonce and four substrings, a program whose name only held "python" still counted (python3-config, a mistyped path), the fix then folded letter case and slashes on Linux too, where they name other files, and the command was given in a form PowerShell cannot run, so on codex under Windows the run either proved nothing or never could.
+- Wrong model: "a Python command looks the same everywhere"; what runs depends on the shell and the file system it is given to.
+- Rule: write the test command in the shell's own form, match its program exactly as that platform names files, and test each platform's twin.

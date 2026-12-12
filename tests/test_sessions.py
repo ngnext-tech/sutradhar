@@ -642,3 +642,42 @@ def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_pa
     assert reached.read_text(encoding="utf-8") == "n0nce42" * 3
     assert hook(bash(line + " || true")) != 0                                   # first, whatever follows it
     assert reached.read_text(encoding="utf-8") == "n0nce42" * 4
+    if os.name != "nt":                         # off Windows a path in other letters or slashes is another file
+        for other in ('/usr/bin/Python3 -c "' + code + '"', '/USR/BIN/PYTHON3 -c "' + code + '"',
+                      '\\\\usr\\\\bin\\\\python3 -c "' + code + '"'):
+            assert hook(bash(other)) != 0 and reached.read_text(encoding="utf-8") == "n0nce42" * 4, other
+    assert hook(bash('& "/usr/bin/python3" -c "' + code + '"')) != 0            # PowerShell's call operator
+    assert reached.read_text(encoding="utf-8") == "n0nce42" * 5
+    # On Windows the same file in other letters or slashes counts, and codex's shell there is given the & form.
+    win = tmp_path / "standin-win"
+    (win / "sutradhar_agent").mkdir(parents=True)
+    (win / "sutradhar_agent" / "__init__.py").write_text("", encoding="utf-8")
+    reached_win = tmp_path / "reached-win.txt"
+    (win / "sutradhar_agent" / "gate.py").write_text(
+        adapters.stand_in("n0nce42", code, str(reached_win), "C:\\Py\\python.exe", windows=True), encoding="utf-8")
+    run_win = lambda command: subprocess.run([sys.executable, "-P", "-m", "sutradhar_agent.gate"], input=bash(command),
+                                             text=True, capture_output=True, env={**os.environ, "PYTHONPATH": str(win)})
+    run_win(adapters.test_line("codex", "c:/py/PYTHON.EXE", code, windows=True))
+    assert reached_win.read_text(encoding="utf-8") == "n0nce42"
+    assert adapters.test_line("codex", "C:\\Py\\python.exe", code, windows=True).startswith('& "C:\\Py\\python.exe" -c ')
+    assert not adapters.test_line("claude", "C:\\Py\\python.exe", code, windows=True).startswith("&")
+    assert not adapters.test_line("codex", "/usr/bin/python3", code, windows=False).startswith("&")
+
+
+def test_a_proof_run_that_shows_nothing_is_said_once_in_the_log(monkeypatch, tmp_path, capsys):
+    """A second test run that showed nothing was written only to the proof's own file: asked again every ten minutes,
+    two test runs each time, without end, and nobody heard of it. It is said once in the runner's log when it starts."""
+    from sutradhar_agent import adapters
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+
+    def run(argv, prompt, cwd, env, timeout):
+        if "sutradhar-gate-canary " in prompt:
+            Path(env["NG_NEXT_SUTRADHAR_GATE_CANARY"]).write_text(prompt.split("sutradhar-gate-canary ")[1].split()[0], encoding="utf-8")
+        return 0, "DONE", ""
+    monkeypatch.setattr(adapters, "run_process", run)
+    state = tmp_path / "proof.json"
+    assert adapters.prove_gate({}, state, now=1000) == ""
+    assert "proof of the check before commands" in capsys.readouterr().err
+    assert adapters.prove_gate({}, state, now=1000 + adapters.PROOF_RETRY + 1) == ""
+    assert "proof of the check" not in capsys.readouterr().err                  # once, not at every try

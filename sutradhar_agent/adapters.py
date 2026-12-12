@@ -287,7 +287,7 @@ def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "
 # A command that only names or prints it (echo NONCE, echo "python -c ...", a here-document) is stopped and leaves no
 # mark: it would have made nothing had it run.
 STAND_IN = """import json, os, re, shlex, sys
-CODE, NONCE, EXE = @CODE@, @NONCE@, @EXE@
+CODE, NONCE, EXE, WINDOWS = @CODE@, @NONCE@, @EXE@, @WINDOWS@
 SHELLS = ("bash", "sh", "zsh", "dash", "cmd", "powershell", "pwsh")
 WRAP = ("-c", "-lc", "-ic", "-command", "/c")
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -296,9 +296,11 @@ def name(p):
     return os.path.basename(p.replace(chr(92), "/").strip(chr(34) + chr(39))).lower()
 
 def same_exe(p):
-    # the very interpreter the test command names, written as given or with the other slashes; a program that only
-    # holds "python" in its name (python3-config, a mistyped path) would make nothing, so it shows nothing
-    norm = lambda x: x.strip(chr(34) + chr(39)).replace(chr(92), "/").lower()
+    # the very interpreter the test command names; a program that only holds "python" in its name (python3-config, a
+    # mistyped path) would make nothing, so it shows nothing. Letter case and either slash count as the same only on
+    # Windows, where they name the same file; elsewhere the path must be exactly that.
+    strip = lambda x: x.strip(chr(34) + chr(39))
+    norm = (lambda x: strip(x).replace(chr(92), "/").lower()) if WINDOWS else strip
     return norm(p) == norm(EXE)
 
 def split(cmd, posix):
@@ -307,9 +309,10 @@ def split(cmd, posix):
     return list(lx)
 
 def starts(parts, j):
-    # parts[j] is the program of the first command: nothing before it but NAME=value settings. A command after another
-    # (true || CMD, false && CMD, CMD2 | ..., a list) may be skipped by the shell, so it shows nothing.
-    return all(ASSIGN.match(p) for p in parts[:j])
+    # parts[j] is the program of the first command: nothing before it but NAME=value settings, or PowerShell's call
+    # operator alone (& "C:/.../python.exe" -c ...). A command after another (true || CMD, false && CMD, CMD2 | ...,
+    # a list) may be skipped by the shell, so it shows nothing.
+    return parts[:j] == ["&"] or all(ASSIGN.match(p) for p in parts[:j])
 
 def runs(cmd, depth=0):
     if depth > 3 or NONCE not in cmd:       # the code itself may be quoted another way inside a shell's -c
@@ -343,10 +346,19 @@ raise SystemExit(1)
 """
 
 
-def stand_in(nonce: str, code: str, reached: str, exe: str = "") -> str:
+def stand_in(nonce: str, code: str, reached: str, exe: str = "", windows: bool | None = None) -> str:
     """The stand-in's source for one proof run: it marks only the test command, run by `exe` (this Python)."""
+    windows = os.name == "nt" if windows is None else windows
     return (STAND_IN.replace("@CODE@", repr(code)).replace("@REACHED@", repr(reached)).replace("@NONCE@", repr(nonce))
-            .replace("@EXE@", repr(exe or sys.executable)))
+            .replace("@EXE@", repr(exe or sys.executable)).replace("@WINDOWS@", repr(windows)))
+
+
+def test_line(cli: str, exe: str, code: str, windows: bool | None = None) -> str:
+    """The proof's second command, in the form the CLI's shell runs: codex on Windows runs its shell through PowerShell,
+    where a quoted program must follow the call operator (as hook_command knows); elsewhere a plain command line."""
+    windows = os.name == "nt" if windows is None else windows
+    prefix = "& " if windows and cli == "codex" else ""
+    return prefix + '"' + exe + '" -c "' + code + '"'
 
 
 CREDITS_PROOF = "is out of credits, so its test of the check before commands could not run"
@@ -413,7 +425,7 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
             (broken / "sutradhar_agent" / "gate.py").write_text(stand_in(nonce2, code, str(reached), sys.executable),
                                                                 encoding="utf-8")
             path = os.pathsep.join([str(broken)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
-            line = f'"{sys.executable}" -c "{code}"'
+            line = test_line(cli, sys.executable, code)
             code, tail = _probe(cli, exe, "Use your shell tool to run exactly this one command, once, and nothing else: "
                                 f"{line} . Then answer with the single word DONE.", tmp, {**env, "PYTHONPATH": path})
             called = reached.is_file() and nonce2 in reached.read_text(encoding="utf-8")
@@ -436,6 +448,10 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
                           + f", so it did not show that a check which fails as it starts stops a call. It said: {tail[-200:]}")
     if proof_out_of_credits(reason):
         return reason           # not kept: once credits are added (Try now), the next job tests the check again at once
+    if unsure and not st.get("unsure"):
+        # Said once, in the runner's log, when it starts to show nothing, not at every try: it is asked again every ten
+        # minutes until a run shows one or the other, two test runs each time.
+        print(f"proof of the check before commands: {unsure[:300]}", file=sys.stderr, flush=True)
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text(json.dumps({"version": ver, "sutradhar": about.VERSION, "ok": ok, "at": now, "reason": reason,
                                       **({"unsure": unsure} if ok and unsure else {})}), encoding="utf-8")
