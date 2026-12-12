@@ -12,6 +12,7 @@ Rules that hold for every adapter (docs/DESIGN.md, terms guardrails):
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -100,12 +101,19 @@ def _kill_tree(p: subprocess.Popen) -> None:
         pass
 
 
+STOP_BEFORE: dict = {}      # job id -> when the owner stopped it while no process of it ran (it then never starts one)
+
+
 def stop_job(job_id: str) -> bool:
     """The owner pressed Stop on a running job: its process tree ends now, and the run reports "stopped by the owner".
-    False when no process of that job runs here."""
+    If no process of the job runs at this moment (the check's own test, splitting a message), none starts for it
+    afterwards: `run_process` ends at once. Returns whether a process was ended now."""
     with _RUNNING_LOCK:
         p = RUNNING.get(job_id)
         if p is None or p.poll() is not None:
+            STOP_BEFORE[job_id] = time.time()
+            for k in [k for k, at in STOP_BEFORE.items() if at < time.time() - 86400]:
+                STOP_BEFORE.pop(k, None)
             return False
         STOPPED.add(job_id)
     _kill_tree(p)
@@ -122,6 +130,8 @@ def run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int 
     else:
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     job = str((env or {}).get("NG_NEXT_SUTRADHAR_JOB") or "")
+    if job and job in STOP_BEFORE:
+        return -15, "", "stopped by the owner"
     p = subprocess.Popen(argv, **kw)
     if job:
         with _RUNNING_LOCK:
@@ -173,9 +183,9 @@ def last_step(transcript: Path, most: int = 160) -> str:
                 continue
             if part.get("type") == "tool_use":
                 inp = part.get("input") if isinstance(part.get("input"), dict) else {}
-                what = next((str(inp[k]) for k in ("description", "command", "file_path", "pattern", "path", "url", "prompt")
-                             if inp.get(k)), "")
-                return " ".join(f"{part.get('name') or 'a tool'}: {what}".split())[:most]
+                # never the command, an address or a prompt itself: they can hold a token
+                what = next((str(inp[k]) for k in ("description", "file_path", "path", "pattern") if inp.get(k)), "")
+                return " ".join((f"{part.get('name') or 'a tool'}: {what}" if what else str(part.get("name") or "a tool")).split())[:most]
             if part.get("type") == "text" and str(part.get("text") or "").strip():
                 return " ".join(str(part["text"]).split())[:most]
     return ""
@@ -580,10 +590,12 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
     except (OSError, ValueError):
         st = {}
     age = now - float(st.get("at") or 0)
+    # The hook command is part of what was proven: a release that changes it proves again, whatever its version says.
+    hook = hashlib.sha256(hook_command(powershell=powershell_cli(cli)).encode()).hexdigest()[:16]
     # A good proof holds for a day; a failed one, and a second run that showed nothing either way (unsure, which fails
     # no work), are tried again after PROOF_RETRY.
     good_for = PROOF_GOOD_FOR if st.get("ok") and not st.get("unsure") else PROOF_RETRY
-    if st.get("version") == ver and st.get("sutradhar") == about.VERSION and age < good_for:
+    if st.get("version") == ver and st.get("sutradhar") == about.VERSION and st.get("hook") == hook and age < good_for:
         return "" if st.get("ok") else st.get("reason", "the check before commands is not proven on this machine")
     nonce, unsure = uuid.uuid4().hex, ""
     with tempfile.TemporaryDirectory() as tmp:
@@ -650,7 +662,7 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
         # minutes until a run shows one or the other, two test runs each time.
         (say or (lambda text: print(text, file=sys.stderr, flush=True)))(f"proof of the check before commands: {unsure[:300]}")
     state_file.parent.mkdir(parents=True, exist_ok=True)
-    state_file.write_text(json.dumps({"version": ver, "sutradhar": about.VERSION, "ok": ok, "at": now, "reason": reason,
+    state_file.write_text(json.dumps({"version": ver, "sutradhar": about.VERSION, "hook": hook, "ok": ok, "at": now, "reason": reason,
                                       **({"unsure": unsure} if ok and unsure else {})}), encoding="utf-8")
     return reason
 

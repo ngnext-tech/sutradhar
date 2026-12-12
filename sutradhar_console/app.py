@@ -122,6 +122,19 @@ def limits_now(c) -> list[dict]:
                      "group by 1, 2, 3 order by 1, 2, 3").fetchall()
     for r in rows:
         r["text"] = limit_text(r["cli"], r["runner"], r["jobs"], r["until"], r["model"], r["window"])
+    # A tool the record has out of credits or broken, with no work held for it (a review moved on, say), still has its
+    # line: Try now is how it comes back when the runners' test calls are off (probe_tools no).
+    seen = {(r["runner"], r["cli"], r["model"]) for r in rows}
+    for t in c.execute("select runner, cli, model, state, since from tool_state where state in ('credits', 'broken') "
+                       "order by runner, cli, model").fetchall():
+        if (t["runner"], t["cli"], t["model"]) in seen:
+            continue
+        what = "is out of credits" if t["state"] == "credits" else "could not be run"
+        rows.append({"runner": t["runner"], "cli": t["cli"], "model": t["model"], "window": "", "jobs": 0, "until": None,
+                     "text": f"{tool_words(t['cli'], t['model'])} {what} on {t['runner']} since {when_words(t['since'])}; no "
+                             "work waits for it, and no review is sent to it. " + (
+                                 "A runner tests it by itself and it is used again once it answers." if settings.probes_on(t["runner"])
+                                 else "Press Try now when it can run again.")})
     return rows
 
 
@@ -265,8 +278,10 @@ def long_jobs(c) -> int:
         what = j["ticket_id"] or (j["payload"] or {}).get("routine") or j["kind"]
         tell_owner(c, j["agent"] or "", f"{j['agent'] or 'A job'} has been working on {what} on {j['claimed_by']} for "
                    f"{_for((dt.datetime.now(dt.timezone.utc) - j['claimed_at']).total_seconds())}. "
-                   + (f"Now: {j['step']}. " if j["step"] else "")
-                   + "It goes on until it ends; if it should not, press Stop on its line on the Activity page.",
+                   + (f"It goes on until it ends; what it is doing now, and Stop, are on its line: [Activity](/activity#job-{j['id']})."
+                      if runner_can_stop(j["claimed_by"] or "") else
+                      f"It goes on until it ends. Its runner is older than {'.'.join(map(str, STOP_SINCE))} and cannot stop it "
+                      "from the console; stop that runner on its machine if it should not go on."),
                    j["ticket_id"] or "", title=f"{j['agent'] or 'A job'} is running long", tag=f"long-{j['id']}")
         c.execute("update jobs set result = coalesce(result, '{}'::jsonb) || '{\"long_told\": true}'::jsonb where id = %s", (j["id"],))
     return len(rows)
@@ -1770,7 +1785,10 @@ def activity(request: Request, _: str = Depends(owner)):
             "j.finished_at, j.attempts, j.result->>'error' as error, j.payload->>'routine' as routine, "
             "j.result->>'step' as step, j.result ? 'stop_asked' as stop_asked, "
             "(select r.summary from runs r where r.job_id = j.id order by r.started_at desc limit 1) as summary "
-            "from jobs j order by j.created_at desc limit 40").fetchall()
+            "from jobs j where j.state = 'claimed' or j.id in (select id from jobs order by created_at desc limit 40) "
+            "order by j.created_at desc").fetchall()
+        for j in jobs:
+            j["can_stop"] = runner_can_stop(j.get("claimed_by") or "")
         counts = c.execute("select status, count(*) as n from tickets group by status").fetchall()
         runners = c.execute(
             "select claimed_by as runner, max(heartbeat_at) as seen from jobs "
@@ -1787,18 +1805,28 @@ def activity(request: Request, _: str = Depends(owner)):
                 counts={r["status"]: r["n"] for r in counts}, statuses=store.STATUSES)
 
 
+STOP_SINCE = (0, 9, 86)       # a runner older than this does not act on Stop
+
+
+def runner_can_stop(runner: str) -> bool:
+    """Whether the runner holding a job acts on the owner's Stop: it says its version when it asks for work."""
+    got = re.match(r"(\d+)\.(\d+)\.(\d+)", RUNNER_VERSIONS.get(runner) or "")
+    return bool(got) and tuple(int(x) for x in got.groups()) >= STOP_SINCE
+
+
 @app.post("/jobs/{jid}/stop")
 def job_stop(request: Request, jid: uuid.UUID, _: str = Depends(owner)):
     """The owner stops a running job: its runner ends the job's process tree at its next heartbeat (within half a
     minute), the job ends as failed with "stopped by the owner", and its ticket says he stopped it."""
     with S.pool.connection() as c:
         j = c.execute("update jobs set result = coalesce(result, '{}'::jsonb) || jsonb_build_object('stop_asked', now()::text) "
-                      "where id = %s and state = 'claimed' and not coalesce(result ? 'stop_asked', false) "
-                      "returning ticket_id, agent, claimed_by", (jid,)).fetchone()
-        if j and j["ticket_id"]:
+                      "where id = %s and state = 'claimed' returning ticket_id, agent, claimed_by, "
+                      "(select coalesce(o.result ? 'stop_asked', false) from jobs o where o.id = jobs.id) as again", (jid,)).fetchone()
+        if j and j["ticket_id"] and not j["again"]:
             store.append(c, S.owner, j["ticket_id"], "ticket.note",
-                         {"text": f"The owner stopped the running job {str(jid)[:8]} of {j['agent'] or 'an agent'} on "
-                                  f"{j['claimed_by']}; its runner ends it within half a minute."})
+                         {"text": f"The owner pressed Stop on the running job {str(jid)[:8]} of {j['agent'] or 'an agent'} on "
+                                  f"{j['claimed_by']}. Its runner ends it at its next sign of life; if the job is put back "
+                                  "first, it is not started again."})
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"stopping": bool(j)})
     return RedirectResponse(f"/activity#job-{jid}", status_code=303)
@@ -3711,7 +3739,21 @@ def api_claim(ctx=Depends(signed)):
         # review must not hold the one place the review could run in.
         only = "codereview" if isinstance(ctx[1], dict) and ctx[1].get("only") == "codereview" else None
         j = c.execute("select * from claim_next(%s, %s, %s)", (who, max(1, settings.get("per_agent")), only)).fetchone()
+        if j and (j.get("result") or {}).get("stop_asked"):
+            # He stopped it, and it was put back before its runner could end it: it is not started again.
+            why = {"error": "stopped by the owner"}
+            c.execute("update jobs set state = 'failed', finished_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
+                      "where id = %s", (Jsonb(why), j["id"]))
+            bring_back(c, j["id"], "failed", why)
+            return {"job": None}
+        if j and any(k in (j.get("result") or {}) for k in ATTEMPT_MARKS):
+            # What an earlier attempt was doing, and whether he was told it ran long, is not this attempt's.
+            j = c.execute("update jobs set result = result - %s::text[] where id = %s returning *",
+                          (list(ATTEMPT_MARKS), j["id"])).fetchone()
     return {"job": jsonable(j) if j else None}
+
+
+ATTEMPT_MARKS = ("step", "step_at", "long_told")      # true of one attempt of a job only
 
 
 @app.get("/api/jobs/alongside")
@@ -3771,8 +3813,10 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
         with S.pool.connection() as c:
             j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
                           "not_before = now(), payload = (payload - 'model') || jsonb_build_object('cli', %s::text), "
-                          "result = coalesce(result, '{}'::jsonb) || %s where id = %s and claimed_by = %s and state = 'claimed' returning id",
-                          (other, Jsonb({"carried_from": f"{cli} {model}".strip(), "carried_reason": reason[:200]}), jid, who)).fetchone()
+                          "result = (coalesce(result, '{}'::jsonb) - %s::text[]) || %s where id = %s and claimed_by = %s "
+                          "and state = 'claimed' returning id",
+                          (other, list(ATTEMPT_MARKS), Jsonb({"carried_from": f"{cli} {model}".strip(), "carried_reason": reason[:200]}),
+                           jid, who)).fetchone()
             if j and str(d.get("how") or "") == "credits":
                 tell_owner(c, "", f"{tool_words(cli, model)} on {who} is out of credits: its account needs a refill, which does not "
                            f"happen by itself. Its work is being carried on with {other}, as you chose; once credits are added, press "
@@ -3791,28 +3835,36 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
                       (f"{cli} held: {reason}"[:300], jid))
         j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
                       "not_before = now() + make_interval(mins => %s), "
-                      "result = coalesce(result, '{}'::jsonb) || %s where id = %s and claimed_by = %s and state = 'claimed' "
-                      "returning agent, ticket_id, not_before",
-                      (0 if review else 8 * 1440 if credits else minutes,
+                      "result = (coalesce(result, '{}'::jsonb) - %s::text[]) || %s where id = %s and claimed_by = %s "
+                      "and state = 'claimed' returning agent, ticket_id, not_before",
+                      (0 if review else 8 * 1440 if credits else minutes, list(ATTEMPT_MARKS),
                        Jsonb({"held": reason, "held_cli": cli, "held_by": who, "held_model": model, "held_window": window,
                                        "held_how": str(d.get("how") or "")[:10]}), jid, who)).fetchone()
         if not j:
             return {"ok": False}
+        name = tool_words(cli, model)
+        if review:
+            # A review is chosen again at once (it is queued for now): the time the tool is expected back is the
+            # limit's, and no Try now line stands for it. An ordinary job meeting the same limit is still told.
+            back = when_words(dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=minutes))
+            tell_owner(c, j["agent"] or "", f"{name} on {who} " + ("is out of credits: its account needs a refill. " if credits else
+                       f"has reached its {window + ' ' if window else ''}usage limit; it is expected back at about {back}. ")
+                       + "This review moves to another reviewer now." + (f" The CLI said: {reason[:160]}" if reason else ""),
+                       j["ticket_id"] or "", title=f"{name} {'out of credits' if credits else 'limit reached'} on {who}",
+                       tag=f"limit-review-{who}-{cli}-{model}")
+            return {"ok": True, "minutes": 0}
         if TOLD_LIMIT.get((who, cli, model), 0) < time.time():       # said once per hold, not once per job
             TOLD_LIMIT[(who, cli, model)] = time.time() + minutes * 60
             until = when_words(j["not_before"])
-            name = tool_words(cli, model)
             if str(d.get("how") or "") == "credits":
                 tell_owner(c, j["agent"] or "", f"{name} on {who} is out of credits: its account needs a refill, which does not happen "
-                           "by itself. " + ("This review moves to another tool now. " if review else
-                           "Work for it is held until credits are added: then press \"Try now\" on the line at the top of any console "
-                           "page. ") + "Meanwhile another model or tool can be picked for a message, or its work carried on with another "
+                           "by itself. Work for it is held until credits are added, or until a runner's test call finds it can run "
+                           "again; press \"Try now\" on the line at the top of any console page to try it at once. Meanwhile another model or tool can be picked for a message, or its work carried on with another "
                            "tool from that line." + (f" The CLI said: {reason[:160]}" if reason else ""),
                            j["ticket_id"] or "", title=f"{name} out of credits on {who}", tag=f"limit-{who}-{cli}-{model}", urgent=True)
-                return {"ok": True, "minutes": 0 if review else 8 * 1440}
+                return {"ok": True, "minutes": 8 * 1440}
             tell_owner(c, j["agent"] or "", f"{name} has reached its {window + ' ' if window else ''}usage limit on {who}: "
-                       + ("this review moves to another reviewer now, and other work for it is on hold " if review else "work for it is on hold ")
-                       + f"until about {until}. Held jobs start again by themselves (one your answer started that already changed its ticket comes back to you instead); if you lift the limit sooner, press \"Try now\" on the line "
+                       f"work for it is on hold until about {until}. Held jobs start again by themselves (one your answer started that already changed its ticket comes back to you instead); if you lift the limit sooner, press \"Try now\" on the line "
                        "at the top of any console page. Meanwhile another model or tool can be picked for a message beside its Send button."
                        + (f" The CLI said: {reason[:160]}" if reason else ""), j["ticket_id"] or "",
                        title=f"{name} limit reached on {who}", tag=f"limit-{who}-{cli}-{model}", urgent=True)
@@ -4007,8 +4059,8 @@ def api_probe_result(ctx=Depends(signed)):
     who, d = runner_only(ctx[0]), ctx[1] or {}
     cli, model = str(d.get("cli") or "")[:20], str(d.get("model") or "")[:40]
     outcome = str(d.get("outcome") or "")
-    if cli not in TOOLS_OFFERED or outcome not in ("ok", "credits", "limited", "broken"):
-        raise HTTPException(400, "a tool and an outcome of ok, credits, limited or broken")
+    if cli not in TOOLS_OFFERED or outcome not in ("ok", "credits", "limited", "broken", "unsure"):
+        raise HTTPException(400, "a tool and an outcome of ok, credits, limited, broken or unsure")
     try:
         minutes = max(1, min(int(d.get("minutes") or 30), 8 * 1440))
     except (TypeError, ValueError):
@@ -4026,6 +4078,14 @@ def api_tools(ctx=Depends(signed)):
     with S.pool.connection() as c:
         rows = availability.state_rows(c)
     local = lambda v: v.astimezone(routines.zone()) if isinstance(v, dt.datetime) else v     # the owner's clock
+    now = dt.datetime.now(dt.timezone.utc)
+    for r in rows:
+        # What routing acts on: a limit past its reset keeps nothing back, whether or not a test has confirmed it yet.
+        r["acts_as"], r["note"] = r["state"], ""
+        if r["state"] == "limited" and (r["until"] is None or r["until"] <= now):
+            r["acts_as"] = "usable"
+            r["note"] = (f"you pressed Try now at {when_words(r['checked_at'])}; the next run decides" if r["source"] == "owner"
+                         else f"its limit reset at {when_words(r['until'])}; not yet confirmed by a run or a test call")
     return {"tools": [jsonable({k: local(v) for k, v in r.items()}) for r in rows]}
 
 

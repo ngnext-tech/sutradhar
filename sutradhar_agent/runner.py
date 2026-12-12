@@ -248,11 +248,15 @@ def proven_keeping_claim(api: Client, jid: str, cli: str) -> str:
 
 def still_mine(api: Client, job: dict, data: dict | None = None) -> bool:
     """Asked just before a model starts: whether the server holds the job as this runner's claim of this attempt. Not
-    so when it was put back after a heartbeat went missing, cancelled, taken again (by this runner too), or the
-    server could not say: running it then could do the same work twice."""
+    so when it was put back after a heartbeat went missing, cancelled, taken again (by this runner too), the owner
+    pressed Stop on it, or the server could not say: running it then could do the same work twice, or work he
+    stopped."""
     try:
         mine = api.call("POST", f"/api/jobs/{job['id']}/heartbeat", data)
     except (ApiError, Offline):
+        return False
+    if isinstance(mine, dict) and mine.get("stop"):
+        adapters.stop_job(str(job["id"]))       # nothing of it starts from here
         return False
     return (isinstance(mine, dict) and mine.get("ok") is True
             and int(mine.get("attempts") or 0) in (0, int(job.get("attempts") or 0)))
@@ -1241,7 +1245,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     found = ""
     if job.get("kind") == "routine" and p.get("script"):
         try:
-            found = run_script(p["script"], api, name, min(timeout, 600))
+            found = run_script(p["script"], api, name, min(timeout or 600, 600))     # "none" (0) is no limit for a model, not 0 s
         except ScriptFailed as e:
             return fail(f"the script of routine {p.get('routine')} failed: {e}")
         if not found or found.strip(". \n").upper() == "NOTHING":
@@ -1437,8 +1441,11 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         log(f"job {jid[:8]} continues the {pr.cli} session {str(st['session'])[:8]} of {thread}")
     # What the run is doing now, read from its own session file, goes with each heartbeat (claude: the session's file
     # is known before it starts; codex and grok name theirs only when they end, so they show no step).
+    # Only on a machine whose owner said its session transcripts may go to the server (copy_transcripts all): the step
+    # is a few words of that session.
     sid = env.get("NG_NEXT_SUTRADHAR_RESUME") or env.get("NG_NEXT_SUTRADHAR_SESSION_ID") or ""
-    watch = adapters.claude_transcript(cwd, sid) if pr.cli == "claude" and sid else None
+    watch = adapters.claude_transcript(cwd, sid) if (pr.cli == "claude" and sid
+                                                     and settings.copy_transcripts(name) == "all") else None
     stop = keep_claim(api, jid, (lambda: adapters.last_step(watch)) if watch else None)
     if not still_mine(api, job, {"cwd": cwd}):
         # Not shown to be this runner's claim of this attempt (put back after a heartbeat went missing, cancelled,
@@ -1489,8 +1496,10 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                                          if held.get("carried") else
                                          f"held for {held['minutes']} minutes: the {pr.cli} limit was reached ({lim.get('how')})"))
                 return
-        if go_on:       # a session that cannot be continued is not tried again: the next turn starts from the notes
+        stopped = res.exit_code == -15 and "stopped by the owner" in (res.error or "")
+        if go_on and not stopped:   # a session that cannot be continued is not tried again: the next turn starts from the notes
             keep_thread(api, thread, {"forget": True})
+        # (a turn he stopped is whole up to where it stopped: its session is kept, and his next message carries on in it)
         return fail(res.error or res.text or f"{pr.cli} exited with {res.exit_code} and said nothing")
     said = res.text
     if in_thread:
@@ -1579,7 +1588,12 @@ def probe_once(cli: str, model: str = "") -> dict:
     if res.ok:
         return {**out, "outcome": "ok", "said": (res.text or "")[:80]}
     lim = limit_of(res)
-    said = (own_report(res) or res.error or res.text or f"{cli} exited with {res.exit_code}").strip()[-500:]
+    own = (own_report(res) or "").strip()
+    said = (own or res.error or res.text or f"{cli} exited with {res.exit_code}").strip()[-500:]
+    if not lim and (res.exit_code == -9 or not own):
+        # Out of time, a dropped network, a run that ended saying nothing of its own: it showed nothing either way, so
+        # the tool is not marked broken for it; it is tested again later.
+        return {**out, "outcome": "unsure", "said": said}
     if lim and lim.get("how") == "credits":
         return {**out, "outcome": "credits", "said": said}
     if lim:

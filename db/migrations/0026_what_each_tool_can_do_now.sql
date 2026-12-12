@@ -5,8 +5,8 @@
 -- cleared by itself, and a console restart forgot it. Now one row per tool, model and runner says whether it is
 -- usable, at a limit until a time, out of credits, or broken, from what and when, with the tool's own report as
 -- evidence. Every run keeps it true; a runner sends a small test call to a tool that is out (backing off between
--- tries) and reports what the tool itself said. Routing, reviews and carries read it; no model decides it
--- (docs/ROUTING.md, "Whether a tool can run now").
+-- tries) and reports what the tool itself said. The choice of a reviewer reads it, a carry-on ends when it says
+-- the tool is back, `sut tools` prints it; no model decides it (docs/ROUTING.md, "Whether a tool can run now").
 --
 -- model '' is the tool's account on that machine (credits, a login); a named model is a limit of that model alone.
 

@@ -51,6 +51,10 @@ def test_a_test_call_reads_the_tools_own_report_of_credits_a_limit_or_a_failure(
     pay = adapters.Result(False, "", 1, said="API error (status 402 Payment Required): Grok Build usage balance exhausted")
     monkeypatch.setitem(adapters.ADAPTERS, "grok", fake_run(pay, seen))
     assert runner.probe_once("grok")["outcome"] == "credits"
+    # a call that showed nothing either way (out of time, no words of the tool's own) is unsure, not broken
+    late = adapters.Result(False, "", -9, error="stopped after 180 seconds", said="")
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", fake_run(late, seen))
+    assert runner.probe_once("claude")["outcome"] == "unsure"
     odd = adapters.Result(False, "", 2, said="Not logged in. Run claude login")
     monkeypatch.setitem(adapters.ADAPTERS, "claude", fake_run(odd, seen))
     got = runner.probe_once("claude")
@@ -181,6 +185,11 @@ def test_what_a_claude_run_is_doing_now_is_read_from_the_end_of_its_session_file
             {"type": "user", "message": {"content": [{"type": "tool_result", "content": "..."}]}}]
     f.write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n", encoding="utf-8")
     assert adapters.last_step(f) == "Bash: Run the suite"
+    # a command, an address or a prompt is never sent: it can hold a token
+    bare = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
+                                                          "input": {"command": "curl -H 'Authorization: Bearer abc' x"}}]}}
+    f.write_text(json.dumps(bare) + "\n", encoding="utf-8")
+    assert adapters.last_step(f) == "Bash"
     f.write_text(json.dumps(rows[1]) + "\n", encoding="utf-8")
     assert adapters.last_step(f) == "Running the tests now."
     assert adapters.last_step(tmp_path / "none.jsonl") == ""
@@ -210,3 +219,19 @@ def test_no_time_limit_is_a_setting_typed_in_words():
     assert settings.parse("long_job_minutes", "90") == 90
     with pytest.raises(ValueError):
         settings.parse("job_timeout_seconds", "forever")
+
+
+def test_stop_before_a_process_starts_means_none_starts_and_the_step_needs_the_owners_answer(monkeypatch, tmp_path):
+    import sys
+    adapters.STOP_BEFORE.pop("job-early", None)
+    assert adapters.stop_job("job-early") is False                     # nothing ran yet (the check's own test, say)
+    code, _, err = adapters.run_process([sys.executable, "-c", "print(1)"], "", ".", {"NG_NEXT_SUTRADHAR_JOB": "job-early"}, 0)
+    assert code == -15 and "stopped by the owner" in err
+    adapters.STOP_BEFORE.pop("job-early", None)
+    # still_mine says no when the owner pressed Stop, and nothing of the job starts after that
+    class Api:
+        def call(self, method, path, data=None, timeout=30):
+            return {"ok": True, "attempts": 1, "stop": True}
+    assert runner.still_mine(Api(), {"id": "job-late", "attempts": 1}) is False and "job-late" in adapters.STOP_BEFORE
+    adapters.STOP_BEFORE.pop("job-late", None)
+

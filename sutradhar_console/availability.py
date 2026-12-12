@@ -8,7 +8,9 @@ Kept true by code only, never by a model:
   - a runner's test call (`probe`): a tool that is out of credits, broken, or past the time its limit said it resets
     is sent a small call ("reply ok") at the waits of the setting `probe_minutes`, and the tool's own report decides;
   - the owner's Try now.
-Routing, the choice of a reviewer and carries read it (`blocks`). A model, the chief included, only reads it.
+The choice of a reviewer reads it (`blocks`, through `tool_can_run`); a carry-on ends when it says the tool is back;
+`sut tools` prints it. A model, the chief included, only reads it. Work sent to a named tool is not refused because
+the record has it out: it runs, meets the limit and is held as before.
 
 model '' is the tool's account on that machine: credits and a broken install are of the account; a timed limit may
 be of one model ("your Fable limit").
@@ -93,12 +95,20 @@ def worked(c, runner: str, cli: str, model: str = "", source: str = "run", evide
 
 
 def probed(c, runner: str, cli: str, model: str, outcome: str, minutes: int | None = None, said: str = "") -> list[str]:
-    """What a runner's test call found: "ok", "credits", "limited" (with minutes) or "broken". Returns the models
-    that are back when it was ok."""
+    """What a runner's test call found: "ok", "credits", "limited" (with minutes), "broken" (a fault the tool itself
+    showed), or "unsure" (the call showed nothing either way: it ran out of time, the network dropped). Returns the
+    models that are back when it was ok. Unsure changes no state: only a shown fault keeps a tool from work; the next
+    test is spaced out as after a failed one."""
     model = short(model)
     ev = {"said": (said or "")[:500], "outcome": outcome, "tested_at": time.time()}
     if outcome == "ok":
         return worked(c, runner, cli, model, "probe", ev)
+    if outcome == "unsure":
+        c.execute("update tool_state set probe_fails = probe_fails + 1, checked_at = now(), "
+                  "evidence = evidence || %s, next_probe_at = now() + make_interval(mins => %s) "
+                  "where runner = %s and cli = %s and model = %s",
+                  (Jsonb({"last_test": ev}), wait_after(1, runner), runner, cli, model))
+        return []
     if outcome == "limited":
         went_out(c, runner, cli, model, "said", minutes, said)
         c.execute("update tool_state set source = 'probe' where runner = %s and cli = %s and model = %s", (runner, cli, model))
@@ -138,9 +148,10 @@ def due(c, runner: str) -> list[dict]:
 
 def seen_windows(c, runner: str, cli: str, model: str, windows: list) -> None:
     """How full each usage window is, as a run reported it: kept with the tool's record, so a restart keeps it."""
+    named = [{**w, "model": model or ""} for w in windows[:6]]       # as the tool names it: the console's key after a restart
     c.execute("insert into tool_state (runner, cli, model, state, source, windows) values (%s, %s, %s, 'usable', 'windows', %s) "
               "on conflict (runner, cli, model) do update set windows = excluded.windows, checked_at = now()",
-              (runner, cli, short(model), Jsonb(windows[:6])))
+              (runner, cli, short(model), Jsonb(named)))
 
 
 def all_windows(c) -> dict:
@@ -149,7 +160,7 @@ def all_windows(c) -> dict:
     for r in c.execute("select runner, cli, model, windows from tool_state where windows <> '[]'::jsonb").fetchall():
         for w in r["windows"] or []:
             try:
-                out[(r["runner"], r["cli"], r["model"], str(w.get("window") or "")[:20])] = {
+                out[(r["runner"], r["cli"], str(w.get("model", r["model"]) or ""), str(w.get("window") or "")[:20])] = {
                     "used": float(w.get("used") or 0), "resets_at": int(w.get("resets_at") or 0), "stopped": bool(w.get("stopped"))}
             except (TypeError, ValueError, AttributeError):
                 continue

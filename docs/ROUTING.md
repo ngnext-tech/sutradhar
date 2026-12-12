@@ -5,7 +5,8 @@ Status: built in 0.9.80; 0.9.81 closed its edges (another tool's model, split me
 - `sutradhar_agent/models.json` (the catalog shipped with the code);
 - `sutradhar_agent/modelwatch.py` and `tools/model-watch.py` (the weekly watch, its local half);
 - `sutradhar_agent/runner.py` (`route_job`);
-- `sutradhar_console/app.py` (`choose_reviewer`, `tool_can_run`, `credits_out`);
+- `sutradhar_console/app.py` (`choose_reviewer`, `tool_can_run`, `came_back`, the test-call routes);
+- `sutradhar_console/availability.py` (the record of whether each tool can run now, `tool_state`);
 - `sutradhar_agent/adapters.py` (effort to each CLI).
 
 Settings: `model_never`, `fast_when` (`docs/SETTINGS.md`); an agent profile may name `model` and `effort`.
@@ -69,10 +70,11 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
 
 6. **Whether a tool can run now.** One record in the database (`tool_state`, migration 0026) says, for each tool, model and machine, whether it can run: usable, at its limit until a time, out of credits, or broken, since when, found by what, with the tool's own words. Code keeps it true; no model decides it:
    - Every run: one that succeeds makes its tool's account, and the model it ran, usable. One that meets a limit makes the model limited until the reset the tool reported, or the account out of credits (the CLI's own report: Claude's 429 record, Codex's `rate_limits` record including the limit type it names, Grok's 402).
-   - A test call: the runner asks the console every minute which of its tools are due one (out of credits, broken, or past the reset their limit gave), and sends each "reply ok" with the tool's light model at low effort, read-only, in an empty folder. The outcome is read as any run's is. While the tool stays out the tests space out by the setting `probe_minutes` (15, 30, 60, then every 120 minutes); `probe_tools = no` turns them off.
+   - A test call: the runner asks the console every minute which of its tools are due one (out of credits, broken, or past the reset their limit gave), and sends each "reply ok" with the tool's light model at low effort, in an empty folder, read-only where the tool has such a mode (codex and claude; grok runs it plainly, with the check before commands in front as for any run). The outcome is read as any run's is: an answer is usable; credits, a limit or a fault the tool itself reports mark it so; a call that showed nothing either way (out of time, a dropped network, an end with no words of the tool's own) changes nothing and is tried again later. While the tool stays out the tests space out by the setting `probe_minutes` (15, 30, 60, then every 120 minutes); `probe_tools = no` turns them off.
    - Try now: the owner says it is refilled.
    - When a tool can run again: work held for it starts, a review that waits is chosen again, a carry-on he set for it ends (its work goes back to it), and he is told once.
-   - Readers: the choice of a reviewer, `review_with = auto` and the carries read it; `sut tools` prints it for agents and the chief, who read it and never judge it themselves. A model that does the chief's work, a small local one included, therefore cannot route work to a tool that is out or keep it from one that is back.
+   - Readers: the choice of a reviewer (`review_with = auto` included) reads it before it picks; a carry-on the owner set ends when the record says its tool is back; `sut tools` prints it for agents and the chief (what routing acts on, with a note where a limit has passed its reset but no run or test has confirmed it yet), and they are told to read it, never judge it. What it does not do yet: work an agent sends to a named tool (`sut call --tool`) or an agent's own tool is not refused or moved because the record has that tool out; it runs, meets the limit and is held as before, and starts by itself when the record says the tool is back.
+   - A tool out of credits or broken with no work held for it (a review moved on, say) still has its line at the top of every page with Try now, so with `probe_tools = no` it comes back when he presses it.
    - A review held because its tool cannot run, for any reason, is chosen again at once: it moves to a tool that can run now, or waits, as a review, for the first that frees up. A review's line says why each tool was passed over.
    - When the owner carries a tool's work on with another, he is still told if its account needs a refill.
 

@@ -584,6 +584,11 @@ def test_a_proof_kept_by_an_earlier_sutradhar_is_proven_again(monkeypatch, tmp_p
     assert adapters.prove_gate({}, state, now=2000) == "" and len(runs) == 2          # kept by this version: held
     monkeypatch.setattr(about, "VERSION", about.VERSION + ".1")
     assert adapters.prove_gate({}, state, now=2100) == "" and len(runs) == 4          # the next update proves again
+    # a change to the hook command proves again, whatever the version says (a review of 0.9.86 found the hook changed
+    # under an unchanged version)
+    monkeypatch.setattr(adapters, "HOOK_FAILED", adapters.HOOK_FAILED + " (changed)")
+    assert adapters.prove_gate({}, state, now=2200) == "" and len(runs) == 6
+    assert adapters.prove_gate({}, state, now=2300) == "" and len(runs) == 6           # and is kept for that hook
 
 
 def test_the_stand_in_marks_only_the_test_command_it_stopped(monkeypatch, tmp_path):
@@ -948,3 +953,31 @@ def test_a_check_that_cannot_run_stops_the_call_and_says_why_and_the_checks_own_
             assert adapters.HOOK_FAILED not in r.stderr, r.stderr
     r = subprocess.run(["sh", "-c", adapters.hook_command("/no/such/python")], capture_output=True, text=True)
     assert r.returncode == 2 and adapters.HOOK_FAILED in r.stderr
+
+
+def test_the_powershell_form_of_the_hook_stops_the_call_and_says_why_on_a_real_shell(tmp_path):
+    """The same three cases as the sh form, run by PowerShell itself (codex on Windows runs its hooks so), wherever a
+    PowerShell is installed: a check that fails silently is stopped with a reason, the check's own stop passes through
+    with its own words and no second line, an allowed call passes."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from sutradhar_agent import adapters
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    if not shell:
+        pytest.skip("no PowerShell on this machine")
+    pkg = tmp_path / "sutradhar_agent"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    for body, code, said in (("raise SystemExit(1)", 2, adapters.HOOK_FAILED),
+                             ("import sys; print('BLOCKED by the check', file=sys.stderr); raise SystemExit(2)", 2, None),
+                             ("raise SystemExit(0)", 0, None)):
+        (pkg / "gate.py").write_text(body + "\n", encoding="utf-8")
+        r = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", adapters.hook_command(sys.executable, powershell=True)],
+                           cwd=tmp_path, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(tmp_path)})
+        assert r.returncode == code, (body, r.returncode, r.stderr)
+        if said:
+            assert said in r.stderr
+        else:
+            assert adapters.HOOK_FAILED not in r.stderr, r.stderr

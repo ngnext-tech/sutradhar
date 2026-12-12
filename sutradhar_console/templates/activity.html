@@ -18,9 +18,10 @@
 {% if jobs %}<ol class="log">{% for j in jobs %}
   <li id="job-{{ j.id }}"><span class="st st-{{ j.state }}">{{ j.state }}</span> <b>{{ j.agent or j.kind }}</b>{% if j.routine %} · {{ j.routine }}{% endif %}{% if j.ticket_id %} · <a href="/ticket/{{ j.ticket_id }}">{{ j.ticket_id }}</a>{% endif %} · {{ j.kind }}{% if j.claimed_by %} · {{ j.claimed_by }}{% endif %}
   <time datetime="{{ j.created_at.isoformat() }}">{{ j.created_at.strftime("%Y-%m-%d %H:%M") }}</time>
-  {% if j.state == "claimed" %}<p class="pre">Running{% if j.claimed_at %} since {{ j.claimed_at.strftime("%H:%M") }}{% endif %}{% if j.step %}. Now: {{ j.step }}{% endif %}</p>
-  {% if j.stop_asked %}<p class="hint">Stopping: its runner ends it within half a minute.</p>
-  {% else %}<form class="stop" method="post" action="/jobs/{{ j.id }}/stop"><button type="submit" class="alt" title="End this job and everything it started; its ticket says you stopped it">Stop</button></form>{% endif %}{% endif %}
+  {% if j.state == "claimed" %}<p class="pre">Running{% if j.claimed_at %} since <time datetime="{{ j.claimed_at.isoformat() }}">{{ j.claimed_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if j.step %}. Now: {{ j.step }}{% endif %}</p>
+  {% if not j.can_stop %}<p class="hint">Its runner is older than 0.9.86 and cannot stop it from here.</p>
+  {% else %}{% if j.stop_asked %}<p class="hint">Stop asked: its runner ends it at its next sign of life, within half a minute when it is running a model; a step that cannot be ended half way (the check's own test, splitting a message) finishes first, and nothing after it starts.</p>{% endif %}
+  <form class="stop" method="post" action="/jobs/{{ j.id }}/stop"><button type="submit" class="alt" title="End this job and everything it started; its ticket says you stopped it">{{ "Stop again" if j.stop_asked else "Stop" }}</button></form>{% endif %}{% endif %}
   {% if j.error %}<p class="pre error">{{ j.error }}</p>{% elif j.summary %}<p class="pre">{{ j.summary[:300] }}</p>{% endif %}</li>
 {% endfor %}</ol>{% else %}<p class="empty">No jobs yet.</p>{% endif %}
 <h2>Ticket changes</h2>

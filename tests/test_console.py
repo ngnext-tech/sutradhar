@@ -6125,7 +6125,9 @@ def test_a_review_held_for_any_limit_is_chosen_again_at_once(site, monkeypatch):
     from sutradhar_agent import limits
     client, console, remote, _ = site
     api = Via(client, remote["runner-t"])
-    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: None)
+    told = []
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: told.append(str(a[2])))
+    console.TOLD_LIMIT.clear()
     assert limits.out_of_credits("API error (status 402 Payment Required): Grok Build usage balance exhausted")
     rid = uuid.uuid4()
     with console.S.pool.connection() as c:
@@ -6141,8 +6143,17 @@ def test_a_review_held_for_any_limit_is_chosen_again_at_once(site, monkeypatch):
     assert j["state"] == "queued" and j["now_"]
     can, until = console.tool_can_run("grok", "", "runner-t")
     assert can is False and until                            # the picker passes grok over until its reset
+    back = console.when_words(dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=300))
+    assert f"expected back at about {back}" in told[-1] and "Try now" not in told[-1] and "moves to another reviewer" in told[-1]
+    # an ordinary job meeting the same limit is still told, with its own hold
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where id = %s", (rid,))
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "x"})
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+    api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": 300, "cli": "grok", "how": "said", "reason": "grok is at its limit"})
+    assert "work for it is on hold until about" in told[-1]
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
 
 
 def test_try_now_and_sut_tools_read_the_same_record(site, monkeypatch):
@@ -6150,20 +6161,25 @@ def test_try_now_and_sut_tools_read_the_same_record(site, monkeypatch):
     the owner's clock."""
     client, console, remote, _ = site
     api = Via(client, remote["runner-t"])
+    client.post("/login", data={"password": "a long password"})
     with console.S.pool.connection() as c:
         console.availability.went_out(c, "runner-t", "grok", "", "credits", None, "402 Payment Required")
     rows = {(r["runner"], r["cli"], r["model"]): r for r in api.call("GET", "/api/tools")["tools"]}
     g = rows[("runner-t", "grok", "")]
-    assert g["state"] == "credits" and g["evidence"]["said"] == "402 Payment Required" and g["since"]
+    assert g["state"] == "credits" and g["acts_as"] == "credits" and g["evidence"]["said"] == "402 Payment Required" and g["since"]
+    # nothing is held for it, yet its line with Try now is at the top of the page (with probe_tools no, the way back)
+    with console.S.pool.connection() as c:
+        line = [l for l in console.limits_now(c) if (l["runner"], l["cli"]) == ("runner-t", "grok")]
+    assert line and line[0]["jobs"] == 0 and "no work waits for it" in line[0]["text"]
     r = client.post("/limits/release", data={"runner": "runner-t", "cli": "grok", "model": ""},
                     headers={"X-Requested-With": "fetch"})
-    if r.status_code != 200:                                  # not signed in when this test runs alone: as the console does
-        with console.S.pool.connection() as c:
-            console.availability.owner_try(c, "runner-t", "grok", "")
+    assert r.status_code == 200, r.text
     row = tool_row(console, "grok")
     assert row["state"] == "limited" and row["source"] == "owner" and row["next_probe_at"] is None
     with console.S.pool.connection() as c:                   # no longer kept back: the next run decides
         assert console.availability.blocks(c, "grok", "", "runner-t")[0] is False
+    g = {(r["runner"], r["cli"], r["model"]): r for r in api.call("GET", "/api/tools")["tools"]}[("runner-t", "grok", "")]
+    assert g["acts_as"] == "usable" and "you pressed Try now" in g["note"]
 
 
 def test_a_request_from_work_whose_ticket_is_closed_starts_nothing_when_tapped(site):
@@ -6250,3 +6266,128 @@ def test_the_owner_sees_what_a_long_job_is_doing_is_told_once_and_can_stop_it(si
         c.execute("update jobs set result = result - 'long_told' where id = %s", (jid,))
         assert console.long_jobs(c) == 0                                  # none: never told
         c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
+
+
+def test_stop_ends_a_running_job_through_its_runner_and_its_ticket_says_so(site, monkeypatch):
+    """Stop end to end, as the owner uses it: the runner ends the run's process at its next heartbeat, the job ends
+    failed "stopped by the owner", and the ticket hears it."""
+    import sys
+    import threading
+    from sutradhar_agent import adapters, runner
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    client.post("/login", data={"password": "a long password"})
+    monkeypatch.setattr(runner, "BEAT_SECONDS", 0.2)
+    tid = "T-9864"
+    started = threading.Event()
+
+    def slow(pr, prompt, cwd, env, timeout):
+        started.set()
+        code, out, err = adapters.run_process([sys.executable, "-c", "import time; time.sleep(60)"], "", cwd, env, 0)
+        return adapters.Result(False, "", code, error=err.strip())
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", slow)
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", ticket=tid, payload={"instruction": "x"})
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    console.RUNNER_VERSIONS["runner-t"] = "0.9.86"
+    t = threading.Thread(target=runner.handle, args=(job, api, "runner-t", 0), daemon=True)
+    t.start()
+    assert started.wait(30)
+    assert client.post(f"/jobs/{jid}/stop", headers={"X-Requested-With": "fetch"}).json() == {"stopping": True}
+    t.join(30)
+    assert not t.is_alive()
+    with console.S.pool.connection() as c:
+        j = c.execute("select state, result from jobs where id = %s", (jid,)).fetchone()
+        notes = " ".join(e["payload"].get("text", "") for e in c.execute(
+            "select payload from events where ticket_id = %s and kind = 'ticket.note'", (tid,)).fetchall())
+    assert j["state"] == "failed" and "stopped by the owner" in str(j["result"]), j
+    assert "The owner pressed Stop" in notes and "stopped by the owner" in notes, notes
+
+
+def test_a_job_put_back_after_stop_is_not_started_again_and_marks_of_an_attempt_go_with_it(site):
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        stopped = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "x"})
+        c.execute("update jobs set result = '{\"stop_asked\": \"x\", \"step\": \"Edit: a.py\"}'::jsonb where id = %s", (stopped,))
+    assert api.call("POST", "/api/jobs/claim")["job"] is None
+    with console.S.pool.connection() as c:
+        j = c.execute("select state, result from jobs where id = %s", (stopped,)).fetchone()
+        assert j["state"] == "failed" and j["result"]["error"] == "stopped by the owner"
+        other = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "y"})
+        c.execute("update jobs set result = '{\"step\": \"Edit: a.py\", \"long_told\": true, \"kept\": 1}'::jsonb where id = %s", (other,))
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    assert got["id"] == str(other) and "step" not in got["result"] and "long_told" not in got["result"] and got["result"]["kept"] == 1
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = %s", (other,))
+
+
+def test_every_running_job_is_on_activity_in_the_owners_time_and_an_old_runner_offers_no_stop(site):
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    client.post("/login", data={"password": "a long password"})
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        long_one = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "x"})
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(long_one)
+    with console.S.pool.connection() as c:
+        for _ in range(45):                  # 45 newer jobs: the running one is not among the 40 newest
+            c.execute("update jobs set state = 'done' where id = %s",
+                      (store.enqueue_job(c, "owner", "call", agent="helper", payload={"instruction": "z"}),))
+    console.RUNNER_VERSIONS["runner-t"] = "0.9.86"
+    page = client.get("/activity").text
+    row = page[page.index(f'id="job-{long_one}"'):]
+    row = row[:row.index("</li>")]
+    assert f'action="/jobs/{long_one}/stop"' in row and '<time datetime="' in row[row.index("Running since"):]
+    console.RUNNER_VERSIONS["runner-t"] = "0.9.85"
+    page = client.get("/activity").text
+    row = page[page.index(f'id="job-{long_one}"'):]
+    row = row[:row.index("</li>")]
+    assert "/stop" not in row and "older than 0.9.86" in row
+    console.RUNNER_VERSIONS["runner-t"] = "0.9.86"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = %s", (long_one,))
+
+
+def test_a_test_call_that_showed_nothing_changes_nothing_and_windows_keep_the_tools_name(site):
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        console.availability.went_out(c, "runner-t", "codex", "", "credits", None, "out of credits")
+        c.execute("update tool_state set next_probe_at = now() - interval '1 second' where cli = 'codex'")
+    assert api.call("POST", "/api/probes/due")["due"]
+    api.call("POST", "/api/probes/result", {"cli": "codex", "model": "", "outcome": "unsure", "said": "stopped after 180 seconds"})
+    row = tool_row(console, "codex")
+    assert row["state"] == "credits" and row["probe_fails"] == 1 and row["evidence"]["last_test"]["outcome"] == "unsure"
+    # a window kept with the record comes back under the name the tool gives it, not a second, lower-cased one
+    api.call("POST", "/api/limits/windows", {"cli": "claude", "model": "Fable", "windows": [
+        {"window": "weekly", "used": 0.5, "resets_at": 9999999999, "stopped": False}]})
+    with console.S.pool.connection() as c:
+        kept = console.availability.all_windows(c)
+    assert ("runner-t", "claude", "Fable", "weekly") in kept and ("runner-t", "claude", "fable", "weekly") not in kept
+
+
+def test_a_script_routine_runs_when_jobs_have_no_time_limit(site, monkeypatch):
+    """A review of 0.9.86: with job_timeout_seconds none (0), a routine's script was given 0 seconds and failed every
+    time. Its script keeps its ten minutes."""
+    from sutradhar_agent import runner
+    from sutradhar_console import routines
+    client, console, remote, _ = site
+    helper, api = remote["helper"], Via(client, remote["runner-t"])
+    folder = routines.folder(); (folder / "scripts").mkdir(parents=True, exist_ok=True)
+    (folder / "scripts" / "quiet0.py").write_text("print('')" + chr(10), encoding="utf-8")
+    (folder / "quiet-none.md").write_text("---" + chr(10) + "name: quiet-none" + chr(10) + "agent: helper" + chr(10)
+                                          + 'schedule: "0 9 * * 1"' + chr(10) + 'script: "quiet0.py"' + chr(10)
+                                          + "enabled: false" + chr(10) + "---" + chr(10), encoding="utf-8")
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    jid = signed(client, helper, "POST", "/api/routines/quiet-none/run", {}).json()["id"]
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == jid
+    runner.handle(job, api, "runner-t", 0)
+    with console.S.pool.connection() as c:
+        j = c.execute("select state, result from jobs where id = %s", (jid,)).fetchone()
+    assert j["state"] == "done" and j["result"].get("nothing") is True, j
