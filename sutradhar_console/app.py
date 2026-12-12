@@ -675,7 +675,7 @@ def welcome(request: Request, _: str = Depends(owner)):
 def waiting(request: Request, _: str = Depends(owner)):
     with S.pool.connection() as c:
         rows = c.execute(
-            "select id, title, lane, priority, fields->>'next_step' as needs, "
+            "select id, title, lane, priority, fields->>'next_step' as needs, last_seq as seen, "
             "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked "
             "from tickets where status = 'waiting-owner' order by lane, id").fetchall()
         approvals = c.execute(APPROVAL_ROWS + "where a.state = 'pending' order by a.requested_at").fetchall()
@@ -699,20 +699,52 @@ def lock_ticket(c: psycopg.Connection, tid: str) -> None:
     c.execute("select pg_advisory_xact_lock(hashtextextended(%s, 0))", (tid,))
 
 
-def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub: str = "") -> dict:
-    """Record the owner's answer in the owner's words, signed as the owner."""
+def changed_since(c: psycopg.Connection, tid: str, seen: int) -> str:
+    """Why an Answer given on a page that showed the ticket at event `seen` is not taken, or "": someone other than
+    the owner has changed the ticket since (its question, its status, its fields), so his words may answer a question
+    that is no longer the one asked. His own changes (a note, an answer in another tab) do not count."""
+    r = c.execute("select writer from events where ticket_id = %s and seq > %s and kind in ('ticket.changed', 'ticket.imported') "
+                  "and writer <> %s order by seq desc limit 1", (tid, seen, S.owner.name)).fetchone()
+    return (f"{tid} was changed by {r['writer']} after this page was opened, so the question may not be the one you read. "
+            "Your answer was not taken: reload the page and answer the question as it stands now.") if r else ""
+
+
+def seen_of(value) -> int | None:
+    """The ticket's event number a page showed, as the form or a signed answer carries it; None when it has none."""
+    if isinstance(value, bool):
+        return None
+    try:
+        n = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return n if n >= 0 else None
+
+
+NO_SEEN = ("This page does not say which version of {tid} it showed (it was opened before an update). Your answer was "
+           "not taken: reload the page and answer again.")
+
+
+def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub: str = "", seen: int | None = None) -> dict:
+    """Record the owner's answer in the owner's words, signed as the owner. With seen (the Answer button), an answer
+    to a ticket someone else changed after the page showed it is refused (changed_since)."""
     lock_ticket(c, tid)
     t = c.execute("select fields, status from tickets where id = %s", (tid,)).fetchone()
     if not t:
         raise HTTPException(404, "no such ticket")
     if action == "answer" and t["status"] in ("done", "dropped"):
         raise HTTPException(409, f"{tid} is {t['status']} since this page was opened. Reload it; a note can still be added.")
+    if action == "answer" and seen is not None:
+        stale = changed_since(c, tid, seen)
+        if stale:
+            raise HTTPException(409, stale)
     try:
         kind, payload = decisions.owner_change(t["fields"], action, text)
     except ValueError as err:
         raise HTTPException(400, str(err))
     if sub and payload.get("via") == "answer":
         payload["sub"] = sub        # which submission of the form this was: the same one sent again starts nothing
+    if seen is not None and payload.get("via") == "answer":
+        payload["seen"] = seen      # the ticket as he read it when he answered, kept with his words
     e = store.append(c, S.owner, tid, kind, payload)
     if payload.get("set", {}).get("status") in ("done", "dropped"):
         closed_stops_answers(c, tid)
@@ -953,7 +985,7 @@ def repeated_answer(c: psycopg.Connection, tid: str, text: str) -> tuple[dict, d
 
 @app.post("/ticket/{tid}/answer")
 def answer(request: Request, tid: str, action: str = Form(...), text: str = Form(""), sub: str = Form(""),
-           _: str = Depends(owner)):
+           seen: str = Form(""), _: str = Depends(owner)):
     sent = {}
     with S.pool.connection() as c:      # his answer and the work it starts are stored together, or neither is
         try:
@@ -964,7 +996,12 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
             if again:
                 e, sent = again
             else:
-                e = owner_decision(c, tid, action, text, sub if SUBMISSION.fullmatch(sub or "") else "")
+                # An Answer is his approval of what he read: the page says which version of the ticket that was.
+                shown = seen_of(seen)
+                if action == "answer" and shown is None:
+                    raise HTTPException(409, NO_SEEN.format(tid=tid))
+                e = owner_decision(c, tid, action, text, sub if SUBMISSION.fullmatch(sub or "") else "",
+                                   seen=shown if action == "answer" else None)
                 if action == "answer":
                     sent = answer_starts_work(c, tid, e["seq"], text)
         except psycopg.Error as err:
@@ -1671,6 +1708,13 @@ def api_event(ctx=Depends(signed)):
                 if not replay and st and st["status"] in ("done", "dropped"):
                     raise HTTPException(409, f"{tid} is {st['status']}: this answer from the standby was not applied. "
                                              "Open the ticket; a note can still be added.")
+                # Given on a standby page that showed the ticket as it was at that machine's last refresh: refused when
+                # someone else changed the ticket after that, as the ticket page refuses it (the standby keeps it aside,
+                # in its list of refused writes, with this reason).
+                shown = seen_of(p.get("seen"))
+                stale = "" if replay else (NO_SEEN.format(tid=tid) if shown is None else changed_since(c, tid, shown))
+                if stale:
+                    raise HTTPException(409, f"From the standby console: {stale}")
             e = store.relay_event(c, d["body"], base64.b64decode(d["sig"]), d["key_id"])
             # An answer he gave on the standby console while the server could not be reached arrives here, signed by
             # him: it starts work as one given on the ticket page does, in the same transaction, so a failure leaves

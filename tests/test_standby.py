@@ -70,8 +70,8 @@ def site(tmp_path, monkeypatch):
     return standby, client, tmp_path, statement
 
 
-def fetch(client, tid, action, text):
-    return client.post(f"/ticket/{tid}/answer", data={"action": action, "text": text},
+def fetch(client, tid, action, text, seen="7"):
+    return client.post(f"/ticket/{tid}/answer", data={"action": action, "text": text, "seen": seen},
                        headers={"x-requested-with": "fetch"})
 
 
@@ -192,3 +192,39 @@ def test_a_request_through_the_tunnel_counts_as_this_machine(site):
     finally:
         server.should_exit = True; t.join(5)
 
+
+
+def test_an_answer_says_which_version_of_the_ticket_it_was_given_on(site):
+    """Review 2038ed37 #2: an Answer kept on the standby carried no version of the question, so the server could not
+    tell that the ticket had changed after the copy it was given on. The copy's event number goes with his words."""
+    standby, client, root, _ = site
+    register(standby)
+    (root / "state").mkdir(exist_ok=True)
+    (root / "state" / "sync.json").write_text(json.dumps({"cursor": "", "reserved": [], "seqs": {"T-0007": 12}}), encoding="utf-8")
+    assert 'data-seen="12"' in client.get("/ticket/T-0007").text and 'data-seen="12"' in client.get("/waiting").text
+    r = client.post("/ticket/T-0007/answer", data={"action": "answer", "text": "Launch on the tenth"}, headers={"x-requested-with": "fetch"})
+    assert r.status_code == 409 and "which version" in r.json()["detail"]
+    assert not (root / "state" / "outbox").exists()
+    assert fetch(client, "T-0007", "answer", "Launch on the tenth", seen="12").status_code == 200
+    item = json.loads(sorted((root / "state" / "outbox").glob("*.json"))[-1].read_text(encoding="utf-8"))
+    assert json.loads(item["envelope"]["body"])["payload"]["seen"] == 12
+    assert fetch(client, "T-0007", "note", "a note only", seen="").status_code == 200        # a note needs none
+
+
+def test_the_sync_keeps_each_tickets_event_number_and_fetches_all_once_for_it(tmp_path):
+    """The standby's page needs each ticket's event number; a copy made before this was kept fetches everything once."""
+    from sutradhar_agent import local
+    asked = []
+
+    class Api:
+        def call(self, method, path, data=None, timeout=30):
+            asked.append(path)
+            if path.startswith("/api/sync"):
+                return {"cursor": "2026-12-12T00:00:00+00:00", "files": [], "tickets": [{"id": "T-0007", "last_seq": 9, "text": TICKET}]}
+            return {"id": "T-0999"}
+    state = tmp_path / "sync.json"
+    state.write_text(json.dumps({"cursor": "2026-12-01T00:00:00+00:00", "reserved": ["T-0990"] * 5}), encoding="utf-8")
+    local.Sync(Api(), tmp_path / "wc", state).pull()
+    assert asked[0] == "/api/sync?since=" and json.loads(state.read_text(encoding="utf-8"))["seqs"] == {"T-0007": 9}
+    local.Sync(Api(), tmp_path / "wc", state).pull()
+    assert asked[-1].startswith("/api/sync?since=2026-12-12")       # from then on, only what changed

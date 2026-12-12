@@ -190,20 +190,31 @@ def tickets() -> dict[str, dict]:
     what was answered here does not ask again."""
     out = {}
     d = local.working_copy() / "tickets"
+    seqs = synced_seqs()
     for p in sorted(d.glob("T-*.md")) if d.is_dir() else []:
         t = read_ticket(p)
         if t:
+            t["_seq"] = seqs.get(p.stem)       # the ticket as this copy shows it; an Answer says so
             out[p.stem] = t
     for e in queued_events():
         t = out.get(e["ticket"])
         if e["kind"] == "ticket.created":
-            t = out[e["ticket"]] = {**e["payload"]["fields"], "_log": "", "_queued": []}
+            t = out[e["ticket"]] = {**e["payload"]["fields"], "_log": "", "_queued": [], "_seq": 0}
         elif t is None:
             continue
         elif e["kind"] == "ticket.changed":
             t.update(e["payload"]["set"])
         t["_queued"].append(e)
     return out
+
+
+def synced_seqs() -> dict:
+    """Each ticket's event number on the server at this machine's last refresh (kept by the sync, local.Sync)."""
+    try:
+        seqs = json.loads((local.state_dir() / "sync.json").read_text(encoding="utf-8")).get("seqs")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return seqs if isinstance(seqs, dict) else {}
 
 
 def synced() -> str:
@@ -268,7 +279,7 @@ def home(_: str = Depends(owner)):
 @app.get("/waiting", response_class=HTMLResponse)
 def waiting(request: Request, _: str = Depends(owner)):
     rows = [{"id": i, "title": t.get("title", ""), "lane": t.get("lane", ""), "priority": t.get("priority", ""),
-             "needs": t.get("next_step", "")}
+             "needs": t.get("next_step", ""), "seen": t.get("_seq")}
             for i, t in tickets().items() if t.get("status") == "waiting-owner"]
     urgent = [r for r in rows if r["priority"] == "urgent"]
     lanes: dict[str, list] = {}
@@ -287,7 +298,7 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
 
 
 @app.post("/ticket/{tid}/answer")
-def answer(request: Request, tid: str, action: str = Form(...), text: str = Form(""),
+def answer(request: Request, tid: str, action: str = Form(...), text: str = Form(""), seen: str = Form(""),
            _: str = Depends(owner)):
     if home_reachable():
         raise HTTPException(409, f"{settings.Server()} is reachable again. Answer in the main console.")
@@ -301,6 +312,14 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
         kind, payload = decisions.owner_change(t, action, text)
     except ValueError as err:
         raise HTTPException(400, str(err))
+    if payload.get("via") == "answer":
+        # An Answer is his approval of what he read: which version of the ticket that was goes with his words, and
+        # the server refuses it if someone else changed the ticket after that (it is then kept aside here, with why).
+        shown = seen.strip()
+        if not shown.isdigit():
+            raise HTTPException(409, f"This page does not say which version of {tid} it showed. Your answer was not "
+                                     "taken: reload the page and answer again.")
+        payload["seen"] = int(shown)
     w = owner_key()
     local.Outbox().add("/api/events", Client._envelope(w, signing.make_body(w.name, tid, kind, payload)))
     status = payload["set"]["status"] if kind == "ticket.changed" else t.get("status", "")

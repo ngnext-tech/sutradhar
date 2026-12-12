@@ -66,6 +66,12 @@ def signed(client, w, method, path, data=None):
     return client.request(method, path, content=body, headers=signing.sign_request(w, method, path, body))
 
 
+def seen_now(console, tid: str) -> int:
+    """The ticket as a page opened now shows it: what an Answer form carries (review 2038ed37 #2)."""
+    with console.S.pool.connection() as c:
+        return c.execute("select last_seq from tickets where id = %s", (tid,)).fetchone()["last_seq"]
+
+
 def test_pages_need_the_owner(site):
     client, *_ = site
     client.cookies.clear()
@@ -91,8 +97,8 @@ def test_waiting_list_and_answer_in_the_owners_name(site):
     client, console, *_ = site
     page = client.get("/waiting")
     assert page.status_code == 200 and "Pick the launch date" in page.text
-    assert client.post("/ticket/T-0001/answer", data={"action": "answer", "text": "  "}).status_code == 400
-    r = client.post("/ticket/T-0001/answer", data={"action": "answer", "text": "Launch on the 12th"},
+    assert client.post("/ticket/T-0001/answer", data={"action": "answer", "text": "  ", "seen": seen_now(console, "T-0001")}).status_code == 400
+    r = client.post("/ticket/T-0001/answer", data={"action": "answer", "text": "Launch on the 12th", "seen": seen_now(console, "T-0001")},
                     headers={"X-Requested-With": "fetch"})
     assert r.json() == {"ticket": "T-0001", "seq": 2, "status": "open",     # no agent has worked it and there is no chief
                         "said": "Answered. Nobody was sent: no agent has worked this ticket and there is no chief."}
@@ -4216,7 +4222,7 @@ def test_an_answer_on_a_ticket_starts_work_and_the_outcome_comes_back_to_it(site
         said.append(prompt), answer_with.get("result") or adapters.Result(True, answer_with["text"], 0))[1])
 
     def answer(text: str) -> dict:
-        r = client.post("/ticket/T-0841/answer", data={"action": "answer", "text": text}, headers=fetch)
+        r = client.post("/ticket/T-0841/answer", data={"action": "answer", "text": text, "seen": seen_now(console, "T-0841")}, headers=fetch)
         assert r.status_code == 200, r.text
         return r.json()
 
@@ -4280,12 +4286,13 @@ def test_an_answer_on_a_ticket_starts_work_and_the_outcome_comes_back_to_it(site
     # 5. Nobody has worked a ticket and there is no chief: recorded, and he is told nobody was sent.
     with console.S.pool.connection() as c:
         store.append(c, console.S.owner, "T-0842", "ticket.created", {"fields": dict(FIELDS, id="T-0842", title="Untouched")})
-    r = client.post("/ticket/T-0842/answer", data={"action": "answer", "text": "Do it"}, headers=fetch).json()
+    r = client.post("/ticket/T-0842/answer", data={"action": "answer", "text": "Do it", "seen": seen_now(console, "T-0842")}, headers=fetch).json()
     assert "sent_to" not in r and r["said"].startswith("Answered. Nobody was sent")
 
     # 6. An answer given on the standby console arrives later through a runner, signed by him: it starts work too.
     from sutradhar_console import decisions
     kind, payload = decisions.owner_change({"status": "waiting-owner"}, "answer", "From the standby: ship it")
+    payload["seen"] = seen_now(console, "T-0841")
     body = signing.make_body(console.S.owner.name, "T-0841", kind, payload)
     stored = signed(client, remote["runner-t"], "POST", "/api/events",
                     {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id})
@@ -4300,6 +4307,7 @@ def test_an_answer_on_a_ticket_starts_work_and_the_outcome_comes_back_to_it(site
     def standby(tid: str, words: str, body: str | None = None):
         if body is None:
             k, pl = decisions.owner_change({"status": "waiting-owner"}, "answer", words)
+            pl["seen"] = seen_now(console, tid)
             body = signing.make_body(console.S.owner.name, tid, k, pl)
         return body, signed(client, remote["runner-t"], "POST", "/api/events", {
             "body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id})
@@ -4425,7 +4433,7 @@ def test_a_given_up_answer_job_and_work_that_is_not_moving_bring_the_ticket_back
             FIELDS, id="T-0858", title="Given up", status="waiting-owner", waiting_on="owner")})
         old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0858", runner="runner-t", payload={"instruction": "look"})
         c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
-    sent = client.post("/ticket/T-0858/answer", data={"action": "answer", "text": "Ship it"}, headers=fetch).json()
+    sent = client.post("/ticket/T-0858/answer", data={"action": "answer", "text": "Ship it", "seen": seen_now(console, "T-0858")}, headers=fetch).json()
     assert sent["said"].startswith("Sent to helper")
     assert Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")["job"]["id"] == sent["job"]
     with console.S.pool.connection() as c:
@@ -4479,7 +4487,7 @@ def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_
         c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
 
     def answer(text: str):
-        return client.post("/ticket/T-0846/answer", data={"action": "answer", "text": text}, headers=fetch)
+        return client.post("/ticket/T-0846/answer", data={"action": "answer", "text": text, "seen": seen_now(console, "T-0846")}, headers=fetch)
 
     first, again = answer("Ship it").json(), answer(" Ship  it ").json()          # the response lost, the form sent again
     assert first["sent_to"] == "helper" and again["job"] == first["job"] and again["said"].startswith("Already sent to helper")
@@ -4495,7 +4503,7 @@ def test_an_answer_sent_twice_or_late_starts_no_second_job_and_a_failure_always_
     assert answer("Ship it").json()["said"].startswith("Sent to helper")   # other words while work runs: a new job
     # the same words in a new submission (his "Yes" to a new question while that work runs): a new answer, not a repeat
     def answer_sub(text: str, sub: str):
-        return client.post("/ticket/T-0846/answer", data={"action": "answer", "text": text, "sub": sub}, headers=fetch).json()
+        return client.post("/ticket/T-0846/answer", data={"action": "answer", "text": text, "sub": sub, "seen": seen_now(console, "T-0846")}, headers=fetch).json()
     a1 = answer_sub("Yes", "a" * 32)
     a2 = answer_sub("Yes", "b" * 32)
     assert a1["said"].startswith("Sent to helper") and a2["said"].startswith("Sent to helper") and a2["job"] != a1["job"], (a1, a2)
@@ -4675,7 +4683,7 @@ def test_an_answer_keeps_its_own_job_mode_and_submission(site):
         call = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0861", payload={"instruction": "change the address"})
 
     def answer(text: str, sub: str = ""):
-        return client.post("/ticket/T-0861/answer", data={"action": "answer", "text": text, "sub": sub}, headers=fetch)
+        return client.post("/ticket/T-0861/answer", data={"action": "answer", "text": text, "sub": sub, "seen": seen_now(console, "T-0861")}, headers=fetch)
 
     # 2. His question is not absorbed by the agent's queued call: it gets its own job, read-only, and the call is untouched.
     q = answer("Can you change the address?").json()
@@ -4763,6 +4771,7 @@ def test_a_missing_permission_on_the_server_is_503_and_the_answer_is_stored_when
         old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0871", runner="runner-t", payload={"instruction": "look"})
         c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
     kind, payload = decisions.owner_change({"status": "waiting-owner"}, "answer", "Go ahead")
+    payload["seen"] = seen_now(console, "T-0871")
     body = signing.make_body(console.S.owner.name, "T-0871", kind, payload)
     env = {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id}
 
@@ -4860,3 +4869,57 @@ def test_closing_a_ticket_stops_the_job_his_answer_started(site):
     with console.S.pool.connection() as c:
         assert console.sweep(c, time.time())["stopped"] == 1
     assert state(jid) == "cancelled"
+
+
+def test_an_answer_to_a_question_changed_since_the_page_was_opened_is_refused(site):
+    """Review 2038ed37 #2: a ticket asked "Use the test account?"; before he answered, the agent changed it to ask "Use
+    the production account?"; his "Yes" from the page opened earlier was taken as approval of the ticket as it now
+    stood. The form carried no version of the question, and the standby's answers neither."""
+    client, console, remote, _ = site
+    fetch = {"X-Requested-With": "fetch"}
+    client.post("/login", data={"password": "a long password"})
+    helper = Via(client, remote["helper"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0874", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0874", title="Which account", next_step="Use the test account?")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-0874", runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+
+    def jobs() -> int:
+        with console.S.pool.connection() as c:
+            return c.execute("select count(*) as n from jobs where ticket_id = 'T-0874' and state = 'queued'").fetchone()["n"]
+
+    shown = seen_now(console, "T-0874")
+    page = client.get("/ticket/T-0874").text
+    assert f'data-seen="{shown}"' in page and f'data-seen="{shown}"' in client.get("/waiting").text
+    # His own note in another tab is not a change of the question.
+    assert client.post("/ticket/T-0874/answer", data={"action": "note", "text": "thinking"}, headers=fetch).status_code == 200
+    helper.event("T-0874", "ticket.changed", {"set": {"next_step": "Use the production account?"}})
+    r = client.post("/ticket/T-0874/answer", data={"action": "answer", "text": "Yes", "seen": shown, "sub": "s" * 32}, headers=fetch)
+    assert r.status_code == 409 and "changed by helper after this page was opened" in r.text and jobs() == 0
+    with console.S.pool.connection() as c:
+        assert c.execute("select status from tickets where id = 'T-0874'").fetchone()["status"] == "waiting-owner"
+    r = client.post("/ticket/T-0874/answer", data={"action": "answer", "text": "Yes"}, headers=fetch)
+    assert r.status_code == 409 and "does not say which version" in r.text and jobs() == 0     # a page from before
+    # Reloaded, his answer is to the question as it stands.
+    r = client.post("/ticket/T-0874/answer", data={"action": "answer", "text": "Yes", "seen": seen_now(console, "T-0874")}, headers=fetch)
+    assert r.status_code == 200 and r.json()["sent_to"] == "helper" and jobs() == 1
+    with console.S.pool.connection() as c:
+        e = c.execute("select payload from events where ticket_id = 'T-0874' and writer = %s and payload->>'via' = 'answer'",
+                      (console.S.owner.name,)).fetchone()
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0874", "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner"}})
+    assert e["payload"]["seen"] == shown + 2          # kept with his words: the page reloaded after the note and the change
+    # The same from the standby: an answer given on a copy older than the change is refused, and kept aside there.
+    from sutradhar_console import decisions
+    standby_seen = seen_now(console, "T-0874")
+    helper.event("T-0874", "ticket.changed", {"set": {"next_step": "Delete the old account?"}})
+    for seen, why in ((standby_seen, "changed by helper"), (None, "does not say which version")):
+        kind, payload = decisions.owner_change({"status": "waiting-owner"}, "answer", "Yes")
+        if seen is not None:
+            payload["seen"] = seen
+        body = signing.make_body(console.S.owner.name, "T-0874", kind, payload)
+        r = signed(client, remote["runner-t"], "POST", "/api/events",
+                   {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id})
+        assert r.status_code == 409 and why in r.text and "standby" in r.text and jobs() == 0, r.text

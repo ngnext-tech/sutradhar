@@ -209,7 +209,9 @@
           : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
         form.dataset.subText = action + "\n" + words_now;
       }
-      post(form.getAttribute("action"), { action: action, text: words_now, sub: form.dataset.sub }).then(function (j) {
+      // seen: the ticket as this page showed it; an Answer to a question changed since is refused, and he reloads.
+      post(form.getAttribute("action"), { action: action, text: words_now, sub: form.dataset.sub,
+                                          seen: form.dataset.seen || "" }).then(function (j) {
         delete form.dataset.sub; delete form.dataset.subText;
         given.clear();
         out.hidden = false; out.classList.remove("bad");

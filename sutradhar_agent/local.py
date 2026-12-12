@@ -100,12 +100,16 @@ class Sync:
 
     def pull(self) -> int:
         """Bring the working copy up to date. Returns how many files changed."""
-        if not (self.dir / "tickets").is_dir():
-            self.state["cursor"] = ""              # the copy is gone: fetch everything again
+        if not (self.dir / "tickets").is_dir() or not isinstance(self.state.get("seqs"), dict):
+            # The copy is gone, or it is from before each ticket's event number was kept: fetch everything again.
+            self.state["cursor"], self.state["seqs"] = "", {}
         r = self.api.call("GET", "/api/sync?since=" + urllib.parse.quote(self.state["cursor"]), timeout=120)
         changed = 0
         for t in r["tickets"]:
             changed += _write_if_changed(self.dir / "tickets" / f"{t['id']}.md", t["text"])
+            # The ticket as this copy shows it: an Answer given on the standby says so, and the server refuses it
+            # when someone else changed the ticket after that (docs/INTAKE.md).
+            self.state["seqs"][t["id"]] = t.get("last_seq")
         mirrored: dict[str, set] = {"agents": set(), "rules": set()}
         for f in r["files"]:
             folder, _, name = f["path"].partition("/")

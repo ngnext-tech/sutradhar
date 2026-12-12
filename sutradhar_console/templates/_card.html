@@ -2,7 +2,7 @@
 <article class="card{{ ' urgent' if r.priority == 'urgent' }}" data-ticket="{{ r.id }}" data-text="{{ (r.id ~ ' ' ~ r.title ~ ' ' ~ r.needs ~ ' ' ~ r.lane)|lower }}">
   <h3><a href="/ticket/{{ r.id }}"><span class="tid">{{ r.id }}</span> {{ r.title }}</a></h3>
   <p class="needs"><span>Needs</span> {{ r.needs }}</p>
-  <form class="answer" method="post" action="/ticket/{{ r.id }}/answer">
+  <form class="answer" method="post" action="/ticket/{{ r.id }}/answer" data-seen="{{ r.seen if r.seen is not none else '' }}">
     <textarea name="text" rows="2" placeholder="Your answer, in your words" aria-label="Answer for {{ r.id }}"></textarea>
     <div class="acts">
       <button name="action" value="answer" type="submit">Answer</button>

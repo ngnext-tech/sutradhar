@@ -15,7 +15,7 @@
   {% if t.evidence %}<dt>Evidence</dt><dd><ul>{% for e in t.evidence %}<li class="pre">{{ e }}</li>{% endfor %}</ul></dd>{% endif %}
 </dl>
 <article class="card" data-ticket="{{ tid }}">
-  <form class="answer" method="post" action="/ticket/{{ tid }}/answer">
+  <form class="answer" method="post" action="/ticket/{{ tid }}/answer" data-seen="{{ t._seq if t._seq is not none else '' }}">
     <fieldset class="plainset" {{ "disabled" if home_up or not registered }}>
     <textarea name="text" rows="3" placeholder="Your answer or note, in your words" aria-label="Answer"></textarea>
     <div class="acts">
