@@ -327,6 +327,43 @@ def test_a_second_test_run_stopped_by_time_proves_nothing(monkeypatch, tmp_path)
     assert "did not finish in time" in why and len(runs) == 2
 
 
+def test_a_second_test_run_that_failed_for_any_reason_proves_nothing(monkeypatch, tmp_path):
+    """Review 8f422286 #4: only three causes failed the second run (made, time, credits). A second run that ended on a
+    usage limit that resets, or a network error, never tried the command, yet the proof was kept as good for a day."""
+    from sutradhar_agent import adapters
+    monkeypatch.setattr(adapters, "find", lambda exe: exe)
+    monkeypatch.setattr(adapters, "cli_version", lambda exe: "9.9.9")
+
+    def second_says(code, out, err):
+        runs = []
+
+        def run(argv, prompt, cwd, env, timeout):
+            runs.append(prompt)
+            if len(runs) == 1:
+                open(env["NG_NEXT_SUTRADHAR_GATE_CANARY"], "w", encoding="utf-8").write(
+                    prompt.split("sutradhar-gate-canary ")[1].split()[0])
+                return 0, "DONE", ""
+            return code, out, err
+        return run, runs
+
+    for n, (code, out, err) in enumerate([(1, "", "Claude usage limit reached. Your limit will reset at 6pm"),
+                                          (1, "", "API Error: Connection error. (ECONNRESET)")]):
+        run, runs = second_says(code, out, err)
+        monkeypatch.setattr(adapters, "run_process", run)
+        state = tmp_path / f"p{n}.json"
+        why = adapters.prove_gate({}, state, now=1000)
+        assert why and "ended with code 1" in why and len(runs) == 2
+        assert json.loads(state.read_text(encoding="utf-8"))["ok"] is False      # kept as not proven, tried again later
+    run, runs = second_says(1, "", "API error (status 402 Payment Required): usage balance exhausted")
+    monkeypatch.setattr(adapters, "run_process", run)
+    state = tmp_path / "credits.json"
+    why = adapters.prove_gate({}, state, now=1000)
+    assert adapters.proof_out_of_credits(why) and len(runs) == 2 and not state.exists()   # credits: not kept at all
+    run, runs = second_says(0, "DONE", "")
+    monkeypatch.setattr(adapters, "run_process", run)
+    assert adapters.prove_gate({}, tmp_path / "good.json", now=1000) == ""             # a normal end is still proof
+
+
 def test_sut_prints_any_text_into_a_pipe_in_an_old_code_page(monkeypatch):
     """0.9.84: `sut ticket` on the Windows laptop stopped with UnicodeEncodeError on an arrow in a ticket's log when its
     output went to a pipe (an agent reading it), unless PYTHONIOENCODING was set."""

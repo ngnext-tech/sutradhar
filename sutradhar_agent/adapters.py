@@ -319,14 +319,16 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
             if made.is_file():
                 ok, reason = False, (f"with a check that could not start, the {cli} CLI ({ver}) still ran the call on this "
                                      "machine, so no agent work is started here.")
-            elif code == -9:
-                # Stopped by time before it is shown to have tried the command: nothing is proven.
-                ok, reason = False, (f"the second test run of the {cli} CLI ({ver}) on this machine did not finish in time, "
-                                     "so it is not shown that a check which cannot start stops a call. No agent work is "
-                                     f"started here until it is. It said: {tail[-200:]}")
             elif limits.out_of_credits(tail):
                 # Refused before it tried the command: nothing was shown about a check that cannot start. Not proven.
                 ok, reason = False, credits_reason(cli, ver, tail)
+            elif code != 0:
+                # Only a run that ended normally is shown to have tried the command and been stopped. Stopped by time, a
+                # usage limit that resets, a network error: nothing is proven, and it is tried again in some minutes.
+                ok, reason = False, (f"the second test run of the {cli} CLI ({ver}) on this machine "
+                                     + ("did not finish in time" if code == -9 else f"ended with code {code}")
+                                     + ", so it is not shown that a check which cannot start stops a call. No agent work is "
+                                     f"started here until it is. It said: {tail[-200:]}")
     if proof_out_of_credits(reason):
         return reason           # not kept: once credits are added (Try now), the next job tests the check again at once
     state_file.parent.mkdir(parents=True, exist_ok=True)
