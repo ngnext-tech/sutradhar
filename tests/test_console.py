@@ -4923,3 +4923,65 @@ def test_an_answer_to_a_question_changed_since_the_page_was_opened_is_refused(si
         r = signed(client, remote["runner-t"], "POST", "/api/events",
                    {"body": body, "sig": base64.b64encode(console.S.owner.sign(body)).decode(), "key_id": console.S.owner.key_id})
         assert r.status_code == 409 and why in r.text and "standby" in r.text and jobs() == 0, r.text
+
+
+def test_an_outcome_held_behind_work_that_never_starts_still_brings_its_ticket_back(site):
+    """Review 2038ed37 #7: job A ended silently a minute after job B was queued on the same ticket for a runner that was
+    off. B counted as work about to start, so A left the ticket open; ten minutes later B no longer counted, but nothing
+    looked at A's ticket again, and the owner waited without end."""
+    client, console, remote, _ = site
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0875", "ticket.created", {"fields": dict(FIELDS, id="T-0875", status="open", title="Two parts")})
+        a = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0875", payload={"instruction": "part one"})
+        b = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0875", runner="runner-off", payload={"instruction": "part two"})
+        c.execute("update jobs set state = 'done', claimed_at = now() - interval '2 minutes', finished_at = now(), "
+                  "result = %s::jsonb where id = %s", (json.dumps({"said": "Part one done."}), a))     # as the finish route stores it
+        assert console.outcome_back(c, a, "done", {"said": "Part one done."}) == []      # B is about to start: it brings it back
+
+    def ticket():
+        with console.S.pool.connection() as c:
+            return c.execute("select status, fields->>'next_step' as n from tickets where id = 'T-0875'").fetchone()
+    with console.S.pool.connection() as c:
+        console.sweep(c, time.time())
+    assert ticket()["status"] == "open"                    # B may still start: nothing yet
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set not_before = now() - interval '11 minutes' where id = %s", (b,))   # no runner took it
+    with console.S.pool.connection() as c:
+        console.sweep(c, time.time())
+        note = c.execute("select payload->>'note' as n from events where ticket_id = 'T-0875' order by seq desc limit 1").fetchone()["n"]
+        left = c.execute("select result from jobs where id = %s", (a,)).fetchone()["result"]
+        c.execute("update jobs set state = 'cancelled' where id = %s", (b,))
+    t = ticket()
+    assert t["status"] == "waiting-owner" and str(a)[:8] in t["n"] and "Part one done." in note
+    assert "outcome_waits" not in left
+
+
+def test_the_outbound_check_reads_an_answer_held_behind_other_work(site):
+    """Review 2038ed37 #8: job A ended with "Email this draft to the customer" while job B was queued on the same
+    neutral ticket, so A's answer was not read then; B ended with "Formatting checked." and the ticket went to Waiting
+    read only for B's answer: an outbound draft reached the owner with no fresh reader."""
+    client, console, remote, root = site
+    if not (root / "data" / "agents" / "reviewer.md").is_file():
+        (root / "data" / "agents" / "reviewer.md").write_text(
+            '---\nname: reviewer\ntitle: "Checks work"\ncli: claude\nrunner: runner-t\n---\nYou check.\n', encoding="utf-8")
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-0876", "ticket.created", {"fields": dict(
+            FIELDS, id="T-0876", status="open", title="Tidy up", next_step="Carry on")})
+        a = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0876", payload={"instruction": "write it"})
+        b = store.enqueue_job(c, "helper", "call", agent="helper", ticket="T-0876", payload={"instruction": "format it"})
+        said = {"said": "Email this draft to the customer: Dear team, ..."}
+        c.execute("update jobs set state = 'done', claimed_at = now() - interval '3 minutes', finished_at = now(), "
+                  "result = %s::jsonb where id = %s", (json.dumps(said), a))         # as the finish route stores it
+        assert console.outcome_back(c, a, "done", said) == []
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'done', claimed_at = now() - interval '1 minute', finished_at = now(), "
+                  "result = '{\"said\": \"Formatting checked.\"}'::jsonb where id = %s", (b,))
+        back = console.outcome_back(c, b, "done", {"said": "Formatting checked."})
+        note = c.execute("select payload->>'note' as n from events where ticket_id = 'T-0876' order by seq desc limit 1").fetchone()["n"]
+        asked = c.execute("select agent from jobs where ticket_id = 'T-0876' and payload->>'review' = 'true'").fetchall()
+        left = c.execute("select result from jobs where id = %s", (a,)).fetchone()["result"]
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert back == ["T-0876"] and [r["agent"] for r in asked] == ["reviewer"]
+    assert "Email this draft to the customer" in note and "outcome_waits" not in left     # the owner reads A's answer too

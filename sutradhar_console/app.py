@@ -205,6 +205,8 @@ def sweep(c, now: float) -> dict:
     for j in c.execute("select id, state, result from jobs where result->>'outcome_due' = 'true' "
                        "and state in ('done', 'failed')").fetchall():
         bring_back(c, j["id"], j["state"], j["result"] or {})
+    # An ended job whose outcome waited on other work on its ticket that is no longer moving: the ticket comes back.
+    did["released"] = release_waits(c)
     # A review whose job ended without its result (given up, failed) does not stand as running.
     for r in c.execute("update code_reviews r set state = 'failed', why = 'its job ended without a result', done_at = now() "
                        "from jobs j where j.id = r.id and j.state in ('failed', 'cancelled') and r.state in ('waiting', 'running') "
@@ -857,12 +859,42 @@ def answer_of(job: dict) -> dict:
     return a
 
 
-def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) -> list[str]:
+def final_answer(c: psycopg.Connection, tid: str, j: dict, result: dict) -> tuple[str, bool]:
+    """(what an ended job answered, whether the runner's note of it is on this ticket). The whole answer: the runner's
+    note of this job's final answer on the ticket, else the whole answer the runner kept when such a note was refused
+    (unnoted), else the runner's 1,500-character cut. A progress note the agent wrote earlier is not its answer."""
+    since = j["claimed_at"] or j["created_at"]
+    noted = c.execute("select payload->>'text' as text from events where ticket_id = %s and kind = 'ticket.note' "
+                      "and writer = %s and recorded_at >= %s and payload->>'job' = %s order by seq desc limit 1",
+                      (tid, j["agent"] or "", since, str(j["id"]))).fetchone()
+    if noted and " ".join(str(noted["text"] or "").split()):
+        return " ".join(str(noted["text"]).split()), True
+    return " ".join(str(result.get("unnoted") or result.get("said") or "").split()), bool(noted)
+
+
+def waits_on(c: psycopg.Connection, jid, tid: str, waiting: bool) -> None:
+    """Mark (or unmark) that an ended job's outcome has not yet brought its ticket back, because other work on the
+    ticket was going when it ended (result.outcome_waits, a list of tickets). The job that brings the ticket back reads
+    the answers of those held for it; the sweep brings it back when nothing on it moves any more."""
+    if waiting:
+        c.execute("update jobs set result = jsonb_set(coalesce(result, '{}'::jsonb), '{outcome_waits}', "
+                  "coalesce(result->'outcome_waits', '[]'::jsonb) || to_jsonb(%s::text)) "
+                  "where id = %s and not coalesce(result->'outcome_waits', '[]'::jsonb) ? %s", (tid, jid, tid))
+    else:
+        c.execute("update jobs set result = case when jsonb_array_length((result->'outcome_waits') - %s::text) = 0 "
+                  "then result - 'outcome_waits' else jsonb_set(result, '{outcome_waits}', (result->'outcome_waits') - %s::text) end "
+                  "where id = %s and jsonb_typeof(result->'outcome_waits') = 'array' and result->'outcome_waits' ? %s",
+                  (tid, tid, jid, tid))
+
+
+def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict, only: str = "") -> list[str]:
     """A job that carried a ticket has ended: make sure the ticket heard. The reason a job failed is always put on the
     ticket. When the job changed nothing on it (no status, evidence or field set by anyone but the console since the job
-    started), its answer is put there too, and a ticket still open goes back to the owner's Waiting list, unless other
-    work on it is still queued or running (the last to end brings it back), and with the same check for something
-    outbound as any ticket put in his hands. Returns the tickets brought back."""
+    started), its answer is put there too, and a ticket still open goes back to the owner's Waiting list, with the same
+    check for something outbound as any ticket put in his hands. While other work on it is still going, the job's
+    outcome waits for it (waits_on): the last to end brings the ticket back and reads every held answer for something
+    outbound; the sweep brings it back if that other work stops moving. `only`: the sweep doing that, for one ticket the
+    job's outcome waited on. Returns the tickets brought back."""
     j = c.execute("select id, kind, agent, ticket_id, payload, created_at, claimed_at, created_by from jobs where id = %s",
                   (jid,)).fetchone()
     p = (j or {}).get("payload") or {}
@@ -880,43 +912,89 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
     after = made_for.get("seq") or 0
     back = []
     for tid in dict.fromkeys(tids):
+        if only and tid != only:
+            continue
         lock_ticket(c, tid)
         t = c.execute("select status, title, fields->>'next_step' as next_step from tickets where id = %s", (tid,)).fetchone()
         if not t:
+            waits_on(c, jid, tid, False)
             continue
         heard = c.execute("select 1 from events where ticket_id = %s and kind in ('ticket.changed', 'ticket.imported') "
                           "and writer <> %s and recorded_at > %s and (ticket_id <> %s or seq > %s) limit 1",
                           (tid, S.console.name, since, made_for.get("ticket") or "", after)).fetchone()
         busy = work_waiting(c, tid, but=jid, running=True)
-        said = " ".join(str(result.get("said") or "").split())
+        said, noted = final_answer(c, tid, j, result)
         if state == "failed":
-            text = f"Job {short} ({who}) did not finish: {' '.join(str(result.get('error') or 'no reason given').split())[:600]}"
+            text = (f"Job {short} ({who}) did not finish; why is in the note above, and no other work on this ticket is "
+                    "moving." if only else
+                    f"Job {short} ({who}) did not finish: {' '.join(str(result.get('error') or 'no reason given').split())[:600]}")
         elif heard:
+            waits_on(c, jid, tid, False)
             continue
         else:
-            # "The note above" only when the runner's own note of this job's final answer is there: a progress note
-            # the agent wrote earlier is not its answer, and a final note that was refused is not on the ticket.
-            noted = c.execute("select payload->>'text' as text from events where ticket_id = %s and kind = 'ticket.note' "
-                              "and writer = %s and recorded_at >= %s and payload->>'job' = %s order by seq desc limit 1",
-                              (tid, j["agent"] or "", since, str(jid))).fetchone()
-            if noted:
-                said = " ".join(str(noted["text"] or "").split()) or said     # his whole answer, not the runner's 1,500-character cut
             text = (f"Job {short} ({who}) ended without writing its outcome to this ticket. "
                     + ("Its answer is the note above." if noted or not said else f"Its answer: {said[:1500]}"))
         if t["status"] == "open" and not heard and not busy:
+            # The answers of other jobs that ended on it while this one was going are read with this one, and the
+            # owner reads those the ticket does not already hold.
+            held = c.execute("select id, kind, agent, ticket_id, payload, created_at, claimed_at, created_by, state, result "
+                             "from jobs where id <> %s and state = 'done' and result->'outcome_waits' ? %s order by finished_at",
+                             (jid, tid)).fetchall()
+            also = []
+            for h in held:
+                h_said, h_noted = final_answer(c, tid, h, h["result"] or {})
+                also.append(h_said)
+                if h_said and not h_noted:
+                    text += f" Job {str(h['id'])[:8]} ({h['agent'] or 'a job'}) ended before it; its answer: {h_said[:1500]}"
+            for h in c.execute("select id from jobs where id <> %s and result->'outcome_waits' ? %s", (jid, tid)).fetchall():
+                waits_on(c, h["id"], tid, False)
+            waits_on(c, jid, tid, False)
             next_step = f"Read the outcome of job {short} and say what next"
             e = store.append(c, S.console, tid, "ticket.changed", {"set": {
                 "status": "waiting-owner", "waiting_on": "owner", "next_step": next_step}, "note": text})
             back.append(tid)
             reviewer = proof.reviewer()
-            # Read for something outbound in the answer itself, not in the line that only points to it.
+            # Read for something outbound in the answers themselves, this job's and those held for it, not in the line
+            # that only points to them.
             if reviewer in profiles.all_profiles() and reviewer != j["agent"] and proof.is_outbound(
-                    t["title"], t["next_step"] or "", f"{text} {said}"):
+                    t["title"], t["next_step"] or "", " ".join([text, said, *also])):
                 ask_review(c, reviewer, {"ticket_id": tid, "seq": e["seq"]},
                            proof.REVIEW_OUTBOUND.format(tid=tid, who=who))
-        elif state == "failed" or not busy:
+            continue
+        if t["status"] == "open" and not heard and busy:
+            waits_on(c, jid, tid, True)         # the ticket comes back when that work ends, or stops moving
+        else:
+            waits_on(c, jid, tid, False)
+        if (state == "failed" and not only) or (state != "failed" and not busy):
             store.append(c, S.console, tid, "ticket.note", {"text": text, "job": str(jid)})
     return back
+
+
+def release_waits(c: psycopg.Connection) -> int:
+    """The sweep's part: an ended job's outcome that waited on other work on its ticket, where that work is no longer
+    moving (held for a limit or credits, or not taken by any runner for ten minutes: work_waiting): its ticket is
+    brought back now, as the last job to end would have. Each in its own savepoint; one that cannot be written now
+    keeps its mark and is tried again next minute. Returns how many tickets came back."""
+    n = 0
+    for j in c.execute("select id, state, result from jobs where state in ('done', 'failed') "
+                       "and jsonb_typeof(result->'outcome_waits') = 'array'").fetchall():
+        for tid in list(j["result"]["outcome_waits"]):
+            if not isinstance(tid, str) or work_waiting(c, tid, but=j["id"], running=True):
+                continue
+            try:
+                with c.transaction():
+                    back = outcome_back(c, j["id"], j["state"], j["result"] or {}, only=tid)
+            except Exception as err:
+                print(f"job {str(j['id'])[:8]}: its ticket {tid} could not be brought back yet: {err}", flush=True)
+                continue
+            for b in back:
+                n += 1
+                t = c.execute("select title from tickets where id = %s", (b,)).fetchone()
+                try:
+                    S.push.notify("Waiting on you", f"{b} {t['title'] if t else ''}", f"/ticket/{b}", tag=b)
+                except Exception as err:
+                    print(f"{b} is back on the Waiting list; the notification could not be sent: {err}", flush=True)
+    return n
 
 
 def bring_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) -> bool:
