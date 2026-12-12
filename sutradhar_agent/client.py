@@ -117,6 +117,11 @@ class Client:
     def event(self, ticket: str, kind: str, payload: dict, signer: signing.Writer | None = None,
               event_id: uuid.UUID | None = None) -> dict:
         s = signer or self.w
+        # Written from inside a job (the runner names it to what it starts): the change carries the job's id, so a later
+        # attempt of the same job can tell its own earlier work from a change made by anyone else (runner.answer_stands).
+        job = os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")
+        if job and kind in ("ticket.changed", "ticket.note") and isinstance(payload, dict) and "job" not in payload:
+            payload = {**payload, "job": job}
         return self.send("/api/events", self._envelope(s, signing.make_body(s.name, ticket, kind, payload, event_id)))
 
     def message(self, recipient: str, thread: str, text: str, ticket: str = "",
