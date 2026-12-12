@@ -11,5 +11,9 @@ def no_real_proof_run(monkeypatch):
     from sutradhar_agent import runner
     monkeypatch.setattr(runner, "gate_unproven", lambda cli="claude": "")
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_HELPER_TOOL", "claude")   # the owner of the test installation chose one
+    # A test that runs the check in this process (gate.main) starts its time limit, which ends the whole process when it
+    # runs out (as it must in the CLI's hook, where the process ends at once anyway). Left at 22 seconds, it ended the
+    # test run itself, unsaid, once the suite ran longer than that after such a test. A test of the limit sets its own.
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_GATE_LIMIT", "3600")
     runner.HELPER_SAID["why"] = None
     monkeypatch.setattr(runner, "PLACE_TOGETHER", False)      # one test client is not shared between threads
