@@ -148,6 +148,10 @@ def test_a_broken_check_stops_the_call(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(gate, "classify", lambda *a: 1 / 0)
     assert gate.main() == 2 and "ZeroDivisionError" in capsys.readouterr().err
     monkeypatch.undo()
+    # (the undo also took away the long time limit that conftest.py gives the check in tests: without it the call below
+    # left the check's 22-second limit running, which ends the whole test process, unsaid, once the tests after this one
+    # take longer than that; they did when the tests of the switch grew in the fixes of a review of 0.9.89)
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_GATE_LIMIT", "3600")
     mark = tmp_path / "mark.txt"
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_GATE_CANARY", str(mark))
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": "sutradhar-gate-canary abcdef123456"}})))

@@ -241,7 +241,13 @@ def sweep(c, now: float) -> dict:
                         "and runner is not null and not_before < now() - interval '10 minutes' group by runner").fetchall()
     for w in waiting:
         quiet = now - SEEN.get(w["runner"], STARTED)
-        if quiet > settings.get("runner_quiet_seconds") and w["runner"] not in TOLD_DOWN:
+        # A runner that is working is not off: one whose places are all taken, or that a switch of its machine has asked
+        # to take no new job, may ask for nothing for a long time while its jobs go on saying they are alive (a review
+        # of 0.9.89: a switch that waited 12 minutes for a long job had him told "the machine may be off").
+        working = quiet > settings.get("runner_quiet_seconds") and c.execute(
+            "select 1 from jobs where state = 'claimed' and claimed_by = %s and heartbeat_at > now() - make_interval(secs => %s) "
+            "limit 1", (w["runner"], settings.get("runner_quiet_seconds"))).fetchone()
+        if quiet > settings.get("runner_quiet_seconds") and not working and w["runner"] not in TOLD_DOWN:
             TOLD_DOWN.add(w["runner"])
             tell_owner(c, "", f"{w['runner']} has not asked for work for {int(quiet // 60)} minutes and {w['n']} job(s) wait for it. "
                        "The machine may be off, asleep or without network. The jobs stay queued and start by themselves when it is back.")
@@ -773,14 +779,20 @@ def waiting(request: Request, _: str = Depends(owner)):
     groups = [(k, PROPOSALS[k], proposed[k]) for k in PROPOSALS if proposed.get(k)]
     # the notice says only what the ledger shows he did in the last minutes: an address cannot make it claim more
     said = [x.strip() for x in request.query_params.get("applied", "").split(",") if re.fullmatch(r"T-\d{4,}", x.strip())]
+    more = request.query_params.get("more", "")
     with S.pool.connection() as c:
         applied = [x for x in said if c.execute("select 1 from events where ticket_id = %s and writer = %s and "
                                                  "recorded_at > now() - interval '10 minutes' limit 1",
                                                  (x, S.owner.name)).fetchone()]
-    more = request.query_params.get("more", "")
+        # "and N more" is held to the ledger too: never more than the other tickets he changed in those minutes
+        # (until a review of 0.9.89 the number was shown as the address gave it)
+        others = c.execute("select count(distinct ticket_id) as n from events where writer = %s and ticket_id <> all(%s) "
+                           "and recorded_at > now() - interval '10 minutes'", (S.owner.name, applied)).fetchone()["n"] \
+            if applied and more.isdigit() and 0 < len(more) < 7 else 0
+    more_n = min(int(more), others) if others else 0
     return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) + len(approvals),
                 approvals=approvals, answered=answered, back="/waiting", groups=groups, urgent_count=len(urgent) + urgent_proposed,
-                applied=", ".join(applied) + (f" and {int(more)} more" if applied and more.isdigit() and 0 < len(more) < 7 else ""),
+                applied=", ".join(applied) + (f" and {more_n} more" if applied and more_n else ""),
                 skipped=request.query_params.get("skipped", "")[:6000])
 
 
@@ -1245,6 +1257,11 @@ def asked_by(c: psycopg.Connection, j: dict) -> str:
         if not o:
             break
         by, p = str(o["created_by"] or ""), o["payload"] or {}
+    # An ask the runner's intake split from his own message is his: the runner only carried it. route_as is set by a
+    # runner alone, for exactly that (api_jobs refuses it from anyone else). Until this was read, such a ticket waited
+    # the caller's time for a caller that never acts (a review of 0.9.89).
+    if by.startswith("runner-") and p.get("route_as") and p.get("from_message"):
+        return "owner"
     return by
 
 
@@ -1411,8 +1428,12 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
         return []
     # A binding counts only on the owner's own chat reply, where the console made it (not one an agent supplied).
     mine = j["kind"] == "talk" and j["created_by"] == "owner"
-    tids = ([j["ticket_id"]] if j["ticket_id"] else []) + [
-        str(b.get("id")) for b in ((p.get("bound") if mine else None) or []) if isinstance(b, dict) and b.get("id")]
+    bound = [str(b.get("id")) for b in ((p.get("bound") if mine else None) or []) if isinstance(b, dict) and b.get("id")]
+    # The ticket work was handed on for hears of its end as well (for_ticket, which only the console sets: the chief's
+    # handoff, the chief's turn after it, a step of either). Until this was read here, a ticket named with --ticket
+    # from a turn that did not carry it was held by no job: the chain could stop and nobody was told (a review of 0.9.89).
+    handed_for = [p["for_ticket"]] if isinstance(p.get("for_ticket"), str) and p["for_ticket"] else []
+    tids = ([j["ticket_id"]] if j["ticket_id"] else []) + bound + handed_for
     # From when the job started, by the server's clock (a writer's own clock may run fast). A job given up has lost its
     # claimed_at, so it counts from its creation; the change made in that same transaction (his Answer that made the
     # job) is not after it, and an Answer's own event is never what the job said.
@@ -1478,13 +1499,21 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
             # What is true of it: its answer is on the ticket (the runner's note), so it did write; what it did not do
             # is say where the ticket stands. (Until 0.9.89 the line said it "ended without writing its outcome",
             # beside the agent's own notes.)
-            text = (f"Job {short} ({who}) ended and left this ticket open, without saying where it stands (done, or in "
-                    "your hands with a question)" + ("; nothing has moved it since. " if only else ". ")
-                    + ("Its answer is the note above." if noted or not said else f"Its answer: {said[:1500]}"))
+            # A line about a job says only what was checked of it (MISTAKES, 13 Dec 2026). When the sweep brings the
+            # ticket back, what it checked is said: nothing on the ticket runs or is about to, and no request of it
+            # waits at the check. It did not check that "nothing has moved it since", which the line said until a
+            # review of 0.9.89: other jobs may have ended on it since, and their answers are named below.
+            text = (f"Job {short} ({who}) ended " + (
+                        "and left this ticket open, without saying where it stands (done, or in your hands with a question). "
+                        if t["status"] == "open" else f"without changing where this ticket stands ({t['status']}). ")
+                    + ("Checked now: no work on this ticket is running or about to start, and no request of it waits for "
+                       "your answer at the check. " if only else "")
+                    + (("Its answer is in its note on this ticket." if only else "Its answer is the note above.") if noted
+                       else f"Its answer: {said[:1500]}" if said else "It gave no answer."))
         # A failed job his answer was for (his Answer, or his chat reply bound to it), this one or one held for this
         # ticket, brings it back whatever its earlier attempt left it as (waiting-outside, for one), now or when the other
         # work on it ends: his instruction is otherwise lost with nobody told.
-        his = made_for.get("ticket") == tid or (mine and tid in tids[1 if j["ticket_id"] else 0:])
+        his = made_for.get("ticket") == tid or (mine and tid in bound)
         owed = (state == "failed" and his) or bool(c.execute(
             "select 1 from jobs where id <> %s and state = 'failed' and created_by = 'owner' and result->'outcome_waits' ? %s "
             "and (payload->'answer'->>'ticket' = %s or (kind = 'talk' and payload->'bound' @> %s)) limit 1",
@@ -1503,12 +1532,16 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
             for h in held:
                 h_said, h_noted = final_answer(c, tid, h, h["result"] or {})
                 also.append(h_said)
-                if h_said and not h_noted:
-                    text += f" Job {str(h['id'])[:8]} ({h['agent'] or 'a job'}) ended before it; its answer: {h_said[:1500]}"
+                # each is named, so the line never reads as if this job were all that happened on the ticket
+                text += f" Job {str(h['id'])[:8]} ({h['agent'] or 'a job'}) ended before it; " + (
+                    f"its answer: {h_said[:1500]}" if h_said and not h_noted else
+                    "its answer is in its note on this ticket." if h_said else "it gave no answer.")
             for h in c.execute("select id from jobs where id <> %s and result->'outcome_waits' ? %s", (jid, tid)).fetchall():
                 waits_on(c, h["id"], tid, False)
             waits_on(c, jid, tid, False)
-            next_step = f"Read the outcome of job {short} and say what next"
+            # the next step names how many outcomes there are to read, not only the last job's
+            next_step = (f"Read the outcome of job {short}" + (f" and of the {len(held)} job(s) that ended before it "
+                         "(the note names each)" if held else "") + " and say what next")
             e = store.append(c, S.console, tid, "ticket.changed", {"set": {
                 "status": "waiting-owner", "waiting_on": "owner", "next_step": next_step}, "note": text})
             back.append(tid)
@@ -1529,6 +1562,15 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
     return back
 
 
+def last_ended(c: psycopg.Connection, tid: str) -> dict | None:
+    """The work on this ticket that ended last (a job that carries it, his chat reply bound to it, work handed on for
+    it; not a review): its state, who made it, and for how many minutes it has been over."""
+    return c.execute("select j.id, j.state, j.created_by, j.payload, extract(epoch from now() - j.finished_at) / 60 as ended_for "
+                     "from jobs j where j.state in ('done', 'failed') and j.finished_at is not null and j.kind = any(%(kinds)s) "
+                     "and coalesce(j.payload->>'review', '') <> 'true' and " + ON_TICKET + " order by j.finished_at desc limit 1",
+                     {"kinds": list(WORK_KINDS), "tid": tid, "bound": Jsonb([{"id": tid}])}).fetchone()
+
+
 def release_waits(c: psycopg.Connection) -> int:
     """The sweep's part: an ended job's outcome that waited on other work on its ticket, where that work is no longer
     moving (held for a limit or credits, or not taken by any runner for ten minutes: work_waiting), no request of the
@@ -1536,15 +1578,22 @@ def release_waits(c: psycopg.Connection) -> int:
     brought back now, as the last job to end would have. Each in its own savepoint; one that cannot be written now
     keeps its mark and is tried again next minute. Returns how many tickets came back."""
     n = 0
-    for j in c.execute("select id, state, result, created_by, payload, extract(epoch from now() - finished_at) / 60 as ended_for "
-                       "from jobs where state in ('done', 'failed') "
-                       "and jsonb_typeof(result->'outcome_waits') = 'array'").fetchall():
+    # The job that ended last is taken first: it is the one that brings its ticket back, and it reads the answers of
+    # those that ended before it (a line about "job X" is then about the last thing that happened on the ticket).
+    for j in c.execute("select id, state, result from jobs where state in ('done', 'failed') "
+                       "and jsonb_typeof(result->'outcome_waits') = 'array' order by finished_at desc nulls last").fetchall():
         for tid in list(j["result"]["outcome_waits"]):
-            if not isinstance(tid, str) or work_waiting(c, tid, but=j["id"], running=True) \
-                    or card_waiting(c, tid, pending=True):
+            # (a job taken earlier in this sweep may have brought the ticket back and taken this mark with it)
+            if not isinstance(tid, str) or not c.execute("select 1 from jobs where id = %s and result->'outcome_waits' ? %s",
+                                                         (j["id"], tid)).fetchone() \
+                    or work_waiting(c, tid, but=j["id"], running=True) or card_waiting(c, tid, pending=True):
                 continue
-            # called work that ended well: its caller has this long to move the ticket on
-            if j["state"] == "done" and j["ended_for"] is not None and j["ended_for"] < called_work_waits(c, j):
+            # The caller's time is the ticket's, not each job's: it runs from the end of the last work on the ticket,
+            # and it is that work's caller who has it. Counted per ended job, an older job's mark brought the ticket
+            # back a minute after a later called job ended, and a job his own Answer made brought it back at once
+            # although work that job had called had only just ended (a review of 0.9.89).
+            last = last_ended(c, tid)
+            if last and last["state"] == "done" and last["ended_for"] is not None and last["ended_for"] < called_work_waits(c, last):
                 continue
             try:
                 with c.transaction():

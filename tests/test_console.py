@@ -5060,7 +5060,8 @@ def test_a_reply_bound_in_a_chat_reaches_its_ticket_and_the_last_job_brings_it_b
     assert other.call("POST", f"/api/jobs/{later}/finish", {"state": "done", "result": {"said": "Second part done."}})["ok"]
     with console.S.pool.connection() as c:
         t = c.execute("select status, fields from tickets where id = 'T-0843'").fetchone()
-    assert t["status"] == "waiting-owner" and t["fields"]["next_step"] == f"Read the outcome of job {str(later)[:8]} and say what next"
+    assert t["status"] == "waiting-owner" and t["fields"]["next_step"] == (
+        f"Read the outcome of job {str(later)[:8]} and of the 1 job(s) that ended before it (the note names each) and say what next")
 
 
 def test_a_binding_an_agent_put_on_its_own_call_is_not_taken_as_the_owners_answer(site, monkeypatch):
@@ -7692,6 +7693,10 @@ def test_a_group_approval_has_no_ceiling_counts_urgent_ones_and_cuts_no_next_ste
         left = c.execute("select count(*) as n from tickets where id = any(%s) and status <> 'dropped'", (ids,)).fetchone()["n"]
     assert left == 0, f"{left} of 203 ticked tickets were left"             # 3 on 0.9.88
     assert "more=53" in where and "and 53 more" in client.get(where).text    # the notice names 150 and counts the rest
+    # the count is held to the ledger as the names are: an address cannot make the notice claim more than he did
+    # (a review of 0.9.89: "more" was shown as the address gave it)
+    said = client.get(f"/waiting?applied={ids[0]}&more=999999").text
+    assert f"{ids[0]} and " in said and "999999" not in said
     # a hand-back's next step reaches the agent whole; one too long is refused where the agent can shorten it
     t2, long_step = "T-9299", "Renew the licence. " + "Check each machine in turn. " * 60
     assert 1000 < len(long_step.strip()) < 4000
@@ -8329,7 +8334,9 @@ def test_work_an_agent_called_leaves_its_open_ticket_to_the_caller_first(site, m
         note = c.execute("select payload->>'note' as n from events where ticket_id = 'T-9791' and writer = 'console' "
                          "order by seq desc limit 1").fetchone()["n"]
     assert (t["status"], t["w"]) == ("waiting-owner", "owner")
-    assert "left this ticket open" in note and "nothing has moved it since" in note and "without writing" not in note
+    # (the line says what the sweep checked, not that "nothing has moved it since", which it never checked: a review of 0.9.89)
+    assert "left this ticket open" in note and "Checked now: no work on this ticket is running" in note
+    assert "nothing has moved it since" not in note and "without writing" not in note
     # the caller moved it on in time: he is never asked
     _open_ticket(console, "T-9792", "Called work, moved on by its caller")
     with console.S.pool.connection() as c:
@@ -8502,6 +8509,20 @@ def test_work_the_chief_hands_on_for_a_ticket_keeps_the_ticket_off_his_list(site
             c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (again["id"],))
             assert console.release_waits(c) == 1
         assert _status(console, "T-9798") == "waiting-owner"
+        # What he reads says what happened on the ticket, not only what the chief's first turn said (a review of
+        # 0.9.89: "Job <the chief's first turn> ... nothing has moved it since. Its answer: Handed to helper", with the
+        # real outcome in two other threads). The line is about the last work that ended, names each job before it
+        # with its answer, and says what the sweep checked.
+        with console.S.pool.connection() as c:
+            e = c.execute("select payload from events where ticket_id = 'T-9798' and writer = 'console' "
+                          "and kind = 'ticket.changed' order by seq desc limit 1").fetchone()["payload"]
+        note = e["note"]
+        assert note.startswith(f"Job {str(step['id'])[:8]} (helper) ended and left this ticket open"), note
+        assert "Pushed." in note and "The push waits for him." in note, note
+        assert f"Job {str(turn)[:8]} (lead) ended before it" in note and f"Job {str(handed)[:8]} (helper) ended before it" in note
+        assert "nothing has moved it since" not in note and "Checked now: no work on this ticket is running" in note
+        assert e["set"]["next_step"] == (f"Read the outcome of job {str(step['id'])[:8]} and of the 2 job(s) that ended "
+                                         "before it (the note names each) and say what next")
         # a caller cannot mark its own job as work on a ticket: only the console does
         r = signed(client, remote["helper"], "POST", "/api/jobs", {"agent": "helper", "kind": "call",
                    "payload": {"instruction": "x", "for_ticket": "T-9798"}})
@@ -8510,4 +8531,171 @@ def test_work_the_chief_hands_on_for_a_ticket_keeps_the_ticket_off_his_list(site
         (agents / "lead.md").unlink(missing_ok=True)
         with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+def _last_change(console, tid):
+    with console.S.pool.connection() as c:
+        return c.execute("select payload from events where ticket_id = %s and writer = 'console' and kind = 'ticket.changed' "
+                         "order by seq desc limit 1", (tid,)).fetchone()["payload"]
+
+
+def _clear_jobs(console):
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        c.execute("update jobs set result = result - 'outcome_waits' where result ? 'outcome_waits'")
+
+
+def test_an_ask_split_from_his_own_message_comes_back_to_him_at_once(site, monkeypatch):
+    """A review of 0.9.89: one message of his with two asks is split by the runner's intake into two tickets and two
+    jobs, queued and signed by the runner. The wait for "whoever called the work" took the runner for a caller: the
+    ticket stayed off his Waiting list for 30 minutes, waiting for an intake that never acts. Run with the setting as
+    an installation has it (the fixture above sets it to 0 for the older tests, which is why none of them saw this)."""
+    client, console, remote, _ = site
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_CALLED_WORK_WAITS_MINUTES")
+    assert console.settings.get("called_work_waits_minutes") == 30
+    api = Via(client, remote["runner-t"])
+    _open_ticket(console, "T-9801", "One of two asks")
+    jid = str(uuid.uuid4())
+    # as the runner's intake queues it (sutradhar_agent/runner.py, the split of his message)
+    api.call("POST", "/api/jobs", {"id": jid, "agent": "helper", "kind": "call", "ticket": "T-9801",
+                                   "payload": {"for_owner": True, "reply_thread": "agent/helper", "from_message": str(uuid.uuid4()),
+                                               "route_as": "talk", "instruction": "This is ask 1 of 2 from one message of the owner's."}})
+    with console.S.pool.connection() as c:
+        j = c.execute("select created_by, payload from jobs where id = %s", (jid,)).fetchone()
+        assert j["created_by"] == "runner-t" and console.asked_by(c, j) == "owner"
+        c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (jid,))
+    assert api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {"said": "Looked into it."}})["ok"]
+    assert _status(console, "T-9801") == "waiting-owner", "his own ask waited for a caller that never acts"
+    # the mark is the runner's alone: an agent cannot take it to skip its caller's time
+    r = signed(client, remote["helper"], "POST", "/api/jobs", {"agent": "helper", "kind": "call", "ticket": "T-9801",
+               "payload": {"instruction": "x", "route_as": "talk", "from_message": str(uuid.uuid4())}})
+    assert r.status_code == 400 and "route_as" in r.json()["detail"]
+    # and work an agent called still waits for its caller, at the default
+    _open_ticket(console, "T-9802", "Called work, at the default")
+    with console.S.pool.connection() as c:
+        called = _running(c, "helper", "T-9802")
+        assert console.outcome_back(c, called, "done", {"said": "Done."}) == []
+    assert _status(console, "T-9802") == "open"
+    _clear_jobs(console)
+
+
+def test_the_callers_time_is_the_tickets_not_each_ended_jobs(site, monkeypatch):
+    """A review of 0.9.89: the caller's time was counted for each ended job by itself. A ticket with two called jobs
+    came to him one minute after the second ended (the first one's mark was 41 minutes old), and a ticket whose job
+    his own Answer made came within a minute although work that job had called had only just ended: the 13 Dec fault
+    again for any ticket with more than one ended job. The time runs from the end of the last work on the ticket."""
+    client, console, remote, _ = site
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_CALLED_WORK_WAITS_MINUTES", "30")
+    _open_ticket(console, "T-9803", "Two called jobs, one after the other")
+    with console.S.pool.connection() as c:
+        one = _running(c, "helper", "T-9803")
+        assert console.outcome_back(c, one, "done", {"said": "Part one."}) == []
+        _ended(c, one, minutes=41)
+        two = _running(c, "helper", "T-9803")
+        assert console.outcome_back(c, two, "done", {"said": "Part two."}) == []
+        _ended(c, two, minutes=1)
+        assert console.release_waits(c) == 0, "the first job's mark brought the ticket back a minute after the second ended"
+    assert _status(console, "T-9803") == "open"
+    with console.S.pool.connection() as c:
+        _ended(c, two, minutes=31)                  # nobody moved it on in the caller's time
+        assert console.release_waits(c) == 1
+    e = _last_change(console, "T-9803")
+    assert e["note"].startswith(f"Job {str(two)[:8]} (helper) ended and left this ticket open"), e["note"]   # the last to end
+    assert f"Job {str(one)[:8]} (helper) ended before it" in e["note"]
+    # a job his own Answer made calls another and ends; the called one ends well: its caller's time runs
+    _open_ticket(console, "T-9804", "His answer's job calls another")
+    with console.S.pool.connection() as c:
+        his = _running(c, "owner", "T-9804")
+        called = _running(c, "helper", "T-9804")
+        assert console.outcome_back(c, his, "done", {"said": "Called helper for the rest."}) == []      # the called work runs
+        _ended(c, his, minutes=5)
+        assert console.outcome_back(c, called, "done", {"said": "The rest is done."}) == []
+        _ended(c, called, minutes=1)
+        assert console.release_waits(c) == 0, "his own job's mark brought the ticket back at once"
+    assert _status(console, "T-9804") == "open"
+    with console.S.pool.connection() as c:
+        _ended(c, called, minutes=31)
+        assert console.release_waits(c) == 1
+    assert _status(console, "T-9804") == "waiting-owner"
+    _clear_jobs(console)
+
+
+def test_a_ticket_named_when_work_is_handed_on_comes_back_when_the_chain_stops(site, monkeypatch):
+    """A review of 0.9.89: the chief, told in chat to hand a ticket on, names it with --ticket; its own turn does not
+    carry the ticket. The handed work and the chief's turn after it ended without anyone saying where the ticket
+    stands, and the ticket stayed open with nobody told: no job held it, although docs/CHIEF.md promised "the ticket
+    goes to him". Each job of the chain now tells the ticket it ended, through the runner's own report of its end."""
+    client, console, remote, root = site
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_CALLED_WORK_WAITS_MINUTES", "30")
+    agents = root / "data" / "agents"
+    (agents / "lead2.md").write_text('---\nname: lead2\ntitle: "The chief"\ncli: claude\nrunner: runner-t\nchief: true\n---\n'
+                                     'You hand work on.\n', encoding="utf-8")
+    w = signing.create_writer("lead2", with_login=False)
+    store.register_writer(store.default_db(), w.name, w.key_id, w.public_bytes, "agent")
+    lead, api = Via(client, w), Via(client, remote["runner-t"])
+
+    def take(jid):
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (jid,))
+
+    def end(jid, said):
+        assert api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {"said": said}})["ok"]
+
+    try:
+        _open_ticket(console, "T-9805", "Named with --ticket")
+        with console.S.pool.connection() as c:      # the chief's turn in his chat: it carries no ticket
+            turn = store.enqueue_job(c, "owner", "talk", agent="lead2", runner="runner-t",
+                                     payload={"thread": "agent/lead2", "instruction": "Hand T-9805 on."})
+        take(turn)
+        t = secrets.token_hex(4)
+        env = lead._envelope(lead.w, signing.make_message("lead2", "helper", f"agent/helper/{t}", "Build it."))
+        made = lead.call("POST", "/api/threads/handoff", {"agent": "helper", "t": t, "title": "Build it", "notes": "",
+                                                           "from": "agent/lead2", "message": env, "job": str(turn),
+                                                           "ticket": "T-9805"})
+        assert made["ticket"] == "T-9805"
+        handed = uuid.UUID(made["job"])
+        end(turn, "Handed to helper.")
+        take(handed)
+        end(handed, "Built; nothing more for me to do.")
+        assert _status(console, "T-9805") == "open"              # the chief is woken first, and may move it on
+        with console.S.pool.connection() as c:
+            woke = c.execute("select id from jobs where state = 'queued' and payload->>'handed_back' = %s",
+                             (str(handed),)).fetchone()["id"]
+            assert console.release_waits(c) == 0
+        take(woke)
+        end(woke, "Noted.")
+        # the chain has stopped, the ticket is open and nothing decides it: it goes to him, with what was said
+        assert _status(console, "T-9805") == "waiting-owner", "the ticket stayed open with nobody told"
+        note = _last_change(console, "T-9805")["note"]
+        assert note.startswith(f"Job {str(woke)[:8]} (lead2) ended and left this ticket open") and "Noted." in note, note
+        assert f"Job {str(handed)[:8]} (helper) ended before it; its answer: Built; nothing more for me to do." in note, note
+    finally:
+        (agents / "lead2.md").unlink(missing_ok=True)
+        _clear_jobs(console)
+
+
+def test_a_runner_that_is_working_is_not_told_to_him_as_off(site):
+    """A review of 0.9.89: a runner asked by a switch to take no new job asks the console for nothing while its long
+    job goes on, and with another job queued for it over ten minutes he was told it "has not asked for work for 12
+    minutes ... The machine may be off, asleep or without network". A runner whose job still says it is alive is not
+    off; one whose jobs have gone silent too is told as before."""
+    import time
+    client, console, remote, _ = site
+    _clear_jobs(console)
+    try:
+        with console.S.pool.connection() as c:
+            long_one = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "a long job"})
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() - interval '20 minutes', "
+                      "heartbeat_at = now() where id = %s", (long_one,))
+            waits = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "waits"})
+            c.execute("update jobs set not_before = now() - interval '20 minutes' where id = %s", (waits,))
+            console.TOLD_DOWN.discard("runner-t")
+            console.SEEN["runner-t"] = time.time() - 720
+            assert console.sweep(c, time.time())["down"] == [], "a working runner was told as off"
+            c.execute("update jobs set heartbeat_at = now() - interval '11 minutes' where id = %s", (long_one,))
+            assert console.sweep(c, time.time())["down"] == ["runner-t"]         # nothing of it says it is alive
+    finally:
+        console.TOLD_DOWN.discard("runner-t")
+        console.SEEN.pop("runner-t", None)
+        _clear_jobs(console)
 

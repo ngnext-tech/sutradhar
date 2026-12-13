@@ -1922,22 +1922,16 @@ _RUNNING_SAID: dict = {"what": None, "at": 0.0}
 def asked_quiet(folder: Path | None = None, now: float | None = None) -> bool:
     """Whether a switch of this machine has asked the runner to take no new job (0.9.89): the file quiet.json in the
     state folder, {"until": seconds since 1970}. The jobs already running go on; the switch waits for them. A file whose
-    time is over, or that cannot be read, is removed and counts for nothing: a switch that died must not keep a runner
-    idle for ever."""
+    time is over, or that cannot be read, counts for nothing: a switch that died must not keep a runner idle for ever.
+    The runner never removes the file: a request read in the instant it was being written looked unreadable, was
+    removed, and the runner never went quiet (a review of 0.9.89). The switch writes it whole (a temporary name, then
+    a rename), takes it back when it ends, and the next switch replaces whatever an earlier one left."""
     f = (folder or shipper.state_dir()) / QUIET_FILE
     try:
         until = float(json.loads(f.read_text(encoding="utf-8-sig")).get("until") or 0)     # PowerShell 5 writes a mark
-    except FileNotFoundError:
-        return False
     except (OSError, ValueError, AttributeError, TypeError):
-        until = 0.0
-    if until > (now if now is not None else time.time()):
-        return True
-    try:
-        f.unlink(missing_ok=True)
-    except OSError:
-        pass
-    return False
+        return False
+    return until > (now if now is not None else time.time())
 
 
 def say_running(name: str, jobs: list, quiet: bool, folder: Path | None = None, now: float | None = None) -> bool:
@@ -1960,6 +1954,26 @@ def say_running(name: str, jobs: list, quiet: bool, folder: Path | None = None, 
         return False
     _RUNNING_SAID.update(what=what, at=now)
     return True
+
+
+LOOK_EVERY = 2.0            # seconds: the longest the runner sleeps without looking at a switch's request
+
+
+def rest(seconds: float, look) -> None:
+    """The runner's sleep between two looks for work: at most LOOK_EVERY at a time, with look() before each piece, so
+    that what it runs is said and a switch's request is read every couple of seconds however long the poll is
+    (poll_seconds may be an hour: until a review of 0.9.89 the runner slept the whole poll, its running.json went
+    stale, and a switch took it for a runner that was not there). look() returns whether a switch asks for quiet; the
+    rest ends when that answer changes, so the loop acts on it at once."""
+    end = time.time() + max(0.0, seconds)
+    was = look()
+    while True:
+        left = end - time.time()
+        if left <= 0:
+            return
+        time.sleep(min(LOOK_EVERY, max(0.05, left)))
+        if look() != was:
+            return
 
 
 def main() -> int:
@@ -2016,33 +2030,38 @@ def main() -> int:
     offline = False
     active: dict = {}                    # job id -> (thread, agent, kind)
     told_file = ""                       # what the log last said about this machine's settings file
-    review_look = 0.0                    # when a full runner next asks for a code review only
+    review_look = 0.0                    # when a full or quiet runner next asks for a code review only
+
+    def look() -> bool:
+        """Says what this runner runs (running.json) and returns whether a switch asks it to take no new job."""
+        for k in [k for k, (t, _, _) in active.items() if not t.is_alive()]:
+            del active[k]
+        asked = asked_quiet()
+        say_running(a.name, list(active), asked)
+        return asked
+
     while True:
         told_file = file_note(told_file, log)
         # a switch that stopped without restarting this runner left its note too: told as soon as it is there (a note
         # of a switch that went through waits for the runner's own restart, which is what it reports on)
         if (shipper.state_dir() / "switched.json").exists():
             report_switch(api, a.name, only_stopped=True)
-        for k in [k for k, (t, _, _) in active.items() if not t.is_alive()]:
-            del active[k]
         # A switch of this machine waits for the jobs running here to end: while it asks (quiet.json), no new job is
         # taken, and what runs is said in running.json for it to read (0.9.89; before, a job claimed in the moment
         # before the runner was stopped was stopped with it and put back).
-        quiet = not a.once and asked_quiet()
-        if not a.once:
-            say_running(a.name, list(active), quiet)
-        if quiet:
-            time.sleep(min(2.0, max(0.2, poll())))
-            continue
+        quiet = not a.once and look()
         body = claim_body(told_file)
-        if len(active) >= parallel() and not a.once:
-            # Every place is taken: one code review may still run beside them (a builder may be waiting for it,
-            # and this may be the only runner that can take it). Asked at the poll interval, one review at a time.
+        if (quiet or len(active) >= parallel()) and not a.once:
+            # Every place is taken, or a switch asks for quiet: one code review may still run (a builder may be waiting
+            # for it, and this may be the only runner that can take it; a quiet runner that took none left a switch
+            # waiting on a builder that waited on its review: a review of 0.9.89). Asked at the poll interval, at
+            # least every ten seconds while quiet (the asking also tells the console this runner is there), one review
+            # at a time. Nothing else is asked for.
             if len(active) > parallel() or time.time() < review_look or any(
                     kind == "codereview" for _, _, kind in active.values()):
-                time.sleep(1)
+                rest(1, look)
                 continue
-            review_look = time.time() + poll()
+            review_look = time.time() + (min(poll(), RUNNING_EVERY) if quiet else poll())
             body["only"] = "codereview"
         try:
             job = api.call("POST", "/api/jobs/claim", body)["job"]
@@ -2053,11 +2072,11 @@ def main() -> int:
             if not offline:
                 log(f"console unreachable ({e}); will keep trying")
                 offline = True
-            time.sleep(15)
+            time.sleep(15) if a.once else rest(15, look)
             continue
         except ApiError as e:
             log(f"console refused the claim: {e}")
-            time.sleep(30)
+            time.sleep(30) if a.once else rest(30, look)
             continue
         if job and a.once:
             work(job, Client(a.name), a.name, timeout())
@@ -2068,8 +2087,8 @@ def main() -> int:
             t.start()
         if a.once:
             return 0
-        if not job:
-            time.sleep(poll())
+        if not job:     # (a quiet runner asks again for a review within ten seconds, however long the poll)
+            rest(min(poll(), RUNNING_EVERY) if quiet else poll(), look)
 
 
 if __name__ == "__main__":

@@ -148,11 +148,21 @@ Waiting list that was not his to move):
 - **The work was called by another writer** (an agent's `sut call`, the chief's handoff, a step of either that he
   approved), and it ended well. The ticket is its caller's to move on: the caller reads the answer on the ticket and
   closes it, asks him, or starts the next piece. The ticket waits `called_work_waits_minutes` (30) for that, and goes
-  to his list only if nobody moved its status by then, with a line that says so. Work he asked for himself (his
-  Answer, a turn of his chat) and work that failed come back at once, as before. `none` turns the wait off.
+  to his list only if nobody moved its status by then. The time is the ticket's, not each job's: it runs from the end
+  of the last work on the ticket, and it is that work's caller who has it. So a second called job starts the time
+  again when it ends, and a job his own Answer made, which called another agent and ended first, does not bring the
+  ticket back while that agent's work has only just ended. Work he asked for himself (his Answer, a turn of his chat,
+  an ask split from his message at intake, which the runner queues for him) and work that failed come back at once,
+  as before. `none` turns the wait off.
 - **The chief handed the ticket's work on** (`sut handoff`, `docs/CHIEF.md`). The handed turn, the chief's turn when
   it ends, and a step of the handed turn he approved count as work on the ticket the handoff was for, though none of
-  them carries it.
+  them carries it, and the end of each is told to that ticket as the end of a job that carries it is: when the last
+  of them ends with the ticket open and nothing deciding it, the ticket goes to him.
+
+When the ticket comes back after such a wait, it is the last job that ended on it that brings it. The line on the
+ticket is about that job, names each job that ended before it with its answer (or says the answer is in that job's
+note on the ticket), and says what the console checked at that moment: no work on the ticket is running or about to
+start, and no request of it waits at the check. The next step names how many outcomes there are to read.
 
 The line the console writes when it does bring a ticket back says what is true of the job: it "ended and left this
 ticket open, without saying where it stands". (Until 0.9.89 it said the job "ended without writing its outcome",

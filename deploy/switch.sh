@@ -120,7 +120,11 @@ say "before: $BEFORE ($(cat VERSION))"
 # state folder, which a runner of 0.9.89 or later reads at every poll and answers in running.json. Until then a job
 # claimed in the moment between the idle check and the runner's stop was stopped with it and put back.
 mkdir -p "$STATE" 2> /dev/null || true
-printf '{"until": %s}\n' "$(( $(date +%s) + WAIT + 900 ))" > "$STATE/quiet.json" 2> /dev/null || true
+# written whole: under a temporary name, then renamed, so the runner never reads a request that is half there (it reads
+# the file every couple of seconds; a review of 0.9.89)
+{ printf '{"until": %s}\n' "$(( $(date +%s) + WAIT + 900 ))" > "$STATE/.quiet.json.$$.tmp" \
+    && mv -f "$STATE/.quiet.json.$$.tmp" "$STATE/quiet.json"; } 2> /dev/null \
+  || { rm -f "$STATE/.quiet.json.$$.tmp" 2> /dev/null; say "the request to the runner to take no new job could not be written in $STATE"; }
 acked=0; n=0
 while [ "$n" -lt "${NG_NEXT_SUTRADHAR_QUIET_WAIT:-20}" ]; do
   if grep -q '"quiet": true' "$STATE/running.json" 2> /dev/null; then
@@ -130,7 +134,7 @@ while [ "$n" -lt "${NG_NEXT_SUTRADHAR_QUIET_WAIT:-20}" ]; do
   n=$((n + 2)); sleep 2
 done
 if [ "$acked" = 1 ]; then say "the runner takes no new job while the switch waits"
-else say "the runner did not answer the request to take no new job (older than 0.9.89, or not running): a job it claims just before it is stopped is put back to run again"; fi
+else say "the runner did not answer the request to take no new job within ${NG_NEXT_SUTRADHAR_QUIET_WAIT:-20}s (older than 0.9.89, not running, or the request could not be written): a job it claims just before it is stopped is put back to run again"; fi
 waited=0
 while :; do
   busy=$(sql "select count(*) from sutradhar.jobs where state = 'claimed' and id::text <> '${EXCEPT:-none}'")

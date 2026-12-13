@@ -160,7 +160,9 @@ def _made_up_installation(tmp_path, applies=""):
         (folder / name).chmod(0o755)
 
     stand_in(bins, "sudo", 'while [ $# -gt 0 ]; do case "$1" in -n) shift ;; -u) shift 2 ;; *) break ;; esac; done\nexec "$@"\n')
-    stand_in(bins, "psql", f'case "$*" in *schema_migrations*) cat "{versions}" ;; *) echo 0 ;; esac\n')
+    # (the count of running jobs it answers is 0, or what a test wrote in the file "busy" beside the installation)
+    stand_in(bins, "psql", f'case "$*" in *schema_migrations*) cat "{versions}" ;; '
+                           f'*) cat "{tmp_path / "busy"}" 2> /dev/null || echo 0 ;; esac\n')
     stand_in(bins, "pg_dump", "echo a dump\n")
     stand_in(bins, "pg_restore", "exit 0\n")
     stand_in(bins, "systemctl", 'case "$1" in is-active) echo active ;; esac\nexit 0\n')
@@ -188,18 +190,24 @@ def test_the_switch_says_which_migrations_this_run_applied(tmp_path):
     assert "migrations applied by this run: 0003_new (the database is now at 0003_new)" in r.stdout, r.stdout
 
 
-def test_a_runner_takes_no_new_job_while_a_switch_asks_and_says_what_it_runs(tmp_path, monkeypatch):
-    """0.9.89: a switch waits for the jobs of the runner it restarts. The runner reads quiet.json at every poll and
-    takes nothing new while it stands; it says what it runs in running.json. A request whose time is over, or that
-    cannot be read, is removed: a switch that died must not keep a runner idle for ever."""
+def test_a_runner_reads_a_switchs_request_and_says_what_it_runs(tmp_path, monkeypatch):
+    """0.9.89: a switch waits for the jobs of the runner it restarts. The runner reads quiet.json and says what it runs
+    in running.json. A request whose time is over, or that cannot be read, counts for nothing: a switch that died must
+    not keep a runner idle for ever. The runner never removes the request (a review of 0.9.89: one read in the instant
+    it was being written looked unreadable, was removed, and the runner never went quiet)."""
     import time
     quiet, running = tmp_path / runner.QUIET_FILE, tmp_path / runner.RUNNING_FILE
     assert runner.asked_quiet(tmp_path) is False                                   # nothing asked
     quiet.write_text(json.dumps({"until": time.time() + 600}), encoding="utf-8-sig")   # as PowerShell 5 writes it
     assert runner.asked_quiet(tmp_path) is True and quiet.exists()
-    assert runner.asked_quiet(tmp_path, now=time.time() + 601) is False and not quiet.exists()     # its time is over
+    assert runner.asked_quiet(tmp_path, now=time.time() + 601) is False            # its time is over
+    whole = quiet.read_text(encoding="utf-8")
+    quiet.write_text("", encoding="utf-8")                                         # read while it is being written
+    assert runner.asked_quiet(tmp_path) is False and quiet.exists(), "a request half written was removed"
+    quiet.write_text(whole, encoding="utf-8")                                      # the next look reads it whole
+    assert runner.asked_quiet(tmp_path) is True
     quiet.write_text("not json", encoding="utf-8")
-    assert runner.asked_quiet(tmp_path) is False and not quiet.exists()
+    assert runner.asked_quiet(tmp_path) is False and quiet.exists()
     monkeypatch.setattr(runner, "_RUNNING_SAID", {"what": None, "at": 0.0})
     assert runner.say_running("runner-x", ["b", "a"], True, tmp_path, now=1000.0) is True
     assert json.loads(running.read_text(encoding="utf-8")) == {"runner": "runner-x", "jobs": ["a", "b"], "quiet": True, "at": 1000}
@@ -209,35 +217,275 @@ def test_a_runner_takes_no_new_job_while_a_switch_asks_and_says_what_it_runs(tmp
     assert json.loads(running.read_text(encoding="utf-8"))["jobs"] == ["a"]
 
 
+class _Stop(BaseException):
+    """Ends the runner's endless loop in a test."""
+
+
+def _run_the_loop(monkeypatch, tmp_path, jobs=(), sleeps=60, poll="3", on_sleep=None):
+    """The runner's own loop (runner.main), run for `sleeps` sleeps against a console that records what it is asked
+    for and hands out `jobs` (each to a claim that may take its kind). The clock is made up and moves only when the
+    loop sleeps. Returns (the bodies of its claims, how long each sleep was, the jobs it started, the clock at the end)."""
+    import sys
+    import threading
+    import time
+    claims, slept, worked, left, clock = [], [], [], list(jobs), [time.time()]
+    gate = threading.Event()
+
+    class Console:
+        url = "http://console.test"
+
+        def __init__(self, *a, **k):
+            pass
+
+        def call(self, method, path, data=None, timeout=30):
+            if path != "/api/jobs/claim":
+                return {}
+            claims.append(dict(data or {}))
+            for j in left:
+                if (data or {}).get("only") in (None, j["kind"]):
+                    left.remove(j)
+                    return {"job": j}
+            return {"job": None}
+
+        def event(self, *a, **k):
+            return {"seq": 1}
+
+    class Clock:
+        """The runner module's own `time` for this run: only what runner.py itself does with it is made up. (The time
+        module itself is left alone: other threads of the test process, the console's among them, sleep by it.)"""
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def time(self):
+            return clock[0]
+
+        def sleep(self, s):
+            slept.append(s)
+            clock[0] += s
+            if on_sleep:
+                on_sleep(len(slept), clock[0])
+            if len(slept) >= sleeps:
+                raise _Stop()
+
+    def work(job, api, name, timeout):       # a job that runs until the test is over
+        worked.append(job["id"])
+        gate.wait(10)
+
+    (tmp_path / "data" / "agents").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path / "data"))        # an installation of its own, with no agents
+    monkeypatch.delenv("NG_NEXT_SUTRADHAR_PROFILE_DIR", raising=False)
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_STATE", str(tmp_path))
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_POLL_SECONDS", poll)
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_PARALLEL", "2")
+    monkeypatch.setattr(runner, "Client", Console)
+    monkeypatch.setattr(runner, "probe_loop", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "work", work)
+    monkeypatch.setattr(runner, "log", lambda *a: None)
+    monkeypatch.setattr(runner, "_RUNNING_SAID", {"what": None, "at": 0.0})
+    monkeypatch.setattr(sys, "argv", ["runner", "--name", "runner-x", "--no-archive"])
+    with monkeypatch.context() as m:        # the made-up clock is the loop's alone
+        m.setattr(runner, "time", Clock())
+        try:
+            runner.main()
+        except _Stop:
+            pass
+    for _ in range(100):                    # a job's thread may not have said it started yet
+        if len(worked) >= len(jobs) - len(left):
+            break
+        gate.wait(0.05)
+    gate.set()
+    return claims, slept, worked, clock[0]
+
+
+def test_the_runners_own_loop_takes_only_a_review_while_a_switch_asks(tmp_path, monkeypatch):
+    """A review of 0.9.89: the test of the quiet runner called asked_quiet and say_running by themselves, and passed
+    with the loop's own guard taken out. This runs the loop. While a switch asks, the runner takes no new job, and
+    still one code review: a builder may be waiting for it inside a job the switch is waiting for (until this was so,
+    a switch could wait its whole time on a builder that waited on a review no runner would take)."""
+    import time
+    quiet, running = tmp_path / runner.QUIET_FILE, tmp_path / runner.RUNNING_FILE
+    job, review = {"id": "j1", "kind": "call", "agent": "helper"}, {"id": "r1", "kind": "codereview", "agent": "helper"}
+    # nothing asked: the runner asks for any work, and takes what it is given
+    claims, _, worked, _ = _run_the_loop(monkeypatch, tmp_path, jobs=[dict(job)])
+    assert claims and all("only" not in b for b in claims) and worked == ["j1"]
+    assert json.loads(running.read_text(encoding="utf-8"))["quiet"] is False
+    # a switch asks: the runner asks for a code review and for nothing else, again and again (which also tells the
+    # console that it is there), and the job that waits is left where it is
+    quiet.write_text(json.dumps({"until": time.time() + 3600}), encoding="utf-8")
+    claims, slept, worked, _ = _run_the_loop(monkeypatch, tmp_path, jobs=[dict(job)])
+    assert len(claims) >= 3 and all(b.get("only") == "codereview" for b in claims), claims
+    assert worked == [], "a quiet runner took a new job"
+    said = json.loads(running.read_text(encoding="utf-8"))
+    assert said["quiet"] is True and said["jobs"] == []
+    # the review a builder waits for is taken, one at a time; the other job still is not
+    claims, _, worked, _ = _run_the_loop(monkeypatch, tmp_path, jobs=[dict(job), dict(review)])
+    assert worked == ["r1"] and len(claims) == 1 and claims[0].get("only") == "codereview", (worked, claims)
+    said = json.loads(running.read_text(encoding="utf-8"))
+    assert said["quiet"] is True and said["jobs"] == ["r1"]          # the switch reads that it must wait for it
+
+
+def test_a_long_poll_does_not_make_the_runner_look_gone_to_a_switch(tmp_path, monkeypatch):
+    """A review of 0.9.89: with poll_seconds over a minute (an hour is allowed) the runner slept the whole poll, said
+    nothing meanwhile, and a switch took its stale running.json for a runner that was not there: it went on and
+    restarted a runner that was working. The runner now sleeps in short pieces, says what it runs between them, and
+    acts on a switch's request within a couple of seconds, however long the poll."""
+    quiet, running = tmp_path / runner.QUIET_FILE, tmp_path / runner.RUNNING_FILE
+
+    def a_switch_asks(n, now):
+        if n == 5:
+            quiet.write_text(json.dumps({"until": now + 3600}), encoding="utf-8")
+
+    claims, slept, worked, end = _run_the_loop(monkeypatch, tmp_path, poll="3600", on_sleep=a_switch_asks)
+    assert max(slept) <= runner.LOOK_EVERY, f"the runner slept {max(slept)} s without a look"
+    said = json.loads(running.read_text(encoding="utf-8"))
+    assert end - said["at"] <= runner.RUNNING_EVERY + runner.LOOK_EVERY          # what it runs is said all along
+    assert said["quiet"] is True                                                  # the request was read mid-poll
+    assert "only" not in claims[0] and len(claims) >= 2 and all(b.get("only") == "codereview" for b in claims[1:]), claims
+
+
+def _a_runner_beside(state, stop, saw):
+    """A stand-in for the runner's process beside a switch, made of the runner's own two functions, called as its loop
+    calls them: it reads the request and says whether it is quiet."""
+    while not stop.is_set():
+        asked = runner.asked_quiet(state)
+        if asked:
+            saw.append(json.loads((state / runner.QUIET_FILE).read_text(encoding="utf-8")))
+        runner.say_running("runner-x", [], asked, state)
+        stop.wait(0.2)
+
+
 @pytest.mark.skipif(not shutil.which("sh") or not shutil.which("git") or __import__("os").name == "nt",
                     reason="runs the server's script from end to end: needs a POSIX system with git")
-def test_the_switch_asks_the_runner_to_take_no_new_job_and_takes_the_request_back(tmp_path):
-    """Until 0.9.89 a job claimed between the switch's idle check and the runner's stop was stopped and put back."""
+def test_the_switch_asks_the_runner_to_take_no_new_job_and_takes_the_request_back(tmp_path, monkeypatch):
+    """Until 0.9.89 a job claimed between the switch's idle check and the runner's stop was stopped and put back. The
+    request is the script's own (a review of 0.9.89: the test wrote the runner's answer itself, so it passed with the
+    script's request taken out): here a runner made of the runner's own functions answers only what the script wrote."""
+    import threading
     import time
-    (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()
-    head, src, app, env = _made_up_installation(tmp_path / "a")
-    state = Path(env["NG_NEXT_SUTRADHAR_STATE"])
-    (state / "running.json").write_text(json.dumps({"runner": "runner-x", "jobs": [], "quiet": True, "at": int(time.time())}),
-                                        encoding="utf-8")
-    r = subprocess.run(["sh", str(SCRIPT), head, "--source", str(src)], capture_output=True, text=True, env=env)
+    for d in "abc":
+        (tmp_path / d).mkdir()
+
+    def switch(folder, *args, wait="10", beside=True):
+        head, src, app, env = _made_up_installation(tmp_path / folder)
+        state, stop, saw = Path(env["NG_NEXT_SUTRADHAR_STATE"]), threading.Event(), []
+        monkeypatch.setattr(runner, "_RUNNING_SAID", {"what": None, "at": 0.0})
+        t = threading.Thread(target=_a_runner_beside, args=(state, stop, saw), daemon=True)
+        if beside:
+            t.start()
+        try:
+            r = subprocess.run(["sh", str(SCRIPT), head, "--source", str(src), *args], capture_output=True, text=True,
+                               env={**env, "NG_NEXT_SUTRADHAR_QUIET_WAIT": wait})
+        finally:
+            stop.set()
+            if beside:
+                t.join(5)
+        return r, state, saw
+
+    r, state, saw = switch("a")
     assert r.returncode == 0, (r.stdout, r.stderr)
-    assert "the runner takes no new job while the switch waits" in r.stdout and not (state / "quiet.json").exists()
+    assert "the runner takes no new job while the switch waits" in r.stdout, r.stdout
     assert r.stdout.index("takes no new job") < r.stdout.index("idle after")
-    # a runner that says nothing (an older one): said in the log, and the switch goes on as before; a stop takes the request back too
-    head, src, app, env = _made_up_installation(tmp_path / "b")
-    state = Path(env["NG_NEXT_SUTRADHAR_STATE"])
-    r = subprocess.run(["sh", str(SCRIPT), head, "--source", str(src)], capture_output=True, text=True, env=env)
+    assert saw and saw[0]["until"] > time.time() + 1800, "the runner never read a request of the script's"
+    assert not (state / "quiet.json").exists() and not list(state.glob(".quiet.json.*"))      # taken back; nothing half written left
+    # a runner that says nothing (an older one): said in the log, and the switch goes on as before
+    r, state, saw = switch("b", wait="2", beside=False)
     assert r.returncode == 0 and "did not answer the request to take no new job" in r.stdout, (r.stdout, r.stderr)
-    (app / "untracked.txt").write_text("x", encoding="utf-8")
-    r = subprocess.run(["sh", str(SCRIPT), head, "--source", str(src)], capture_output=True, text=True, env=env)
-    assert r.returncode == 4 and not (state / "quiet.json").exists()
+    assert not (state / "quiet.json").exists()
+    # a switch that stops after it asked (another job still runs when its wait is over) takes the request back too
+    (tmp_path / "c" / "busy").write_text("1\n", encoding="utf-8")
+    r, state, saw = switch("c", "--wait", "0")
+    assert r.returncode == 3 and "still running" in r.stdout, (r.stdout, r.stderr)
+    assert saw, "the switch stopped before it had asked: this would check the removal of a file that never was"
+    assert not (state / "quiet.json").exists()
+
+
+PS = shutil.which("powershell") or shutil.which("pwsh")
+WAIT = SCRIPT.parent / "switch-wait.ps1"
+
+
+def _says(state, jobs, quiet, age=0):
+    """What the runner writes for a switch to read, written whole as the runner writes it."""
+    import os
+    import time
+    tmp = state / "running.tmp"
+    tmp.write_text(json.dumps({"runner": "runner-x", "jobs": jobs, "quiet": quiet, "at": int(time.time()) - age}), encoding="utf-8")
+    for _ in range(50):                     # the script may be reading the old one in this instant (Windows)
+        try:
+            os.replace(tmp, state / "running.json")
+            return
+        except OSError:
+            time.sleep(0.05)
+    raise AssertionError("running.json could not be written")
+
+
+def _wait(state, *args):
+    return subprocess.Popen([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(WAIT), "-State", str(state), *args],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+@pytest.mark.skipif(not PS, reason="runs the Windows wait itself: needs PowerShell")
+def test_the_windows_wait_is_not_ended_by_a_stale_read_and_asks_whole(tmp_path):
+    """A review of 0.9.89: the wait of the Windows switch was run by no test, and one stale or failed read of
+    running.json after its first half minute ended it ("not waited for"), so a laptop that slept during the wait had
+    its working runner restarted. The wait is a file of its own now and is run here: a stale read ends nothing, the
+    runner's fresh word is waited for, and the request it writes is one the runner can read at any instant."""
+    import time
+    me = "11111111-2222-3333-4444-555555555555"
+    _says(tmp_path, ["another-job", me], True, age=3600)            # as left behind by a machine that then slept
+    p = _wait(tmp_path, "-Except", me, "-Every", "1", "-Reads", "8", "-Wait", "600")
+    try:
+        for _ in range(300):                # the script's own request, read by the runner's own function
+            if (tmp_path / "quiet.json").exists():
+                break
+            time.sleep(0.1)
+        assert runner.asked_quiet(tmp_path) is True
+        assert not (tmp_path / "quiet.json").read_bytes().startswith(b"\xef\xbb\xbf") and not list(tmp_path.glob("quiet.json.*"))
+        time.sleep(2.5)                     # stale reads meanwhile: nothing ends
+        assert p.poll() is None, "one stale read ended the wait"
+        _says(tmp_path, ["another-job", me], True)                  # the runner is awake again, and still working
+        time.sleep(2.5)
+        assert p.poll() is None, "the wait ended while another job ran"
+        _says(tmp_path, [me], True)                                 # only the job that started the switch is left
+        out = p.communicate(timeout=30)[0]
+    finally:
+        if p.poll() is None:
+            p.kill()
+    assert p.returncode == 0 and "idle after" in out and "not waited for" not in out, out
+
+
+@pytest.mark.skipif(not PS, reason="runs the Windows wait itself: needs PowerShell")
+def test_the_windows_wait_goes_on_without_a_runner_and_stops_when_jobs_still_run(tmp_path):
+    """The other ends of the Windows wait: no runner answers (an older one), a runner that never says it is quiet,
+    and jobs that still run when the wait is over."""
+    for d in "abc":
+        (tmp_path / d).mkdir()
+    # no runner says anything: after the reads it is given, the switch goes on without waiting
+    out = _wait(tmp_path / "a", "-Every", "1", "-Reads", "3").communicate(timeout=60)[0]
+    assert "has said nothing in 3 reads" in out and "not waited for" in out, out
+    # a runner that says what it runs but never that it takes no new job: the same, said differently
+    _says(tmp_path / "b", [], False)
+    out = _wait(tmp_path / "b", "-Every", "1", "-Reads", "3").communicate(timeout=60)[0]
+    assert "has not answered the request" in out, out
+    # another job still runs when the wait is over: it throws, so the switch changes nothing
+    _says(tmp_path / "c", ["another-job"], True)
+    p = _wait(tmp_path / "c", "-Every", "1", "-Wait", "2")
+    out = p.communicate(timeout=60)[0]
+    assert p.returncode != 0 and "1 job(s) still running after 2 s; nothing was changed" in out, out
 
 
 def test_the_windows_switch_waits_for_the_runner_before_it_changes_anything():
-    """The Windows script cannot be run by a test (it registers a scheduled task); its order is read from its text:
-    the request to the runner and the wait come before the fetch, and the request is taken back however it ends."""
+    """The Windows script itself cannot be run by a test (it registers a scheduled task); its order is read from its
+    text: the wait for the runner (the text of switch-wait.ps1, which the tests above run) comes before the fetch, and
+    the request is taken back however the switch ends."""
     text = (SCRIPT.parent / "switch-laptop.ps1").read_text(encoding="utf-8")
     assert "[string]$Except" in text and "[int]$Wait = 1800" in text
-    assert text.index("'quiet.json'") < text.index("Start-Sleep -Seconds 5") < text.index("git fetch -q")
+    body = text.index('@"')
+    assert text.index("Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'switch-wait.ps1')") < body
+    assert body < text.index("$waitText", body) < text.index("-Wait $Wait", body) < text.index("git fetch -q")
     assert text.index("} finally {") < text.index("Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path", text.index("} finally {"))
-    assert "does not wait for the runner" not in text
+    wait = WAIT.read_text(encoding="utf-8")
+    assert "Set-Content" not in wait and "[System.IO.File]::Replace" in wait      # the request is written whole
+    assert "$made * $Every" in wait                                               # time is counted in reads, not from the clock
+
+

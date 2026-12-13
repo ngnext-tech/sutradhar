@@ -992,3 +992,45 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the server script asked the database whether any job was running and then stopped the runner; a job claimed between the two was stopped and put back. The Windows script had no way to ask at all and did not wait.
 - Wrong model: "check, then act" across two programs; the runner could change the answer after it was read.
 - Rule: when one program must wait for another to be idle, the one that does the work is asked to stop taking more and says so itself; the waiter acts on that answer, and the request carries a time after which it lapses, so a waiter that dies leaves nothing stuck.
+
+## 2026-12-13: "whoever called the work" was read from who signed the job
+
+- Expected: work the owner asked for himself comes back to him at once; only work an agent called waits for its caller.
+- Happened: an ask split from his own message is queued and signed by the runner's intake. The new wait read the signer, took the runner for a caller, and kept his own ticket off his Waiting list for 30 minutes, waiting for an intake that never acts. No test saw it: a fixture set the wait to 0 for every older test, so none of them ran with the setting an installation has.
+- Wrong model: "the writer that made the job is who asked for it"; a carrier signs for someone else (the runner for his message, his tap for an agent's step).
+- Rule: a rule about who asked for work names every carrier and whom it carries for, and is tested once through each real way a job is made, with the setting at its default. A fixture that turns a new rule off for the older tests is paid for with a test that runs the older path with the rule on.
+
+## 2026-12-13: a wait that belonged to the ticket was counted for each job
+
+- Expected: a ticket left open by called work waits for the caller, then goes to the owner.
+- Happened: the time was counted from the end of each ended job by itself. A ticket with two called jobs came to him one minute after the second ended, because the first one's mark was 41 minutes old; a ticket whose job his own Answer made came within a minute although work that job had called had only just ended. The line he then read named the older job and said "nothing has moved it since", which nothing had checked.
+- Wrong model: "each ended job waits its own time"; the owner is asked about the ticket, and the ticket's clock starts when the last work on it ends.
+- Rule: a wait before the owner is asked is kept per ticket, from the end of the last work on it, and the job that brings a ticket back is the last one that ended, with the ones before it named. This is the rule of the entry "a rule about asking was tied to the job, not to the ticket", missed in the same release that wrote it: when a rule is written down, search the change for its other instances before the review does.
+
+## 2026-12-13: a promise in a document with no job that could keep it
+
+- Expected: "When the chain stops with the ticket still open and nothing deciding it, the ticket goes to him" (`docs/CHIEF.md`).
+- Happened: handed work counted as work on the ticket when the console asked whether anything was going, but the end of that work was never told to the ticket: a job's end was reported only to the ticket it carried or was bound to. A ticket named with `--ticket` from a turn that did not carry it was held by no job, so the chain could stop and nobody was told.
+- Wrong model: "the ticket is watched, so its end will be seen"; two different lists said which jobs belong to a ticket, one for "is anything going" and one for "who tells it when it ends", and only the first was widened.
+- Rule: when a new kind of job is made to count for a ticket, change every place that asks which jobs are a ticket's, and test the promise from its far end: the last job of the chain ends, through the runner's own report, and the ticket is where the document says.
+
+## 2026-12-13: a wait that trusted one read, and a clock that kept running while the machine slept
+
+- Expected: the Windows switch restarts the runner only when it runs nothing, or when no runner is there to wait for.
+- Happened: once thirty seconds had passed since the switch started, one stale or failed read of the runner's file ended the wait as "not waited for". A laptop that slept during the wait woke with an old file and had its working runner restarted. A runner with a poll of more than a minute slept the whole poll, said nothing, and was never waited for at all. The request itself was written in place, so a runner that read it half written removed it and never went quiet.
+- Wrong model: "old means gone" from a single reading, with time taken from the wall clock; a sleep moves the clock and neither program.
+- Rule: silence is concluded only from several readings in a row, counted in readings the waiter itself made, never from the clock since it started. Whoever is waited for says it is alive at a pace that does not depend on a setting. A file one program writes for another is written under a temporary name and renamed, and its reader never deletes what it cannot read.
+
+## 2026-12-13: asked to be quiet, the runner also dropped the one thing others waited on
+
+- Expected: a runner asked by a switch to take no new job lets the work in hand finish.
+- Happened: the guard came before the branch that lets one code review run beside full places. A builder waiting inside its job for a review kept the switch waiting, the review was never taken, and the switch gave up after its whole wait. The quiet runner also asked the console for nothing, so with a job queued for it he was told the machine "may be off" while it was working.
+- Wrong model: "take nothing new" is safe; some new work is what the work in hand is waiting for, and asking for work was also how the runner showed it was there.
+- Rule: before a program is made to stop taking work, list what the work it keeps may be waiting on and what else the taking was used for (here: the sign of life); keep those, and test the stop through the program's own loop, not through the helpers the loop calls.
+
+## 2026-12-13: tests of a guard that never ran the guard
+
+- Expected: the tests of the quiet runner fail when the guard is taken out.
+- Happened: the test of the switch wrote the runner's answer itself, so it passed without the script's request; the part "a stop takes the request back" stopped before the request was made; the runner's test called two helpers and never the loop that uses them; the Windows wait was only read as text. This broke the rule written in the same change ("check the test by taking the line out once").
+- Wrong model: "the helpers are tested, so the behaviour is"; the fault was in how the loop and the scripts used them.
+- Rule: a test of two programs that talk through files lets each side write its own file: the script's request is read by the runner's own code and the runner's answer by the script. A part of a script that cannot be run by a test is moved into a file that can.
