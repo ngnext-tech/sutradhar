@@ -315,7 +315,9 @@
       var open = own && givingForm(own.querySelector(".give")) && !card.hidden && !card.classList.contains("gone") && (card.tagName !== "DETAILS" || card.open);
       return open ? own : null;
     }
-    if (el && el.closest && el.closest("input, textarea, select")) { return null; }
+    // nor on what stands around the page's own matter: the card of what waits at a thread's top, the sidebar, the
+    // panel, the bar. Only the page's open ground leads to the nearest box.
+    if (el && el.closest && el.closest("input, textarea, select, .waitcard, .waitwrap, #side, #panel, header, dialog")) { return null; }
     return nearestGiving();
   }
   function filesOf(dt) { return dt && dt.files && dt.files.length ? dt.files : null; }

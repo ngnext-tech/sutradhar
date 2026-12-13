@@ -105,6 +105,14 @@ def owner_signs_in(site) -> None:
     assert client.post("/login", data={"password": "a long password"}).status_code == 303
 
 
+def shown_count(aid) -> str:
+    """The count of approvals a request's card shows now: what its form carries, and what an Approve of a request
+    that needs more than one must carry to count (0.9.90)."""
+    from sutradhar_console import app as console
+    with console.S.pool.connection() as c:
+        return str(c.execute("select confirmations from approvals where id = %s", (aid,)).fetchone()["confirmations"])
+
+
 def seen_now(console, tid: str) -> int:
     """The ticket as a page opened now shows it: what an Answer form carries."""
     with console.S.pool.connection() as c:
@@ -783,10 +791,10 @@ def test_ask_twice_needs_two_approvals_and_runs_once(site):
     assert "helper wants to delete files" in page and "rm -rf site/build" in page
 
     aid = v["approval"]
-    client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+    client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
     assert helper.call("POST", "/api/gate/check", ask)["allow"] is False               # once is not enough
     assert "Approved once" in client.get("/waiting").text
-    client.post(f"/approval/{aid}", data={"action": "approve", "text": "yes, the build folder", "treat": ""})
+    client.post(f"/approval/{aid}", data={"action": "approve", "text": "yes, the build folder", "treat": "", "seen_n": shown_count(aid)})
     assert helper.call("POST", "/api/gate/check", ask)["allow"] is True                # runs
     again = helper.call("POST", "/api/gate/check", ask)                                # one approval, one run
     assert again["allow"] is False and again["approval"] != aid
@@ -823,7 +831,7 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
             return c.execute("select id, front, runner, payload, state from jobs where payload->>'approval' = %s", (aid,)).fetchall()
 
     def answer(aid, action, back, text=""):
-        return client.post(f"/approval/{aid}", data={"action": action, "text": text, "treat": "", "back": back}, follow_redirects=False)
+        return client.post(f"/approval/{aid}", data={"action": action, "text": text, "treat": "", "back": back, "seen_n": shown_count(aid)}, follow_redirects=False)
 
     # The agent is stopped inside a job started from the chat; another message waits behind that job.
     jid = say("Please clear out the old lab folder that the build left behind last week, all of it")
@@ -936,7 +944,7 @@ def test_an_approved_step_of_a_read_only_agent_runs_with_write_access_once(site,
         # a: the card says who runs the step and that it runs with write access, once.
         assert "helper runs this one step itself, with write access for that step only" in client.get("/talk/helper").text
         for _ in range(2):
-            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "back": "/talk/helper"})
+            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid), "back": "/talk/helper"})
         with console.S.pool.connection() as c:
             s = c.execute("select id, created_by, payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()
         # b: the step says it is the owner's own approval, signed by the console, not a relayed one.
@@ -1124,7 +1132,7 @@ def test_a_review_never_asks_the_owner(site, monkeypatch):
     assert helper.call("POST", "/api/gate/check", {**t_ask, "job": str(review)})["allow"] is False
     aid = helper.call("POST", "/api/gate/check", {**ask, "job": str(talk)})["approval"]
     for _ in range(2):
-        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
     assert helper.call("POST", "/api/gate/check", {**ask, "job": str(review)})["allow"] is False
     with console.S.pool.connection() as c:
         assert c.execute("select state from approvals where id = %s", (aid,)).fetchone()["state"] == "approved"   # not spent
@@ -1293,7 +1301,7 @@ def test_an_approved_step_of_a_codex_agent_runs_in_the_session_it_was_stopped_in
     api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {
         "chars": 5, "cli": "codex", "session_id": "c0dec0de-0000-4000-8000-000000000002"}})
     for _ in range(2):
-        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
     with console.S.pool.connection() as c:
         s = c.execute("select payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()["payload"]
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
@@ -1311,7 +1319,7 @@ def test_an_approved_step_of_a_codex_agent_runs_in_the_session_it_was_stopped_in
         if finish:
             finish(job)
         for _ in range(2):
-            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
         with console.S.pool.connection() as c:
             s = c.execute("select payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()["payload"]
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
@@ -1397,7 +1405,7 @@ def test_a_call_naming_another_tools_model_keeps_the_profiles_model(site, monkey
             aid = uuid.uuid4()
             c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, first_of_type, "
                       "needed) values (%s, 'delete.files', %s, 'rm', '{}', 'helper', %s, false, 1)", (aid, "a" * 64, job))
-        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
         with console.S.pool.connection() as c:
             step = c.execute("select payload from jobs where payload->>'approval' = %s", (str(aid),)).fetchone()["payload"]
         assert step.get("route_as") == "talk", step
@@ -1412,7 +1420,7 @@ def test_a_call_naming_another_tools_model_keeps_the_profiles_model(site, monkey
             aid = uuid.uuid4()
             c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, first_of_type, "
                       "needed) values (%s, 'delete.files', %s, 'rm', '{}', 'helper', %s, false, 1)", (aid, "b" * 64, job))
-        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
         with console.S.pool.connection() as c:
             step = c.execute("select payload from jobs where payload->>'approval' = %s", (str(aid),)).fetchone()["payload"]
         assert (step.get("cli"), step.get("model"), step.get("effort")) == ("claude", "haiku", "low"), step
@@ -7047,7 +7055,7 @@ def test_a_request_from_work_whose_ticket_is_closed_starts_nothing_when_tapped(s
             c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, first_of_type, "
                       "needed) values (%s, 'post.code', %s, 'push', '{}', 'helper', %s, false, 1)", (aid, fp, job))
         store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "done", "evidence": ["shipped"]}})
-    r = client.post(f"/approval/{live}", data={"action": "approve", "text": "", "treat": ""}, headers={"X-Requested-With": "fetch"})
+    r = client.post(f"/approval/{live}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(live)}, headers={"X-Requested-With": "fetch"})
     assert r.status_code == 409 and f"its ticket {tid} was closed" in r.json()["detail"], r.text
     with console.S.pool.connection() as c:
         assert c.execute("select state from approvals where id = %s", (live,)).fetchone()["state"] == "withdrawn"
@@ -7823,7 +7831,7 @@ def test_an_agents_session_trusts_a_new_folder_only_on_the_owners_word(site, mon
         st = c.execute("select state, result from jobs where id = %s", (uuid.UUID(jid),)).fetchone()
     assert a and str(folder.resolve()) in a["summary"] and st["state"] == "failed"
     for _ in range(2):
-        client.post(f"/approval/{a['id']}", data={"action": "approve", "text": "", "treat": ""})
+        client.post(f"/approval/{a['id']}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(a['id'])})
     again = api.call("POST", "/api/jobs/claim")["job"]
     assert again and again["kind"] == "session" and again["payload"]["approval"] == str(a["id"])
     runner.handle(again, api, "runner-t", 60)
@@ -7890,7 +7898,7 @@ def test_his_tap_on_a_card_takes_the_ticket_off_his_list_and_the_job_does_not_as
         store.append(c, console.S.console, tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
                      "next_step": "Which branch?"}})
     for _ in range(2):
-        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
     with console.S.pool.connection() as c:
         t = c.execute("select status, fields->>'next_step' as n from tickets where id = %s", (tid,)).fetchone()
     assert t["status"] == "waiting-owner" and t["n"] == "Which branch?"
@@ -7961,7 +7969,7 @@ def test_more_fixes_of_the_first_review_of_0988(site):
     ask = {"type": typ, "summary": summary, "detail": detail, "fingerprint": fingerprint(typ, detail), "job": str(jid)}
     aid = helper.call("POST", "/api/gate/check", ask)["approval"]
     for _ in range(2):
-        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
     v = helper.call("POST", "/api/gate/check", ask)
     assert v["allow"] is False and "runs as its own step" in v["reason"]
     # the job says its session only now: the queued step learns it, and will resume it
@@ -8035,7 +8043,7 @@ def test_fixes_of_the_third_review_of_0988(site, monkeypatch):
     ask = {"type": typ, "summary": summary, "detail": detail, "fingerprint": fingerprint(typ, detail), "job": str(jid)}
     aid = helper.call("POST", "/api/gate/check", ask)["approval"]
     for _ in range(2):
-        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
     with console.S.pool.connection() as c:       # the step made for it ends without running the command
         c.execute("update jobs set state = 'failed', finished_at = now() where payload->>'approval' = %s", (aid,))
     api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {"chars": 1}})
@@ -8442,7 +8450,7 @@ def test_the_card_is_the_only_ask_for_every_job_on_its_ticket(site):
 
     assert refused(other, "pending"), "another job on the ticket asked him beside a waiting card"
     for _ in range(2):
-        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
     with console.S.pool.connection() as c:
         step = c.execute("select id, state from jobs where payload->>'approval' = %s", (aid,)).fetchone()
         assert step and step["state"] == "queued"
@@ -8511,7 +8519,7 @@ def test_work_the_chief_hands_on_for_a_ticket_keeps_the_ticket_off_his_list(site
         assert _status(console, "T-9798") == "open"
         # he approves: the step is that handed work still, and its end wakes the chief
         for _ in range(2):
-            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
         with console.S.pool.connection() as c:
             step = c.execute("select id, payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()
             assert step["payload"]["for_ticket"] == "T-9798" and step["payload"]["handoff"]["by"] == "lead"
@@ -9186,6 +9194,7 @@ def test_plain_words_for_days_for_kinds_of_action_and_for_a_log_entry(site):
     # a longer name above a line with a real secret must not take that line's name for its value
     shown = mask(event_words({"note": "Rotate access_token", "set": {"password": "abcd1234efgh5678"}}))
     assert "abcd1234efgh5678" not in shown and mask("bearer abcd1234efgh5678") == "bearer [masked]"
+    assert mask("access_token abcd1234efgh5678") == "access_token [masked]"          # the longer name, a space, the value
 
 
 def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
@@ -9217,9 +9226,19 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
     # The same press sent again (a lost answer, a double press) is not the second yes: the card he pressed on showed
     # no approval yet, and the record now holds one.
     client.post(f"/approval/{aid}", data=first)
+    held = "select state, confirmations from approvals where id = %s"
     with console.S.pool.connection() as c:
-        assert c.execute("select state, confirmations from approvals where id = %s", (aid,)).fetchone() == {"state": "pending", "confirmations": 1}
+        assert c.execute(held, (aid,)).fetchone() == {"state": "pending", "confirmations": 1}
+    # nor is a press from a page that carries no count (one from before this release), or a count that is no number
+    for count in ({}, {"seen_n": ""}, {"seen_n": "one"}, {"seen_n": "0"}):
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "never ask", "treat_on": "1", **count})
+        with console.S.pool.connection() as c:
+            assert c.execute(held, (aid,)).fetchone() == {"state": "pending", "confirmations": 1}, count
     assert rule() == before
+    # the count the rendered card carries is the one the server takes
+    card = client.get("/waiting").text
+    card = card[card.index(f'id="approval-{aid}"'):]
+    assert '<input type="hidden" name="seen_n" value="1">' in card[:card.index("</article>")]
     card = client.get("/waiting").text
     card = card[card.index(f'id="approval-{aid}"'):]
     card = card[:card.index("</article>")]

@@ -5361,10 +5361,12 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
         if action == "refuse":
             c.execute("update approvals set state = 'refused', answer = %s, decided_at = now() where id = %s", (text, aid))
             outcome = "refused"
-        elif action == "approve" and re.fullmatch(r"[0-9]{1,3}", seen_n) and int(seen_n) != a["confirmations"]:
-            # The same press sent again (a lost answer, a double press): the card he pressed on showed another count
-            # than the record holds now, so this is not a second yes. Nothing changes; the page shows where it stands.
-            # (0.9.90: until then the same form sent twice was both approvals of a request that needs two.)
+        elif action == "approve" and a["needed"] > 1 and not (re.fullmatch(r"[0-9]{1,3}", seen_n) and int(seen_n) == a["confirmations"]):
+            # A request that needs more than one yes takes an Approve only from a card that showed the count the record
+            # holds now. The same press sent again (a lost answer, a double press) showed an older count, and a page
+            # from before this field carries none: neither is a further yes. Nothing changes; the page he comes back
+            # to shows where the request stands, and its card can be pressed. (0.9.90: until then the same form sent
+            # twice was both approvals.)
             if request.headers.get("x-requested-with") == "fetch":
                 return JSONResponse({"approval": str(aid), "state": a["state"], "repeat": True})
             return RedirectResponse(back if back.startswith("/talk/") or back == "/waiting" else "/waiting", status_code=303)
