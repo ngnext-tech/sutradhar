@@ -516,6 +516,14 @@ templates.env.filters["plain_status"] = lambda s: PLAIN_STATUS.get(str(s), str(s
 templates.env.filters["plain_rule"] = lambda s: PLAIN_RULE.get(str(s), str(s))
 templates.env.filters["you"] = lambda name: "You" if str(name) == "owner" else str(name)
 templates.env.filters["whole"] = lambda v: v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, indent=1)
+def command_alone(detail) -> bool:
+    """The record of an action is a shell command and nothing else: its card shows it whole. Anything else the record
+    holds (an input, paths, a tool that is more than its name, a list) is shown on the page of the whole record."""
+    return (isinstance(detail, dict) and isinstance(detail.get("command"), str) and bool(detail["command"])
+            and set(detail) <= {"tool", "command"} and isinstance(detail.get("tool", ""), str))
+
+
+templates.env.tests["command_alone"] = command_alone
 templates.env.filters["plain_job"] = lambda s: {"queued": "waiting", "claimed": "running"}.get(str(s), str(s))
 
 
@@ -5387,7 +5395,8 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                 # buttons; told "done", it waited for a change of the card that never came
                 raise HTTPException(409, "Not counted: this page is older than the console, or this press was already "
                                          "counted. Load the page again, then press on the card as it stands.")
-            return RedirectResponse(back if back.startswith("/talk/") or back == "/waiting" else "/waiting", status_code=303)
+            return RedirectResponse((back if back.startswith("/talk/") or back == "/waiting" else "/waiting") + f"#approval-{aid}",
+                                    status_code=303)
         elif action == "approve":
             n = a["confirmations"] + 1
             done = n >= a["needed"]
@@ -5482,4 +5491,6 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                               (f"job:{a['job_id']}", [a["job_id"], step], f"job:{a['job_id']}"))
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"outcome": outcome})
-    return RedirectResponse(back, status_code=303)
+    # back to the card itself, not to the top of the page: with many requests waiting, the one he pressed on is the
+    # one he sees (and presses again, when it needs two)
+    return RedirectResponse(f"{back}#approval-{aid}", status_code=303)

@@ -857,7 +857,7 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
 
     # 2. Answered once in the chat: both places say so; nothing runs yet.
     r = answer(one, "approve", "/talk/helper")
-    assert r.status_code == 303 and r.headers["location"] == "/talk/helper"
+    assert r.status_code == 303 and r.headers["location"] == f"/talk/helper#approval-{one}"      # back to the card itself
     assert "Approved once (1 of 2)" in client.get("/talk/helper").text and "Approved once (1 of 2)" in client.get("/waiting").text
     assert card(one)["stamp"] == "pending-1" and step(one) == []
 
@@ -866,7 +866,7 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
     #    stopped in (13 Dec 2026: five runs on one answer acted on a stale view of each other's work):
     #    it waits until that job ends and is then carried out in that job's own session.
     r = answer(one, "approve", "//elsewhere.example/talk/x", "yes, that folder")
-    assert r.headers["location"] == "/waiting"
+    assert r.headers["location"] == f"/waiting#approval-{one}"
     chat, waiting = client.get("/talk/helper").text, client.get("/waiting").text
     assert "(2 of 2). The step runs next" in chat and "You said: yes, that folder" in chat and 'value="approve"' not in card(one)["html"]
     assert chat.index(f'id="approval-{one}"') < chat.rindex('data-id="')        # answered: back at the time it was made
@@ -1006,7 +1006,7 @@ def test_a_request_made_in_a_thread_is_answered_there_and_a_bare_approved_is_sho
     polled = client.get(f"/talk/helper/messages?t={t}").json()["approvals"]
     assert [a["id"] for a in polled] == [aid]
     r = client.post(f"/approval/{aid}", data={"action": "refuse", "text": "", "treat": "", "back": f"/talk/helper?t={t}"})
-    assert r.headers["location"] == f"/talk/helper?t={t}"
+    assert r.headers["location"] == f"/talk/helper?t={t}#approval-{aid}"          # back to the card itself, in its thread
     # A bare "approved" typed while a request waits starts no work: the console answers with the card.
     v = helper.call("POST", "/api/gate/check", {"type": typ, "summary": "again", "detail": {**detail, "n": 2},
                                                  "fingerprint": fingerprint(typ, {**detail, "n": 2}), "job": jid})
@@ -9239,7 +9239,8 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
     for detail, must in (({"tool": "x", "input": {"to": "a@example.test"}, "paths": ["/srv/one", "/srv/two"]}, ["a@example.test", "/srv/two"]),
                          ({"tool": "Bash", "command": "rm -rf site/whole-test", "input": {"also": "this-too"}}, ["this-too"]),
                          ({"tool": "Edit", "path": "/srv/" + "d/" * 120 + "rules.md"}, ["d/" * 120 + "rules.md"]),
-                         (["/srv/first-of-a-list", "/srv/second-of-a-list"], ["/srv/second-of-a-list"])):       # not even a mapping
+                         (["/srv/first-of-a-list", "/srv/second-of-a-list"], ["/srv/second-of-a-list"]),      # not even a mapping
+                         ({"command": "echo ready", "tool": {"name": "send", "recipient": "other@example.test"}}, ["other@example.test"])):
         odd = helper_api.call("POST", "/api/gate/check", {"type": "delete.files", "summary": json.dumps(detail)[:160], "detail": detail,
                                                            "fingerprint": secrets.token_hex(32)})["approval"]
         card_now = client.get("/waiting").text
