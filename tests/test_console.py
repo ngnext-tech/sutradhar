@@ -832,7 +832,9 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
     assert card(one)["stamp"] == "pending-1" and step(one) == []
 
     # 3. Answered again on "Waiting on me" (a return address that is not a thread is not followed):
-    #    both places say approved, and the step is queued at the front, beside the job still running.
+    #    both places say approved, and the step is queued at the front. It never runs beside the job it was
+    #    stopped in (T-0179, 13 Dec 2026: five runs on one answer acted on a stale view of each other's work):
+    #    it waits until that job ends and is then carried out in that job's own session.
     r = answer(one, "approve", "//elsewhere.example/talk/x", "yes, that folder")
     assert r.headers["location"] == "/waiting"
     chat, waiting = client.get("/talk/helper").text, client.get("/waiting").text
@@ -841,10 +843,14 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
     assert "Approvals you answered in the last day" in waiting and "(2 of 2). The step runs next" in waiting
     assert card(one)["stamp"] == "approved-2"
     (s,) = step(one)
-    assert s["front"] and s["payload"]["beside"] is True and s["payload"]["reply_thread"] == "agent/helper"
-    got = api.call("POST", "/api/jobs/claim", {"busy_agents": ["helper"]})["job"]      # the agent is busy, and it still starts
-    assert got["id"] == str(s["id"]) and got["id"] != later
-    assert api.call("POST", "/api/jobs/claim", {"busy_agents": ["helper"]})["job"] is None   # the message behind it still waits
+    assert s["front"] and "beside" not in s["payload"] and s["payload"]["reply_thread"] == "agent/helper"
+    assert s["payload"]["resume_session"] == session and s["runner"] == "runner-t"
+    assert api.call("POST", "/api/jobs/claim", {"busy_agents": ["helper"]})["job"] is None   # no longer beside its job
+    with console.S.pool.connection() as c:                                        # connected to the job it was stopped in
+        assert f"job:{jid}" in c.execute("select links from jobs where id = %s", (s["id"],)).fetchone()["links"]
+    api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {"chars": 7}})
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    assert got["id"] == str(s["id"]) and got["id"] != later                         # then it starts, before the message
 
     # 4. The step passes the check once; the card says it was let through.
     assert ask("rm -rf lab-in-the-chat/", got["id"])["allow"] is True
@@ -854,7 +860,6 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
     # 5. Stopped again, and the job ends before he answers: the session it ran in is kept on the
     #    job, and the approved step is carried out in that session, before the message that waits.
     two = ask("rm -rf other-lab-in-the-chat/", jid)["approval"]
-    api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {"chars": 12}})
     answer(two, "approve", "/talk/helper"); answer(two, "approve", "/talk/helper")
     (s,) = step(two)
     assert s["front"] and s["payload"]["resume_session"] == session and "beside" not in s["payload"] and s["runner"] == "runner-t"
@@ -1267,7 +1272,8 @@ def test_an_approved_step_of_a_codex_agent_runs_in_the_session_it_was_stopped_in
         s = c.execute("select payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()["payload"]
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert s.get("cli") == "codex" and s.get("resume_session") == "c0dec0de-0000-4000-8000-000000000002", s
-    # Approved while that job still runs: the step runs beside it on the same tool (it went to the profile's before)
+    # Approved while that job still runs: the step waits for it and then resumes it on the same tool (it went to the
+    # profile's before; until 0.9.88 it ran beside the job)
     def stopped_on(cmd, finish=None):
         jid = client.post("/talk/helper", data={"text": "Stop the alert from the small server please", "tool": "codex"},
                           headers={"X-Requested-With": "fetch"}).json()["id"]
@@ -1285,7 +1291,7 @@ def test_an_approved_step_of_a_codex_agent_runs_in_the_session_it_was_stopped_in
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
         return s
     s = stopped_on("rm -rf alert-folder-two/")
-    assert s.get("beside") is True and s.get("cli") == "codex" and s.get("route_as") == "talk", s
+    assert not s.get("beside") and s.get("cli") == "codex" and s.get("route_as") == "talk", s
     # The job's run failed after codex had printed its session: the session and the tool are kept, and the step
     # resumes it (before, a failed run kept neither, and a fresh session of the profile's tool ran the step)
     monkeypatch.setitem(adapters.ADAPTERS, "codex", lambda pr, prompt, cwd, env, t: adapters.Result(

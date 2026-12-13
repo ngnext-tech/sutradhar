@@ -4657,14 +4657,23 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                           (a["job_id"],)).fetchone()
             if j and j["agent"]:
                 p, was = j["payload"] or {}, j["result"] or {}
+                if j["state"] == "claimed":
+                    # a job still running keeps what the runner learned of it (its session, tool, model, effort,
+                    # folder) on its payload until it ends; read there as if it had ended
+                    was = {**{k: v for k, v in p.items() if k in ("session", "cli", "ran_model", "ran_effort", "cwd")}, **was}
                 # His yes does not wait behind whatever else is queued for that agent: the step
-                # goes to the front. If the job it was stopped in has ended, the step is carried
-                # out in that job's own session, on the machine that holds it, so the agent has
-                # its context. If that job is still running, the step runs beside it at once.
+                # goes to the front. It is carried out in the stopped job's own session, on the
+                # machine that holds it, so the agent has its context. If that job is still
+                # running, the step waits until it ends and is never run beside it: two runs on
+                # one ticket at once act on a stale view of each other's work (T-0179 and T-0066,
+                # 13 Dec 2026: five runs on one answer; an approved edit failed because the asking
+                # job was rewriting the same file). Only a stopped interactive session, which may
+                # stay open for hours, still has its step run beside it.
                 running = j["state"] == "claimed"
-                session = "" if running or j["kind"] == "session" else str(was.get("session") or was.get("session_id") or "")
-                how = {"beside": True} if running else {"resume_session": session} if session else {}
-                store.enqueue_job(c, "owner", "call", agent=j["agent"], ticket=j["ticket_id"], front=True,
+                beside = running and j["kind"] == "session"
+                session = "" if j["kind"] == "session" else str(was.get("session") or was.get("session_id") or "")
+                how = {"beside": True} if beside else {"resume_session": session} if session else {}
+                step = store.enqueue_job(c, "owner", "call", agent=j["agent"], ticket=j["ticket_id"], front=True,
                                   runner=(j["claimed_by"] if session else None) or j["runner"], payload={
                     # His own answer, not a relay: a model that reads "approved" from another agent rightly refuses it,
                     # so the step says where the approval was given and names its record.
@@ -4672,7 +4681,9 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                                    f"{json.dumps(a['detail'], ensure_ascii=False)}\nThis is your owner's own answer on the "
                                    f"console, recorded and signed in his name (approval {aid}); it is not relayed by another "
                                    "agent. This run has write access for this step. Carry out exactly that action now, "
-                                   "unchanged (it will pass the check once), then report what happened.",
+                                   "unchanged (it will pass the check once), then report what happened. If what it "
+                                   "acts on has changed since you were stopped (your session shows what you did after), "
+                                   "do not run it: say what changed, and ask again with the action as it now stands.",
                     "reply_thread": p.get("thread") or p.get("reply_thread") or f"agent/{j['agent']}",
                     "approval": str(aid), **how,
                     # the tool the stopped job ran on: its session is that tool's, and a choice beside Send or a
@@ -4687,6 +4698,10 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                     **({"was_question": True} if p.get("answer_only") or p.get("was_question") else {}),
                     # the same folder as the job it was stopped in: its session lives under that folder
                     **({"cwd": str(was["cwd"]), "cwd_why": "the folder of the job this step was stopped in"} if was.get("cwd") else {})})
+                if running and not beside:
+                    # connected to the job it was stopped in, so claim_next starts it only when that job has ended
+                    c.execute("update jobs set links = array_append(links, %s) where id = any(%s) and not (%s = any(links))",
+                              (f"job:{a['job_id']}", [a["job_id"], step], f"job:{a['job_id']}"))
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"outcome": outcome})
     return RedirectResponse(back, status_code=303)
