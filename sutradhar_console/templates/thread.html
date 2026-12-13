@@ -5,7 +5,7 @@
 {% block bodyclass %}chat{% endblock %}
 {% block bar %}
 <a class="pill" href="#panel" data-open="panel" aria-controls="panel" title="{{ agent.name }}: its threads, work and machine"><span class="av sm" style="--c: {{ panel.colour }}">{{ panel.initials }}</span><span class="pilltext"><b>{{ agent.name }}</b> · <span id="ttitle">{{ here.title or "First thread" }}</span></span></a>
-<form class="newthread" method="post" action="/talk/{{ agent.name }}/new"><button class="alt" type="submit">New thread</button></form>
+<form class="newthread" method="post" action="/talk/{{ agent.name }}/new"><button class="alt" type="submit" title="Start a new thread with {{ agent.name }}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="nt">New thread</span></button></form>
 {% endblock %}
 {% block main %}
 <div id="waitcard" class="waitwrap">{% include "_waitcard.html" %}</div>
@@ -24,7 +24,7 @@
 <form id="say" class="say" method="post" action="/talk/{{ agent.name }}{{ '?t=' ~ t if t }}">
   <ul class="given" hidden></ul>
   <div class="box">
-    <label class="give" title="Attach a photo, a video or any file"><input type="file" multiple hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="vh">Attach</span></label>
+    {% include "_give.html" %}
     <textarea name="text" rows="1" placeholder="Message {{ agent.name }}" aria-label="Message"></textarea>
     <button class="send" type="submit" aria-label="Send"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><span class="vh">Send</span></button>
   </div>

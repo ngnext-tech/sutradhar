@@ -2,9 +2,9 @@
 {% extends "base.html" %}
 {% block title %}{{ t.id }} · Sutradhar{% endblock %}
 {% block main %}
-<p class="crumb"><a href="/waiting">Waiting on me</a></p>
+<p class="crumb"><a href="/waiting">Waiting on you</a></p>
 <h1 class="tt"><span class="tid">{{ t.id }}</span> {{ t.title }}</h1>
-<p class="meta"><span class="st st-{{ t.status }}">{{ t.status }}</span> · {{ t.lane }}{% if t.priority %} · {{ t.priority }}{% endif %} · asked {{ f.asked }}</p>
+<p class="meta"><span class="st st-{{ t.status }}" title="{{ t.status }}">{{ t.status | plain_status }}</span> · {{ t.lane }}{% if t.priority %} · {{ t.priority }}{% endif %} · asked <span title="{{ f.asked }}">{{ asked_words or f.asked }}</span>{% if due_said %} · <span class="{{ 'late' if due_late }}" title="{{ f.due }}">{{ due_said }}</span>{% endif %}</p>
 {% if review_now %}<details class="verdict{{ ' bad' if reviews[-1].verdict == 'fix first' else (' good' if reviews[-1].verdict == 'ship' else '') }}"><summary>{{ review_now }}</summary>
   <ol class="log">{% for r in reviews|reverse %}<li><b>{{ r.state if r.state != "done" else r.verdict }}</b> · {% if r.kind == "fix-check" %}fix-check of <code>{{ r.since[:12] }}</code>..<code>{{ r.head[:12] }}</code>{% else %}full review{% if r.base %} of <code>{{ r.base[:12] }}</code>..<code>{{ r.head[:12] }}</code>{% endif %}{% endif %} · pass {{ r.pass }} · {{ r.tool or "—" }}{{ " · " ~ r.model if r.model }}{% if r.how %} · {{ r.how }}{% endif %} · {{ r.lines }} lines · {{ "{:,}".format(r.tokens) }} tokens <time datetime="{{ r.created_at.isoformat() }}">{{ r.created_at.strftime("%Y-%m-%d %H:%M") }}</time>{% if r.findings %}<div class="pre md">{{ r.findings }}</div>{% endif %}</li>{% endfor %}</ol>
 </details>{% endif %}
@@ -12,7 +12,7 @@
   <dt>The ask</dt><dd class="pre">{{ f.ask }}</dd>
   <dt>Done means</dt><dd class="pre">{{ f.done_means }}</dd>
   <dt>Next step</dt><dd class="pre">{{ f.next_step or "(none)" }}</dd>
-  {% if f.waiting_on %}<dt>Waiting on</dt><dd>{{ f.waiting_on }}</dd>{% endif %}
+  {% if f.waiting_on %}<dt>Waiting on</dt><dd>{{ f.waiting_on | you }}</dd>{% endif %}
   {% if f.due %}<dt>Due</dt><dd>{{ f.due }}</dd>{% endif %}
   {% if f.folder %}<dt>Starts in</dt><dd><code>{{ f.folder }}</code></dd>{% endif %}
   <dt>Source</dt><dd class="pre">{{ f.source }}</dd>
@@ -26,12 +26,12 @@
     <textarea name="text" rows="3" placeholder="Your answer or note, in your words" aria-label="Answer"></textarea>
     <ul class="given" hidden></ul>
     <div class="acts">
-      <label class="give" title="Attach a photo, a video or any file"><input type="file" multiple hidden>Attach</label>
       {% if t.status == "waiting-owner" %}<button name="action" value="answer" type="submit">Answer</button>{% endif %}
       {% if t.status not in ("done", "dropped") %}
       <button name="action" value="done" type="submit" class="alt">Already done</button>
       <button name="action" value="drop" type="submit" class="alt">Drop</button>{% endif %}
       <button name="action" value="note" type="submit" class="quiet">Note only</button>
+      {% include "_give.html" %}
     </div>
     <p class="result" role="status" hidden></p>
   </form>
@@ -39,7 +39,7 @@
 <h2>Log</h2>
 <ol class="log">
 {% for e in events %}
-  <li><span class="who w-{{ e.writer }}">{{ e.writer }}</span> <time datetime="{{ e.at.isoformat() }}">{{ e.at.strftime("%Y-%m-%d %H:%M") }}</time><div class="pre md">{{ e.what }}</div></li>
+  <li><span class="who w-{{ e.writer }}">{{ e.writer | you }}</span> <time datetime="{{ e.at.isoformat() }}">{{ e.at.strftime("%Y-%m-%d %H:%M") }}</time>{% if e.said %}<div class="pre md">{{ e.said }}</div>{% endif %}{% if e.changes %}<ul class="changes" aria-label="What this changed">{% for k, v in e.changes %}<li><b>{{ k }}</b> {{ v }}</li>{% endfor %}</ul>{% endif %}</li>
 {% endfor %}
 </ol>
 {% if old_log %}<details><summary>Log from the ticket file, before the database</summary><pre class="oldlog">{{ old_log }}</pre></details>{% endif %}

@@ -9,11 +9,26 @@
   try { loadedAs = new URL(document.currentScript.src).searchParams.get("v") || ""; } catch (e) { loadedAs = ""; }
   // What this installation calls the machine that holds the ledger; the page says it on <body>.
   var server = document.body.dataset.server || "the server";
-  var fmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  document.body.classList.add("js");
+  // A time is said as a person would: the hour alone for today, "Yesterday" with it, the day for this year, the year
+  // only for an older one. The whole of it stands in the title, for whoever wants the minute and the day.
+  var fmtFull = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
+  var fmtHour = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+  var fmtDay = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
+  var fmtYear = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+  function said(d, now) {
+    var day = function (x) { return new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(); };
+    var gone = Math.round((day(now) - day(d)) / 86400000);
+    if (gone === 0) { return fmtHour.format(d); }
+    if (gone === 1) { return "Yesterday " + fmtHour.format(d); }
+    if (d.getFullYear() === now.getFullYear() || (gone > 0 && gone < 180)) { return fmtDay.format(d) + ", " + fmtHour.format(d); }
+    return fmtYear.format(d);
+  }
   function localTimes(root) {
+    var now = new Date();
     (root || document).querySelectorAll("time[datetime]").forEach(function (t) {
       var d = new Date(t.getAttribute("datetime"));
-      if (!isNaN(d)) { t.textContent = fmt.format(d); }
+      if (!isNaN(d)) { t.textContent = said(d, now); t.title = fmtFull.format(d); }
     });
   }
   localTimes();
@@ -38,11 +53,46 @@
     }
     var span = document.createElement("span"); span.title = target; span.append(label); return span;
   }
+  // A ticket's number, wherever it is written, opens that ticket.
+  var TICKET = /\bT-\d{4,}\b/g;
+  function ticketLink(id) {
+    var a = document.createElement("a"); a.href = "/ticket/" + id; a.className = "tlink"; a.textContent = id; return a;
+  }
+  function linkTickets(root) {                         // plain text the server drew: a need, a search hit, a line of the console's
+    var walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null), nodes = [], n;
+    while ((n = walk.nextNode())) {
+      if (!n.parentNode.closest("a, code, pre, textarea, button, select, label, summary h3, .tid")) { nodes.push(n); }
+    }
+    nodes.forEach(function (node) {
+      var text = node.nodeValue, last = 0, m, out = document.createDocumentFragment(); TICKET.lastIndex = 0;
+      while ((m = TICKET.exec(text))) {
+        if (m.index > last) { out.append(text.slice(last, m.index)); }
+        out.append(ticketLink(m[0])); last = TICKET.lastIndex;
+      }
+      if (!last) { return; }
+      if (last < text.length) { out.append(text.slice(last)); }
+      node.parentNode.replaceChild(out, node);
+    });
+  }
+  // A file he gave ("Attached: `PATH` (size)"): a picture is shown as the picture, anything else as a named file.
+  var ATT = /^Attached: `?((?:~|\/)[^`\n]+?)`? \(([^()\n]*)\)\s*$/, PICTURE = /\.(png|jpe?g|gif|webp|avif|bmp)$/i;
+  function attachment(path, size) {
+    var name = path.split("/").pop(), a = document.createElement("a"), label = document.createElement("span");
+    a.href = "/file?path=" + encodeURIComponent(path); a.className = "att"; a.title = name;
+    label.textContent = name + (size ? " · " + size.split(",").pop().trim() : "");
+    if (PICTURE.test(name)) {
+      var im = document.createElement("img"); im.loading = "lazy"; im.alt = name; a.classList.add("shot"); a.dataset.shot = a.href;
+      im.addEventListener("error", function () { a.classList.remove("shot"); delete a.dataset.shot; im.remove(); });
+      im.src = a.href; a.append(im);
+    }
+    a.append(label); return a;
+  }
   function inline(parent, text) {
-    var re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^()\s]+\))/g, last = 0, m, el;
+    var re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^()\s]+\)|\bT-\d{4,}\b)/g, last = 0, m, el;
     while ((m = re.exec(text))) {
       if (m.index > last) { parent.append(text.slice(last, m.index)); }
-      if (m[0].charAt(0) === "[") {
+      if (m[0].charAt(0) === "T") { el = ticketLink(m[0]); }
+      else if (m[0].charAt(0) === "[") {
         var lk = LINK.exec(m[0]); el = linked(lk[1], lk[2]);
       } else if (m[0].charAt(0) === "`") {
         el = document.createElement("code"); el.textContent = m[0].slice(1, -1);
@@ -70,6 +120,10 @@
         i++; node = document.createElement("pre"); item = document.createElement("code");
         item.textContent = code.join("\n"); node.append(item); out.append(node);
       } else if (!ln.trim()) { i++;
+      } else if (ATT.test(ln)) {
+        node = document.createElement("div"); node.className = "atts";
+        while (i < lines.length && ATT.test(lines[i])) { var at = ATT.exec(lines[i]); node.append(attachment(at[1], at[2])); i++; }
+        out.append(node);
       } else if (ROW.test(ln) && i + 1 < lines.length && RULE.test(lines[i + 1])) {
         // A table: a row of cells, a rule under it, then more rows.
         node = document.createElement("table"); var first = true, wrap = document.createElement("div");
@@ -103,7 +157,7 @@
       } else {
         node = document.createElement("p");
         while (i < lines.length && lines[i].trim() && !ITEM.test(lines[i]) && !HEAD.test(lines[i]) && !FENCE.test(lines[i])
-               && !(ROW.test(lines[i]) && i + 1 < lines.length && RULE.test(lines[i + 1]))) {
+               && !ATT.test(lines[i]) && !(ROW.test(lines[i]) && i + 1 < lines.length && RULE.test(lines[i + 1]))) {
           if (node.childNodes.length) { node.append(document.createElement("br")); }
           inline(node, lines[i]); i++;
         }
@@ -113,6 +167,24 @@
     el.textContent = ""; el.append(out); el.classList.add("done");
   }
   document.querySelectorAll(".md").forEach(formatted);
+  document.querySelectorAll(".needs, .hits .pre, .fields dd, .waitcard").forEach(linkTickets);
+
+  // A picture in a message opens over the page, large; Escape, the cross or a click beside it closes it.
+  var viewer = null;
+  document.addEventListener("click", function (ev) {
+    var a = ev.target.closest ? ev.target.closest("a.shot[data-shot]") : null;
+    if (!a || ev.ctrlKey || ev.metaKey || ev.shiftKey || typeof HTMLDialogElement === "undefined") { return; }
+    ev.preventDefault();
+    if (!viewer) {
+      viewer = document.createElement("dialog"); viewer.className = "viewer";
+      viewer.innerHTML = '<form method="dialog"><button class="icon" aria-label="Close">×</button></form><img alt=""><p><a class="vopen" target="_blank" rel="noopener">Open in a new tab</a> · <a class="vsave">Download</a></p>';
+      viewer.addEventListener("click", function (e) { if (e.target === viewer) { viewer.close(); } });
+      document.body.append(viewer);
+    }
+    viewer.querySelector("img").src = a.dataset.shot; viewer.querySelector("img").alt = a.title || "";
+    viewer.querySelector(".vopen").href = a.dataset.shot; viewer.querySelector(".vsave").href = a.dataset.shot + "&raw=1";
+    viewer.showModal();
+  });
 
   function post(url, data) {
     return fetch(url, { method: "POST", body: new URLSearchParams(data), credentials: "same-origin",
@@ -152,38 +224,89 @@
           return new Promise(function (ok) { setTimeout(ok, 2000); }).then(function () { return piece(it, id, off, tries + 1); });
         });
     }
+    function drop(it) { if (it.url) { URL.revokeObjectURL(it.url); it.url = ""; } }
     function add(file) {
+      // A picture pasted from the clipboard arrives as "image.png" every time: give each its own name.
+      if (/^image\.[a-z]+$/i.test(file.name) && file.lastModified && Date.now() - file.lastModified < 5000) {
+        var d = new Date(), two = function (n) { return ("0" + n).slice(-2); };
+        try {
+          file = new File([file], "pasted-" + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + "-" + two(d.getHours())
+                          + two(d.getMinutes()) + two(d.getSeconds()) + "." + file.name.split(".").pop(), { type: file.type });
+        } catch (e) { /* an old browser: the name stays */ }
+      }
       var li = document.createElement("li"), note = document.createElement("span"), x = document.createElement("button");
-      var it = { file: file, note: note, path: "", busy: true };
+      var it = { file: file, note: note, path: "", busy: true, url: "" };
+      li.className = "busy";
+      if (/^image\//.test(file.type)) {                 // show the picture itself, at once, while it is sent
+        var im = document.createElement("img"); it.url = URL.createObjectURL(file); im.src = it.url; im.alt = "";
+        im.addEventListener("error", function () { im.remove(); li.classList.add("plain"); });     // a kind this browser cannot draw
+        li.append(im);
+      } else { li.classList.add("plain"); }
       note.textContent = file.name + " · sending"; x.type = "button"; x.textContent = "×"; x.setAttribute("aria-label", "Remove " + file.name);
-      x.addEventListener("click", function () { items.splice(items.indexOf(it), 1); li.remove(); list.hidden = !items.length; });
+      x.addEventListener("click", function () { drop(it); items.splice(items.indexOf(it), 1); li.remove(); list.hidden = !items.length; });
       li.append(note, x); list.append(li); list.hidden = false; items.push(it);
       piece(it, uid(), 0, 0).then(function (j) {
-        it.path = j.path; it.size = j.size; it.name = j.name; note.textContent = file.name + " · " + j.size + " · ready";
+        it.path = j.path; it.size = j.size; it.name = j.name; note.textContent = file.name + " · " + j.size;
+        li.classList.add("ready");
       }).catch(function (e) { li.classList.add("bad"); note.textContent = file.name + " · " + e.message; })
-        .finally(function () { it.busy = false; });
+        .finally(function () { it.busy = false; li.classList.remove("busy"); });
     }
     function addAll(fl) { for (var i = 0; i < fl.length; i++) { add(fl[i]); } }
     input.addEventListener("change", function () { addAll(input.files); input.value = ""; });
-    form.addEventListener("paste", function (ev) {
-      var fl = ev.clipboardData && ev.clipboardData.files;
-      if (fl && fl.length) { ev.preventDefault(); addAll(fl); }
-    });
-    form.addEventListener("dragover", function (ev) { ev.preventDefault(); form.classList.add("over"); });
-    form.addEventListener("dragleave", function () { form.classList.remove("over"); });
-    form.addEventListener("drop", function (ev) {
-      ev.preventDefault(); form.classList.remove("over");
-      if (ev.dataTransfer && ev.dataTransfer.files.length) { addAll(ev.dataTransfer.files); }
-    });
     return {
+      real: true, form: form, add: addAll,
       busy: function () { return items.some(function (it) { return it.busy; }); },
       lines: function () {
         return items.filter(function (it) { return it.path; })
           .map(function (it) { return "Attached: `" + it.path + "` (" + it.size + ")"; }).join("\n");
       },
-      clear: function () { items.length = 0; list.textContent = ""; list.hidden = true; }
+      clear: function () { items.forEach(drop); items.length = 0; list.textContent = ""; list.hidden = true; }
     };
   }
+  // One per form, made when the form is first met: a card drawn later (an approval in a thread) gets its own too.
+  var givers = new WeakMap();
+  function giverOf(form) {
+    var g = givers.get(form);
+    if (!g) { g = giver(form); givers.set(form, g); }
+    return g;
+  }
+  function givingForm(el) {
+    var f = el && el.closest ? el.closest("form") : null;
+    return f && f.querySelector(".give input") && f.querySelector(".given") ? f : null;
+  }
+  // Where a picture pasted or dropped outside any box goes: the message box of a thread, the one answer box of a
+  // ticket's page, or the one card that stands open on the waiting list. With none of these it goes nowhere.
+  function nearestGiving() {
+    var c = document.getElementById("say") || null;
+    if (c && givingForm(c.querySelector(".give"))) { return c; }
+    var open = document.querySelectorAll("details.card[open] form.answer, article.card > form.answer");
+    return open.length === 1 && givingForm(open[0].querySelector(".give")) ? open[0] : null;
+  }
+  function filesOf(dt) { return dt && dt.files && dt.files.length ? dt.files : null; }
+  function draggingFiles(ev) { return ev.dataTransfer && Array.prototype.indexOf.call(ev.dataTransfer.types || [], "Files") >= 0; }
+  document.addEventListener("focusin", function (ev) { var f = givingForm(ev.target); if (f) { giverOf(f); } });
+  document.addEventListener("click", function (ev) { var f = givingForm(ev.target); if (f) { giverOf(f); } }, true);
+  document.addEventListener("paste", function (ev) {
+    var fl = filesOf(ev.clipboardData); if (!fl) { return; }
+    var f = givingForm(ev.target) || nearestGiving(); if (!f) { return; }
+    ev.preventDefault(); giverOf(f).add(fl);
+    if (f.tagName === "FORM" && f.closest("details") && !f.closest("details").open) { f.closest("details").open = true; }
+  });
+  var overNow = null;
+  function over(f) { if (overNow && overNow !== f) { overNow.classList.remove("over"); } overNow = f; if (f) { f.classList.add("over"); } }
+  document.addEventListener("dragover", function (ev) {
+    if (!draggingFiles(ev)) { return; }
+    ev.preventDefault();                                 // a file dropped beside the box must not replace the page
+    var f = givingForm(ev.target) || nearestGiving(); over(f);
+    ev.dataTransfer.dropEffect = f ? "copy" : "none";
+  });
+  document.addEventListener("dragleave", function (ev) { if (!ev.relatedTarget) { over(null); } });
+  document.addEventListener("drop", function (ev) {
+    if (!draggingFiles(ev)) { return; }
+    ev.preventDefault();
+    var f = givingForm(ev.target) || nearestGiving(); over(null);
+    if (f && filesOf(ev.dataTransfer)) { giverOf(f).add(ev.dataTransfer.files); }
+  });
   function withFiles(text, given) {
     var t = text.trim(), l = given.lines();
     return t && l ? t + "\n\n" + l : t || l;
@@ -193,7 +316,7 @@
   var words = { answer: "Answered. Now open.", done: "Recorded as done.", drop: "Dropped.", note: "Note added." };
   // The buttons are named "action", so form.action is a button, not the URL: read the attribute.
   document.querySelectorAll("form.answer").forEach(function (form) {
-    var given = giver(form);
+    var given = giverOf(form);
     form.addEventListener("submit", function (ev) {
       ev.preventDefault();
       var action = ev.submitter ? ev.submitter.value : "answer";
@@ -232,22 +355,87 @@
   });
 
   // Filter on the waiting page.
-  var filter = document.getElementById("filter");
+  // The waiting list: find by a word or a ticket's number, narrow to one kind, sort. What he chose is kept on this device.
+  var filter = document.getElementById("filter"), wlist = document.getElementById("wlist");
   if (filter) {
-    filter.addEventListener("input", function () {
-      var q = filter.value.trim().toLowerCase();
-      document.querySelectorAll(".card[data-text]").forEach(function (c) { c.hidden = q && c.dataset.text.indexOf(q) < 0; });
-      document.querySelectorAll("details.lane").forEach(function (d) {
-        var any = d.querySelector(".card:not([hidden])");
-        d.hidden = !any; if (q && any) { d.open = true; }
+    var chips = document.querySelectorAll(".wchip"), wsort = document.getElementById("wsort"), shown = document.getElementById("wshown");
+    var wappr = document.getElementById("wapprovals"), wprop = document.getElementById("wproposed"), wnone = document.getElementById("wnone");
+    var show = "all", FAR = "9999-12-31";
+    try { show = localStorage.getItem("wshow") || "all"; if (wsort) { wsort.value = localStorage.getItem("wsort") || "urgent"; } } catch (e) { /* private mode */ }
+    if (!document.querySelector('.wchip[data-show="' + show.replace(/"/g, "") + '"]')) { show = "all"; }
+    if (wsort && !wsort.value) { wsort.value = "urgent"; }
+    var keys = {
+      urgent: function (d) { return [d.urgent === "1" ? 0 : 1, d.due || FAR, d.asked || FAR, +d.n]; },
+      "new": function (d) { return [d.asked || "", +d.n]; },                        // sorted downwards below
+      old: function (d) { return [d.asked || FAR, +d.n]; },
+      due: function (d) { return [d.due || FAR, d.urgent === "1" ? 0 : 1, +d.n]; },
+      num: function (d) { return [+d.n]; }
+    };
+    function cmp(a, b) { for (var i = 0; i < a.length; i++) { if (a[i] < b[i]) { return -1; } if (a[i] > b[i]) { return 1; } } return 0; }
+    function matches(text, q) {
+      if (!q) { return true; }
+      var num = /^#?t?-?0*(\d+)$/.exec(q);                 // "244", "t244", "T-0244", "#244": that ticket's number
+      if (num && new RegExp("\\bt-0*" + num[1] + "\\b").test(text)) { return true; }
+      return text.indexOf(q) >= 0;
+    }
+    function wapply() {
+      var q = filter.value.trim().toLowerCase(), rows = wlist ? Array.prototype.slice.call(wlist.querySelectorAll("details.wrow")) : [];
+      var seen = 0, all = rows.length;
+      rows.forEach(function (r) {
+        var d = r.dataset, ok = matches(d.text || "", q) && (show === "all" || (show === "urgent" && d.urgent === "1")
+          || (show === "due" && d.soon === "1") || show === "lane:" + d.lane);
+        r.hidden = !ok; if (ok) { seen++; }
       });
-    });
+      if (wlist && wsort) {
+        var k = keys[wsort.value] || keys.urgent, down = wsort.value === "new";
+        rows.map(function (r) { return { r: r, k: k(r.dataset) }; })
+          .sort(function (a, b) { return down ? cmp(b.k, a.k) : cmp(a.k, b.k); })
+          .forEach(function (x) { wlist.append(x.r); });
+      }
+      var cards = wappr ? Array.prototype.slice.call(wappr.querySelectorAll(".card")) : [], aseen = 0;
+      cards.forEach(function (c) {
+        var ok = (show === "all" || show === "approvals") && matches(c.dataset.text || "", q); c.hidden = !ok; if (ok) { aseen++; }
+      });
+      if (wappr) { wappr.hidden = !aseen; }
+      if (wprop) { wprop.hidden = show !== "all" || !!q; }
+      if (wlist) { wlist.hidden = !seen; }
+      var narrowed = !!q || show !== "all";
+      if (shown) { shown.hidden = !narrowed; shown.textContent = "Showing " + (seen + aseen) + " of " + (all + cards.length); }
+      if (wnone) { wnone.hidden = !narrowed || seen + aseen > 0; }
+      chips.forEach(function (c) { var on = c.dataset.show === show; c.classList.toggle("on", on); c.setAttribute("aria-pressed", on ? "true" : "false"); });
+    }
+    filter.addEventListener("input", wapply);
+    chips.forEach(function (c) { c.addEventListener("click", function () { show = c.dataset.show; remember("wshow", show); wapply(); }); });
+    if (wsort) { wsort.addEventListener("change", function () { remember("wsort", wsort.value); wapply(); }); }
+    var wclear = document.getElementById("wclear");
+    if (wclear) { wclear.addEventListener("click", function () { filter.value = ""; show = "all"; remember("wshow", show); wapply(); }); }
+    wapply();
+    // A row opened is a row to answer: the cursor goes to its box (where there is a keyboard; a phone's would cover the row).
+    if (wlist) {
+      wlist.addEventListener("toggle", function (ev) {
+        var d = ev.target; if (!d.open || !d.matches("details.wrow") || d.classList.contains("gone")) { return; }
+        var t = d.querySelector("textarea");
+        if (t && window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches) { t.focus({ preventScroll: true }); }
+      }, true);
+    }
   }
+  // An approval's own words can carry a picture too: what was given goes with the words when the form is sent.
+  document.addEventListener("submit", function (ev) {
+    var form = ev.target;
+    if (!form.classList || !form.classList.contains("approval") || !givers.has(form)) { return; }
+    var g = givers.get(form);
+    if (g.busy && g.busy()) {
+      ev.preventDefault(); ev.stopPropagation();
+      var out = form.querySelector(".result"); if (out) { out.hidden = false; out.classList.add("bad"); out.textContent = "A file is still being sent. Wait for it, then press again."; }
+      return;
+    }
+    var t = form.elements.text; if (t && g.lines && g.lines()) { t.value = withFiles(t.value, g); g.clear(); }
+  }, true);
 
   // Talk: send without leaving, then watch for the reply.
   var thread = document.getElementById("thread"), say = document.getElementById("say");
   if (thread && say) {
-    var agent = thread.dataset.agent, pending = document.getElementById("pending"), given = giver(say);
+    var agent = thread.dataset.agent, pending = document.getElementById("pending"), given = giverOf(say);
     function add(m) {
       if (thread.querySelector('[data-id="' + m.id + '"]')) { return; }
       var none = thread.querySelector(".empty-thread"); if (none) { none.remove(); }

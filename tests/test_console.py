@@ -173,7 +173,7 @@ def test_talk_queues_a_job_and_a_runner_answers(site):
     assert "helper" in client.get("/talk").text
     r = client.post("/talk/helper", data={"text": "What is next?"}, headers={"X-Requested-With": "fetch"})
     mid = r.json()["id"]
-    assert client.get("/talk/helper/messages").json()["status"] == "Queued. Waiting for a runner to pick it up…"
+    assert client.get("/talk/helper/messages").json()["status"] == "Sent. Waiting for a machine to start on it…"
 
     assert client.post("/api/jobs/claim").status_code == 401                      # unsigned
     assert signed(client, helper, "POST", "/api/jobs/claim").status_code == 403    # not a runner
@@ -209,7 +209,7 @@ def test_the_talk_page_names_the_running_task_a_message_waits_behind():
     assert waiting_line([task, ask, said]) == "runner-t is working on T-0007. Waiting behind it: T-0008 and your message."
     assert waiting_line([task, said]) == "runner-t is working on T-0007. Waiting behind it: your message."
     assert waiting_line([dict(task, ticket_id=None)]) == "runner-t is working on a task."
-    assert waiting_line([said]) == "Queued. Waiting for a runner to pick it up…"
+    assert waiting_line([said]) == "Sent. Waiting for a machine to start on it…"
     assert waiting_line([dict(said, held=True)]) == "On hold. It starts again by itself…"
     assert waiting_line([]) == ""
 
@@ -780,7 +780,7 @@ def test_ask_twice_needs_two_approvals_and_runs_once(site):
     assert v["allow"] is False and "needs the owner's own word (ask twice)" in v["reason"]
     assert "still waiting" in helper.call("POST", "/api/gate/check", ask)["reason"]      # asking again does not help
     page = client.get("/waiting").text
-    assert "helper wants to: delete.files" in page and "rm -rf site/build" in page
+    assert "helper wants to delete files" in page and "rm -rf site/build" in page
 
     aid = v["approval"]
     client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
@@ -835,7 +835,7 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
     # 1. Asked in both places, with the same buttons; each form says where it returns to.
     chat, waiting = client.get("/talk/helper").text, client.get("/waiting").text
     for page, back in ((chat, "/talk/helper"), (waiting, "/waiting")):
-        assert f'id="approval-{one}"' in page and "helper wants to: delete.files" in page and "rm -rf lab-in-the-chat/" in page
+        assert f'id="approval-{one}"' in page and "helper wants to delete files" in page and "rm -rf lab-in-the-chat/" in page
         assert f'name="back" value="{back}"' in page
     assert card(one)["stamp"] == "pending-0" and 'value="approve"' in card(one)["html"]
     # A request that still waits stands at the foot of the thread, below every message, however old it is:
@@ -853,7 +853,7 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
     assert "Approved once (1 of 2)" in client.get("/talk/helper").text and "Approved once (1 of 2)" in client.get("/waiting").text
     assert card(one)["stamp"] == "pending-1" and step(one) == []
 
-    # 3. Answered again on "Waiting on me" (a return address that is not a thread is not followed):
+    # 3. Answered again on "Waiting on you" (a return address that is not a thread is not followed):
     #    both places say approved, and the step is queued at the front. It never runs beside the job it was
     #    stopped in (13 Dec 2026: five runs on one answer acted on a stale view of each other's work):
     #    it waits until that job ends and is then carried out in that job's own session.
@@ -1385,7 +1385,7 @@ def test_a_call_naming_another_tools_model_keeps_the_profiles_model(site, monkey
         # a profile naming another tool's model shows no model as its own
         prof.write_text(was.replace("runner: runner-t\n", "runner: runner-t\nmodel: grok-4.7\n"), encoding="utf-8")
         from sutradhar_agent import profiles as profiles_mod
-        assert console.choices_for(profiles_mod.all_profiles()["helper"])[0][1] == "claude (its own; the model the work calls for)"
+        assert console.choices_for(profiles_mod.all_profiles()["helper"])[0][1] == "claude, best model for the work"
         client.post("/login", data={"password": "a long password"})
         assert "grok-4.7" not in client.get("/talk").text and "grok-4.7" not in client.get("/talk/helper").text
         helper_row = next(a for a in Via(client, remote["helper"]).call("GET", "/api/agents")["agents"] if a["name"] == "helper")
@@ -1486,7 +1486,7 @@ def test_the_second_answer_becomes_the_rule(site):
     first = helper.call("POST", "/api/gate/check", {"type": "legal.sign", "summary": "sign the contract",
                                                      "detail": {"what": "sign"}, "fingerprint": "f" * 64})
     assert first["allow"] is False and "always ask" in first["reason"]
-    assert "first time this type has come up" in client.get("/waiting").text
+    assert "first time this kind of action has come up" in client.get("/waiting").text
 
 
 def test_gate_hook_blocks_and_fails_closed(site, monkeypatch, capsys, tmp_path):
@@ -1578,7 +1578,7 @@ def test_sign_in_through_cloudflare_access_is_checked_by_the_console(site, monke
     settings.write_text(json.dumps(conf), encoding="utf-8")
     try:
         r = client.get("/waiting", headers=hdr(good))
-        assert r.status_code == 200 and "Waiting on me" in r.text                   # in, with no password and no cookie
+        assert r.status_code == 200 and "Waiting on you" in r.text                   # in, with no password and no cookie
         assert client.get("/login", headers=hdr(good)).headers["location"] == "/waiting"
         r = client.post("/ticket/T-0001/answer", data={"action": "note", "text": "noted through the public name"},
                         headers={**hdr(good), "x-requested-with": "fetch"})
@@ -2722,7 +2722,7 @@ def test_the_owner_picks_the_tool_for_one_message(site, monkeypatch):
     with console.S.pool.connection() as c:                                # nothing else is in the way of this test's job
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     page = client.get("/talk/helper")
-    assert page.status_code == 200 and '<select name="tool"' in page.text and "claude (its own; the model the work calls for)" in page.text and ">codex<" in page.text
+    assert page.status_code == 200 and '<select name="tool"' in page.text and "claude, best model for the work" in page.text and ">codex<" in page.text
     assert '<option value="claude:opus">claude · opus</option>' in page.text   # another model of its own tool, for when one is at its limit
     assert client.post("/talk/helper", data={"text": "x", "tool": "abacus"}, headers={"X-Requested-With": "fetch"}).status_code == 400
     mid = client.post("/talk/helper", data={"text": "Count the files here.", "tool": "codex"}, headers={"X-Requested-With": "fetch"}).json()["id"]
@@ -9101,3 +9101,90 @@ def test_the_approval_notice_counts_only_what_he_approved_and_reads_any_address(
     assert others("T-9824") == before + 2            # T-9821 and T-9822, beside those of the tests before
     _clear_jobs(console)
 
+
+def test_a_tickets_number_alone_opens_the_ticket(site):
+    """He was told "see T-0244" and had no way to it but a search that listed it among its notes, and "T-244" found
+    nothing (0.9.90). The number alone, written as he would, goes to the ticket; in quotes it is searched for."""
+    client, *_ = site
+    owner_signs_in(site)
+    for q in ("T-0001", "t1", "#1", " 1 ", "T-1"):
+        r = client.get("/search", params={"q": q})
+        assert r.status_code == 303 and r.headers["location"] == "/ticket/T-0001", q
+    assert client.get("/search", params={"q": '"1"'}).status_code == 200
+    assert client.get("/search", params={"q": "T-7000"}).status_code == 200           # no such ticket: a search like any other
+    assert client.get("/search", params={"q": "1 day"}).status_code == 200            # more than a number: a search
+
+
+def test_the_waiting_list_is_one_list_that_can_be_sorted_narrowed_and_answered_with_a_picture(site):
+    """The page was a section per lane, folded shut, with an answer box open on every ticket and no way to give a
+    picture with an answer (0.9.90). Now: one list in the order he would take it with no choice made, each row
+    carrying what the page's bar sorts and narrows by, and the control to give a file on the row itself."""
+    client, console, _, _ = site
+    owner_signs_in(site)
+    with console.S.pool.connection() as c:
+        for tid, lane, pri, asked, due in (("T-7601", "ux-a", "", "2026-01-05", ""), ("T-7602", "ux-b", "urgent", "2026-02-01", ""),
+                                           ("T-7603", "ux-a", "", "2026-03-01", "2026-03-02")):
+            f = {**FIELDS, "id": tid, "title": f"Row {tid}", "lane": lane, "asked": asked, "due": due}
+            if pri:
+                f["priority"] = pri
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": f})
+    page = client.get("/waiting").text
+    rows = re.findall(r'<details class="card wrow[^>]*data-ticket="(T-76\d\d)"', page)
+    assert rows == ["T-7602", "T-7603", "T-7601"]         # urgent; then the one with a day; then the one that waited longest
+    assert 'data-lane="ux-a"' in page and 'data-asked="2026-01-05"' in page and 'data-due="2026-03-02"' in page
+    assert 'data-show="lane:ux-a"' in page and 'data-show="urgent"' in page and 'id="wsort"' in page and 'id="filter"' in page
+    one = page[page.index('data-ticket="T-7601"'):]
+    one = one[:one.index("</details>")]
+    assert 'type="file"' in one and 'class="given"' in one and 'href="/ticket/T-7601"' in one and "asked " in one
+    full = client.get("/ticket/T-7603").text
+    assert 'type="file"' in full and "Waiting on you" in full and "late" in full and ">You</span>" in full
+    with console.S.pool.connection() as c:                 # these rows are this test's alone
+        for tid in ("T-7601", "T-7602", "T-7603"):
+            store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
+                                                                        "note": "made for a test"})
+
+
+def test_plain_words_for_days_for_kinds_of_action_and_for_a_log_entry(site):
+    _, console, _, _ = site
+    today = dt.date(2026, 12, 13)
+    assert console.ago_words(dt.date(2026, 12, 13), today) == "today" and console.ago_words(dt.date(2026, 12, 2), today) == "11 days ago"
+    assert console.ago_words(dt.date(2026, 11, 1), today) == "6 weeks ago" and console.ago_words(None, today) == ""
+    assert console.day_of("soon") is None and console.day_of("2026-12-03, or so") == dt.date(2026, 12, 3)
+    assert console.due_words(dt.date(2026, 12, 12), today) == ("1 day late", True, True)
+    assert console.due_words(dt.date(2026, 12, 13), today) == ("due today", False, True)
+    assert console.due_words(dt.date(2026, 12, 15), today) == ("due in 2 days", False, True)
+    assert console.due_words(dt.date(2026, 12, 31), today) == ("due 31 Dec", False, False)
+    assert console.due_words(None, today) == ("", False, False)
+    assert console.PLAIN_ACTIONS["delete.files"] == "delete files" and console.PLAIN_STATUS["waiting-owner"] == "Waiting on you"
+    assert console.shown_as("owner", "helper") == "You" and console.shown_as("owner", "") == "You"
+    said, changed = console.said_and_changed({"kind": "ticket.changed",
+                                              "payload": {"note": "Use this", "set": {"status": "open", "waiting_on": ""}}})
+    assert said == "Use this" and changed == [("status", "open"), ("waiting on", "(empty)")]
+    assert console.said_and_changed({"kind": "ticket.note", "payload": {"text": "seen"}}) == ("seen", [])
+    from sutradhar_memory.search import event_words
+    assert event_words({"text": "seen on the site"}) == "seen on the site"
+    words = event_words({"fields": {"id": "T-0009", "title": "Pick a day", "due": "", "evidence": []}})
+    assert words == "id: T-0009\ntitle: Pick a day"                                   # no braces, and nothing for an empty field
+    assert event_words({"set": {"next_step": "Call back"}, "note": "He said so"}) == "He said so\nnext step: Call back"
+
+
+def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
+    """He pressed Approve once on a request that needed two and took it as done: the page said "ask twice" in small
+    words under the command (0.9.90). The card now says it before the first press and counts after it."""
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    from sutradhar_agent.gate import classify, fingerprint
+    typ, summary, detail = classify("Bash", {"command": "rm -rf site/told-twice"})
+    ask = {"type": typ, "summary": summary, "detail": detail, "fingerprint": fingerprint(typ, detail)}
+    aid = Via(client, remote["helper"]).call("POST", "/api/gate/check", ask)["approval"]
+    page = client.get("/waiting").text
+    card = page[page.index(f'id="approval-{aid}"'):]
+    card = card[:card.index("</article>")]
+    assert "helper wants to delete files" in card and "needs your yes twice" in card and ">Approve</button>" in card
+    assert 'type="file"' in card and "Change how this kind of action is asked" in card
+    client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+    card = client.get("/waiting").text
+    card = card[card.index(f'id="approval-{aid}"'):]
+    card = card[:card.index("</article>")]
+    assert "Approved once (1 of 2)" in card and "Approve again (2 of 2)" in card
+    client.post(f"/approval/{aid}", data={"action": "refuse", "text": "", "treat": ""})

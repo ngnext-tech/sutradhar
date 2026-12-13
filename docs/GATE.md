@@ -8,7 +8,7 @@ Status: built and verified on 2026-12-03 (step 6 of the first cut). Code: `sutra
 2. The hook decides with plain patterns whether the call is one of the high-risk types. Most calls are not, and pass at once with no network call.
 3. For a high-risk type it asks the console what the owner's saved rule says:
    - **never ask**: the call runs.
-   - **always ask**: the call is stopped and an approval appears on "Waiting on me". One approval lets that exact action run once.
+   - **always ask**: the call is stopped and an approval appears on "Waiting on you". One approval lets that exact action run once.
    - **ask twice**: the same, and the owner must approve two separate times.
 4. A stopped model is told why, and told not to look for another way. When the owner approves, the console queues a new call to the same agent to carry out exactly that action; it passes the check once.
 5. Each approval card also asks the second question: how that type is treated from now on. The answer is saved as the owner's rule and decides every later case. Every decision is stored as a message signed by the owner.
@@ -70,10 +70,10 @@ A scheduled run built a lab in a container and was stopped six times for things 
 
 ## Asked where the owner is (0.9.38, 2026-12-05)
 
-From a case on 5 Dec (`docs/ops/MISTAKES.md`): the owner was in an agent's chat, the request stood only on "Waiting on me", and his yes ran twenty minutes later.
+From a case on 5 Dec (`docs/ops/MISTAKES.md`): the owner was in an agent's chat, the request stood only on "Waiting on you", and his yes ran twenty minutes later.
 
-- **One record, two places.** The request is drawn as a card in the thread of the agent that asked and on "Waiting on me". While it waits, the card stands at the foot of the thread, below every message, however long ago it was asked (0.9.41: on the first real use it stood at the time it was asked, five messages up, and the owner did not find it); once answered it stands at the time it was asked. A thread page left open, as an installed app is, loads itself again when the console has a newer version, unless he is typing. Both are the same row of `approvals` drawn by the same template (`_approval.html`), with the same buttons and the same "from now on" question. Answered in either place, both read the same.
-- **Every state is readable:** asked; approved once (1 of 2); approved; let through (the check passed the step, with the time); refused, with his words; withdrawn. "Waiting on me" keeps a list of what he answered in the last day.
+- **One record, two places.** The request is drawn as a card in the thread of the agent that asked and on "Waiting on you". While it waits, the card stands at the foot of the thread, below every message, however long ago it was asked (0.9.41: on the first real use it stood at the time it was asked, five messages up, and the owner did not find it); once answered it stands at the time it was asked. A thread page left open, as an installed app is, loads itself again when the console has a newer version, unless he is typing. Both are the same row of `approvals` drawn by the same template (`_approval.html`), with the same buttons and the same "from now on" question. Answered in either place, both read the same.
+- **Every state is readable:** asked; approved once (1 of 2); approved; let through (the check passed the step, with the time); refused, with his words; withdrawn. "Waiting on you" keeps a list of what he answered in the last day.
 - **The push opens the chat card** (`/talk/AGENT#approval-ID`) when the asker has a thread, else the waiting list.
 - **Only the buttons approve.** A typed "yes" in the chat is a message to the agent, never an approval. A message that only says approved ("approved", "it's approved", "yes, approved"), sent while a request of that agent waits, starts no work: the console answers it with a link to each waiting card (0.9.81; the owner's typed "It's approved" had become new work in the agent's first thread).
 - **The card stands where the request was made.** A request made while the agent worked on a message in a thread he opened is drawn in that thread too, and its buttons return to it. The agent is given the link to the card in the reason it is stopped, written as a link the console draws (`[the request](/talk/AGENT?t=ID#approval-ID)`), so its line "this step waits for your approval" carries it.

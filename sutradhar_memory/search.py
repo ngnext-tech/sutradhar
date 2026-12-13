@@ -18,6 +18,7 @@ left out unless asked for. Anything that looks like a secret is masked.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import math
 import re
 
@@ -155,6 +156,21 @@ def chats(c, parts, tq, limit, since=None, until=None, tool="", folder="", sessi
     return best
 
 
+def event_words(p) -> str:
+    """What an event of a ticket says, as a person reads it: its words when it has words; for an event that only
+    made or changed the ticket, each field with what it holds (until 0.9.90 the stored record itself was shown,
+    braces and quotes and all)."""
+    if not isinstance(p, dict):
+        return str(p)
+    said = str(p.get("text") or p.get("note") or "").strip()
+    held = p.get("fields") if isinstance(p.get("fields"), dict) else p.get("set") if isinstance(p.get("set"), dict) else None
+    if held:
+        lines = [f"{k.replace('_', ' ')}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}"
+                 for k, v in held.items() if v not in ("", [], {}, None)]
+        return "\n".join(([said] if said else []) + lines)
+    return said or json.dumps(p, ensure_ascii=False)
+
+
 def ledger(c, parts, tq, limit) -> list[dict]:
     q = "to_tsquery('simple', %s)"
     out = []
@@ -164,10 +180,10 @@ def ledger(c, parts, tq, limit) -> list[dict]:
         out.append({"kind": "ticket", "ref": t["id"], "at": "", "who": t["status"], "title": t["title"],
                     "line": mask(excerpt([t["title"], t["body"]], parts))})
     for e in c.execute(
-            "select ticket_id, writer, at, coalesce(payload->>'text', payload->>'note', payload::text) as body from events "
+            "select ticket_id, writer, at, payload from events "
             f"where kind <> 'ticket.imported' and to_tsvector('simple', mem_words(left(payload::text, 200000))) @@ {q} order by at desc limit %s", (tq, limit)):
         out.append({"kind": "note", "ref": e["ticket_id"], "at": when(e["at"]), "who": e["writer"], "title": "",
-                    "line": mask(excerpt([e["body"]], parts))})
+                    "line": mask(excerpt([event_words(e["payload"])], parts))})
     for m in c.execute(
             "select thread, sender, at, body from messages "
             f"where to_tsvector('simple', mem_words(left(body, 200000))) @@ {q} order by at desc limit %s", (tq, limit)):

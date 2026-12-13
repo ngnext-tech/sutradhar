@@ -19,7 +19,7 @@ a { color: inherit; }
 main { max-width: 46rem; width: 100%; margin: 0 auto; padding: 0 1.2rem 2rem; }
 h1, h2, .brand { font-family: var(--serif); font-weight: 600; letter-spacing: -0.01em; }
 h1 { font-size: 1.7rem; margin: 0.6rem 0 0.2rem; line-height: 1.2; }
-h2 { font-size: 1.1rem; margin: 1.6rem 0 0.5rem; text-transform: capitalize; }
+h2 { font-size: 1.1rem; margin: 1.6rem 0 0.5rem; }
 .proposed h2 { text-transform: none; }          /* sentence case: these are said, not lane names */
 .proposed .card label { display: flex; gap: 0.5rem; align-items: baseline; }
 code { font: 0.86em ui-monospace, Menlo, Consolas, monospace; background: var(--line); padding: 0.1em 0.3em; border-radius: 3px; }
@@ -417,3 +417,113 @@ details.notices > summary { cursor: pointer; padding: .35rem .75rem; font-size: 
 @media (max-width: 600px) { .limit .lt { white-space: normal; overflow: visible; text-overflow: clip; } }
 form.stop { margin: .35rem 0 0; }
 form.stop button { padding: .15rem .7rem; font-size: .85rem; }
+
+/* 0.9.90: giving a photo or a file. One button wherever he writes; the picture is shown before it is sent and after. */
+.give { width: auto; height: auto; flex: 0 0 auto; min-height: 2.75rem; padding: 0 0.7rem; gap: 0.4rem; border-radius: 8px; color: var(--soft);
+        font-weight: 500; border: 1px solid transparent; }
+.acts .give { margin-left: auto; border-color: var(--line); background: var(--card); }
+.say .give { width: 2.6rem; height: 2.6rem; flex: 0 0 2.6rem; padding: 0; border-radius: 50%; }
+.say .give .givetext { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.give:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.given { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0 0; padding: 0; list-style: none; font-size: 0.8rem; }
+.given[hidden] { display: none; }
+.given li { position: relative; display: flex; flex-direction: column; gap: 0.2rem; width: 6.5rem; padding: 0.3rem; border: 1px solid var(--line);
+            border-radius: 10px; background: var(--card); align-items: stretch; }
+.given li img { width: 100%; height: 4.6rem; object-fit: cover; border-radius: 6px; background: var(--line); }
+.given li.plain::before { content: ""; height: 4.6rem; border-radius: 6px; background: var(--line)
+  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24' fill='none' stroke='%238a8272' stroke-width='1.6'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'/%3E%3Cpath d='M14 3v5h5'/%3E%3C/svg%3E") center no-repeat; }
+.given li span { flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+.given li.busy img, .given li.busy::before { opacity: 0.45; }
+.given li.bad { border-color: var(--accent); } .given li.bad span { color: var(--accent); white-space: normal; }
+.given button { position: absolute; top: -0.5rem; right: -0.5rem; width: 1.6rem; height: 1.6rem; min-height: 0; padding: 0; line-height: 1;
+                border-radius: 50%; background: var(--ink); color: var(--paper); border: 2px solid var(--card); font-size: 0.95rem; }
+.say.over, form.answer.over, form.approval.over { outline: 2px dashed var(--accent); outline-offset: 4px; border-radius: 12px; }
+.atts { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.4rem 0 0.2rem; }
+.att { display: inline-flex; flex-direction: column; gap: 0.25rem; max-width: 100%; padding: 0.45rem 0.7rem; border: 1px solid var(--line);
+       border-radius: 10px; background: var(--card); color: var(--ink); text-decoration: none; font-size: 0.85rem; overflow-wrap: anywhere; }
+.att.shot { padding: 0.3rem; } .att.shot span { color: var(--soft); padding: 0 0.3rem 0.1rem; font-size: 0.78rem; }
+.att img { display: block; max-width: min(100%, 22rem); max-height: 15rem; border-radius: 7px; object-fit: contain; background: var(--line); }
+.thread li.me .att { background: rgba(127, 127, 127, 0.22); border-color: transparent; color: inherit; } .thread li.me .att.shot span { color: var(--line); }
+dialog.viewer { border: 0; padding: 0; background: transparent; max-width: 96vw; max-height: 96vh; color: #fff; text-align: center; }
+dialog.viewer::backdrop { background: rgba(10, 8, 6, 0.86); }
+dialog.viewer img { max-width: 96vw; max-height: 84vh; border-radius: 8px; display: block; margin: 0 auto; }
+dialog.viewer p { margin: 0.6rem 0 0; font-size: 0.9rem; } dialog.viewer a { color: #fff; }
+dialog.viewer form { position: fixed; top: calc(0.6rem + env(safe-area-inset-top)); right: 0.8rem; margin: 0; }
+dialog.viewer form .icon { background: rgba(255, 255, 255, 0.16); color: #fff; border: 0; font-size: 1.5rem; border-radius: 50%; }
+a.tlink { text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 2px; font-variant-numeric: tabular-nums; }
+a.tlink:hover { text-decoration-color: currentColor; }
+
+/* 0.9.90: the waiting list. A row a ticket; it opens where it stands. A bar above finds, narrows and sorts. */
+.wbar { position: sticky; top: 0; z-index: 3; background: var(--paper); padding: 0.5rem 0 0.4rem; margin: 0 0 0.3rem; border-bottom: 1px solid var(--line); }
+.wbar #filter { margin: 0; }
+.wtools { display: none; align-items: center; gap: 0.6rem; margin-top: 0.5rem; }
+body.js .wtools { display: flex; }
+.wchips { display: flex; gap: 0.4rem; overflow-x: auto; flex: 1; padding: 2px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.wchips::-webkit-scrollbar { display: none; }
+.wchip { flex: 0 0 auto; min-height: 2.25rem; padding: 0.25rem 0.75rem; border-radius: 99px; background: var(--card); color: var(--ink);
+         border: 1px solid var(--line); font-weight: 500; font-size: 0.9rem; text-transform: capitalize; }
+.wchip b { color: var(--soft); font-weight: 600; margin-left: 0.2rem; }
+.wchip.on { background: var(--ink); color: var(--paper); border-color: var(--ink); } .wchip.on b { color: inherit; opacity: 0.75; }
+.wsort { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 0.35rem; color: var(--soft); font-size: 0.9rem; }
+.wsort select { font: inherit; font-size: 1rem; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.35rem 0.4rem; min-height: 2.25rem; }
+.wshown { margin: 0.4rem 0 0; color: var(--soft); font-size: 0.85rem; }
+details.wrow { padding: 0; overflow: hidden; }
+details.wrow > summary { list-style: none; cursor: pointer; padding: 0.8rem 2.4rem 0.75rem 1rem; position: relative; }
+details.wrow > summary::-webkit-details-marker { display: none; }
+details.wrow > summary::after { content: ""; position: absolute; right: 1rem; top: 1.15rem; width: 0.55rem; height: 0.55rem; border-right: 2px solid var(--mute);
+                                border-bottom: 2px solid var(--mute); transform: rotate(45deg); transition: transform 0.15s; }
+details.wrow[open] > summary::after { transform: rotate(-135deg); top: 1.35rem; }
+details.wrow > summary h3 { margin: 0 0 0.2rem; }
+details.wrow > summary .needs { margin: 0 0 0.45rem; color: var(--soft); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+details.wrow[open] > summary .needs { display: block; color: var(--ink); }
+details.wrow > form { padding: 0 1rem 0.9rem; }
+details.wrow:not([open]):hover { border-color: var(--mute); }
+.chips { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0; }
+.chip { font-size: 0.76rem; padding: 0.08rem 0.55rem; border-radius: 99px; background: var(--paper); border: 1px solid var(--line); color: var(--soft); white-space: nowrap; }
+.chip.lane { text-transform: capitalize; }
+.chip.plain { background: none; border-color: transparent; padding-inline: 0.15rem; text-transform: none; }
+.chip.hot { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.chip.warm { border-color: var(--warn); color: var(--warn); font-weight: 600; }
+.card.gone > summary::after { display: none; } details.wrow.gone > form .open { display: none; }
+p.open { margin: 0.6rem 0 0; font-size: 0.88rem; } p.open a { color: var(--soft); }
+.meta .late { color: var(--accent); font-weight: 600; }
+
+/* 0.9.90: an approval in plain words. */
+.approvalcard h3 .kind { font: 500 0.72rem ui-monospace, Menlo, Consolas, monospace; color: var(--mute); border: 1px solid var(--line); border-radius: 5px; padding: 0.05rem 0.35rem; margin-left: 0.3rem; white-space: nowrap; vertical-align: 0.1em; }
+.twice { display: flex; align-items: center; gap: 0.6rem; margin: 0 0 0.6rem; padding: 0.5rem 0.7rem; border-radius: 8px; background: var(--paper); border: 1px solid var(--line); font-size: 0.92rem; }
+.twice.half { border-color: var(--warn); color: var(--warn); }
+.pips { display: inline-flex; gap: 0.25rem; flex: 0 0 auto; } .pips i { width: 0.7rem; height: 0.7rem; border-radius: 50%; border: 2px solid var(--mute); }
+.pips i.on { background: var(--ok); border-color: var(--ok); }
+.needs.rule { font-size: 0.85rem; color: var(--soft); }
+details.morerule { margin-top: 0.6rem; font-size: 0.88rem; color: var(--soft); } details.morerule summary { cursor: pointer; }
+details.morerule .treat { margin-top: 0.4rem; } details.morerule select { font: inherit; font-size: 1rem; }
+
+/* 0.9.90: the thread's bar on a narrow screen: the title gives way, the new-thread button is its sign alone. */
+.newthread button { display: inline-flex; align-items: center; gap: 0.35rem; }
+@media (max-width: 640px) {
+  .newthread button { width: 2.5rem; height: 2.5rem; min-height: 0; padding: 0; justify-content: center; border-radius: 50%; }
+  .newthread .nt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .pill { max-width: calc(100% - 7.2rem); }
+  select, input, textarea { font-size: 16px; }       /* a phone zooms the page on a smaller field */
+  .say .with { font-size: 0.85rem; } .say .with select { font-size: 16px; max-width: 70vw; }
+}
+.wtools { flex-wrap: wrap; } .wchips { flex: 1 1 100%; } .wsort { margin-left: auto; } .wshown { margin: 0; flex: 1; align-self: center; }
+.approvalcard .give .givetext { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.approvalcard .give { padding: 0 0.75rem; }
+.say .with select { border: 1px solid var(--line); border-radius: 99px; background: var(--card); color: var(--soft); padding: 0.15rem 0.5rem; max-width: 100%; text-overflow: ellipsis; }
+.thread li.me .who { opacity: 0.8; }
+.changes { list-style: none; margin: 0.3rem 0 0; padding: 0; font-size: 0.82rem; color: var(--soft); }
+.changes li { border: 0; padding: 0.05rem 0; } .changes b { font-weight: 600; text-transform: capitalize; margin-right: 0.3rem; color: var(--mute); }
+.bar .find { display: none; margin-left: auto; }
+@media (max-width: 900px) {
+  .bar.plain .find { display: inline-flex; }
+  .bar.plain { position: sticky; top: 0; z-index: 4; background: var(--paper); padding-right: 0.5rem; }
+  .bar.plain { height: calc(3.4rem + env(safe-area-inset-top)); min-height: 0; }
+  .wbar { top: env(safe-area-inset-top); padding-top: 0.5rem; } .wbar #filter { height: 2.9rem; }   /* the find box goes under the bar; the chips and the sort stay */
+}
+/* 0.9.90: nothing on a narrow screen is wider than the screen. */
+@media (max-width: 760px) {
+  .setwrap, .setwrap > *, .setrow, .setlabel, .setcontrol { min-width: 0; max-width: 100%; }
+  .setcontrol input, .setcontrol select, .setcontrol textarea { max-width: 100%; min-width: 0; }
+  .setrow .help, .setrow .from, .setrow details { overflow-wrap: anywhere; }
+}

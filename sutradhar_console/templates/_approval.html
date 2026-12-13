@@ -1,9 +1,10 @@
 {# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
-<article class="card {{ 'urgent' if a.state == 'pending' else 'decided' }}" id="approval-{{ a.id }}" data-approval="{{ a.id }}" data-stamp="{{ a.state }}-{{ a.confirmations }}">
-  <h3>{{ a.requested_by }} {{ 'wants to' if a.state == 'pending' else 'asked to' }}: {{ a.action_type }}</h3>
+<article class="card approvalcard {{ 'urgent' if a.state == 'pending' else 'decided' }}" id="approval-{{ a.id }}" data-approval="{{ a.id }}" data-stamp="{{ a.state }}-{{ a.confirmations }}" data-text="{{ (a.requested_by ~ ' ' ~ a.action_type ~ ' ' ~ (a.action_type | plain_action) ~ ' ' ~ (a.detail.command if a.detail.command else a.summary))|lower }}">
+  <h3>{{ a.requested_by }} {{ 'wants to' if a.state == 'pending' else 'asked to' }} {{ a.action_type | plain_action }} <span class="kind" title="The kind of action, as the rules name it">{{ a.action_type }}</span></h3>
   <pre class="oldlog">{{ a.detail.command if a.detail.command else a.summary }}</pre>
   {% if a.state == 'pending' %}
-  <p class="needs"><span>Rule now</span> {{ a.treatment }}{% if a.first_of_type %} (first time this type has come up){% endif %}{% if a.needed == 2 and a.confirmations == 1 %}. <b>Approved once (1 of 2). Approve again to let it run.</b>{% endif %}</p>
+  {% if a.needed == 2 %}<p class="twice{{ ' half' if a.confirmations == 1 }}" role="status"><span class="pips" aria-hidden="true"><i class="{{ 'on' if a.confirmations >= 1 }}"></i><i></i></span>{% if a.confirmations == 1 %}<b>Approved once (1 of 2). Approve again to let it run.</b>{% else %}This kind of action needs your yes twice: press Approve, then Approve again.{% endif %}</p>{% endif %}
+  {% if a.first_of_type %}<p class="needs rule">This is the first time this kind of action has come up.</p>{% endif %}
   {% if a.action_type == "trust.folder" %}
   <p class="needs">If you approve, the agent's interactive session opens in {{ a.detail.folder or "that folder" }}, in bypass mode unless it was asked otherwise, and that folder is marked trusted for the CLI from then on.</p>
   {% else %}
@@ -12,6 +13,14 @@
   <form class="approval" method="post" action="/approval/{{ a.id }}">
     <input type="hidden" name="back" value="{{ back }}">
     <textarea name="text" rows="2" placeholder="Anything to add, in your words (optional)" aria-label="Words for this approval"></textarea>
+    <ul class="given" hidden></ul>
+    <div class="acts">
+      <button name="action" value="approve" type="submit">{{ "Approve again (2 of 2)" if a.confirmations else "Approve" }}</button>
+      <button name="action" value="refuse" type="submit" class="alt">Refuse</button>
+      {% include "_give.html" %}
+    </div>
+    <details class="morerule"><summary>Change how this kind of action is asked</summary>
+    <p class="needs rule"><span>Rule now</span> {{ a.treatment }}</p>
     <label class="treat">From now on, {{ a.action_type }}:
       <select name="treat">
         <option value="">keep the rule as it is</option>
@@ -20,10 +29,7 @@
         {% if a.action_type != "trust.folder" %}<option value="never ask">never ask</option>{% endif %}
       </select>
     </label>
-    <div class="acts">
-      <button name="action" value="approve" type="submit">{{ "Approve again" if a.confirmations else "Approve" }}</button>
-      <button name="action" value="refuse" type="submit" class="alt">Refuse</button>
-    </div>
+    </details>
     <p class="result" role="status" hidden></p>
   </form>
   {% elif a.state == 'approved' %}

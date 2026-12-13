@@ -496,6 +496,69 @@ def ago(at: dt.datetime | None, now: dt.datetime | None = None) -> str:
 templates.env.globals["ago"] = ago
 templates.env.filters["short_runner"] = lambda name: str(name or "").removeprefix("runner-")
 templates.env.filters["machine_words"] = about.machine_words
+
+# What a page says in place of the ledger's own short words (0.9.90). The short word stays in the record and beside it.
+PLAIN_ACTIONS = {
+    "delete.files": "delete files", "delete.temp": "delete temporary files", "delete.container": "remove a container",
+    "delete.remote": "delete something on another machine or service", "delete.git": "discard work in a repository",
+    "delete.data": "delete data", "protect.rules": "change a protected file (rules, settings or the check itself)",
+    "production.dns": "change DNS records", "production.service": "stop, start or change a running service",
+    "production.deploy": "change what runs on a machine", "post.public": "publish something in public",
+    "post.message": "send a message to someone", "post.code": "send code to a repository",
+    "trust.folder": "open a session in a folder it has not used before",
+}
+PLAIN_STATUS = {"waiting-owner": "Waiting on you", "waiting-outside": "Waiting on someone else", "open": "In hand",
+                "done": "Done", "dropped": "Dropped"}
+PLAIN_RULE = {"ask twice": "needs your yes twice", "always ask": "needs your yes each time", "never ask": "runs without asking"}
+templates.env.filters["plain_action"] = lambda t: PLAIN_ACTIONS.get(str(t), str(t).replace(".", " "))
+templates.env.filters["plain_status"] = lambda s: PLAIN_STATUS.get(str(s), str(s))
+templates.env.filters["plain_rule"] = lambda s: PLAIN_RULE.get(str(s), str(s))
+templates.env.filters["you"] = lambda name: "You" if str(name) == "owner" else str(name)
+
+
+def day_of(text) -> dt.date | None:
+    """The day a field of a ticket names, when it starts with one (2026-12-03); a field in other words names none."""
+    try:
+        return dt.date.fromisoformat(str(text or "").strip()[:10])
+    except ValueError:
+        return None
+
+
+def ago_words(day: dt.date | None, today: dt.date) -> str:
+    if not day:
+        return ""
+    n = (today - day).days
+    if n < 0:
+        return day.strftime("%d %b").lstrip("0")
+    if n < 2:
+        return ("today", "yesterday")[n]
+    if n < 14:
+        return f"{n} days ago"
+    if n < 60:
+        return f"{n // 7} weeks ago"
+    return f"{n // 30} months ago" if n < 365 else day.strftime("%d %b %Y").lstrip("0")
+
+
+def due_words(day: dt.date | None, today: dt.date) -> tuple[str, bool, bool]:
+    """(the words, it is late, it is soon: late or within a week)."""
+    if not day:
+        return "", False, False
+    n = (day - today).days
+    if n < 0:
+        return (f"{-n} day{'s' if n < -1 else ''} late", True, True)
+    if n < 2:
+        return (("due today", "due tomorrow")[n], False, True)
+    return (f"due in {n} days", False, True) if n <= 7 else ("due " + day.strftime("%d %b").lstrip("0"), False, False)
+
+
+def waiting_row(r: dict, today: dt.date) -> dict:
+    """A ticket as the waiting list shows it: what the page sorts and filters by, and the words for when."""
+    asked, due = day_of(r.get("asked")), day_of(r.get("due"))
+    words, late, soon = due_words(due, today)
+    num = re.sub(r"\D", "", str(r["id"]))
+    return {**r, "asked_on": asked.isoformat() if asked else "", "asked_words": ago_words(asked, today),
+            "due_on": due.isoformat() if due else "", "due_words": words, "due_late": late, "due_soon": soon,
+            "num": int(num) if num else 0}
 templates.env.globals["own_model"] = lambda a: routing.own_model(a.cli or "claude", a.model)   # never another tool's
 
 
@@ -749,8 +812,11 @@ def waiting(request: Request, _: str = Depends(owner)):
     with S.pool.connection() as c:
         rows = c.execute(
             "select id, title, lane, priority, fields->>'next_step' as needs, last_seq as seen, "
-            "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked, fields->'proposal' as proposal "
+            "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked, fields->>'due' as due, "
+            "fields->'proposal' as proposal "
             "from tickets where status = 'waiting-owner' order by lane, id").fetchall()
+        today = dt.datetime.now(routines.zone()).date()
+        rows = [waiting_row(dict(r), today) for r in rows]
         # An agent's proposed outcome for a ticket, shown by outcome so he can approve a whole group (0.9.88)
         proposed: dict[str, list] = {}
         for r in rows:
@@ -769,6 +835,14 @@ def waiting(request: Request, _: str = Depends(owner)):
         answered = c.execute(APPROVAL_ROWS + "where a.state in ('approved', 'used', 'refused') "
                              "and a.decided_at >= now() - interval '1 day' order by a.decided_at desc limit 30").fetchall()
     urgent = [r for r in rows_left if r["priority"] == "urgent"]
+    # One list, as he would take it with no choice made: what is urgent, then what has a day (the nearest first), then
+    # what has waited longest. The page's own bar sorts and narrows it from there (0.9.90; until then a section per
+    # lane, each folded shut, and an answer box open on every ticket).
+    far = dt.date.max.isoformat()
+    listed = sorted(rows_left, key=lambda r: (r["priority"] != "urgent", r["due_on"] or far, r["asked_on"] or far, r["num"]))
+    lane_counts: dict[str, int] = {}
+    for r in rows_left:
+        lane_counts[r["lane"]] = lane_counts.get(r["lane"], 0) + 1
     # an urgent ticket with a proposal stands in its group, and still counts as urgent (0.9.89: it left the count)
     urgent_proposed = sum(1 for g in proposed.values() for r in g if r["priority"] == "urgent")
     lanes: dict[str, list] = {}
@@ -793,6 +867,7 @@ def waiting(request: Request, _: str = Depends(owner)):
             more_n = min(more_n, c.execute("select count(distinct ticket_id) as n from events where ticket_id <> all(%s) and "
                                            + APPROVED, (applied, [S.owner.name, S.console.name])).fetchone()["n"])
     return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) + len(approvals),
+                listed=listed, lane_counts=sorted(lane_counts.items()), due_count=sum(1 for r in rows_left if r["due_soon"]),
                 approvals=approvals, answered=answered, back="/waiting", groups=groups, urgent_count=len(urgent) + urgent_proposed,
                 applied=", ".join(applied) + (f" and {more_n} more" if applied and more_n else ""),
                 skipped=request.query_params.get("skipped", "")[:6000])
@@ -1776,6 +1851,18 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
     return RedirectResponse(request.headers.get("referer") or "/waiting", status_code=303)
 
 
+def said_and_changed(e: dict) -> tuple[str, list[tuple[str, str]]]:
+    """An event as the ticket's page shows it: the words said, and beside them, smaller, each field it changed
+    (0.9.90). `describe` gives the same as one line, for an agent and for the record; until then the page showed
+    that line, and a picture given with an answer stood inside quotes and brackets as its path."""
+    p = e["payload"]
+    if e["kind"] != "ticket.changed" or not isinstance(p.get("set"), dict):
+        return describe(e), []
+    changed = [(k.replace("_", " "), (json.dumps(v, ensure_ascii=False) if not isinstance(v, str) else v or "(empty)"))
+               for k, v in p["set"].items()]
+    return str(p.get("note") or ""), changed
+
+
 def describe(e: dict) -> str:
     p = e["payload"]
     if e["kind"] == "ticket.changed":
@@ -1802,9 +1889,13 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
     old_log = ""
     for e in events:
         e["what"] = describe(e)
+        e["said"], e["changes"] = said_and_changed(e)
         if e["kind"] == "ticket.imported":
             old_log = e["payload"].get("file", {}).get("text", "").partition("## Log")[2].strip()
-    return page(request, "ticket.html", t=t, f=t["fields"], events=events, old_log=old_log, reviews=reviews, review_now=review_now)
+    today = dt.datetime.now(routines.zone()).date()
+    due_said, due_late, _soon = due_words(day_of(t["fields"].get("due")), today)
+    return page(request, "ticket.html", t=t, f=t["fields"], events=events, old_log=old_log, reviews=reviews, review_now=review_now,
+                asked_words=ago_words(day_of(t["fields"].get("asked")), today), due_said=due_said, due_late=due_late)
 
 
 # ---------------------------------------------------------------- talk to a named agent
@@ -2008,7 +2099,7 @@ def waiting_parts(jobs: list[dict], home: str = "", now: dt.datetime | None = No
             return [(f"Waiting for a usage window: {window['waits_window']}. It starts by itself at about "
                      f"{when_words(window['not_before'])}…", "")]
         return [("On hold. It starts again by itself…", "")]
-    return [("Queued. Waiting for a runner to pick it up…", "")]
+    return [("Sent. Waiting for a machine to start on it…", "")]
 
 
 def waiting_line(jobs: list[dict], home: str = "", now: dt.datetime | None = None) -> str:
@@ -2071,7 +2162,9 @@ def shown_as(sender: str, face: str) -> str:
     """How a message's writer is shown in a face's thread. The owner and the agent itself
     are shown as they are. A script or a runner speaking in that thread is shown under the
     face, with the real writer beside it; the stored sender is never changed."""
-    if not face or sender in ("owner", face):
+    if sender == "owner":
+        return "You"                      # the page is his: his own messages are his (0.9.90; until then "owner")
+    if not face or sender == face:
         return sender
     if sender == "console":
         return "the console"
@@ -2187,7 +2280,7 @@ def choices_for(pr) -> list[tuple[str, str]]:
     """(value, label) of what the owner can pick for one message: the agent's own first."""
     own = pr.cli or "claude"
     mine = routing.own_model(own, pr.model)      # a model of another tool in the profile is not its model
-    out = [("", f"{own} · {mine} (its own)" if mine else f"{own} (its own; the model the work calls for)")]
+    out = [("", f"{own} · {mine} (its own)" if mine else f"{own}, best model for the work")]
     out += [(f"{own}:{m}", f"{own} · {m}") for m in MODELS_OFFERED.get(own, ()) if m != mine]
     out += [(t, t) for t in TOOLS_OFFERED if t != own]
     return out
@@ -2798,6 +2891,13 @@ def api_search_open(ref: str, around: int = 6, session: str = "", ctx=Depends(si
 @app.get("/search", response_class=HTMLResponse)
 def search_page(request: Request, q: str = "", where: str = "all", digests: int = 0, _: str = Depends(owner)):
     res = None
+    # A ticket's number alone opens that ticket: "T-0244", "t244", "#244" or "244" (0.9.90). In quotes it is searched for.
+    asked = re.fullmatch(r"\s*#?\s*[tT]?\s*-?\s*0*(\d{1,7})\s*", q)
+    if asked:
+        tid = f"T-{int(asked.group(1)):04d}"
+        with S.pool.connection() as c:
+            if c.execute("select 1 from tickets where id = %s", (tid,)).fetchone():
+                return RedirectResponse(f"/ticket/{tid}", status_code=303)
     if q.strip():
         with S.pool.connection() as c:
             res = run_search(c, "owner", q, where, 12, digests=digests)
@@ -5229,7 +5329,7 @@ def api_gate_check(ctx=Depends(signed)):
 @app.post("/approval/{aid}")
 def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), text: str = Form(""),
                     treat: str = Form(""), back: str = Form(""), _: str = Depends(owner)):
-    """The owner's answer to one request, from "Waiting on me" or from the card in the agent's
+    """The owner's answer to one request, from "Waiting on you" or from the card in the agent's
     thread: the same record, so the two places cannot disagree."""
     text = text.strip()
     back = back if re.fullmatch(r"/talk/[A-Za-z0-9_.-]+(\?t=[0-9a-f]{8})?", back) else "/waiting"
