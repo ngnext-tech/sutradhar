@@ -13,11 +13,9 @@
   <form class="approval" method="post" action="/approval/{{ a.id }}">
     <input type="hidden" name="back" value="{{ back }}">
     <textarea name="text" rows="2" placeholder="Anything to add, in your words (optional)" aria-label="Words for this approval"></textarea>
-    <ul class="given" hidden></ul>
     <div class="acts">
       <button name="action" value="approve" type="submit">{{ "Approve again (2 of 2)" if a.confirmations else "Approve" }}</button>
       <button name="action" value="refuse" type="submit" class="alt">Refuse</button>
-      {% include "_give.html" %}
     </div>
     <details class="morerule"><summary>Change how this kind of action is asked</summary>
     <p class="needs rule"><span>Rule now</span> {{ a.treatment }}</p>

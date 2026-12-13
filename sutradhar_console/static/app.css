@@ -533,3 +533,7 @@ button, .wchip, .give, summary, a.row { touch-action: manipulation; -webkit-tap-
   .wsort { font-size: 0; gap: 0; } .wsort select { font-size: 16px; max-width: 8.6rem; }      /* the word "Sort" gives its room to the marks */
   .bar.plain { min-height: 0; padding-top: calc(0.25rem + env(safe-area-inset-top)); padding-bottom: 0.25rem; }
 }
+.give { display: none; } body.js .give { display: inline-flex; }       /* giving a file needs the page's script: without it the control is not offered */
+.needs, .changes li { overflow-wrap: anywhere; }
+details.wrow[open] > summary .needs { -webkit-line-clamp: unset; }
+.card.proposal[hidden] { display: none; }

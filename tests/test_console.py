@@ -9113,6 +9113,8 @@ def test_a_tickets_number_alone_opens_the_ticket(site):
     assert client.get("/search", params={"q": '"1"'}).status_code == 200
     assert client.get("/search", params={"q": "T-7000"}).status_code == 200           # no such ticket: a search like any other
     assert client.get("/search", params={"q": "1 day"}).status_code == 200            # more than a number: a search
+    for where in ("chats", "files"):                                                  # asked of another place: searched for there
+        assert client.get("/search", params={"q": "1", "where": where}).status_code == 200
 
 
 def test_the_waiting_list_is_one_list_that_can_be_sorted_narrowed_and_answered_with_a_picture(site):
@@ -9136,6 +9138,15 @@ def test_the_waiting_list_is_one_list_that_can_be_sorted_narrowed_and_answered_w
     one = page[page.index('data-ticket="T-7601"'):]
     one = one[:one.index("</details>")]
     assert 'type="file"' in one and 'class="given"' in one and 'href="/ticket/T-7601"' in one and "asked " in one
+    # A day said in other words is shown as written; a ticket whose lane the ledger holds as nothing does not break the page.
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-7604", "ticket.created", {"fields": {
+            **FIELDS, "id": "T-7604", "title": "Row T-7604", "lane": None, "due": "after the supplier confirms"}})
+    odd = client.get("/waiting")
+    assert odd.status_code == 200 and "due after the supplier confirms" in odd.text
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-7604", "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
+                                                                        "note": "made for a test"})
     full = client.get("/ticket/T-7603").text
     assert 'type="file"' in full and "Waiting on you" in full and "late" in full and ">You</span>" in full
     with console.S.pool.connection() as c:                 # these rows are this test's alone
@@ -9165,7 +9176,10 @@ def test_plain_words_for_days_for_kinds_of_action_and_for_a_log_entry(site):
     assert event_words({"text": "seen on the site"}) == "seen on the site"
     words = event_words({"fields": {"id": "T-0009", "title": "Pick a day", "due": "", "evidence": []}})
     assert words == "id: T-0009\ntitle: Pick a day"                                   # no braces, and nothing for an empty field
-    assert event_words({"set": {"next_step": "Call back"}, "note": "He said so"}) == "He said so\nnext step: Call back"
+    assert event_words({"set": {"next_step": "Call back"}, "note": "He said so"}) == "He said so\nnext_step: Call back"
+    # a field's name stays as stored, so what looks like a credential is still masked (the first cut wrote "api key")
+    from sutradhar_memory.search import mask
+    assert "abcd1234efgh5678" not in mask(event_words({"set": {"api_key": "abcd1234efgh5678"}}))
 
 
 def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
@@ -9181,7 +9195,8 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
     card = page[page.index(f'id="approval-{aid}"'):]
     card = card[:card.index("</article>")]
     assert "helper wants to delete files" in card and "needs your yes twice" in card and ">Approve</button>" in card
-    assert 'type="file"' in card and "Change how this kind of action is asked" in card
+    # no control to give a file here: his words on an approval are kept with it and do not go to the step
+    assert 'type="file"' not in card and "Change how this kind of action is asked" in card
     client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
     card = client.get("/waiting").text
     card = card[card.index(f'id="approval-{aid}"'):]

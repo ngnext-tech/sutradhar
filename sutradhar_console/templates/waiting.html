@@ -42,7 +42,7 @@
   <form method="post" action="/waiting/approve">
     <input type="hidden" name="outcome" value="{{ key }}">
     {% for r in rows %}
-    <article class="card proposal" data-ticket="{{ r.id }}">
+    <article class="card proposal" data-ticket="{{ r.id }}" data-lane="{{ r.lane }}" data-urgent="{{ 1 if r.priority == 'urgent' else 0 }}" data-soon="{{ 1 if r.due_soon else 0 }}" data-text="{{ (r.id ~ ' ' ~ r.title ~ ' ' ~ r.needs ~ ' ' ~ r.lane ~ ' ' ~ r.proposal.reason)|lower }}">
       <label><input type="checkbox" name="pick" value="{{ r.id }}:{{ r.seen }}" checked>
         <span class="tid">{{ r.id }}</span> {{ r.title }}{% if r.priority == "urgent" %} <b class="urgent">urgent</b>{% endif %}</label>
       <p class="needs"><span>Why</span> {{ r.proposal.reason }}</p>

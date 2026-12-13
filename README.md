@@ -8,7 +8,7 @@ It runs only the official command-line tools (Claude Code, Codex and Grok Build)
 
 Status: 0.9.90, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
 
-<img src="docs/img/console-waiting.png" alt="The console on a phone: the list of what waits on the owner, with an answer box under each item" width="320">
+<img src="docs/img/console-waiting.png" alt="The console on a phone: the list of what waits on the owner, with marks to narrow it and a sort above; one row is open, with its answer box and the control to give a photo or a file" width="320">
 
 ## Install it with your agent
 

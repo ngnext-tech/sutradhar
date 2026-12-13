@@ -178,7 +178,7 @@
     el.textContent = ""; el.append(out); el.classList.add("done");
   }
   document.querySelectorAll(".md").forEach(formatted);
-  document.querySelectorAll(".needs, .hits .pre, .fields dd, .waitcard").forEach(linkTickets);
+  document.querySelectorAll(".needs, .hits .pre, .fields dd, .waitcard, .changes li").forEach(linkTickets);
 
   // A picture in a message opens over the page, large; Escape, the cross or a click beside it closes it.
   var viewer = null;
@@ -210,7 +210,7 @@
   // pieces as soon as it is chosen, and its path on the server goes into the message.
   function giver(form) {
     var input = form.querySelector(".give input"), list = form.querySelector(".given");
-    if (!input || !list) { return { busy: function () { return false; }, lines: function () { return ""; }, clear: function () {} }; }
+    if (!input || !list) { return { busy: function () { return false; }, failed: function () { return false; }, lines: function () { return ""; }, clear: function () {} }; }
     var items = [], PIECE = 16 * 1024 * 1024;
     function uid() {
       var a = new Uint8Array(12), out = ""; crypto.getRandomValues(a);
@@ -259,7 +259,7 @@
       piece(it, uid(), 0, 0).then(function (j) {
         it.path = j.path; it.size = j.size; it.name = j.name; note.textContent = file.name + " · " + j.size;
         li.classList.add("ready");
-      }).catch(function (e) { li.classList.add("bad"); note.textContent = file.name + " · " + e.message; })
+      }).catch(function (e) { it.bad = true; li.classList.add("bad"); note.textContent = file.name + " · " + e.message; })
         .finally(function () { it.busy = false; li.classList.remove("busy"); });
     }
     function addAll(fl) { for (var i = 0; i < fl.length; i++) { add(fl[i]); } }
@@ -267,6 +267,8 @@
     return {
       real: true, form: form, add: addAll,
       busy: function () { return items.some(function (it) { return it.busy; }); },
+      // a file that was not taken stays in the way until he takes it off: what he meant to send must not go without it
+      failed: function () { return items.some(function (it) { return it.bad; }); },
       lines: function () {
         return items.filter(function (it) { return it.path; })
           .map(function (it) { return "Attached: `" + it.path + "` (" + it.size + ")"; }).join("\n");
@@ -290,7 +292,10 @@
   function nearestGiving() {
     var c = document.getElementById("say") || null;
     if (c && givingForm(c.querySelector(".give"))) { return c; }
-    var open = document.querySelectorAll("details.card[open] form.answer, article.card > form.answer");
+    // a row narrowed out of sight, or one already answered, takes nothing: only what he can see open
+    var open = Array.prototype.filter.call(document.querySelectorAll("details.card[open] form.answer, article.card > form.answer"), function (f) {
+      var c = f.closest(".card"); return !c.hidden && !c.classList.contains("gone") && c.offsetParent !== null;
+    });
     return open.length === 1 && givingForm(open[0].querySelector(".give")) ? open[0] : null;
   }
   function filesOf(dt) { return dt && dt.files && dt.files.length ? dt.files : null; }
@@ -335,6 +340,7 @@
       var action = ev.submitter ? ev.submitter.value : "answer";
       var card = form.closest(".card"), out = form.querySelector(".result"), text = form.elements.text;
       if (given.busy()) { out.hidden = false; out.classList.add("bad"); out.textContent = "A file is still being sent. Wait for it, then press again."; return; }
+      if (given.failed()) { out.hidden = false; out.classList.add("bad"); out.textContent = "A file was not sent. Take it off (the cross on it) or give it again, then press again."; return; }
       var buttons = form.querySelectorAll(".acts > button");
       buttons.forEach(function (b) { b.disabled = true; });
       // One id per submission, kept until it is saved: pressing again after a lost response sends the same one, and
@@ -357,7 +363,7 @@
           : j.said || words[action];
         text.value = "";
         if (action !== "note" && document.getElementById("left")) {
-          card.classList.add("gone");
+          card.classList.add("gone"); document.dispatchEvent(new Event("waiting-changed"));
           var left = document.getElementById("left"); left.textContent = Math.max(0, parseInt(left.textContent, 10) - 1);
           var tab = document.querySelector(".waitrow .n"); if (tab) { tab.textContent = left.textContent; }
         } else if (action !== "note") { location.reload(); }
@@ -371,11 +377,11 @@
   // The waiting list: find by a word or a ticket's number, narrow to one kind, sort. What he chose is kept on this device.
   var filter = document.getElementById("filter"), wlist = document.getElementById("wlist");
   if (filter) {
-    var chips = document.querySelectorAll(".wchip"), wsort = document.getElementById("wsort"), shown = document.getElementById("wshown");
+    var chips = Array.prototype.slice.call(document.querySelectorAll(".wchip")), wsort = document.getElementById("wsort"), shown = document.getElementById("wshown");
     var wappr = document.getElementById("wapprovals"), wprop = document.getElementById("wproposed"), wnone = document.getElementById("wnone");
-    var show = "all", FAR = "9999-12-31";
+    var show = "all", FAR = "9999-12-31", all = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
     try { show = localStorage.getItem("wshow") || "all"; if (wsort) { wsort.value = localStorage.getItem("wsort") || "urgent"; } } catch (e) { /* private mode */ }
-    if (!document.querySelector('.wchip[data-show="' + show.replace(/"/g, "") + '"]')) { show = "all"; }
+    if (!chips.some(function (c) { return c.dataset.show === show; })) { show = "all"; }      // a lane no longer there, or any other word
     if (wsort && !wsort.value) { wsort.value = "urgent"; }
     var keys = {
       urgent: function (d) { return [d.urgent === "1" ? 0 : 1, d.due || FAR, d.asked || FAR, +d.n]; },
@@ -391,14 +397,17 @@
       if (num && new RegExp("\\bt-0*" + num[1] + "\\b").test(text)) { return true; }
       return text.indexOf(q) >= 0;
     }
+    // what a mark narrows to: a ticket, with or without a proposal ("approvals" are the cards, never a ticket)
+    function fits(d, s) { return s === "all" || (s === "urgent" && d.urgent === "1") || (s === "due" && d.soon === "1") || s === "lane:" + d.lane; }
     function wapply() {
       // every row of the page: the standby console draws the same rows under a heading per lane, with no bar
-      var q = filter.value.trim().toLowerCase(), rows = Array.prototype.slice.call(document.querySelectorAll("details.wrow"));
-      var seen = 0, all = rows.length;
+      var q = filter.value.trim().toLowerCase(), rows = all("details.wrow"), narrowed = !!q || show !== "all";
+      var cards = wappr ? all(".card", wappr) : [], props = wprop ? all(".card.proposal", wprop) : [];
+      var live = rows.filter(function (r) { return !r.classList.contains("gone"); }), seen = 0;
       rows.forEach(function (r) {
-        var d = r.dataset, ok = matches(d.text || "", q) && (show === "all" || (show === "urgent" && d.urgent === "1")
-          || (show === "due" && d.soon === "1") || show === "lane:" + d.lane);
-        r.hidden = !ok; if (ok) { seen++; }
+        // one just answered stays where it was, with what became of it, until he narrows or sorts the list
+        var gone = r.classList.contains("gone"), ok = gone ? !narrowed : matches(r.dataset.text || "", q) && fits(r.dataset, show);
+        r.hidden = !ok; if (ok && !gone) { seen++; }
       });
       if (wlist && wsort) {
         var k = keys[wsort.value] || keys.urgent, down = wsort.value === "new";
@@ -406,24 +415,36 @@
           .sort(function (a, b) { return down ? cmp(b.k, a.k) : cmp(a.k, b.k); })
           .forEach(function (x) { wlist.append(x.r); });
       }
-      var cards = wappr ? Array.prototype.slice.call(wappr.querySelectorAll(".card")) : [], aseen = 0;
+      var aseen = 0, pseen = 0;
       cards.forEach(function (c) {
         var ok = (show === "all" || show === "approvals") && matches(c.dataset.text || "", q); c.hidden = !ok; if (ok) { aseen++; }
       });
+      // a proposal narrowed out of sight is not approved with its group: its tick is not sent
+      props.forEach(function (p) {
+        var ok = matches(p.dataset.text || "", q) && fits(p.dataset, show), tick = p.querySelector('input[type="checkbox"]');
+        p.hidden = !ok; if (tick) { tick.disabled = !ok; } if (ok) { pseen++; }
+      });
       if (wappr) { wappr.hidden = !aseen; }
-      if (wprop) { wprop.hidden = show !== "all" || !!q; }
-      if (wlist) { wlist.hidden = !seen; }
-      document.querySelectorAll("details.lane").forEach(function (d) {
-        if (d.closest("#wproposed") || d.classList.contains("answered")) { return; }
-        var any = d.querySelector("details.wrow:not([hidden])");
+      if (wprop) { wprop.hidden = !pseen; }
+      if (wlist) { wlist.hidden = !rows.some(function (r) { return !r.hidden; }); }
+      all("details.lane").forEach(function (d) {
+        if (d.classList.contains("answered")) { return; }
+        var any = d.querySelector("details.wrow:not([hidden]), .card.proposal:not([hidden])");
         d.hidden = !any; if (q && any) { d.open = true; }
       });
-      var narrowed = !!q || show !== "all";
-      if (shown) { shown.hidden = !narrowed; shown.textContent = "Showing " + (seen + aseen) + " of " + (all + cards.length); }
-      if (wnone) { wnone.hidden = !narrowed || seen + aseen > 0; }
-      chips.forEach(function (c) { var on = c.dataset.show === show; c.classList.toggle("on", on); c.setAttribute("aria-pressed", on ? "true" : "false"); });
+      var total = live.length + cards.length + props.length;
+      if (shown) { shown.hidden = !narrowed; shown.textContent = "Showing " + (seen + aseen + pseen) + " of " + total; }
+      if (wnone) { wnone.hidden = !narrowed || seen + aseen + pseen > 0; }
+      // each mark counts what it would show now: a ticket answered a moment ago is no longer counted
+      chips.forEach(function (c) {
+        var s = c.dataset.show, on = s === show, b = c.querySelector("b");
+        var n = s === "approvals" ? cards.length : live.concat(props).filter(function (r) { return fits(r.dataset, s); }).length + (s === "all" ? cards.length : 0);
+        if (b) { b.textContent = n; }
+        c.classList.toggle("on", on); c.setAttribute("aria-pressed", on ? "true" : "false");
+      });
     }
     filter.addEventListener("input", wapply);
+    document.addEventListener("waiting-changed", wapply);
     chips.forEach(function (c) { c.addEventListener("click", function () { show = c.dataset.show; remember("wshow", show); wapply(); }); });
     if (wsort) { wsort.addEventListener("change", function () { remember("wsort", wsort.value); wapply(); }); }
     var wclear = document.getElementById("wclear");
@@ -438,17 +459,10 @@
       }, true);
     }
   }
-  // An approval's own words can carry a picture too: what was given goes with the words when the form is sent.
-  document.addEventListener("submit", function (ev) {
-    var form = ev.target;
-    if (!form.classList || !form.classList.contains("approval") || !givers.has(form)) { return; }
-    var g = givers.get(form);
-    if (g.busy && g.busy()) {
-      ev.preventDefault(); ev.stopPropagation();
-      var out = form.querySelector(".result"); if (out) { out.hidden = false; out.classList.add("bad"); out.textContent = "A file is still being sent. Wait for it, then press again."; }
-      return;
-    }
-    var t = form.elements.text; if (t && g.lines && g.lines()) { t.value = withFiles(t.value, g); g.clear(); }
+  // "From now on" for a kind of action is a choice he sees while he makes it: folded away again, it is taken back.
+  document.addEventListener("toggle", function (ev) {
+    var d = ev.target;
+    if (d.matches && d.matches("details.morerule") && !d.open) { var sel = d.querySelector('select[name="treat"]'); if (sel) { sel.value = ""; } }
   }, true);
 
   // Talk: send without leaving, then watch for the reply.
@@ -531,6 +545,7 @@
       ev.preventDefault();
       var text = say.elements.text, whole = withFiles(text.value, given);
       if (given.busy()) { pending.hidden = false; pending.textContent = "A file is still being sent. Wait for it, then send."; return; }
+      if (given.failed()) { pending.hidden = false; pending.textContent = "A file was not sent. Take it off (the cross on it) or give it again, then send."; return; }
       if (!whole) { return; }
       var b = say.querySelector("button[type=submit]"); b.disabled = true;
       post(say.getAttribute("action"), { text: whole, tool: say.elements.tool ? say.elements.tool.value : "" })

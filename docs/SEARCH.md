@@ -88,6 +88,7 @@ How the rules are set, so that they do not rest on good behaviour alone:
 - **Words:** lower case, every run of other characters a break. So an address, a path or a file name is a run of plain words and is found as an exact phrase, with or without quotes. A plain word of four letters or more also matches words that begin with it. If no place holds every part, the search is run again for any part and says so.
 - **Order of results:** tickets, notes and messages of the ledger, then Sutradhar's own files, then session history. In session history a person's words rank above an agent's, an agent's above a tool's output; recent above old; at most two hits from one session; digests left out unless asked for.
 - **Secrets:** what is shown is masked by pattern (private keys, known token shapes, a value after a word like password or token). The store itself holds what the transcripts hold.
+- **A ticket's number on the console's Search page** (0.9.90): with Everything or Tickets and Talk chosen, a ticket's number alone (`T-0244`, `t244`, `#244`, `244`) opens that ticket when it exists, and nothing is searched. In double quotes, or with another place chosen, it is searched for. `sut search` always searches.
 - **Commands:** `sut search`, `sut search --open c:KEY`; the console's Search page; on the server `python -m sutradhar_memory` (`inventory`, `load`, `docs`, `counts`, `verify`, `corpus-need`, `corpus`, `corpus-unheld`, `corpus-check`, `prompts`, `test`).
 
 ## Status of the stages

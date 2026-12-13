@@ -165,7 +165,8 @@ def event_words(p) -> str:
     said = str(p.get("text") or p.get("note") or "").strip()
     held = p.get("fields") if isinstance(p.get("fields"), dict) else p.get("set") if isinstance(p.get("set"), dict) else None
     if held:
-        lines = [f"{k.replace('_', ' ')}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}"
+        # the field's name as it is stored: the masking of what looks like a credential reads names such as api_key
+        lines = [f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}"
                  for k, v in held.items() if v not in ("", [], {}, None)]
         return "\n".join(([said] if said else []) + lines)
     return said or json.dumps(p, ensure_ascii=False)

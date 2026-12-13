@@ -1167,3 +1167,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the card said "ask twice" in small words under the command and the button said "Approve". He pressed once, took it as given, and the step waited. The page had said "Approved once (1 of 2)" after the press, in the same small line.
 - Wrong model: "the state is on the page"; it was, where nobody looks after pressing a button.
 - Rule: a step that needs more than one press says so before the first, in the card's own body, and after each press the count stands where the eye already is: on the card and on the button.
+
+## 2026-12-13: a field's name made readable, and the masking that read the name stopped seeing it
+
+- Expected: a search result never shows a value that looks like a credential.
+- Happened: to show an event of a ticket as words and not as the stored record, each field was written as "name: value" with the underscores of the name turned into spaces. The masking finds a credential by the word before it (`api_key`, `client_secret`); "api key" is not one of its words, and the value would have been shown. A review found it before release.
+- Wrong model: "this only changes how a line looks". The line was the input of a check further on, and the check reads its shape.
+- Rule: text that passes through a check after it is made (masking, a classifier, a parser) keeps the shape that check reads; make it readable after the check, or teach the check the new shape in the same change, with a test that runs both together.
+
+## 2026-12-13: a control added to a form whose words go nowhere
+
+- Expected: a picture given with an approval is seen by the agent that carries the approved step out.
+- Happened: the control to give a file was put on every form with a text box, the approval card among them. His words on an approval are kept with the approval and are not part of what the step is told; the picture would have been stored and shown to nobody. A review found it; the control was taken off that card.
+- Wrong model: "wherever he writes, he can give a file", applied by the look of the form (it has a box) and not by where the form's words go.
+- Rule: before a way of saying more is added to a form, follow the form's words to whoever acts on them. If nobody does, the form gets no such control, or the words are first given a reader.

@@ -499,12 +499,13 @@ templates.env.filters["machine_words"] = about.machine_words
 
 # What a page says in place of the ledger's own short words (0.9.90). The short word stays in the record and beside it.
 PLAIN_ACTIONS = {
-    "delete.files": "delete files", "delete.temp": "delete temporary files", "delete.container": "remove a container",
+    "delete.files": "delete files", "delete.temp": "delete temporary files", "delete.container": "remove a container or an image",
     "delete.remote": "delete something on another machine or service", "delete.git": "discard work in a repository",
     "delete.data": "delete data", "protect.rules": "change a protected file (rules, settings or the check itself)",
     "production.dns": "change DNS records", "production.service": "stop, start or change a running service",
-    "production.deploy": "change what runs on a machine", "post.public": "publish something in public",
-    "post.message": "send a message to someone", "post.code": "send code to a repository",
+    "production.deploy": "change what runs on a machine",
+    "post.public": "post or send something to other people (a pull request, an issue, a post, a mail)",
+    "post.message": "send a message to someone", "post.code": "send code or a package out (a push, a publish, a release)",
     "trust.folder": "open a session in a folder it has not used before",
 }
 PLAIN_STATUS = {"waiting-owner": "Waiting on you", "waiting-outside": "Waiting on someone else", "open": "In hand",
@@ -556,7 +557,11 @@ def waiting_row(r: dict, today: dt.date) -> dict:
     """A ticket as the waiting list shows it: what the page sorts and filters by, and the words for when."""
     asked, due = day_of(r.get("asked")), day_of(r.get("due"))
     words, late, soon = due_words(due, today)
+    if not due and str(r.get("due") or "").strip():        # a due field in other words ("after the supplier confirms") is shown as written
+        words = "due " + " ".join(str(r["due"]).split())[:60]
     num = re.sub(r"\D", "", str(r["id"]))
+    # a lane, a title or a need the ledger holds as nothing is drawn as nothing: one such ticket must not break the page
+    r = {**r, "lane": str(r.get("lane") or ""), "title": str(r.get("title") or ""), "needs": str(r.get("needs") or "")}
     return {**r, "asked_on": asked.isoformat() if asked else "", "asked_words": ago_words(asked, today),
             "due_on": due.isoformat() if due else "", "due_words": words, "due_late": late, "due_soon": soon,
             "num": int(num) if num else 0}
@@ -841,9 +846,11 @@ def waiting(request: Request, _: str = Depends(owner)):
     # lane, each folded shut, and an answer box open on every ticket).
     far = dt.date.max.isoformat()
     listed = sorted(rows_left, key=lambda r: (r["priority"] != "urgent", r["due_on"] or far, r["asked_on"] or far, r["num"]))
+    # every ticket counts in its area and by its day, one with a proposal too: the marks narrow both lists
     lane_counts: dict[str, int] = {}
-    for r in rows_left:
-        lane_counts[r["lane"]] = lane_counts.get(r["lane"], 0) + 1
+    for r in rows:
+        if r["lane"]:
+            lane_counts[r["lane"]] = lane_counts.get(r["lane"], 0) + 1
     # an urgent ticket with a proposal stands in its group, and still counts as urgent (0.9.89: it left the count)
     urgent_proposed = sum(1 for g in proposed.values() for r in g if r["priority"] == "urgent")
     lanes: dict[str, list] = {}
@@ -868,7 +875,7 @@ def waiting(request: Request, _: str = Depends(owner)):
             more_n = min(more_n, c.execute("select count(distinct ticket_id) as n from events where ticket_id <> all(%s) and "
                                            + APPROVED, (applied, [S.owner.name, S.console.name])).fetchone()["n"])
     return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) + len(approvals),
-                listed=listed, lane_counts=sorted(lane_counts.items()), due_count=sum(1 for r in rows_left if r["due_soon"]),
+                listed=listed, lane_counts=sorted(lane_counts.items()), due_count=sum(1 for r in rows if r["due_soon"]),
                 approvals=approvals, answered=answered, back="/waiting", groups=groups, urgent_count=len(urgent) + urgent_proposed,
                 applied=", ".join(applied) + (f" and {more_n} more" if applied and more_n else ""),
                 skipped=request.query_params.get("skipped", "")[:6000])
@@ -2893,7 +2900,8 @@ def api_search_open(ref: str, around: int = 6, session: str = "", ctx=Depends(si
 def search_page(request: Request, q: str = "", where: str = "all", digests: int = 0, _: str = Depends(owner)):
     res = None
     # A ticket's number alone opens that ticket: "T-0244", "t244", "#244" or "244" (0.9.90). In quotes it is searched for.
-    asked = re.fullmatch(r"\s*#?\s*[tT]?\s*-?\s*0*(\d{1,7})\s*", q)
+    # Only where tickets are searched: with "Session history" or "Sutradhar's files" chosen, the number is searched for there.
+    asked = re.fullmatch(r"\s*#?\s*[tT]?\s*-?\s*0*(\d{1,7})\s*", q) if where in ("all", "ledger") else None
     if asked:
         tid = f"T-{int(asked.group(1)):04d}"
         with S.pool.connection() as c:
