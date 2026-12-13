@@ -8811,9 +8811,16 @@ def test_handed_work_that_fails_wakes_the_chief_before_its_ticket_is_asked(site)
 def test_his_answer_goes_to_whoever_the_ticket_was_last_handed_to(site, monkeypatch):
     """A fix-check of 0.9.89: handed work counted as work on its ticket everywhere but in "who last worked it". An
     agent had worked a ticket; the chief handed it to another with --ticket; that one's work ended and the ticket came
-    back; his Answer went to the first agent, who knew nothing of what the second had done."""
-    client, console, remote, _ = site
-    client.post("/login", data={"password": "a long password"})
+    back; his Answer went to the first agent, who knew nothing of what the second had done.
+
+    (The owner's password is set here where no test before has set it: selected by itself, this test sent its Answer
+    to a console with no password yet, was sent on to the setup page with the same 303 an Answer gives, and failed
+    for want of a job that was never asked for.)"""
+    client, console, remote, root = site
+    code = root / "conf" / "console-setup-code"
+    if code.exists():
+        client.post("/setup", data={"code": code.read_text().strip(), "password": "a long password"})
+    assert client.post("/login", data={"password": "a long password"}).status_code == 303
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_HANDOFF_WAKES_CHIEF", "no")
     ch = _Chain(site, "lead4", second="mender")
     try:
@@ -8835,7 +8842,7 @@ def test_his_answer_goes_to_whoever_the_ticket_was_last_handed_to(site, monkeypa
             assert console.worker_of(c, "T-9813") == "mender", "the agent the ticket was handed to is not who last worked it"
             store.append(c, console.S.console, "T-9813", "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner"}})
         r = client.post("/ticket/T-9813/answer", data={"action": "answer", "text": "Do the rest.", "seen": seen_now(console, "T-9813")})
-        assert r.status_code == 303
+        assert r.status_code == 303 and r.headers["location"] == "/waiting", r.headers     # his Answer, not a page that asks who he is
         with console.S.pool.connection() as c:
             sent = c.execute("select agent from jobs where ticket_id = 'T-9813' and created_by = 'owner' and payload ? 'answer' "
                              "and state = 'queued'").fetchone()

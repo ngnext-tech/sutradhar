@@ -1118,3 +1118,24 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the state file said the Answer goes to "whoever the ticket was last handed to" (it is the chief when the chief had the last turn), and two documents said a full or quiet runner "asks for nothing while it works" beside the paragraph that says it asks for a code review every ten seconds.
 - Wrong model: "a short form of the rule is good enough for the summary"; a summary that drops the exception states another rule.
 - Rule: a sentence that restates a rule elsewhere is checked against the code's own condition, exception included, or it points to the place that states it and says nothing itself.
+
+## 2026-12-13: two bounds measured, and still wide enough for the fault
+
+- Expected: the two timing tests rewritten in the fix-check before fail when their interval is changed (the rule above: "a bound is asserted as a number measured by the test's own clock").
+- Happened: both were measured and both still passed with the reviewer's changed number. The test of the runner's ten seconds measured from when a review was wanted to the sleep in which the test noticed it taken, and allowed fourteen seconds for that: a review wanted six seconds after a look was taken in thirteen with the rest after a look made eighteen seconds. The test of the Windows wait's renewal asked that the request's time move on "by at least 60 s, seen in under 80 s", and passed with the minute made 75 seconds.
+- Wrong model: "a measured number with a little room is a tight bound". The first measured another quantity than the promise (how long one review waited, which depends on when it was wanted, not the time between two looks), and added the observer's own delay to the allowance; the second bounded the interval from below only, with room above for a quarter more.
+- Rule: measure the quantity the sentence promises, at the moment of the event, not where the test happens to notice it. An interval is held from both sides. The room given is what the mechanism itself needs (a rounding, one step of its own loop), stated in the test, and the test is run with the nearest wrong number, not only a far one: here 18 and 13 for the ten seconds, 75 for the minute, each seen to fail in a scratch clone.
+
+## 2026-12-13: a recovery told for its first two times, and an interval told for its good path
+
+- Expected: the sentences added in the fix-check before say what happens to a review a switch stops, and how often a quiet runner asks for one.
+- Happened: "nothing is lost: the review is put back and runs again" is so for the first and second time a job is cut off; the third time the same function gives the job up, the review ends as failed and somebody must ask for it again. "At least every ten seconds" is so while the console answers; after a look the console could not be reached for the runner waits fifteen seconds, and after one it refused, thirty.
+- Wrong model: "I read the line that does it"; the sentence was written from the branch that was in mind, and the other branches of the same statement (the `case when attempts >= 3`, the two `except` of the claim) were on the screen and not read as part of the promise.
+- Rule: before "always", "nothing is lost" or "at least every" is written, every branch of the statement that does the thing is read, and each `except` around it, and the sentence either holds on each or names the one it does not hold on.
+
+## 2026-12-13: a test that passed only after another had set the owner's password
+
+- Expected: a test can be selected by itself.
+- Happened: the test of whom his Answer goes to logged in with a password that only an earlier test of the file sets. Selected alone, the console had no password, the Answer was sent on to the setup page, and the test took that 303 for the 303 an Answer gives; it then failed two lines later for want of a job, which read like a fault in the code. Other tests of that file log in the same way: one more was run alone (the test of the waiting list and his Answer) and fails alike; how many do was not counted. This one is corrected, the others are not.
+- Wrong model: "303 means it was accepted"; a redirect says only that the request was sent somewhere.
+- Rule: a test that takes a redirect for success asserts where it leads. A test sets up what it needs, or fails saying what was missing.

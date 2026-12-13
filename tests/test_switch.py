@@ -222,11 +222,12 @@ class _Stop(BaseException):
 
 
 def _run_the_loop(monkeypatch, tmp_path, jobs=(), sleeps=60, poll="3", on_sleep=None, parallel="2", late=None,
-                  on_claim=None):
+                  on_claim=None, when=None):
     """The runner's own loop (runner.main), run for `sleeps` sleeps against a console that records what it is asked
     for and hands out `jobs` (each to a claim that may take its kind). The clock is made up and moves only when the
     loop sleeps. `late`: a list the test adds jobs to while the loop runs (work that arrives later). `on_claim(n, now)`
-    is called while the runner's n-th request for work is on its way to the console. Returns (the bodies
+    is called while the runner's n-th request for work is on its way to the console. `when`: a list that is given the
+    loop's clock at each request for work, in order. Returns (the bodies
     of its claims, how long each sleep was, the jobs it started, the clock at the end)."""
     import sys
     import threading
@@ -244,6 +245,8 @@ def _run_the_loop(monkeypatch, tmp_path, jobs=(), sleeps=60, poll="3", on_sleep=
             if path != "/api/jobs/claim":
                 return {}
             claims.append(dict(data or {}))
+            if when is not None:
+                when.append(clock[0])
             if on_claim:
                 on_claim(len(claims), clock[0])
             for j in left + (late if late is not None else []):
@@ -304,6 +307,16 @@ def _run_the_loop(monkeypatch, tmp_path, jobs=(), sleeps=60, poll="3", on_sleep=
     return claims, slept, worked, clock[0]
 
 
+_ROUNDING = 0.1     # seconds: what a sum of the made-up clock's steps may differ by; no part of any interval
+
+
+def _apart(when, since):
+    """The longest the loop went without a request for work from `since` on, by its own clock: from `since` to the
+    first request at or after it, and between each two after that."""
+    looks = [t for t in when if t >= since]
+    return max(b - a for a, b in zip([since] + looks, looks)) if looks else float("inf")
+
+
 def test_the_runners_own_loop_takes_only_a_review_while_a_switch_asks(tmp_path, monkeypatch):
     """A review of 0.9.89: the test of the quiet runner called asked_quiet and say_running by themselves, and passed
     with the loop's own guard taken out. This runs the loop. While a switch asks, the runner takes no new job, and
@@ -360,34 +373,42 @@ def test_a_full_runner_with_a_long_poll_takes_the_review_when_a_switch_asks(tmp_
     How soon is measured, by the loop's own clock (a second fix-check: the test took a review claimed at any time in
     its two minutes for "within ten seconds", and passed with the ten seconds made thirty). The second run is the one
     that holds the interval: the review is asked for after the quiet runner has just looked and found none, so it
-    waits for the next look."""
-    soon = runner.RUNNING_EVERY + 2 * runner.LOOK_EVERY     # the interval, and the sleep in which the test sees the claim
+    waits for the next look.
+
+    What is measured is the time between two looks, at the moment each is made (a third fix-check: the test measured
+    from when the review was wanted to the sleep in which it saw it taken, and allowed fourteen seconds for that; a
+    review wanted six seconds after a look was taken in thirteen with the runner's rest after a look that found none
+    made eighteen seconds, and the test passed). No two looks are more than the ten seconds apart, and nothing is
+    allowed on top but the rounding of the clock."""
 
     def run(folder, switch_at, review_at):
         folder.mkdir()
-        late, at = [], {}
+        late, at, when = [], {}, []
 
         def on_sleep(n, now):
             if n == switch_at:              # a switch of the machine begins
                 (folder / runner.QUIET_FILE).write_text(json.dumps({"until": now + 7200}), encoding="utf-8")
+                at["asked"] = now
             if n == review_at:              # the builder wants its review
                 late.append({"id": "r1", "kind": "codereview", "agent": "helper"})
                 at["wanted"] = now
-            elif "wanted" in at and not late:
-                at.setdefault("taken", now)
 
         claims, _, worked, end = _run_the_loop(monkeypatch, folder, jobs=[{"id": "j1", "kind": "call", "agent": "helper"}],
-                                               poll="3600", parallel="1", on_sleep=on_sleep, late=late)
+                                               poll="3600", parallel="1", on_sleep=on_sleep, late=late, when=when)
         assert worked == ["j1", "r1"], f"the review was not taken in {end - at['wanted']:.0f} s: {claims}"
         assert "only" not in claims[0] and all(b.get("only") == "codereview" for b in claims[1:])
-        return at["taken"] - at["wanted"]
+        # (the last look is the one that took the review: while it runs the runner asks for no other)
+        return _apart(when, at["asked"]), when[-1] - at["wanted"], len([t for t in when if t >= at["asked"]])
 
     # mid-poll, both in one moment: the far-off time of the last look is not kept
-    took = run(tmp_path / "a", 5, 5)
-    assert took <= soon, f"the review waited {took:.0f} s for a runner that a switch had asked"
+    apart, took, looks = run(tmp_path / "a", 5, 5)
+    assert looks == 1 and apart <= _ROUNDING, f"a runner that a switch had asked looked for a review only {apart:.1f} s later"
+    assert took <= _ROUNDING, f"the review waited {took:.1f} s for a runner that a switch had asked"
     # the switch first; the runner looks at once and finds no review; then the builder asks for one
-    took = run(tmp_path / "b", 5, 8)
-    assert took <= soon, f"a quiet runner let a review wait {took:.0f} s, more than its ten seconds"
+    apart, took, looks = run(tmp_path / "b", 5, 8)
+    assert looks == 2, f"{looks} looks: the run was to hold one look that found none and the next that took the review"
+    assert apart <= runner.RUNNING_EVERY + _ROUNDING, f"a quiet runner went {apart:.1f} s without a look, more than its ten seconds"
+    assert took <= runner.RUNNING_EVERY + _ROUNDING, f"a quiet runner let a review wait {took:.1f} s, more than its ten seconds"
 
 
 def test_a_switch_that_begins_while_the_runner_asks_is_acted_on_at_once(tmp_path, monkeypatch):
@@ -395,26 +416,36 @@ def test_a_switch_that_begins_while_the_runner_asks_is_acted_on_at_once(tmp_path
     request while that question was on its way, and the answer was "none". The loop still held "no switch asks" and
     went to rest for the hour; the rest took its own first look, which already saw the request, as where it started,
     saw no change after it, and slept the hour: longer than the switch waits, with the builder's review untaken. The
-    rest is told what the loop last acted on, and ends at its first look when that is no longer so."""
-    quiet, late, at = tmp_path / runner.QUIET_FILE, [], {}
+    rest is told what the loop last acted on, and ends at its first look when that is no longer so.
+
+    The review is wanted only after the quiet runner's next look has found none, so the run holds both intervals: from
+    the look the switch began in to the next, and from that one to the look that takes the review. Each is measured
+    between the looks themselves and held to the ten seconds, with nothing on top but the clock's rounding (a third
+    fix-check: measured from the wanting to the sleep in which the test saw the taking, with fourteen seconds allowed,
+    it passed with the rest after a look that found none made eighteen seconds)."""
+    quiet, late, at, when = tmp_path / runner.QUIET_FILE, [], {}, []
 
     def on_claim(n, now):
         if n == 2:                          # the full runner's look for a review is on its way: a switch begins
             quiet.write_text(json.dumps({"until": now + 7200}), encoding="utf-8")
+        if n == 3:                          # the quiet runner's next look, which finds none; after it the builder
+            at["after"] = True              # wants its review
 
     def on_sleep(n, now):
-        if n == 3:                          # a little later the builder wants its review
+        if at.pop("after", False):
             late.append({"id": "r1", "kind": "codereview", "agent": "helper"})
             at["wanted"] = now
-        elif "wanted" in at and not late:
-            at.setdefault("taken", now)
 
     claims, slept, worked, end = _run_the_loop(monkeypatch, tmp_path, jobs=[{"id": "j1", "kind": "call", "agent": "helper"}],
-                                               poll="3600", parallel="1", on_sleep=on_sleep, on_claim=on_claim, late=late)
+                                               poll="3600", parallel="1", on_sleep=on_sleep, on_claim=on_claim, late=late,
+                                               when=when)
     assert "only" not in claims[0] and claims[1].get("only") == "codereview"
     assert worked == ["j1", "r1"], f"the runner slept on through a switch's request: {len(claims)} claims in {sum(slept):.0f} s"
-    took = at["taken"] - at["wanted"]
-    assert took <= runner.RUNNING_EVERY + 2 * runner.LOOK_EVERY, f"the review waited {took:.0f} s"
+    assert len(when) == 4, f"{len(when)} looks: the run was to hold the switch's, one that found none, and the one that took the review"
+    apart = _apart(when, when[1])
+    assert apart <= runner.RUNNING_EVERY + _ROUNDING, f"a quiet runner went {apart:.1f} s without a look, more than its ten seconds"
+    took = when[-1] - at["wanted"]
+    assert took <= runner.RUNNING_EVERY + _ROUNDING, f"the review waited {took:.1f} s"
 
 
 def _a_runner_beside(state, stop, saw, jobs=()):
@@ -636,7 +667,13 @@ def test_the_windows_wait_writes_its_request_again_every_minute(tmp_path, monkey
     """A second fix-check of 0.9.89: no test ran the ordinary branch, the request written again once a minute while
     the wait is awake (the tests above run only the one that finds it already run out). The minute is the script's
     own, so this test takes a little over a minute: a runner holding another job answers, the wait goes on, and the
-    request's time must move on by the minute that passed."""
+    request's time must move on by the minute that passed.
+
+    By the minute, and not by more (a third fix-check: "at least 60 s on, in under 80 s" passed with the script's
+    minute made 75 seconds). The request's time is the moment the script wrote it plus a fixed length, so how far it
+    moved is the time between the two writings by the script's own clock. The script looks once at each read, a
+    second apart here: the second writing is due 60 to 61 seconds after the first, and four more are allowed for a
+    busy machine, no more."""
     import threading
     import time
     stop, saw = threading.Event(), []
@@ -669,8 +706,10 @@ def test_the_windows_wait_writes_its_request_again_every_minute(tmp_path, monkey
             p.kill()
         out = p.communicate(timeout=30)[0]
     assert going, f"the wait ended while another job ran: {out}"
-    assert again >= first + 60, f"the request was not written again in {took:.0f} s of waiting: {out}"
-    assert took < 80, f"the request was written again only after {took:.0f} s"
+    assert again != first, f"the request was not written again in {took:.0f} s of waiting: {out}"
+    moved = again - first
+    assert 60 <= moved <= 65, f"the request was written again {moved:.0f} s after the first, not once a minute: {out}"
+    assert took < 70, f"the request was written again only after {took:.0f} s"
 
 
 def test_the_windows_switch_waits_for_the_runner_before_it_changes_anything():
