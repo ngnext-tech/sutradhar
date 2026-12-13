@@ -157,19 +157,22 @@ def chats(c, parts, tq, limit, since=None, until=None, tool="", folder="", sessi
 
 
 def event_words(p) -> str:
-    """What an event of a ticket says, as a person reads it: its words when it has words; for an event that only
-    made or changed the ticket, each field with what it holds (until 0.9.90 the stored record itself was shown,
-    braces and quotes and all). A field's name stands as it is stored and its value right after a colon: that is the
-    shape `mask` reads (`api_key: ...`), the same it read in the stored record. `mask` itself is as it was."""
+    """What a search hit shows of an event of a ticket. An event with words (a note, a change with its note) is
+    shown by those words alone, as it always was. One with none (the ticket's making, a change without a note) was
+    shown as the stored record, braces and quotes and all; since 0.9.90 it is shown field by field, `name: value`.
+    Each field is masked by itself before the lines are joined: in the stored record a value ended at its quote, and
+    a word like "token" at the end of one field could not take the next field's name for its value; side by side as
+    plain lines it could, and the value after that name was then shown (reviews of 0.9.90)."""
     if not isinstance(p, dict):
         return str(p)
-    said = str(p.get("text") or p.get("note") or "").strip()
+    said = str(p.get("text") or p.get("note") or "")
+    if said:
+        return said
     held = p.get("fields") if isinstance(p.get("fields"), dict) else p.get("set") if isinstance(p.get("set"), dict) else None
     if held:
-        lines = [f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}"
-                 for k, v in held.items() if v not in ("", [], {}, None)]
-        return "\n".join(([said] if said else []) + lines)
-    return said or json.dumps(p, ensure_ascii=False)
+        return "\n".join(mask(f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}")
+                         for k, v in held.items() if v not in ("", [], {}, None))
+    return json.dumps(p, ensure_ascii=False)
 
 
 def ledger(c, parts, tq, limit) -> list[dict]:

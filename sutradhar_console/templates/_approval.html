@@ -2,7 +2,9 @@
 <article class="card approvalcard {{ 'urgent' if a.state == 'pending' else 'decided' }}" id="approval-{{ a.id }}" data-approval="{{ a.id }}" data-stamp="{{ a.state }}-{{ a.confirmations }}" data-text="{{ (a.requested_by ~ ' ' ~ a.action_type ~ ' ' ~ (a.action_type | plain_action) ~ ' ' ~ (a.detail.command if a.detail.command else a.summary))|lower }}">
   <h3>{{ a.requested_by }} {{ 'wants to' if a.state == 'pending' else 'asked to' }} {{ a.action_type | plain_action }} <span class="kind" title="The kind of action, as the rules name it">{{ a.action_type }}</span></h3>
   <pre class="oldlog">{{ a.detail.command if a.detail.command else a.summary }}</pre>
-  {% if not a.detail.command and (a.detail.input or a.detail.paths) %}<p class="whole">This line is cut short. <a href="/approval/{{ a.id }}/whole">Read all of what it asks to do</a> before you answer.</p>{% endif %}
+  {# the command is shown whole; anything else the record holds (an input, paths, a path) stands on a page of its own #}
+  {% set more = a.detail is mapping and (not a.detail.command or (a.detail.keys() | reject("in", ["tool", "command"]) | list)) %}
+  {% if more %}<p class="whole">{% if not a.detail.command and a.summary | length >= 160 %}This line is cut short. {% endif %}<a href="/approval/{{ a.id }}/whole">Read all of what it asks to do</a>{% if not a.detail.command and a.summary | length >= 160 %} before you answer{% endif %}.</p>{% endif %}
   {% if a.state == 'pending' %}
   {% if a.needed == 2 %}<p class="twice{{ ' half' if a.confirmations == 1 }}" role="status"><span class="pips" aria-hidden="true"><i class="{{ 'on' if a.confirmations >= 1 }}"></i><i></i></span>{% if a.confirmations == 1 %}<b>Approved once (1 of 2). Approve again to let it run.</b>{% else %}This kind of action needs your yes twice: press Approve, then Approve again.{% endif %}</p>{% endif %}
   {% if a.first_of_type %}<p class="needs rule">This is the first time this kind of action has come up.</p>{% endif %}

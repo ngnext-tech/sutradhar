@@ -5346,8 +5346,8 @@ def approval_whole(request: Request, aid: uuid.UUID, _: str = Depends(owner)):
         a = c.execute("select id, requested_by, action_type, summary, detail, state from approvals where id = %s", (aid,)).fetchone()
     if not a:
         raise HTTPException(404, "no such request")
-    d = a["detail"] if isinstance(a["detail"], dict) else {}
-    return page(request, "approval_whole.html", a=a, what=d.get("command") or d.get("input") or d.get("paths") or d or a["summary"])
+    # the whole record of the action, as the step it lets through is given it: no part is chosen, so none is left out
+    return page(request, "approval_whole.html", a=a, what=a["detail"] if a["detail"] not in (None, "", {}) else a["summary"])
 
 
 @app.post("/approval/{aid}")

@@ -407,6 +407,10 @@
     var show = "all", FAR = "9999-12-31", all = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
     try { show = localStorage.getItem("wshow") || "all"; if (wsort) { wsort.value = localStorage.getItem("wsort") || "urgent"; } } catch (e) { /* private mode */ }
     if (!chips.some(function (c) { return c.dataset.show === show; })) { show = "all"; }      // a lane no longer there, or any other word
+    // he came for one card or one row (a link from a thread, from the page of an approval): a mark kept from an earlier
+    // visit must not hide it
+    var aimed = /^#[A-Za-z][\w-]*$/.test(location.hash) ? document.getElementById(location.hash.slice(1)) : null;
+    if (aimed) { show = "all"; }
     if (wsort && !wsort.value) { wsort.value = "urgent"; }
     var keys = {
       urgent: function (d) { return [d.urgent === "1" ? 0 : 1, d.due || FAR, d.asked || FAR, +d.n]; },
@@ -496,6 +500,7 @@
     var wclear = document.getElementById("wclear");
     if (wclear) { wclear.addEventListener("click", function () { filter.value = ""; show = "all"; remember("wshow", show); wapply(); }); }
     wapply();
+    if (aimed && !aimed.hidden) { aimed.scrollIntoView({ block: "center" }); }
     // A row opened is a row to answer: the cursor goes to its box (where there is a keyboard; a phone's would cover the row).
     if (wlist) {
       wlist.addEventListener("toggle", function (ev) {

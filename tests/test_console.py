@@ -9184,18 +9184,38 @@ def test_plain_words_for_days_for_kinds_of_action_and_for_a_log_entry(site):
     assert event_words({"text": "seen on the site"}) == "seen on the site"
     words = event_words({"fields": {"id": "T-0009", "title": "Pick a day", "due": "", "evidence": []}})
     assert words == "id: T-0009\ntitle: Pick a day"                                   # no braces, and nothing for an empty field
-    assert event_words({"set": {"next_step": "Call back"}, "note": "He said so"}) == "He said so\nnext_step: Call back"
-    # A field's name stands as it is stored and its value right after a colon: the shape the masking read in the stored
-    # record. The masking itself (search.mask) is not changed by 0.9.90: the first cut of this release wrote "api key",
-    # which it does not read, and four attempts to make it read more showed, each, something it had hidden.
+    assert event_words({"set": {"next_step": "Call back"}, "note": "He said so"}) == "He said so"        # its words alone, as before
+    assert event_words({"set": {"next_step": "Call back"}}) == "next_step: Call back"
+    # What a search hit shows of an event hides whatever the released version hid of it. That version showed an event
+    # with words by its words alone, and one without as the stored record; `mask` itself is not changed by 0.9.90.
     from sutradhar_memory.search import mask
     V = "abcd1234efgh5678"
-    for name in ("api_key", "password", "token", "secret", "client_secret", "private_key", "authorization"):
-        assert V not in mask(event_words({"set": {name: V}})), name
-        assert V not in mask(event_words({"fields": {"title": "x", name: V}})), name
-    both = mask(event_words({"note": "Rotate it", "set": {"password": V, "token": "ijklmnop5678"}}))
-    assert V not in both and "ijklmnop5678" not in both
+
+    def before(p):                                       # the released rendering of an event, masked
+        return mask(str(p.get("text") or p.get("note") or "") or json.dumps(p))
+    assert event_words({"note": "Rotate token", "set": {"password": V}}) == "Rotate token"      # the words alone, as before
+    for name in ("api_key", "password", "token", "secret", "client_secret", "private_key", "authorization", "x-token"):
+        for p in ({"set": {name: V}}, {"fields": {"title": "Rotate token", name: V}}, {"fields": {name: V, "lane": "secret"}},
+                  {"set": {"next_step": "see the bearer", name: V, "status": "open"}}):
+            assert V not in before(p) and V not in mask(event_words(p)), (name, p)
+    two = mask(event_words({"set": {"password": V, "token": "ijklmnop5678"}}))
+    assert V not in two and "ijklmnop5678" not in two
     assert mask(event_words({"set": {"next_step": "see the token page"}})) == "next_step: see the token page"
+    # and over made-up events, the same every run: a value the released rendering hid is hidden now
+    import random
+    rnd = random.Random(990)
+    names = ["title", "next_step", "password", "token", "secret", "api_key", "bearer", "authorization", "client_secret", "x-token",
+             "access_token", "DB_PASSWORD", "lane", "status", "due"]
+    values = ["Zq1wX2eC3rV4", "Password@2026x", "secret_AbCdEf123456", "token-abcd1234efgh", "Kx9#mm2LpQ7!", "Rotate token", "see the bearer",
+              "password", "open", "the secret Yy8uU7tT6rR5", "token Hh5gG4fF3dD2", "a, b; c"]
+    secrets_ = ["Zq1wX2eC3rV4", "Password@2026x", "secret_AbCdEf123456", "token-abcd1234efgh", "Kx9#mm2LpQ7!", "Yy8uU7tT6rR5", "Hh5gG4fF3dD2"]
+    for _ in range(3000):
+        held = {rnd.choice(names): rnd.choice(values) for _ in range(rnd.randint(1, 5))}
+        p = {rnd.choice(["fields", "set"]): held}
+        was, now = before(p), mask(event_words(p))
+        for value in secrets_:
+            if value in json.dumps(p) and value not in was:
+                assert value not in now, (p, was, now)
 
 
 def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
@@ -9246,8 +9266,31 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
     shown = shown[shown.index(f'id="approval-{sent}"'):]
     shown = shown[:shown.index("</article>")]
     assert "someone@example.test" not in summary3 and f'href="/approval/{sent}/whole"' in shown and len(shown) < 6000
+    assert "This line is cut short" in shown
     whole = client.get(f"/approval/{sent}/whole")
     assert whole.status_code == 200 and "someone@example.test" in whole.text and "x" * 40000 in whole.text
+    # The page holds the whole record, whatever parts it has: nothing is chosen, so nothing is left out. A request
+    # with a command and more beside it leads there too; a short one is not said to be cut; a path is a part like any.
+    helper_api = Via(client, remote["helper"])
+    for detail, must in (({"tool": "x", "input": {"to": "a@example.test"}, "paths": ["/srv/one", "/srv/two"]}, ["a@example.test", "/srv/two"]),
+                         ({"tool": "Bash", "command": "rm -rf site/whole-test", "input": {"also": "this-too"}}, ["this-too"]),
+                         ({"tool": "Edit", "path": "/srv/" + "d/" * 120 + "rules.md"}, ["d/" * 120 + "rules.md"])):
+        odd = helper_api.call("POST", "/api/gate/check", {"type": "delete.files", "summary": json.dumps(detail)[:160], "detail": detail,
+                                                           "fingerprint": secrets.token_hex(32)})["approval"]
+        card_now = client.get("/waiting").text
+        card_now = card_now[card_now.index(f'id="approval-{odd}"'):]
+        card_now = card_now[:card_now.index("</article>")]
+        assert f'href="/approval/{odd}/whole"' in card_now, detail
+        page_now = client.get(f"/approval/{odd}/whole").text
+        assert all(m in page_now for m in must), detail
+        client.post(f"/approval/{odd}", data={"action": "refuse", "text": "", "treat": ""})
+    plain = helper_api.call("POST", "/api/gate/check", {"type": "post.message", "summary": 'send: {"to": "a@example.test"}',
+                                                         "detail": {"tool": "send", "input": {"to": "a@example.test"}},
+                                                         "fingerprint": secrets.token_hex(32)})["approval"]
+    short = client.get("/waiting").text
+    short = short[short.index(f'id="approval-{plain}"'):]
+    assert "This line is cut short" not in short[:short.index("</article>")]
+    client.post(f"/approval/{plain}", data={"action": "refuse", "text": "", "treat": ""})
     assert client.get(f"/approval/{uuid.uuid4()}/whole").status_code == 404
     client.post(f"/approval/{sent}", data={"action": "refuse", "text": "", "treat": ""})
     # In a thread the press is answered in words, so a page from before this release frees its buttons and says why.
