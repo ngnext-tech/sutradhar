@@ -52,6 +52,9 @@ APP="$HOME_DIR/app" VENV="$HOME_DIR/venv" BACKUPS="$HOME_DIR/backups"
 DB="${NG_NEXT_SUTRADHAR_DB:-sutradhar}" PORT="${NG_NEXT_SUTRADHAR_PORT:-8747}"
 export NG_NEXT_SUTRADHAR_DB="$DB"         # the migration reads the same database the check and the dump read
 umask 077                                  # the dump holds every ticket and message: for this user only
+# where the console answers: the address it listens on (its service says), or this machine for 0.0.0.0
+HOST="${NG_NEXT_SUTRADHAR_HOST:-$(systemctl cat sutradhar-console 2> /dev/null | grep -o -- '--host [^ ]*' | head -n 1 | cut -d' ' -f2)}"
+case "$HOST" in ""|0.0.0.0) HOST=127.0.0.1 ;; esac
 STATE="${NG_NEXT_SUTRADHAR_STATE:-$HOME/.local/state/sutradhar}"      # where the runner looks for the note it reports
 SHORT=$(printf %.12s "$COMMIT")
 LOGF="$STATE/switch-$SHORT.log"
@@ -110,7 +113,7 @@ back() { say "STOPPED: $1; the checkout goes back to $BEFORE and the runner star
            say "STOPPED HARD: the checkout could not move back to $BEFORE; the runner stays stopped"; exit 9; fi
          sudo -n systemctl start sutradhar-runner; exit "$2"; }
 mkdir -p "$BACKUPS" || back "the backups folder cannot be made" 4
-DUMP="$BACKUPS/before-$SHORT.dump"
+DUMP="$BACKUPS/before-$SHORT-$(date +%Y%m%d-%H%M%S).dump"     # a new one each try: an earlier dump is never overwritten
 (cd / && sudo -n -u postgres pg_dump -Fc "$DB") > "$DUMP.tmp" || back "the database dump failed" 4
 pg_restore --list "$DUMP.tmp" > /dev/null || back "the dump cannot be read back" 4
 mv "$DUMP.tmp" "$DUMP" || back "the dump cannot be kept" 4
@@ -138,7 +141,7 @@ fi
 sudo -n systemctl restart sutradhar-console
 n=0; code=""
 while [ $n -lt 60 ]; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/health" || true)
+  code=$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' "http://$HOST:$PORT/api/health" || true)
   [ "$code" = "200" ] && break
   n=$((n + 1)); sleep 0.5
 done
@@ -146,7 +149,7 @@ if [ "$code" != "200" ]; then
   say "STOPPED: the console does not answer 200 after the restart (last: ${code:-nothing}); the runner stays stopped"
   exit 7
 fi
-say "console: $(curl -s "http://127.0.0.1:$PORT/api/health")"
+say "console: $(curl -s --max-time 5 "http://$HOST:$PORT/api/health")"
 sudo -n systemctl start sutradhar-runner
 for svc in sutradhar-console sutradhar-runner; do
   st=$(systemctl is-active "$svc" || true)

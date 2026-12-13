@@ -1596,7 +1596,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                                    "cli": pr.cli, "model": pr.model, "cwd": cwd})
     env = adapters.child_env({
         "NG_NEXT_SUTRADHAR_WRITER": agent, "NG_NEXT_SUTRADHAR_URL": api.url, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable,
-        "NG_NEXT_SUTRADHAR_JOB": jid, "NG_NEXT_SUTRADHAR_RUN": rid, "NG_NEXT_SUTRADHAR_THREAD": str(p.get("thread") or ""),
+        "NG_NEXT_SUTRADHAR_JOB": jid, "NG_NEXT_SUTRADHAR_RUN": rid, "NG_NEXT_SUTRADHAR_THREAD": str(p.get("thread") or p.get("reply_thread") or ""),
         "PYTHONPATH": adapters.py_path(str(REPO)),
         "PATH": str(REPO / "bin") + os.pathsep + os.environ.get("PATH", ""),
     })

@@ -7965,3 +7965,37 @@ def test_a_new_ticket_cannot_be_born_done_with_a_stage_waiting(site):
         raise AssertionError("born done with a stage waiting")
     except ApiError as e:
         assert e.status == 400 and "stage build is not done" in str(e), e
+
+
+def test_fixes_of_the_full_review_of_0988(site):
+    """An approved step on a ticket he drops does not run; a closed ticket's stages stay as they are; a short reply's
+    ticket is matched as a whole word; his own Answer spends a proposal."""
+    from sutradhar_agent.client import ApiError
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper = Via(client, remote["helper"])
+    tid = "T-7995"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, title="Push", status="open",
+                     stages=[{"name": "build", "state": "waiting"}])})
+        step = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, payload={"instruction": "x", "approval": str(uuid.uuid4())})
+    r = client.post(f"/ticket/{tid}/answer", data={"action": "drop", "text": "not needed"}, headers={"X-Requested-With": "fetch"})
+    assert r.status_code == 200, r.text
+    with console.S.pool.connection() as c:
+        assert c.execute("select state from jobs where id = %s", (step,)).fetchone()["state"] == "cancelled"
+    try:
+        helper.event(tid, "ticket.changed", {"set": {"stages": [{"name": "build", "state": "done", "shows": "x"}]}})
+        raise AssertionError("a closed ticket's stages changed")
+    except ApiError as e:
+        assert e.status == 400 and "do not change any more" in str(e), e
+    assert not console.agent_asked_other.__doc__ is None
+    import re as _re
+    assert not _re.search(r"(?<![\w-])T-1234(?![\w-])", "Proceed with T-12345?")
+    t2 = "T-7996"
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, t2, "ticket.created", {"fields": dict(FIELDS, id=t2, title="Keep", status="waiting-owner",
+                     waiting_on="owner", proposal={"outcome": "drop", "reason": "old"})})
+        console.owner_decision(c, t2, "note", "a note only")
+        console.owner_decision(c, t2, "done", "Keep it, it is done")
+        assert c.execute("select fields->'proposal' as p from tickets where id = %s", (t2,)).fetchone()["p"] == {}

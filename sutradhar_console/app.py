@@ -765,9 +765,15 @@ def waiting(request: Request, _: str = Depends(owner)):
         if r["priority"] != "urgent":
             lanes.setdefault(r["lane"], []).append(r)
     groups = [(k, PROPOSALS[k], proposed[k]) for k in PROPOSALS if proposed.get(k)]
+    # the notice says only what the ledger shows he did in the last minutes: an address cannot make it claim more
+    said = [x.strip() for x in request.query_params.get("applied", "").split(",") if re.fullmatch(r"T-\d{4,}", x.strip())]
+    with S.pool.connection() as c:
+        applied = [x for x in said if c.execute("select 1 from events where ticket_id = %s and writer = %s and "
+                                                 "recorded_at > now() - interval '10 minutes' limit 1",
+                                                 (x, S.owner.name)).fetchone()]
     return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) + len(approvals),
                 approvals=approvals, answered=answered, back="/waiting", groups=groups,
-                applied=request.query_params.get("applied", ""), skipped=request.query_params.get("skipped", ""))
+                applied=", ".join(applied), skipped=request.query_params.get("skipped", "")[:6000])
 
 
 @app.post("/waiting/approve")
@@ -873,6 +879,8 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
         kind, payload = decisions.owner_change(t["fields"], action, text)
     except ValueError as err:
         raise HTTPException(400, str(err))
+    if payload.get("set") is not None and (t["fields"].get("proposal") or {}):
+        payload["set"]["proposal"] = {}     # his own decision spends any proposal for the ticket (a review of 0.9.88)
     if also and payload.get("set") is not None:
         payload["set"].update(also)     # fields the console changes with his decision, in the same signed event
     if sub and payload.get("via") == "answer":
@@ -946,7 +954,7 @@ def apply_proposal(c: psycopg.Connection, tid: str, seq: int, outcome: str) -> s
         text = f"Yes, as recommended: {prop['recommendation']} (approved from the proposal: {reason})"
         # his Answer, signed against the version he saw, spends the proposal in the same event
         e = owner_decision(c, tid, "answer", text, seen=seq, also={"proposal": {}})
-        answer_starts_work(c, tid, e["seq"], text)
+        answer_starts_work(c, tid, e["seq"], text, go=True)
     return ""
 
 
@@ -964,6 +972,9 @@ def stages_refused(c: psycopg.Connection, tid: str, change: dict) -> str:
             isinstance(s, dict) and 0 < len(str(s.get("name") or "").strip()) <= 60 and s.get("state") in STAGE_STATES
             for s in new):
         return f"{tid}: stages are a list of at most 30, each with a name and a state ({', '.join(STAGE_STATES)})"
+    st = ((cur or {}).get("fields") or {}).get("status") if cur else None
+    if "stages" in change and st in ("done", "dropped") and change["stages"] != had:
+        return f"{tid} is {st}: its stages do not change any more"
     names = [" ".join(str(s.get("name")).split()).lower() for s in new]
     if len(set(names)) != len(names):
         return f"{tid}: each stage has its own name"
@@ -1044,6 +1055,15 @@ def closed_stops_answers(c: psycopg.Connection, tid: str | None = None) -> int:
     for r in rows:
         store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": f"Job {str(r['id'])[:8]} for {r['agent']}, from "
                      f"his answer, was waiting to run and will not: the ticket is {r['status']}.", "job": str(r["id"])})
+    # a step he approved for work on a ticket that is closed since does not run either (a review of 0.9.88)
+    steps = c.execute("update jobs j set state = 'cancelled', finished_at = now() from tickets t "
+                      "where j.state = 'queued' and j.payload ? 'approval' and t.id = j.ticket_id "
+                      "and t.status in ('done', 'dropped') and (%s::text is null or j.ticket_id = %s) "
+                      "returning j.id, j.ticket_id, t.status", (tid, tid)).fetchall()
+    for r in steps:
+        store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": f"Step {str(r['id'])[:8]}, which he approved, "
+                     f"was waiting to run and will not: the ticket is {r['status']}.", "job": str(r["id"])})
+    rows = rows + steps
     return len(rows) + closed_unbinds_replies(c, tid)
 
 
@@ -1139,7 +1159,7 @@ def work_waiting(c: psycopg.Connection, tid: str, but: uuid.UUID | None = None, 
                       "tid": tid, "bound": Jsonb([{"id": tid}])}).fetchone()
 
 
-def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> dict:
+def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str, go: bool = False) -> dict:
     """His answer on a ticket is sent on to an agent who acts on it, as one job that carries the ticket; the ticket's
     log says to whom. What the page tells him is in "said". Nothing is sent when the setting says no. When work on the
     ticket is already waiting to start (the same answer sent twice, a second tab), that work reads his words in the
@@ -1157,7 +1177,9 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str) -> 
     # or one held for a limit, may have done part of its work: it is never replaced, and the new answer gets its own
     # job (which comes back to him if that work changes the ticket first). Other work waiting on the ticket (an agent's
     # call) keeps its own instruction and does not take his answer.
-    mine = {"seq": seq, "text": text.strip(), "question": bool(settings.questions_answer_first() and questions.asks(text))}
+    # (go: his approval of a recommendation is a go-ahead, whatever its quoted words hold, a "?" included)
+    mine = {"seq": seq, "text": text.strip(),
+            "question": bool(not go and settings.questions_answer_first() and questions.asks(text))}
     # Only answers of the same kind go together: a question is never carried into a job that writes, nor a go-ahead
     # into one that only answers.
     waiting = c.execute("select id, payload from jobs where state = 'queued' and created_by = 'owner' and ticket_id = %s "
@@ -1798,7 +1820,7 @@ def agent_asked_other(c: psycopg.Connection, agent: str, thread: str, mid: uuid.
         said = str(json.loads(last["body"]).get("text") or "")
     except (ValueError, TypeError, AttributeError):
         said = str(last["body"] or "")
-    return questions.asks(said) and not any(p["id"] in said for p in pending)
+    return questions.asks(said) and not any(re.search(rf"(?<![\w-]){re.escape(p['id'])}(?![\w-])", said) for p in pending)
 
 
 def pending_for(c: psycopg.Connection, agent: str) -> list[dict]:
@@ -4522,9 +4544,9 @@ def handed_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict)
         return None
     j = c.execute("select agent, payload from jobs where id = %s", (jid,)).fetchone()
     h = (j["payload"] or {}).get("handoff") if j else None
-    if not isinstance(h, dict) or not h.get("by") or not h.get("from"):
+    if not isinstance(h, dict) or not h.get("by"):
         return None
-    chief, src = str(h["by"]), str(h["from"])
+    chief, src = str(h["by"]), str(h.get("from") or f"agent/{h['by']}")      # else the chief's own first thread
     m = THREAD_NAME.fullmatch(src)
     if not m or m.group(1) != chief or chief not in profiles.all_profiles():
         return None
