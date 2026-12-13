@@ -55,3 +55,23 @@ def test_the_switch_script_parses_and_refuses_bad_arguments():
     # it waits for every other job, dumps and checks the dump before it moves anything, and restarts the console first
     assert text.index("pg_restore --list") < text.index("git fetch") < text.index("restart sutradhar-console") \
         < text.index("restart sutradhar-runner")
+
+
+def test_his_later_words_in_a_jobs_ticket_log_are_marked_not_its_own(monkeypatch):
+    """0.9.88 (a review of 0.9.87): a writable job was shown the ticket's current log, which can hold a later question
+    or go-ahead of the owner's, with nothing saying that is not this job's to act on."""
+    from sutradhar_agent import profiles
+
+    class Tickets:
+        def call(self, method, path, data=None, timeout=30):
+            return {"id": "T-9001", "fields": {"title": "Deploy the form", "status": "open"}, "answers_in_hand": 0,
+                    "log": [{"at": "2026-12-13T06:00:00+00:00", "writer": "owner", "text": "Fix the form."},
+                            {"at": "2026-12-13T07:30:00+00:00", "writer": "owner", "text": "Should we also delete the old one?"},
+                            {"at": "2026-12-13T07:31:00+00:00", "writer": "helper", "text": "Noted."}]}
+    pr = profiles.Profile(name="helper", cli="claude")
+    job = {"id": "j", "kind": "call", "ticket_id": "T-9001", "created_at": "2026-12-13T07:00:00+00:00", "created_by": "helper",
+           "payload": {"instruction": "Fix the form."}}
+    text, _ = runner.build_prompt(pr, job, Tickets())
+    line = lambda words: next(ln for ln in text.splitlines() if words in ln)
+    assert "not for this job to act on" in line("delete the old one")
+    assert "not for this job to act on" not in line("Fix the form.") and "not for this job" not in line("Noted.")

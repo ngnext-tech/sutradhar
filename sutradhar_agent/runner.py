@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import datetime as dt
 import hashlib
 import dataclasses
 import json
@@ -796,8 +797,13 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
     if job.get("ticket_id"):
         t = api.call("GET", f"/api/tickets/{job['ticket_id']}?log=8")
         f = t["fields"]
-        lines = "\n".join(f"- {ln['at'][:16]} [{ln['writer']}] {ln['text']}" if ln["at"] else ln["text"]
-                          for ln in t["log"])
+        asked = when(job.get("created_at"))
+        # His words written after this work was asked are shown as his, and as not this job's to act on: a later
+        # question or go-ahead of his has its own job (found by a review of 0.9.87; 0.9.88).
+        later = lambda ln: (ln.get("writer") == "owner" and asked is not None and (when(ln.get("at")) or asked) > asked)
+        lines = "\n".join((f"- {ln['at'][:16]} [{ln['writer']}] {ln['text']}" if ln["at"] else ln["text"])
+                           + (" (the owner, after this work was asked: not for this job to act on)" if later(ln) else "")
+                           for ln in t["log"])
         parts.append(
             f"## The ticket: {t['id']}\n\n" + "\n".join(f"{k}: {f.get(k)}" for k in (
                 "title", "status", "lane", "ask", "done_means", "next_step", "waiting_on", "due", "evidence"))
@@ -1844,6 +1850,15 @@ def work(job: dict, api: Client, name: str, timeout: int) -> None:
 
 
 PROOF_LOCK = threading.Lock()            # two jobs starting together must not both run the proof
+
+
+def when(v) -> dt.datetime | None:
+    """A time the console sent, as an aware datetime, or None."""
+    try:
+        t = dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
 
 
 def report_switch(api, name: str, folder: Path | None = None) -> str:
