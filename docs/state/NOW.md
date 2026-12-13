@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.87 (`VERSION`; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+0.9.88 (`VERSION`; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -55,6 +55,12 @@ The state of a particular installation (what runs where, since when, what waits 
   - `sut now` prints what is in flight from the ledger (`/api/now`): each machine's version and the commit it runs from (runners say their commit when they ask for work), open releases, running and held work, reviews and their verdicts, tools that cannot run, what waits on the owner. Agents are told to note their ticket and never edit an installation's `NOW.md` (`docs/INSTALL.md`).
   - Three edge cases: the first rule of his that names an effort is read for a review, so a broader rule before it no longer hides it; Answers of the same kind given before any started go in one job, each as he gave it and standing from the earliest; a question never rides in a job that writes; a settings change the file does not hold is marked **Changed since** when the record proves its save was written (a save now marks it), else **Not held** with both causes (`docs/ROUTING.md`, `docs/INTAKE.md`, `docs/SETTINGS.md`).
   - The standby console is drawn in the console's own frame (`base.html`: sidebar and header); the pages it cannot serve are shown as needing the server, and lead to the main console while it is reachable (`docs/INSTALL.md`).
+- **0.9.88: one run per ticket; his answer never dropped or asked again; groundwork for releases run by agents.**
+  - An approved step whose job still runs waits for it and resumes its session (a `job:ID` link); it is told not to run if what it acts on changed. Only a stopped interactive session keeps a step beside it (`docs/GATE.md`).
+  - An agent's closing or asking is refused while an answer of his waits; a closed ticket goes back to him only with `--reopen`; a job that started before his latest answer reads it first (`--read N`); a short reply to the agent's own question is not bound to a ticket; his later words in a job's ticket log are marked as not that job's (`docs/INTAKE.md`).
+  - Waiting on me shows an agent's proposed outcomes by group, approved in his name with the reason in each log (`docs/CONSOLE.md`); Answer forms carry a page-made submission id, so a resend with the script off is one write.
+  - Work the chief hands on wakes the chief when it ends (`handoff_wakes_chief`); a release is a ticket with stages in order (`sut stage`); `deploy/switch.sh --detach` and `deploy\switch-laptop.ps1` switch a machine even when started by a job of the runner they restart, and the restarted runner reports on the ticket (`docs/CHIEF.md`, `docs/INSTALL.md`).
+  - The check asks for a write to the owner's files by a relative path; a session an agent queues trusts a new folder only on his approval (`trust.folder`); a routine without a script is held to its day's limit.
 - **Not built yet, next in the planned order:** outbound routes (mail, posts), each send carrying a key so a retry cannot act twice; a container or operating-system sandbox around unattended runs.
 - **Thread sync** covers `claude` threads, and since 0.9.52 `grok` sessions when a pass names them (written by Grok's own agent against version 1.0.104; its CLI listed and exported a session installed from the three archived files; a resume inside its own screen is not shown, and no pass against a real machine's Grok folder has run). Nothing in this repository syncs `codex` threads.
 

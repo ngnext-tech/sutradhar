@@ -929,3 +929,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: every pass read the whole range from the accepted base, so each found new rare cases in code earlier passes had already read; one release took more than eighteen passes, the last 0.9.86 nine.
 - Wrong model: "a full read is the safe default for every pass"; the safety comes from one full read that says ship, the speed from checking only what changed between.
 - Rule: a check that repeats after each fix reads the change since its last read, bound like the first, and the full read runs once at the end; the gate accepts only the full read.
+
+## 2026-12-13: an approved step ran beside the job that asked for it
+
+- Expected: his yes on a card carries out that one step.
+- Happened: the step started at once as a run of its own while the job that asked kept working; on one answer five runs worked the same ticket from stale views, installed a check twice, and one approved edit failed because the asking job was rewriting the same file.
+- Wrong model: "an approved step is small and independent, so it may run beside its job"; it acts on the same files and ticket as the job that asked.
+- Rule: one line of work per ticket; an approved step waits for its job and resumes that session, and is told not to run if what it acts on changed.
+
+## 2026-12-13: a closing cancelled his answer unread
+
+- Expected: an answer he gives is acted on, or he is told why not.
+- Happened: a run closed the ticket while his later answer waited; the console cancelled that answer as it should for his own closing, and another run then put the closed ticket back in his hands with an overtaken question, so he answered twice.
+- Wrong model: "a closed ticket needs no more work"; the closing was an agent's, made without reading what he had said since.
+- Rule: an agent's closing or question is refused while his answer waits or when he answered after the job started; only his own closing sets his waiting answer aside.
