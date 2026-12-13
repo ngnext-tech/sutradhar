@@ -7739,3 +7739,39 @@ def test_a_routine_without_a_script_is_held_to_its_days_limit(site, monkeypatch)
     with console.S.pool.connection() as c:
         j = c.execute("select state, result->>'error' as error from jobs where id = %s", (job["id"],)).fetchone()
     assert ran == [] and j["state"] == "failed" and "already started a model 1 times today" in j["error"]
+
+
+def test_his_tap_on_a_card_takes_the_ticket_off_his_list_and_the_job_does_not_ask_again(site):
+    """13 Dec 2026: a job asked him at the check to approve a push, then, ten seconds after he had approved, put the
+    ticket in his hands to "tap approve"; the ticket stood on his list until the step closed it, and his answer there
+    was refused as stale. The card is the ask; his tap takes the ticket off his list (0.9.88)."""
+    from sutradhar_agent.client import ApiError
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+    tid = "T-9883"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, title="Push the fix", status="open")})
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, runner="runner-t", payload={"instruction": "push"})
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+    typ, summary, detail = classify("Bash", {"command": "git push origin rel-9883"})
+    aid = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                   "fingerprint": fingerprint(typ, detail), "job": str(jid)})["approval"]
+    try:
+        helper.event(tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
+                     "next_step": "Tap approve on the console for the push."}, "job": str(jid)})
+        raise AssertionError("asked him twice for one card")
+    except ApiError as e:
+        assert e.status == 409 and "the card asks him" in str(e), e
+    # put in his hands for another reason, then he taps the card: the ticket leaves his list at once
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.console, tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
+                     "next_step": "Which branch?"}})
+    for _ in range(2):
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+    with console.S.pool.connection() as c:
+        t = c.execute("select status, fields->>'next_step' as n from tickets where id = %s", (tid,)).fetchone()
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert t["status"] == "open" and aid[:8] in t["n"]

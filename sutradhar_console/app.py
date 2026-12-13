@@ -980,6 +980,16 @@ def his_answer_comes_first(c: psycopg.Connection, tid: str, change: dict, p: dic
         return (f"{tid} is {t['status']}: it is not put back in the owner's hands as a side effect. Add a note; if he "
                 "must decide again, say why in the note and repeat with --reopen.")
     job = str(p.get("job") or "")
+    # The card is the ask: a job that asked him at the check does not put the ticket in his hands for that card too.
+    # On 13 Dec 2026 a job wrote "tap approve" ten seconds after he had approved; the ticket stood on his list until
+    # the step closed it, and his answer there was refused as stale.
+    said = " ".join([str(p.get("note") or ""), str(change.get("next_step") or "")])
+    if job and re.search(r"\bapprov|\btap\b", said, re.I):
+        card = c.execute("select id, state from approvals where job_id::text = %s and state <> 'refused' "
+                         "order by requested_at desc limit 1", (job,)).fetchone()
+        if card:
+            return (f"{tid}: this job's request {str(card['id'])[:8]} is {card['state']} at the check; the card asks him, "
+                    "and an approved step runs after this job ends. Do not put the ticket in his hands for it: add a note.")
     started = c.execute("select claimed_at from jobs where id::text = %s", (job,)).fetchone() if job else None
     if started and started["claimed_at"]:
         last = c.execute("select max(seq) as n from events where ticket_id = %s and writer = %s and kind = 'ticket.changed' "
@@ -4869,6 +4879,15 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
         said = f"{outcome}: {a['summary']}" + (f" | rule for {a['action_type']} from now on: {treat}" if treat in TREATMENTS else "") \
                + (f" | {text}" if text else "")
         store.say(c, S.owner, a["requested_by"], f"gate/{aid}", said)
+        if outcome == "approved" and a["job_id"]:
+            # his tap is the answer: a ticket that waited on him for it leaves his list at once, as the step runs next
+            tk = c.execute("select t.id from jobs j join tickets t on t.id = j.ticket_id where j.id = %s "
+                           "and t.status = 'waiting-owner'", (a["job_id"],)).fetchone()
+            if tk:
+                store.append(c, S.console, tk["id"], "ticket.changed", {"set": {
+                    "status": "open", "waiting_on": "", "next_step": f"Carry out the step he approved on the console "
+                    f"(request {str(aid)[:8]}); it runs next."}, "note": f"He approved {str(aid)[:8]} on the console: "
+                    f"{a['summary']}. The step runs next; nothing waits on him here."})
         if outcome == "approved" and a["job_id"] and a["action_type"] == "trust.folder":
             # a session that waited for his word on its folder is opened now, as it was asked for (0.9.88)
             j = c.execute("select agent, runner, payload, created_by, ticket_id from jobs where id = %s and kind = 'session'",

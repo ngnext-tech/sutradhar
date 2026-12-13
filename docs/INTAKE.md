@@ -165,6 +165,8 @@ run then put the closed ticket back in his hands with a question already overtak
   it says why and repeats with `--read N`, the number of his latest answer. `sut set` sends the job's id so the
   ledger can tell.
 
+- **Asking him for a card he has at the check**: the card is the ask. A job whose own request waits at the check, or was approved, is refused when it puts the ticket in his hands to approve it; it adds a note. When he approves a card, a ticket that waited on him leaves his list at once, saying the step runs next.
+
 An action he approves at the check before commands, asked by a job that is still running, waits for that job to end and
 is then carried out in its session (`docs/GATE.md`), so two runs never act on one ticket at once.
 
