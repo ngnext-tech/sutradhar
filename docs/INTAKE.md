@@ -12,6 +12,7 @@ A reply of a few words ("yes", "post all", "2", "ok do it") only makes sense aga
 |---|---|
 | names the item (`T-0123`, or its number in the list) | bound to that one |
 | says all, both or everything | bound to every pending item of the thread |
+| anything else, and the agent's last message in the thread asked a question naming none of the pending items | not bound: it goes to the agent as the next turn, an answer to that question (0.9.88) |
 | anything else, and exactly one item is pending | bound to it |
 | anything else, and several are pending | **nothing is assumed**: the console answers with the numbered list and asks which |
 | names a ticket that is not pending there, or a number not in the list | asked which |

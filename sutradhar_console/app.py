@@ -1736,6 +1736,24 @@ def thread_messages(c: psycopg.Connection, thread: str, after: str = "", limit: 
     return rows[::-1]
 
 
+def agent_asked_other(c: psycopg.Connection, agent: str, thread: str, mid: uuid.UUID, text: str, pending: list[dict]) -> bool:
+    """Whether his short reply answers the question the agent asked last in this thread rather than a ticket waiting on
+    him (0.9.88): the agent's last message asks something and names none of the pending tickets, and his reply names
+    no ticket, no number from the list and not "all". On 13 Dec 2026 a "Yes" to "shall I log in to the router?" was
+    recorded as his answer on the one ticket pending there, whose question it did not answer."""
+    if intake.TICKET.search(text) or intake.ALL.search(text) or re.search(r"(?<![\w-])\d{1,2}(?![\w-])", text):
+        return False
+    last = c.execute("select sender, body from messages where thread = %s and id <> %s and sender <> 'console' "
+                     "order by recorded_at desc limit 1", (thread, mid)).fetchone()
+    if not last or last["sender"] != agent:
+        return False
+    try:
+        said = str(json.loads(last["body"]).get("text") or "")
+    except (ValueError, TypeError, AttributeError):
+        said = str(last["body"] or "")
+    return questions.asks(said) and not any(p["id"] in said for p in pending)
+
+
 def pending_for(c: psycopg.Connection, agent: str) -> list[dict]:
     """What waits on the owner in this agent's thread: the tickets that this agent put in
     his hands, oldest first. The order is the numbering he may answer with."""
@@ -1923,6 +1941,8 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
         pending = (pending_for(c, agent) if not t and intake.is_short_reply(text) and not intake.named_folders(text)
                    and not payload.get("answer_only")      # a question is answered, never taken as his decision
                    else [])
+        if pending and agent_asked_other(c, agent, thread, mid, text, pending):
+            pending = []
         how, ids = intake.resolve(text, pending)
         if how == "which":
             store.say(c, S.console, "owner", thread, intake.which_text(pending))

@@ -7644,3 +7644,36 @@ def test_his_waiting_list_can_be_approved_in_groups_of_proposals(site):
     assert st[ids[3]][0] == "dropped" and f"merged into {ids[5]}" in st[ids[3]][1]["evidence"][-1]
     assert f"Merged in from {ids[3]}" in into
     assert st[ids[4]][0] == "open" and st[ids[4]][1]["next_step"] == "Set a renewal reminder."
+
+
+def test_a_short_reply_to_the_agents_own_question_is_not_bound_to_a_ticket(site):
+    """13 Dec 2026: the agent asked in its thread whether to log in to a router; his "Yes" was recorded as his answer on
+    the one ticket pending there, whose question it did not answer. A short reply after the agent's own question, which
+    names no pending ticket, now goes to the agent as the next turn (0.9.88)."""
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper = Via(client, remote["helper"])
+    with console.S.pool.connection() as c:
+        for t in console.pending_for(c, "helper"):
+            console.owner_decision(c, t["id"], "drop", "cleared for the test")
+    tid = helper.call("GET", "/api/next-ticket-id")["id"]
+    helper.event(tid, "ticket.created", {"fields": {"id": tid, "title": "Keep both disk checks", "status": "waiting-owner",
+                 "lane": "general", "asked": "2026-12-13", "source": "test", "ask": "x", "done_means": "y",
+                 "next_step": "Keep the second check or remove it?", "waiting_on": "owner", "due": "", "evidence": []}})
+    with console.S.pool.connection() as c:
+        store.say(c, remote["helper"], "owner", "agent/helper", "Shall I log in to the router to read why it rebooted?")
+    r = client.post("/talk/helper", data={"text": "Yes"}, headers={"x-requested-with": "fetch"})
+    assert r.status_code == 200 and r.json().get("asked") != "which"
+    with console.S.pool.connection() as c:
+        job = c.execute("select payload from jobs where id = %s", (uuid.UUID(r.json()["id"]),)).fetchone()
+        answers = c.execute("select count(*) as n from events where ticket_id = %s and writer = 'owner'", (tid,)).fetchone()["n"]
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert not job["payload"].get("bound") and answers == 0
+    # The agent's question named the ticket: then "Yes" is bound to it, as before.
+    with console.S.pool.connection() as c:
+        store.say(c, remote["helper"], "owner", "agent/helper", f"On {tid}: keep the second check?")
+    r = client.post("/talk/helper", data={"text": "Yes"}, headers={"x-requested-with": "fetch"})
+    with console.S.pool.connection() as c:
+        job = c.execute("select payload from jobs where id = %s", (uuid.UUID(r.json()["id"]),)).fetchone()
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert job["payload"]["bound"][0]["id"] == tid
