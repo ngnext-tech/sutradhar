@@ -7776,21 +7776,23 @@ def test_his_tap_on_a_card_takes_the_ticket_off_his_list_and_the_job_does_not_as
             raise AssertionError("asked him twice for one card")
         except ApiError as e:
             assert e.status == 409 and "the card asks him" in str(e), e
+    # a question of another kind already on the ticket is not touched by his tap (it was erased once; a review of 0.9.88)
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.console, tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
+                     "next_step": "Which branch?"}})
     for _ in range(2):
         client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+    with console.S.pool.connection() as c:
+        t = c.execute("select status, fields->>'next_step' as n from tickets where id = %s", (tid,)).fetchone()
+    assert t["status"] == "waiting-owner" and t["n"] == "Which branch?"
     try:
         helper.event(tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
                      "next_step": "Approve the push."}, "job": str(jid)})
         raise AssertionError("asked him for a card he has approved")
     except ApiError as e:
         assert e.status == 409 and "approved" in str(e), e
-    # a question of another kind on the ticket is not touched by his tap
     with console.S.pool.connection() as c:
-        store.append(c, console.S.console, tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
-                     "next_step": "Which branch?"}})
-        t = c.execute("select status, fields->>'next_step' as n from tickets where id = %s", (tid,)).fetchone()
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
-    assert t["status"] == "waiting-owner" and t["n"] == "Which branch?"
 
 
 def test_fixes_of_the_first_review_of_0988(site):
@@ -7902,3 +7904,51 @@ def test_fixes_of_the_second_review_of_0988(site):
     assert console.rule_for.__doc__ and "trust.folder" in open(console.__file__, encoding="utf-8").read()
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+def test_fixes_of_the_third_review_of_0988(site, monkeypatch):
+    """A step that ended without using his yes frees the request to be asked again; a recommendation he approves is
+    his Answer signed against the version he saw, spending the proposal in the same event."""
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+    tid = "T-9888"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, title="Push it", status="open")})
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, runner="runner-t", payload={"instruction": "x"})
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+    typ, summary, detail = classify("Bash", {"command": "git push origin rel-9888"})
+    ask = {"type": typ, "summary": summary, "detail": detail, "fingerprint": fingerprint(typ, detail), "job": str(jid)}
+    aid = helper.call("POST", "/api/gate/check", ask)["approval"]
+    for _ in range(2):
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+    with console.S.pool.connection() as c:       # the step made for it ends without running the command
+        c.execute("update jobs set state = 'failed', finished_at = now() where payload->>'approval' = %s", (aid,))
+    api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {"chars": 1}})
+    with console.S.pool.connection() as c:
+        j2 = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, runner="runner-t", payload={"instruction": "again"})
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(j2)
+    v = helper.call("POST", "/api/gate/check", {**ask, "job": str(j2)})
+    assert v["allow"] is False and v["approval"] != aid                     # asked afresh, not stuck behind a dead step
+    with console.S.pool.connection() as c:
+        assert c.execute("select state from approvals where id = %s", (uuid.UUID(aid),)).fetchone()["state"] == "withdrawn"
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    # a recommendation approved: one event, his Answer, seen = the version his page showed, the proposal spent
+    t2 = "T-9889"
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, t2, "ticket.created", {"fields": dict(FIELDS, id=t2, title="Pick", status="waiting-owner",
+                     waiting_on="owner")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket=t2, payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+    helper.event(t2, "ticket.changed", {"set": {"proposal": {"outcome": "answer", "reason": "the cheaper one works",
+                 "recommendation": "Take the small plan."}}})
+    with console.S.pool.connection() as c:
+        seen = c.execute("select last_seq from tickets where id = %s", (t2,)).fetchone()["last_seq"]
+    client.post("/waiting/approve", data={"outcome": "answer", "pick": [f"{t2}:{seen}"]})
+    with console.S.pool.connection() as c:
+        e = c.execute("select payload from events where ticket_id = %s and writer = 'owner' order by seq desc limit 1", (t2,)).fetchone()
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    p = e["payload"]
+    assert p["via"] == "answer" and p["seen"] == seen and p["set"]["proposal"] == {} and "the cheaper one works" in p["note"]

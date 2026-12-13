@@ -850,7 +850,8 @@ NO_SEEN = ("This page does not say which version of {tid} it showed (it was open
            "not taken: reload the page and answer again.")
 
 
-def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub: str = "", seen: int | None = None) -> dict:
+def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub: str = "", seen: int | None = None,
+                   also: dict | None = None) -> dict:
     """Record the owner's answer in the owner's words, signed as the owner. With seen (the Answer button), an answer
     to a ticket someone else changed after the page showed it is refused (changed_since)."""
     lock_ticket(c, tid)
@@ -872,6 +873,8 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
         kind, payload = decisions.owner_change(t["fields"], action, text)
     except ValueError as err:
         raise HTTPException(400, str(err))
+    if also and payload.get("set") is not None:
+        payload["set"].update(also)     # fields the console changes with his decision, in the same signed event
     if sub and payload.get("via") == "answer":
         payload["sub"] = sub        # which submission of the form this was: the same one sent again starts nothing
     if seen is not None and payload.get("via") == "answer":
@@ -926,8 +929,9 @@ def apply_proposal(c: psycopg.Connection, tid: str, seq: int, outcome: str) -> s
     if prop.get("outcome") != outcome or proposal_refused(c, tid, prop):
         return f"{tid}: the proposal is not what your page showed"
     reason = " ".join(str(prop["reason"]).split())
-    # spent first, before his decision: the work a recommendation starts must find no later change after his answer
-    store.append(c, S.console, tid, "ticket.changed", {"set": {"proposal": {}}, "note": f"Proposal {outcome} approved by him."})
+    if outcome != "answer":
+        # spent before his decision is written (an answer spends it in its own event, below)
+        store.append(c, S.console, tid, "ticket.changed", {"set": {"proposal": {}}, "note": f"Proposal {outcome} approved by him."})
     if outcome in ("done", "drop"):
         owner_decision(c, tid, outcome, f"approved the proposal: {reason}")
     elif outcome == "merge":
@@ -940,8 +944,8 @@ def apply_proposal(c: psycopg.Connection, tid: str, seq: int, outcome: str) -> s
                      "next_step": str(prop["next_step"])[:1000]}, "note": f"approved the proposal: hand back to an agent: {reason}"})
     else:
         text = f"Yes, as recommended: {prop['recommendation']} (approved from the proposal: {reason})"
-        now = c.execute("select last_seq from tickets where id = %s", (tid,)).fetchone()["last_seq"]   # past the clearing
-        e = owner_decision(c, tid, "answer", text, seen=now)
+        # his Answer, signed against the version he saw, spends the proposal in the same event
+        e = owner_decision(c, tid, "answer", text, seen=seq, also={"proposal": {}})
         answer_starts_work(c, tid, e["seq"], text)
     return ""
 
@@ -1619,9 +1623,10 @@ def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
                      "and state in ('queued', 'claimed') order by (state = 'claimed') desc, created_at", (agent,)).fetchall()
 
 
-APPROVAL_ROWS = ("select a.*, coalesce((select treatment from risk_rules r where r.action_type = a.action_type), "
+APPROVAL_ROWS = ("select a.*, case when a.action_type = 'trust.folder' then 'always ask' else "   # asked every time (0.9.88)
+                 "coalesce((select treatment from risk_rules r where r.action_type = a.action_type), "
                  "(select treatment from risk_rules r where r.action_type = split_part(a.action_type, '.', 1)), "
-                 "'always ask') as treatment from approvals a ")
+                 "'always ask') end as treatment from approvals a ")
 
 
 def approvals_of(c: psycopg.Connection, agent: str, since: dt.datetime | None = None, thread: str = "") -> list[dict]:
@@ -2279,6 +2284,10 @@ def api_event(ctx=Depends(signed)):
         made = p.get("fields") if b.get("kind") == "ticket.created" and isinstance(p.get("fields"), dict) else {}
         if "proposal" in made or (b.get("kind") in ("ticket.changed", "ticket.imported") and "proposal" in change):
             bad = proposal_refused(c, tid, made["proposal"] if "proposal" in made else change["proposal"])
+            if bad:
+                raise HTTPException(400, bad)
+        if "stages" in made:
+            bad = stages_refused(c, tid, {"stages": made["stages"]})
             if bad:
                 raise HTTPException(400, bad)
         if b.get("kind") == "ticket.imported" and "stages" not in change:
@@ -4520,12 +4529,14 @@ def handed_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict)
         return None
     thread = str((j["payload"] or {}).get("thread") or "")
     # the agent's whole answer, as it said it in its thread (the job's result keeps only the start of it)
-    last = c.execute("select body from messages where thread = %s and sender = %s order by recorded_at desc limit 1",
-                     (thread, j["agent"])).fetchone() if thread and state == "done" else None
+    reply = uuid.uuid5(uuid.UUID(str(jid)), "reply")          # the id the runner gives the job's own answer
+    last = c.execute("select body from messages where id = %s", (reply,)).fetchone() if thread and state == "done" else None
     full = str(last["body"] or "") if last else ""          # a message's text is stored as it was said
     said = (full or str(result.get("said") or result.get("error") or "")).strip()
+    if len(said) > 20000:       # the end of a long report says how it ended: kept, with the start
+        said = said[:12000] + "\n\n[... the middle of the report is in its thread ...]\n\n" + said[-8000:]
     text = (f"{j['agent']} has {'finished' if state == 'done' else 'stopped, failed,'} the work you handed on"
-            + (f" ([its thread]({thread_page(thread)}))" if thread else "") + ":\n\n" + (said[:20000] or "nothing was said")
+            + (f" ([its thread]({thread_page(thread)}))" if thread else "") + ":\n\n" + (said or "nothing was said")
             + "\nMove it on: start the next step, hand it to whoever does it, or tell the owner what waits on him.")
     msg = store.say(c, S.console, chief, src, text)
     return store.enqueue_job(c, "console", "talk", agent=chief, runner=profiles.all_profiles()[chief].runner or None,
@@ -4867,6 +4878,14 @@ def api_gate_check(ctx=Depends(signed)):
                    and a["decided_at"] > dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
         if treatment == "never ask" and not refused:     # a refusal of this exact action outranks the rule
             return {"allow": True, "treatment": treatment}
+        if a and a["state"] == "approved" and a["job_id"] and c.execute(
+                "select 1 from jobs where payload->>'approval' = %s and state in ('done', 'failed', 'cancelled') and not "
+                "exists (select 1 from jobs q where q.payload->>'approval' = %s and q.state in ('queued', 'claimed'))",
+                (str(a["id"]), str(a["id"]))).fetchone():
+            # the step made for his yes ended without using it: the card is spent, and this request is asked afresh
+            c.execute("update approvals set state = 'withdrawn', decided_at = now(), answer = 'withdrawn: its step ended "
+                      "without carrying it out' where id = %s", (a["id"],))
+            a = None
         if a and a["state"] == "approved":
             # his yes for a step of a job is used only by the step made for it: the job that asked (still running),
             # another job, or a later run of the same writer may not use it (a review of 0.9.88)
@@ -4885,8 +4904,9 @@ def api_gate_check(ctx=Depends(signed)):
             said = f' The owner said: "{a["answer"]}".' if a["answer"] else ""
             return {"allow": False, "approval": str(a["id"]), "reason":
                     f"BLOCKED by Sutradhar: the owner refused this '{typ}' action.{said} Do not attempt it again."}
-        if job and not c.execute("select 1 from jobs where id = %s and (agent = %s or claimed_by = %s) and state = 'claimed'",
-                                 (job, who, who)).fetchone():
+        if job and not c.execute("select 1 from jobs where id = %s and (agent = %s or claimed_by = %s) and "
+                                 "(state = 'claimed' or (kind = 'session' and state = 'done'))", (job, who, who)).fetchone():
+            # (an interactive session's launching job is done once the session is open; the session goes on asking)
             job = None          # a request is tied only to a running job of the writer's own (a review of 0.9.88)
         aid = uuid.uuid4()
         c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, "

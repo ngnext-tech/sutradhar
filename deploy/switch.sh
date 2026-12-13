@@ -51,7 +51,7 @@ APP="$HOME_DIR/app" VENV="$HOME_DIR/venv" BACKUPS="$HOME_DIR/backups"
 DB="${NG_NEXT_SUTRADHAR_DB:-sutradhar}" PORT="${NG_NEXT_SUTRADHAR_PORT:-8747}"
 export NG_NEXT_SUTRADHAR_DB="$DB"         # the migration reads the same database the check and the dump read
 umask 077                                  # the dump holds every ticket and message: for this user only
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/sutradhar"
+STATE="${NG_NEXT_SUTRADHAR_STATE:-$HOME/.local/state/sutradhar}"      # where the runner looks for the note it reports
 SHORT=$(printf %.12s "$COMMIT")
 LOGF="$STATE/switch-$SHORT.log"
 SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
@@ -65,14 +65,17 @@ if [ "$DETACH" = 1 ]; then
   [ -z "$EXCEPT" ] || set -- "$@" --except "$EXCEPT"
   run="exec /bin/sh \"\$0\" \"\$@\" >> \"$LOGF\" 2>&1 < /dev/null"
   # the switch runs as a new process of its own: it is given the installation this one was pointed at
-  KEEP="--setenv NG_NEXT_SUTRADHAR_HOME=$HOME_DIR --setenv NG_NEXT_SUTRADHAR_DB=$DB --setenv NG_NEXT_SUTRADHAR_PORT=$PORT"
-  export NG_NEXT_SUTRADHAR_HOME="$HOME_DIR" NG_NEXT_SUTRADHAR_PORT="$PORT"
+  export NG_NEXT_SUTRADHAR_HOME="$HOME_DIR" NG_NEXT_SUTRADHAR_PORT="$PORT" NG_NEXT_SUTRADHAR_STATE="$STATE"
   : "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"; export XDG_RUNTIME_DIR
   if command -v systemd-run > /dev/null 2>&1 && \
-     systemd-run --user --quiet --collect --unit "sutradhar-switch-$SHORT" $KEEP /bin/sh -c "$run" "$STATE/switch-$SHORT.sh" "$@" 2> /dev/null; then
+     systemd-run --user --quiet --collect --unit "sutradhar-switch-$SHORT" --setenv "NG_NEXT_SUTRADHAR_HOME=$HOME_DIR" \
+       --setenv "NG_NEXT_SUTRADHAR_DB=$DB" --setenv "NG_NEXT_SUTRADHAR_PORT=$PORT" --setenv "NG_NEXT_SUTRADHAR_STATE=$STATE" \
+       /bin/sh -c "$run" "$STATE/switch-$SHORT.sh" "$@" 2> /dev/null; then
     how="a systemd unit of this user (sutradhar-switch-$SHORT)"
   elif command -v systemd-run > /dev/null 2>&1 && \
-     sudo -n systemd-run --quiet --collect --uid "$(id -u)" --gid "$(id -g)" --setenv HOME="$HOME" $KEEP --unit "sutradhar-switch-$SHORT" \
+     sudo -n systemd-run --quiet --collect --uid "$(id -u)" --gid "$(id -g)" --setenv HOME="$HOME" --unit "sutradhar-switch-$SHORT" \
+       --setenv "NG_NEXT_SUTRADHAR_HOME=$HOME_DIR" --setenv "NG_NEXT_SUTRADHAR_DB=$DB" --setenv "NG_NEXT_SUTRADHAR_PORT=$PORT" \
+       --setenv "NG_NEXT_SUTRADHAR_STATE=$STATE" \
        /bin/sh -c "$run" "$STATE/switch-$SHORT.sh" "$@" 2> /dev/null; then
     how="a systemd unit of the system (sutradhar-switch-$SHORT)"
   else
@@ -119,13 +122,17 @@ git merge-base --is-ancestor HEAD "$COMMIT" 2> /dev/null || back "$COMMIT is not
 git merge -q --ff-only "$COMMIT" || back "the fast-forward to $COMMIT failed" 5
 case "$(git rev-parse HEAD)" in "$COMMIT"*) ;; *) back "HEAD is $(git rev-parse HEAD), not $COMMIT" 5 ;; esac
 "$VENV/bin/python" -m sutradhar_db init || {
-  say "STOPPED: the migration failed; the services keep running the version before, the checkout goes back"
-  git reset -q --keep "$BEFORE" 2> /dev/null; sudo -n systemctl start sutradhar-runner; exit 6; }
+  # a migration may have applied before one failed: the old version is not started against a changed database
+  say "STOPPED: a migration failed; the runner stays stopped and the checkout stays at $COMMIT. The console still runs"
+  say "the version before. Fix the migration, or restore the database from $DUMP and move the checkout back to $BEFORE."
+  exit 6; }
 say "migrations applied: $(sql 'select max(version) from sutradhar.schema_migrations')"
 if [ -n "$TICKET" ]; then
+  mkdir -p "$STATE" 2> /dev/null || true
   # read by the runner when it starts again: it writes to the ticket what it came back on
   printf '{"ticket": "%s", "commit": "%s", "before": "%s", "log": "%s", "at": "%s"}\n' \
-    "$TICKET" "$(git rev-parse HEAD)" "$BEFORE" "$LOGF" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STATE/switched.json"
+    "$TICKET" "$(git rev-parse HEAD)" "$BEFORE" "$LOGF" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STATE/switched.json" \
+    || say "the note for the runner could not be written; the switch goes on, and $TICKET hears nothing from it"
 fi
 sudo -n systemctl restart sutradhar-console
 n=0; code=""

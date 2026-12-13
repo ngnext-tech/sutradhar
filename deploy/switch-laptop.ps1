@@ -45,6 +45,7 @@ try {
        at = (Get-Date).ToUniversalTime().ToString('s') + 'Z' } | ConvertTo-Json -Compress |
       Set-Content -Encoding utf8 (Join-Path $(& $q $state) 'switched.json')
   }
+  if (-not (Get-ScheduledTask -TaskName 'Sutradhar runner' -ErrorAction SilentlyContinue)) { throw 'the task Sutradhar runner is not registered on this machine' }
   foreach (`$t in 'Sutradhar runner', 'Sutradhar standby') {
     if (Get-ScheduledTask -TaskName `$t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName `$t; Start-ScheduledTask -TaskName `$t; "restarted `$t" }
   }

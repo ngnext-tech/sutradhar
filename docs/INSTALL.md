@@ -448,14 +448,14 @@ Commands: `sudo systemctl restart sutradhar-console`, `sudo systemctl restart su
 
 ### Switching to another commit with the scripts (0.9.88)
 
-`deploy/switch.sh` and `deploy/switch-laptop.ps1` do the steps above for one machine, and can be started by a job of the runner they restart, so an agent can carry out a release:
+`deploy/switch.sh` and `deploy/switch-laptop.ps1` do the code, dump, migration and restart steps above for one machine (not new Python packages or the check command, below), and can be started by a job of the runner they restart, so an agent can carry out a release:
 
 - **Server:** `deploy/switch.sh COMMIT --source BUNDLE_OR_REMOTE [--ticket T-0001] [--except JOB] --detach` hands the work to a transient systemd unit of the user (else of the system, else `setsid`, which the runner's service may stop with itself) and returns at once. That unit waits until no other job runs (the starting job is named with `--except`), dumps the database and checks the dump, fast-forwards the checkout, applies the migrations, restarts the console, waits for it to answer, then restarts the runner. Its log is `switch-<commit>.log` in the state folder.
 - **Windows machine:** `deploy\switch-laptop.ps1 -Commit SHA -Source BUNDLE_OR_REMOTE [-Ticket T-0001]` registers a one-shot scheduled task that runs a minute later: it fast-forwards the checkout, then stops and starts the tasks "Sutradhar runner" and "Sutradhar standby", and removes itself.
 - With a ticket, each leaves a note for the runner, which, started again, writes on that ticket the version and commit it came back on, and says plainly if that is not the commit the switch moved to.
 - Update the server first, as always: a runner that meets an older console is refused what it does not know.
 - What they need: `sudo -n` for `systemctl` (stop, start and restart of the two services) and for `psql` and `pg_dump` as `postgres`, as the steps above do by hand. They do not install changed Python packages or run the check command: when a release changes the requirements, do those steps by hand first.
-- Known limit, to be lifted in a later release: the Windows script does not wait for the runner's jobs to end; a job running at that minute is stopped with the runner and put back to run again. Start it when nothing runs on that machine.
+- Known limits, to be lifted in a later release: the Windows script does not wait for the runner's jobs to end; a job running at that minute is stopped with the runner and put back to run again, so start it when nothing runs on that machine. On the server, a job claimed in the moment between the idle check and the runner's stop is stopped and put back, and the other machines' runners go on claiming work during a switch. A failed migration leaves the runner stopped and the checkout at the new commit, for the owner to fix or restore from the dump the script names. A writer with a database login (`python -m sutradhar_db change`) is not held to the console's checks on answers and stages.
 
 ## 11. Environment variables
 

@@ -81,7 +81,7 @@ sut stage T-0001
 
 - The ledger keeps the order: a stage is done or failed only once every stage before it is done, a done stage says what shows it, a done stage is not undone, and the ticket closes done only when every stage is done.
 - The chief hands each stage on with `sut handoff`, and is woken in its own thread when that work ends (above), so it starts the next stage without anyone nudging it.
-- The switch itself is `deploy/switch.sh --detach` on the server and `deploy\switch-laptop.ps1` on a Windows machine (`docs/INSTALL.md`, section 10): each survives restarting the runner whose job started it, and the restarted runner writes on the ticket what it came back on. On a server without systemd the server script falls back to `setsid`, which a service that stops its whole group can stop with the runner; the script says which it used.
+- The switch itself is `deploy/switch.sh --detach` on the server and `deploy\switch-laptop.ps1` on a Windows machine (`docs/INSTALL.md`, section 10): each survives restarting the runner whose job started it, and the restarted runner writes on the ticket what it came back on. When neither a transient unit of the user nor one of the system can be started, the server script falls back to `setsid`, which a service that stops its whole group can stop with the runner; the script says which it used, and it needs `systemctl` either way.
 
 ## A profile for the chief
 
