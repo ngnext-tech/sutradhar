@@ -161,6 +161,7 @@ run then put the closed ticket back in his hands with a question already overtak
   Already done and Drop still set his waiting answer aside, as before: they are his later word.
 - **Asking him** (`waiting-owner`) while an answer of his waits: it is acted on next, so he is not asked again.
 - **Asking him on a closed ticket**: only on purpose, with `--reopen` and the reason in the note.
+- **An interactive session** (`sut open`) counts as its writer's running job after its launching job is done, so it may still put a ticket in his hands.
 - **Asking him when he answered after the job started**: the job reads that answer first; if he must still be asked,
   it says why and repeats with `--read N`, the number of his latest answer. `sut set` sends the job's id so the
   ledger can tell.

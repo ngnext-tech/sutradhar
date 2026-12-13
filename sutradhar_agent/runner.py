@@ -802,7 +802,8 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
         # question or go-ahead of his has its own job (found by a review of 0.9.87; 0.9.88).
         # (a few seconds' grace: his Answer and the job it starts are written in one transaction, and his words are
         # signed a moment after the job's own time; a review of 0.9.88)
-        later = lambda ln: (ln.get("writer") == "owner" and asked is not None
+        # (only his Answers: each has a job of its own; a note of his, which nobody else acts on, is for this job too)
+        later = lambda ln: (ln.get("writer") == "owner" and ln.get("answer") is True and asked is not None
                             and (when(ln.get("at")) or asked) > asked + dt.timedelta(seconds=5))
         lines = "\n".join((f"- {ln['at'][:16]} [{ln['writer']}] {ln['text']}" if ln["at"] else ln["text"])
                            + (" (the owner, after this work was asked: not for this job to act on)" if later(ln) else "")
@@ -1887,13 +1888,18 @@ def report_switch(api, name: str, folder: Path | None = None) -> str:
         s = json.loads(f.read_text(encoding="utf-8-sig"))     # PowerShell 5 writes a byte-order mark
     except (OSError, ValueError):
         return ""
+    if not isinstance(s, dict):
+        f.unlink(missing_ok=True)
+        return ""
     tid, want = str(s.get("ticket") or ""), str(s.get("commit") or "")
     if not re.fullmatch(r"T-\d{4,}", tid):
         f.unlink(missing_ok=True)
         return ""
     have = about.commit()
     same = bool(want) and bool(have) and (have.startswith(want) or want.startswith(have))
-    text = (f"{name} started again after the switch: {about.line()}, commit {have or 'unknown'}; "
+    text = (f"{name} started again after a switch that stopped: {s['stopped']}. It runs {about.line()}, commit "
+            f"{have or 'unknown'}." if s.get("stopped") else
+            f"{name} started again after the switch: {about.line()}, commit {have or 'unknown'}; "
             + ("the commit the switch moved to." if same else f"NOT the commit the switch moved to ({want or 'not named'}).")
             + (f" Before: {s['before']}." if s.get("before") else "") + (f" Log on this machine: {s['log']}." if s.get("log") else ""))
     try:

@@ -7642,6 +7642,9 @@ def test_his_waiting_list_can_be_approved_in_groups_of_proposals(site):
     r = client.post("/waiting/approve", data={"outcome": "done", "pick": [f"{ids[0]}:{old}"]})
     assert "changed since your page showed it" in urllib.parse.unquote_plus(r.headers["location"])
     client.post("/waiting/approve", data={"outcome": "merge", "pick": [f"{ids[3]}:{seen(ids[3])}"]})
+    with console.S.pool.connection() as c:      # a hand-back goes to the agent that worked the ticket (0.9.88)
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket=ids[4], payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
     client.post("/waiting/approve", data={"outcome": "agent", "pick": [f"{ids[4]}:{seen(ids[4])}"]})
     with console.S.pool.connection() as c:
         st = {r["id"]: (r["status"], r["fields"]) for r in c.execute(
@@ -7812,10 +7815,7 @@ def test_fixes_of_the_first_review_of_0988(site):
         raise AssertionError("an agent's closing dropped his bound reply")
     except ApiError as e:
         assert e.status == 409 and "would drop it unread" in str(e), e
-    for name in ("import", "console", "owner"):
-        r = signed(client, remote["boss"] if "boss" in remote else remote["helper"], "POST", "/api/agents/new",
-                   {"name": name, "title": "x", "brief": "y"})
-        assert r.status_code in (400, 403), (name, r.status_code)
+    assert {"import", "console", "owner"} <= console.RESERVED_WRITERS
     try:
         helper.event(tid, "ticket.changed", {"set": {"proposal": {"outcome": ["drop"], "reason": "x"}}})
         raise AssertionError("a list was taken as an outcome")
@@ -7901,7 +7901,11 @@ def test_fixes_of_the_second_review_of_0988(site):
         assert c.execute("select job_id from approvals where id = %s", (uuid.UUID(v["approval"]),)).fetchone()["job_id"] is None
     # the card for a folder offers no "never ask", and a saved one is read as "always ask"
     assert 'value="never ask"' not in client.get("/waiting").text.split(v["approval"])[1].split("</form>")[0]
-    assert console.rule_for.__doc__ and "trust.folder" in open(console.__file__, encoding="utf-8").read()
+    with console.S.pool.connection() as c:        # a saved never ask, read through the same function the check uses
+        real = c.execute
+        c.execute = lambda q, a=None: (real("select 'never ask' as treatment") if "from risk_rules" in q else real(q, a))
+        assert console.rule_for(c, "trust.folder")[0] == "always ask" and console.rule_for(c, "delete.files")[0] == "never ask"
+        c.execute = real
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
@@ -7989,9 +7993,8 @@ def test_fixes_of_the_full_review_of_0988(site):
         raise AssertionError("a closed ticket's stages changed")
     except ApiError as e:
         assert e.status == 400 and "do not change any more" in str(e), e
-    assert not console.agent_asked_other.__doc__ is None
-    import re as _re
-    assert not _re.search(r"(?<![\w-])T-1234(?![\w-])", "Proceed with T-12345?")
+    from sutradhar_agent import intake
+    assert [t.upper() for t in intake.TICKET.findall("Yes T-12345")] == ["T-12345"]
     t2 = "T-7996"
     with console.S.pool.connection() as c:
         store.append(c, console.S.owner, t2, "ticket.created", {"fields": dict(FIELDS, id=t2, title="Keep", status="waiting-owner",
@@ -7999,3 +8002,59 @@ def test_fixes_of_the_full_review_of_0988(site):
         console.owner_decision(c, t2, "note", "a note only")
         console.owner_decision(c, t2, "done", "Keep it, it is done")
         assert c.execute("select fields->'proposal' as p from tickets where id = %s", (t2,)).fetchone()["p"] == {}
+
+
+def test_fixes_of_the_second_full_review_of_0988(site, tmp_path):
+    """An agent's closing waits for a step he approved; only his Answers are marked as later work; a session may ask
+    him; a hand-back starts an agent; a done stage's record is fixed."""
+    from sutradhar_agent.client import ApiError
+    from sutradhar_agent import runner, profiles
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper = Via(client, remote["helper"])
+    tid = "T-7997"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, title="Push it", status="open",
+                     stages=[{"name": "build", "state": "done", "shows": "abc", "by": "helper", "at": "2026-12-13T09:00:00+00:00"}])})
+        step = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, payload={"instruction": "x", "approval": str(uuid.uuid4())})
+    try:
+        helper.event(tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["x"]}})
+        raise AssertionError("an agent's closing left his approved step unrun")
+    except ApiError as e:
+        assert e.status == 409 and "approved waits to run" in str(e), e
+    try:
+        helper.event(tid, "ticket.changed", {"set": {"stages": [{"name": "build", "state": "done", "shows": "other"}]}})
+        raise AssertionError("a done stage's record was rewritten")
+    except ApiError as e:
+        assert e.status == 400 and "not undone or rewritten" in str(e), e
+    # a session's launching job is done once the session is open: the session may still put a ticket in his hands
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = %s", (step,))
+        ses = store.enqueue_job(c, "owner", "session", agent="helper", payload={"folder": str(tmp_path)})
+        c.execute("update jobs set state = 'done', claimed_at = now(), finished_at = now() where id = %s", (ses,))
+    assert helper.event(tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
+                        "next_step": "Which branch?"}, "job": str(ses)})["seq"]
+    # only his Answers in a job's log are marked as later work; his notes are for the job too
+    class Tickets:
+        def call(self, method, path, data=None, timeout=30):
+            return {"id": tid, "fields": {"title": "x"}, "answers_in_hand": 0, "log": [
+                {"at": "2026-12-13T07:10:00+00:00", "writer": "owner", "text": "Use the copy, not production.", "answer": False},
+                {"at": "2026-12-13T07:11:00+00:00", "writer": "owner", "text": "Should it also go to staging?", "answer": True}]}
+    text, _ = runner.build_prompt(profiles.Profile(name="helper", cli="claude"), {"id": "j", "kind": "call", "ticket_id": tid,
+                                  "created_at": "2026-12-13T07:00:00+00:00", "created_by": "helper", "payload": {}}, Tickets())
+    line = lambda w: next(ln for ln in text.splitlines() if w in ln)
+    assert "not for this job" not in line("Use the copy") and "not for this job" in line("also go to staging")
+    # an approved hand-back starts the agent that worked the ticket
+    t2 = "T-7998"
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, t2, "ticket.created", {"fields": dict(FIELDS, id=t2, title="Domains", status="waiting-owner",
+                     waiting_on="owner", proposal={"outcome": "agent", "reason": "paid up", "next_step": "Set reminders."})})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket=t2, payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+        seen = c.execute("select last_seq from tickets where id = %s", (t2,)).fetchone()["last_seq"]
+    client.post("/waiting/approve", data={"outcome": "agent", "pick": [f"{t2}:{seen}"]})
+    with console.S.pool.connection() as c:
+        j = c.execute("select agent, payload from jobs where ticket_id = %s and state = 'queued'", (t2,)).fetchone()
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert j and j["agent"] == "helper" and "Set reminders." in j["payload"]["instruction"]

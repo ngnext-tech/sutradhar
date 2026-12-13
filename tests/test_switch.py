@@ -73,7 +73,8 @@ def test_his_later_words_in_a_jobs_ticket_log_are_marked_not_its_own(monkeypatch
         def call(self, method, path, data=None, timeout=30):
             return {"id": "T-9001", "fields": {"title": "Deploy the form", "status": "open"}, "answers_in_hand": 0,
                     "log": [{"at": "2026-12-13T06:00:00+00:00", "writer": "owner", "text": "Fix the form."},
-                            {"at": "2026-12-13T07:30:00+00:00", "writer": "owner", "text": "Should we also delete the old one?"},
+                            {"at": "2026-12-13T07:30:00+00:00", "writer": "owner", "text": "Should we also delete the old one?",
+                             "answer": True},
                             {"at": "2026-12-13T07:31:00+00:00", "writer": "helper", "text": "Noted."}]}
     pr = profiles.Profile(name="helper", cli="claude")
     job = {"id": "j", "kind": "call", "ticket_id": "T-9001", "created_at": "2026-12-13T07:00:00+00:00", "created_by": "helper",

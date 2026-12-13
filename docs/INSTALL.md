@@ -448,7 +448,7 @@ Commands: `sudo systemctl restart sutradhar-console`, `sudo systemctl restart su
 
 ### Switching to another commit with the scripts (0.9.88)
 
-`deploy/switch.sh` and `deploy/switch-laptop.ps1` do the code, dump, migration and restart steps above for one machine (not new Python packages or the check command, below), and can be started by a job of the runner they restart, so an agent can carry out a release:
+`deploy/switch.sh` and `deploy/switch-laptop.ps1` do the code, dump, migration and restart steps above for one machine (not new Python packages or the check command, below), and the server script can be started by a job of the runner it restarts, so an agent can carry out a release (the Windows script, see the limit below, is best started when nothing runs on that machine):
 
 - **Server:** `deploy/switch.sh COMMIT --source BUNDLE_OR_REMOTE [--ticket T-0001] [--except JOB] --detach` hands the work to a transient systemd unit of the user (else of the system, else `setsid`, which the runner's service may stop with itself) and returns at once. That unit waits until no other job runs (the starting job is named with `--except`), dumps the database and checks the dump, fast-forwards the checkout, applies the migrations, restarts the console, waits for it to answer, then restarts the runner. Its log is `switch-<commit>.log` in the state folder.
 - **Windows machine:** `deploy\switch-laptop.ps1 -Commit SHA -Source BUNDLE_OR_REMOTE [-Ticket T-0001]` registers a one-shot scheduled task that runs a minute later: it fast-forwards the checkout, then stops and starts the tasks "Sutradhar runner" and "Sutradhar standby", and removes itself.
@@ -467,6 +467,9 @@ Every variable the tool reads or sets carries the prefix `NG_NEXT_`, so that non
 | `NG_NEXT_SUTRADHAR_WRITER` | Which writer a process is | none |
 | `NG_NEXT_SUTRADHAR_URL` | The console's address | `console_url` in `settings.json` |
 | `NG_NEXT_SUTRADHAR_RUNNER` | A runner's name, instead of `--name` | none |
+| `NG_NEXT_SUTRADHAR_HOME` | `deploy/switch.sh`: the folder holding `app/`, `venv/` and `backups/` | `~/sutradhar` |
+| `NG_NEXT_SUTRADHAR_HOST` | `deploy/switch.sh`: the address the console is asked at after a switch | the `--host` of its service, else `127.0.0.1` |
+| `NG_NEXT_SUTRADHAR_PORT` | `deploy/switch.sh`: the console's port | `8747` |
 | `NG_NEXT_SUTRADHAR_PYTHON` | The Python `bin/sut` uses | `python3` (`python` on Windows) |
 | `NG_NEXT_SUTRADHAR_OUTBOX` | `1`: writes wait in an outbox when the server is unreachable | off |
 | `NG_NEXT_SUTRADHAR_DB`, `NG_NEXT_SUTRADHAR_DB_HOST`, `NG_NEXT_SUTRADHAR_DB_PORT` | The database | `sutradhar`, `127.0.0.1`, `5432` |

@@ -750,7 +750,11 @@ def waiting(request: Request, _: str = Depends(owner)):
         proposed: dict[str, list] = {}
         for r in rows:
             p = r["proposal"]
-            if isinstance(p, dict) and isinstance(p.get("outcome"), str) and p.get("outcome") in PROPOSALS \
+            # spent by any word of his after it was made, the standby's included
+            spent = c.execute("select coalesce(max(seq) filter (where writer = %s), 0) > coalesce(max(seq) filter "
+                              "(where payload->'set' ? 'proposal' or payload->'fields' ? 'proposal'), 0) as s "
+                              "from events where ticket_id = %s", (S.owner.name, r["id"])).fetchone()["s"]
+            if not spent and isinstance(p, dict) and isinstance(p.get("outcome"), str) and p.get("outcome") in PROPOSALS \
                     and not proposal_refused(c, r["id"], p):
                 proposed.setdefault(p["outcome"], []).append(r)
         mine = {r["id"] for g in proposed.values() for r in g}
@@ -889,7 +893,7 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
         payload["seen"] = seen      # the ticket as he read it when he answered, kept with his words
     e = store.append(c, S.owner, tid, kind, payload)
     if payload.get("set", {}).get("status") in ("done", "dropped"):
-        closed_stops_answers(c, tid)
+        closed_stops_answers(c, tid, his=True)
     return e
 
 
@@ -948,8 +952,15 @@ def apply_proposal(c: psycopg.Connection, tid: str, seq: int, outcome: str) -> s
         store.append(c, S.owner, into, "ticket.note", {"text": f"Merged in from {tid} ({t['title']}), approved by the "
                                                                 f"owner: {reason}"})
     elif outcome == "agent":
-        store.append(c, S.owner, tid, "ticket.changed", {"set": {"status": "open", "waiting_on": "",
-                     "next_step": str(prop["next_step"])[:1000]}, "note": f"approved the proposal: hand back to an agent: {reason}"})
+        agent = worker_of(c, tid)
+        if not agent:
+            return f"{tid}: no agent has worked this ticket and there is no chief, so nobody could take it; answer it instead"
+        step = str(prop["next_step"])[:1000]
+        store.append(c, S.owner, tid, "ticket.changed", {"set": {"status": "open", "waiting_on": "", "next_step": step},
+                     "note": f"approved the proposal: hand back to an agent: {reason}"})
+        store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid, payload={
+            "instruction": f"The owner approved handing {tid} back to you, with this next step: {step}\nDo it, then "
+                           "write the outcome on the ticket."})
     else:
         text = f"Yes, as recommended: {prop['recommendation']} (approved from the proposal: {reason})"
         # his Answer, signed against the version he saw, spends the proposal in the same event
@@ -986,8 +997,8 @@ def stages_refused(c: psycopg.Connection, tid: str, change: dict) -> str:
             return f"{tid}: stage {s['name']} cannot be {s['state']} before stage {first} is done"
         if s["state"] == "done" and not str(s.get("shows") or "").strip():
             return f"{tid}: stage {s['name']} is done only with what shows it"
-        if i < len(had) and had[i].get("state") == "done" and s["state"] != "done":
-            return f"{tid}: stage {s['name']} is done already; it is not undone"
+        if i < len(had) and had[i].get("state") == "done" and s != had[i]:
+            return f"{tid}: stage {s['name']} is done already; it is not undone or rewritten"
     if change.get("status") == "done" and any(s["state"] != "done" for s in new):
         return f"{tid} is not closed: stage {next(s['name'] for s in new if s['state'] != 'done')} is not done"
     return ""
@@ -1005,6 +1016,11 @@ def his_answer_comes_first(c: psycopg.Connection, tid: str, change: dict, p: dic
     waiting = c.execute("select id from jobs where state = 'queued' and created_by = 'owner' and ("
                         "(ticket_id = %s and payload ? 'answer') or (kind = 'talk' and payload->'bound' @> %s)) "
                         "order by created_at limit 1", (tid, Jsonb([{"id": tid}]))).fetchone()
+    step = c.execute("select id from jobs where state in ('queued', 'claimed') and ticket_id = %s and payload ? 'approval' "
+                     "limit 1", (tid,)).fetchone() if status in ("done", "dropped") else None
+    if step:
+        return (f"{tid}: a step the owner approved waits to run (job {str(step['id'])[:8]}); closing now would leave it "
+                "unrun. Leave the ticket open: the step runs after this job ends.")
     if waiting:
         return (f"{tid}: an answer of the owner's waits to be acted on (job {str(waiting['id'])[:8]}); "
                 + ("closing now would drop it unread. Leave the ticket as it is: that job acts on his answer next."
@@ -1027,8 +1043,9 @@ def his_answer_comes_first(c: psycopg.Connection, tid: str, change: dict, p: dic
         if card:
             return (f"{tid}: this job's request {str(card['id'])[:8]} is {card['state']} at the check; the card asks him, "
                     "and an approved step runs after this job ends. Do not put the ticket in his hands for it: add a note.")
-    started = c.execute("select claimed_at, agent, state from jobs where id::text = %s", (job,)).fetchone() if job else None
-    if job and (not started or started["agent"] != writer or started["state"] != "claimed"):
+    started = c.execute("select claimed_at, agent, state, kind from jobs where id::text = %s", (job,)).fetchone() if job else None
+    if job and (not started or started["agent"] != writer or not (
+            started["state"] == "claimed" or (started.get("kind") == "session" and started["state"] == "done"))):
         return f"{tid}: job {job[:8]} is not a running job of {writer}'s"
     if started and started["claimed_at"]:
         # by the server's own record of when each answer was stored, against when the job was taken
@@ -1041,7 +1058,7 @@ def his_answer_comes_first(c: psycopg.Connection, tid: str, change: dict, p: dic
     return ""
 
 
-def closed_stops_answers(c: psycopg.Connection, tid: str | None = None) -> int:
+def closed_stops_answers(c: psycopg.Connection, tid: str | None = None, his: bool = False) -> int:
     """A ticket closed (Already done, Drop, or anyone's signed closing) while the job his Answer started has not
     begun: that job is cancelled, and the ticket says so. It would otherwise start later, on a ticket he has closed,
     told that he approved the work. tid None: every closed ticket (the sweep). The claim refuses such a job too
@@ -1056,10 +1073,11 @@ def closed_stops_answers(c: psycopg.Connection, tid: str | None = None) -> int:
         store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": f"Job {str(r['id'])[:8]} for {r['agent']}, from "
                      f"his answer, was waiting to run and will not: the ticket is {r['status']}.", "job": str(r["id"])})
     # a step he approved for work on a ticket that is closed since does not run either (a review of 0.9.88)
+    # (only on his own closing: an agent's closing is refused while his approved step waits)
     steps = c.execute("update jobs j set state = 'cancelled', finished_at = now() from tickets t "
                       "where j.state = 'queued' and j.payload ? 'approval' and t.id = j.ticket_id "
-                      "and t.status in ('done', 'dropped') and (%s::text is null or j.ticket_id = %s) "
-                      "returning j.id, j.ticket_id, t.status", (tid, tid)).fetchall()
+                      "and t.status in ('done', 'dropped') and j.ticket_id = %s "
+                      "returning j.id, j.ticket_id, t.status", (tid,)).fetchall() if his and tid else []
     for r in steps:
         store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": f"Step {str(r['id'])[:8]}, which he approved, "
                      f"was waiting to run and will not: the ticket is {r['status']}.", "job": str(r["id"])})
@@ -2364,7 +2382,7 @@ def api_event(ctx=Depends(signed)):
             if answered and not replay:
                 answer_starts_work(c, e["ticket_id"], e["seq"], str(p.get("note") or ""))
             if change.get("status") in ("done", "dropped"):
-                closed_stops_answers(c, e["ticket_id"])
+                closed_stops_answers(c, e["ticket_id"], his=writer == S.owner.name)
         except psycopg.Error as err:
             raise db_error(err)
         try:
@@ -2469,7 +2487,7 @@ def api_ticket(tid: str, log: int = 8, since: int | None = None, ctx=Depends(sig
             lines += [{"seq": e["seq"], "writer": "file", "at": "", "text": ln} for ln in old[-log:]]
         else:
             lines.append({"seq": e["seq"], "writer": e["writer"], "at": e["at"].isoformat(),
-                          "text": describe(e)})
+                          "text": describe(e), "answer": (e["payload"] or {}).get("via") == "answer"})
     return {"id": t["id"], "fields": t["fields"], "last_seq": t["last_seq"], "log": lines,
             "answers_in_hand": in_hand, "questions_in_hand": questions_in_hand,
             **({"changed_by": after["writer"] if after else ""} if since is not None else {})}
@@ -4157,7 +4175,7 @@ def api_enqueue(ctx=Depends(signed)):
         raise HTTPException(400, "bound is set only by the console, for a reply of the owner's in a chat")
     if d.get("kind") == "session":
         # A session an agent opens is always told to him, with its folder (it is marked trusted at launch): only his
-        # own request may be quiet. Whether a folder needs his own word first is kept for a later release.
+        # own request may be quiet. A folder not trusted yet waits for his own word at the check (0.9.88, the runner).
         if who != S.owner.name:
             payload = {k: v for k, v in payload.items() if k != "quiet"}
         # A session opens on the machine the owner names, whatever machine the agent's
@@ -4553,7 +4571,8 @@ def handed_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict)
     thread = str((j["payload"] or {}).get("thread") or "")
     # the agent's whole answer, as it said it in its thread (the job's result keeps only the start of it)
     reply = uuid.uuid5(uuid.UUID(str(jid)), "reply")          # the id the runner gives the job's own answer
-    last = c.execute("select body from messages where id = %s", (reply,)).fetchone() if thread and state == "done" else None
+    last = c.execute("select body from messages where id = %s and sender = %s and thread = %s",
+                     (reply, j["agent"], thread)).fetchone() if thread and state == "done" else None
     full = str(last["body"] or "") if last else ""          # a message's text is stored as it was said
     said = (full or str(result.get("said") or result.get("error") or "")).strip()
     if len(said) > 20000:       # the end of a long report says how it ended: kept, with the start
@@ -4906,7 +4925,7 @@ def api_gate_check(ctx=Depends(signed)):
                 "exists (select 1 from jobs q where q.payload->>'approval' = %s and q.state in ('queued', 'claimed'))",
                 (str(a["id"]), str(a["id"]))).fetchone():
             # the step made for his yes ended without using it: the card is spent, and this request is asked afresh
-            c.execute("update approvals set state = 'withdrawn', decided_at = now(), answer = concat_ws(' | ', answer, "
+            c.execute("update approvals set state = 'withdrawn', answer = concat_ws(' | ', answer, "
                       "'withdrawn: its step ended without carrying it out') where id = %s", (a["id"],))   # his words kept
             a = None
         if a and a["state"] == "approved":

@@ -30,7 +30,7 @@ REPLY = re.compile(
     r"^(yes|yep|yeah|ya|ok|okay|no|nope|go|go ahead|do it|do that|do this|approved?|post|send|skip|drop|done|all|both|"
     r"everything|proceed|fine|sure|agreed?|correct|right|haan|han|nahi|theek)\b", re.I)
 ALL = re.compile(r"\b(all|both|everything|each|every one)\b", re.I)
-TICKET = re.compile(r"\bT-\d{4}\b", re.I)
+TICKET = re.compile(r"\bT-\d{4,}\b", re.I)          # any length: T-12345 is not T-1234
 JOINERS = re.compile(r"\b(and|also|then|plus|after that|another thing|one more|as well)\b|[;\n]|,\s", re.I)
 FILLER = re.compile(r"\b(and|also|then|plus|please|pls|kindly|so|ok|okay|now|too|as well|after that|one more thing|"
                     r"another thing|hi|hey|hello|thanks|thank you|the|a|an|to|it|that|this)\b", re.I)

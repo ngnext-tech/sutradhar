@@ -17,7 +17,8 @@ param([Parameter(Mandatory)][string]$Commit, [Parameter(Mandatory)][string]$Sour
 $ErrorActionPreference = "Stop"
 if ($Commit -notmatch '^[0-9a-f]{7,40}$') { throw "Commit must be a commit in hex" }
 if ($Ticket -and $Ticket -notmatch '^T-\d{4,}$') { throw "Ticket must look like T-0001" }
-$state = Join-Path $env:LOCALAPPDATA "sutradhar"
+# the folder the runner reads its note from: NG_NEXT_SUTRADHAR_STATE if set, as the runner reads it
+$state = if ($env:NG_NEXT_SUTRADHAR_STATE) { $env:NG_NEXT_SUTRADHAR_STATE } else { Join-Path $env:LOCALAPPDATA "sutradhar" }
 New-Item -ItemType Directory -Force $state | Out-Null
 $short = $Commit.Substring(0, [Math]::Min(12, $Commit.Length))
 $log = Join-Path $state "switch-$short.log"
@@ -28,6 +29,7 @@ $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
 `$failed = `$false
 Start-Transcript -Path $(& $q $log) -Append | Out-Null
 try {
+  if (-not (Get-ScheduledTask -TaskName 'Sutradhar runner' -ErrorAction SilentlyContinue)) { throw 'the task Sutradhar runner is not registered on this machine; nothing done' }
   Set-Location $(& $q $Repo)
   if (git status --porcelain) { throw 'the checkout has changes; nothing done' }
   `$before = (git rev-parse HEAD).Trim()
@@ -45,7 +47,6 @@ try {
        at = (Get-Date).ToUniversalTime().ToString('s') + 'Z' } | ConvertTo-Json -Compress |
       Set-Content -Encoding utf8 (Join-Path $(& $q $state) 'switched.json')
   }
-  if (-not (Get-ScheduledTask -TaskName 'Sutradhar runner' -ErrorAction SilentlyContinue)) { throw 'the task Sutradhar runner is not registered on this machine' }
   foreach (`$t in 'Sutradhar runner', 'Sutradhar standby') {
     if (Get-ScheduledTask -TaskName `$t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName `$t; Start-ScheduledTask -TaskName `$t; "restarted `$t" }
   }

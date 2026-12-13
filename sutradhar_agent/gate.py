@@ -52,7 +52,9 @@ SHELL = [
                           r"|\bhelm\s+(install|upgrade|uninstall|rollback)\b|\bwrangler\s+(deploy|publish)\b"
                           r"|\b(vercel|netlify)\s+.*--prod\b|\bdocker[\s-]compose\s+(up|down|restart|pull|rm)\b"
                           r"|(^|[;&|\s])(sh|bash|pwsh|powershell)\s+\S*deploy\S*|(^|[;&|\s])\./\S*deploy\S*"
-                          r"|(^|[;&|\s])\.\\\S*deploy\S*|\bswitch(-laptop)?\.(sh|ps1)\b"),
+                          r"|(^|[;&|\s])\.\\\S*deploy\S*"
+                          # a switch script run, not named: at a command's start, after & or after an interpreter
+                          r"|(^|[;&|(]\s*|&\s+|\b(sh|bash|pwsh|powershell)(\s+-\S+)*\s+)['\"]?[^\s'\"]*switch(-laptop)?\.(sh|ps1)\b"),
     ("production.service", r"\bsystemctl\s+(restart|stop|start|reload|enable|disable|mask|kill)\b"
                            r"|\bservice\s+\S+\s+(restart|stop|start)\b|(^|[;&|(]\s*)(sudo\s+)?(reboot|shutdown|poweroff)(\s|$)"
                            r"|\b(Restart|Stop|Start)-Service\b|\b(Restart|Stop)-Computer\b|\bpm2\s+(restart|stop|delete|reload)\b"
@@ -139,8 +141,12 @@ def relative_protected(texts: list[str], cmd: str, cwd: str) -> bool:
     for d in dirs:
         d = os.path.expanduser(d)
         places.append(d if os.path.isabs(d) or re.match(r"[A-Za-z]:", d) else os.path.join(base, d))
+    # words inside quotes in the command are text (a commit message), not paths
+    bare = set(WORD.findall(re.sub(r"\"[^\"]*\"|'[^']*'", " ", cmd)))
     for t in texts:
         for w in WORD.findall(t):
+            if w not in bare:
+                continue
             if w.startswith(("-", "/", "~", "$")) or re.match(r"[A-Za-z]:", w):
                 continue
             if any(protected(os.path.normpath(os.path.join(d, w))) for d in places):

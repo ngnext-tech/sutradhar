@@ -18,7 +18,9 @@
 # the checkout at COMMIT, for the owner to fix or restore from the dump (the log says which). Paths come from the environment:
 #   NG_NEXT_SUTRADHAR_HOME (default ~/sutradhar): app/, venv/ and backups/ under it, as docs/INSTALL.md lays them out;
 #   NG_NEXT_SUTRADHAR_DB (default sutradhar): the database, checked, dumped and migrated, as the console reads it;
-#   NG_NEXT_SUTRADHAR_PORT (default 8747): where the console answers on this machine.
+#   NG_NEXT_SUTRADHAR_PORT (default 8747): where the console answers on this machine;
+#   NG_NEXT_SUTRADHAR_HOST (default: the --host of the console's service, else 127.0.0.1): the address it is asked at;
+#   NG_NEXT_SUTRADHAR_STATE (default ~/.local/state/sutradhar): where the note for the restarted runner is left.
 # It needs sudo -n for systemctl (start, stop, restart of the two services) and for psql and pg_dump as postgres.
 set -eu
 COMMIT="${1:-}"
@@ -90,6 +92,12 @@ if [ "$DETACH" = 1 ]; then
   exit 0
 fi
 
+stopped_note() {      # the restarted runner tells the ticket the switch did not happen, and why
+  [ -n "$TICKET" ] || return 0
+  mkdir -p "$STATE" 2> /dev/null || true
+  printf '{"ticket": "%s", "stopped": "%s", "log": "%s"}\n' "$TICKET" "$(printf %s "$1" | tr -d '"\\')" "$LOGF" \
+    > "$STATE/switched.json" 2> /dev/null || true
+}
 say() { echo "$(date '+%Y-%m-%d %H:%M:%S %Z') $*"; }
 sql() { (cd / && sudo -n -u postgres psql -At "$DB" -c "$1"); }
 say "switch to $COMMIT from $SOURCE ($REF), ticket ${TICKET:-none}, not counting job ${EXCEPT:-none}"
@@ -101,13 +109,16 @@ waited=0
 while :; do
   busy=$(sql "select count(*) from sutradhar.jobs where state = 'claimed' and id::text <> '${EXCEPT:-none}'")
   [ "$busy" = "0" ] && break
-  [ "$waited" -ge "$WAIT" ] && { say "STOPPED: $busy job(s) still running after ${WAIT}s; nothing done"; exit 3; }
+  [ "$waited" -ge "$WAIT" ] && { say "STOPPED: $busy job(s) still running after ${WAIT}s; nothing done"
+    stopped_note "$busy job(s) still running after ${WAIT}s; nothing was changed; start it again when the machine is idle"
+    exit 3; }
   sleep 10; waited=$((waited + 10))
 done
 say "idle after ${waited}s"
 # nothing new is claimed while the database is dumped and migrated: the runner stays stopped until the console answers
 sudo -n systemctl stop sutradhar-runner
 back() { say "STOPPED: $1; the checkout goes back to $BEFORE and the runner starts again on it"
+         stopped_note "$1"
          # --keep refuses to lose any change in the checkout; if it cannot move back, the runner stays stopped
          if [ "$(git rev-parse HEAD)" != "$BEFORE" ] && ! git reset -q --keep "$BEFORE"; then
            say "STOPPED HARD: the checkout could not move back to $BEFORE; the runner stays stopped"; exit 9; fi
