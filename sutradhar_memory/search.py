@@ -18,7 +18,6 @@ left out unless asked for. Anything that looks like a secret is masked.
 from __future__ import annotations
 
 import datetime as dt
-import json
 import math
 import re
 
@@ -156,25 +155,6 @@ def chats(c, parts, tq, limit, since=None, until=None, tool="", folder="", sessi
     return best
 
 
-def event_words(p) -> str:
-    """What a search hit shows of an event of a ticket. An event with words (a note, a change with its note) is
-    shown by those words alone, as it always was. One with none (the ticket's making, a change without a note) was
-    shown as the stored record, braces and quotes and all; since 0.9.90 it is shown field by field, `name: value`.
-    Each field is masked by itself before the lines are joined: in the stored record a value ended at its quote, and
-    a word like "token" at the end of one field could not take the next field's name for its value; side by side as
-    plain lines it could, and the value after that name was then shown (reviews of 0.9.90)."""
-    if not isinstance(p, dict):
-        return str(p)
-    said = str(p.get("text") or p.get("note") or "")
-    if said:
-        return said
-    held = p.get("fields") if isinstance(p.get("fields"), dict) else p.get("set") if isinstance(p.get("set"), dict) else None
-    if held:
-        return "\n".join(mask(f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}")
-                         for k, v in held.items() if v not in ("", [], {}, None))
-    return json.dumps(p, ensure_ascii=False)
-
-
 def ledger(c, parts, tq, limit) -> list[dict]:
     q = "to_tsquery('simple', %s)"
     out = []
@@ -184,10 +164,10 @@ def ledger(c, parts, tq, limit) -> list[dict]:
         out.append({"kind": "ticket", "ref": t["id"], "at": "", "who": t["status"], "title": t["title"],
                     "line": mask(excerpt([t["title"], t["body"]], parts))})
     for e in c.execute(
-            "select ticket_id, writer, at, payload from events "
+            "select ticket_id, writer, at, coalesce(payload->>'text', payload->>'note', payload::text) as body from events "
             f"where kind <> 'ticket.imported' and to_tsvector('simple', mem_words(left(payload::text, 200000))) @@ {q} order by at desc limit %s", (tq, limit)):
         out.append({"kind": "note", "ref": e["ticket_id"], "at": when(e["at"]), "who": e["writer"], "title": "",
-                    "line": mask(excerpt([event_words(e["payload"])], parts))})
+                    "line": mask(excerpt([e["body"]], parts))})
     for m in c.execute(
             "select thread, sender, at, body from messages "
             f"where to_tsvector('simple', mem_words(left(body, 200000))) @@ {q} order by at desc limit %s", (tq, limit)):

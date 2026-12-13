@@ -399,18 +399,16 @@
   });
 
   // Filter on the waiting page.
-  // The waiting list: find by a word or a ticket's number, narrow to one kind, sort. What he chose is kept on this device.
+  // The waiting list: find by a word or a ticket's number, narrow to one kind, sort.
   var filter = document.getElementById("filter"), wlist = document.getElementById("wlist");
   if (filter) {
     var chips = Array.prototype.slice.call(document.querySelectorAll(".wchip")), wsort = document.getElementById("wsort"), shown = document.getElementById("wshown");
     var wappr = document.getElementById("wapprovals"), wprop = document.getElementById("wproposed"), wnone = document.getElementById("wnone");
     var show = "all", FAR = "9999-12-31", all = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
-    try { show = localStorage.getItem("wshow") || "all"; if (wsort) { wsort.value = localStorage.getItem("wsort") || "urgent"; } } catch (e) { /* private mode */ }
-    if (!chips.some(function (c) { return c.dataset.show === show; })) { show = "all"; }      // a lane no longer there, or any other word
-    // he came for one card or one row (a link from a thread, from the page of an approval): a mark kept from an earlier
-    // visit must not hide it
-    var aimed = /^#[A-Za-z][\w-]*$/.test(location.hash) ? document.getElementById(location.hash.slice(1)) : null;
-    if (aimed) { show = "all"; }
+    // The sort he chose is kept on this device. A mark is not: every visit begins with all of it, so nothing that
+    // waits on him (an approval he comes back to after its first press, a card a link leads to) is out of sight
+    // because of a choice made on an earlier visit.
+    try { if (wsort) { wsort.value = localStorage.getItem("wsort") || "urgent"; } } catch (e) { /* private mode */ }
     if (wsort && !wsort.value) { wsort.value = "urgent"; }
     var keys = {
       urgent: function (d) { return [d.urgent === "1" ? 0 : 1, d.due || FAR, d.asked || FAR, +d.n]; },
@@ -495,12 +493,11 @@
     }
     filter.addEventListener("input", wapply);
     document.addEventListener("waiting-changed", wapply);
-    chips.forEach(function (c) { c.addEventListener("click", function () { show = c.dataset.show; remember("wshow", show); wapply(); }); });
+    chips.forEach(function (c) { c.addEventListener("click", function () { show = c.dataset.show; wapply(); }); });
     if (wsort) { wsort.addEventListener("change", function () { remember("wsort", wsort.value); wapply(); }); }
     var wclear = document.getElementById("wclear");
-    if (wclear) { wclear.addEventListener("click", function () { filter.value = ""; show = "all"; remember("wshow", show); wapply(); }); }
+    if (wclear) { wclear.addEventListener("click", function () { filter.value = ""; show = "all"; wapply(); }); }
     wapply();
-    if (aimed && !aimed.hidden) { aimed.scrollIntoView({ block: "center" }); }
     // A row opened is a row to answer: the cursor goes to its box (where there is a keyboard; a phone's would cover the row).
     if (wlist) {
       wlist.addEventListener("toggle", function (ev) {

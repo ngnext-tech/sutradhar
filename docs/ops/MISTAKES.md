@@ -1168,13 +1168,6 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: "the state is on the page"; it was, where nobody looks after pressing a button.
 - Rule: a step that needs more than one press says so before the first, in the card's own body, and after each press the count stands where the eye already is: on the card and on the button.
 
-## 2026-12-13: a field's name made readable, and the masking that read the name stopped seeing it
-
-- Expected: a search result never shows a value that looks like a credential.
-- Happened: to show an event of a ticket as words and not as the stored record, each field was written as "name: value" with the underscores of the name turned into spaces. The masking finds a credential by the word before it (`api_key`, `client_secret`); "api key" is not one of its words, and the value would have been shown. A review found it before release.
-- Wrong model: "this only changes how a line looks". The line was the input of a check further on, and the check reads its shape.
-- Rule: text that passes through a check after it is made (masking, a classifier, a parser) keeps the shape that check reads; make it readable after the check, or teach the check the new shape in the same change, with a test that runs both together.
-
 ## 2026-12-13: a control added to a form whose words go nowhere
 
 - Expected: a picture given with an approval is seen by the agent that carries the approved step out.
@@ -1182,12 +1175,12 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: "wherever he writes, he can give a file", applied by the look of the form (it has a box) and not by where the form's words go.
 - Rule: before a way of saying more is added to a form, follow the form's words to whoever acts on them. If nobody does, the form gets no such control, or the words are first given a reader.
 
-## 2026-12-13: a guard the release had no need to change, changed five times
+## 2026-12-13: a small nicety beside a guard, eight rounds of review, and then taken out
 
-- Expected: a release that changes how a search result is worded leaves the masking of what looks like a credential as it was.
-- Happened: the first cut wrote each field of an event as "name: value" with the name's underscores as spaces, which the masking does not read (`api key`). That was put right by keeping the name as stored: from then on the masking read the same shape it had always read. A review then named a longer name the masking had never seen (`access_token`), and the masking itself was changed to see it; each of four changes, made for the case the last review had named, showed a value the released expression had hidden: the next line's name taken for the value, a name before a space no longer seen, a value that begins with such a word refused, two values in one run of which only the first was read. After the fifth review the masking was put back exactly as released. That did not put back what it read: the hit for an event with a note had also been given the event's fields under the note, which the released version never showed, and "Rotate token" above a `password:` line took that line's name for the value. An event with words is shown by its words alone again; one without is shown field by field, each field masked by itself.
-- Wrong model: two. "The reviewer's case is a regression": it was measured against the change before it, not against the released version, which had never masked that name. And "the pattern is small, the fix is a line": a guard with years of cases behind it and none of them written down.
-- Rule: a finding on a guard is first measured against the released version. If the release did not need to change the guard, the guard goes back to exactly what it was, in the same change, and the improvement becomes work of its own: the cases it handles now written as a table, the old guard kept beside the new and both run over the table and over made-up input, before a line of it is changed. And a guard is its expression and what it is given to read: when either changes, the released rendering is kept in the test and what it hid is compared with what is hidden now.
+- Expected: a release about how the console looks and is used leaves alone the masking of what looks like a credential in search results.
+- Happened: one line of the release made a search hit on a ticket's event read as words (each field as "name: value") where the stored record had been shown, braces and quotes and all. The masking reads that text. The first cut hid a name from it (underscores written as spaces). Putting that right led, review by review, to changing the masking itself to see names it had never seen, and each change showed a value the released expression hid; the masking was then put back as released, and what it was given to read still differed from the release in ways that showed a value (the fields under a note, a real line break inside a field where the stored record has an escaped one). Eight rounds. The nicety was then taken out: the file is the released file again.
+- Wrong model: "it only changes how a line looks", and at every round after, "this fix closes it". The line was the input of a guard with no written list of what it must keep hiding, and each fix was tried against the cases already named.
+- Rule: a change that only makes something nicer does not go through a guard's input in the same release. When a review finds that it did, the first move is to take the change out, back to the released file, and to make the nicer thing work of its own: the released behaviour kept in a test as the measure (the real expression and the real rendering, run over a table and over made-up input) before a line is changed.
 
 ## 2026-12-13: a field added to a form, and a request without it taken as before
 
