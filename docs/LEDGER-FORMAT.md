@@ -6,7 +6,9 @@ Status: confirmed by the owner on 2026-12-02 and in use. Validated by `tools/sut
 
 One optional field was added when the first tickets were written: `priority: urgent`. Leave it out for everything else.
 
-Values are written as JSON strings and lists (double quotes, `\n` for line breaks), which is valid YAML and needs no YAML library to read.
+Values are written as JSON strings, lists and objects (double quotes, `\n` for line breaks), which is valid YAML and needs no YAML library to read.
+
+Two more optional fields since 0.9.88, written as JSON: `proposal` (an object an agent sets with its proposed outcome for a ticket waiting on the owner) and `stages` (a list of a release's steps in order); their shape is in `docs/DATABASE.md`.
 
 ## One file per ticket
 

@@ -215,6 +215,7 @@ def sweep(c, now: float) -> dict:
                    "three times while working on it. Nothing more will happen to it unless it is started again.", j["ticket_id"] or "")
         c.execute("update jobs set result = result || '{\"told\": true}'::jsonb where id = %s", (j["id"],))
         bring_back(c, j["id"], "failed", {"error": "the runner stopped answering three times while working on it"})
+        handed_back(c, j["id"], "failed", {"error": "the runner stopped answering three times while working on it"})
         did["gave_up"] += 1
     # His Answer's job not yet started on a ticket closed since by a way that did not stop it: stopped now.
     did["stopped"] = closed_stops_answers(c)
@@ -855,6 +856,11 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
         raise HTTPException(404, "no such ticket")
     if action == "answer" and t["status"] in ("done", "dropped"):
         raise HTTPException(409, f"{tid} is {t['status']} since this page was opened. Reload it; a note can still be added.")
+    if action == "done":
+        open_stage = next((s.get("name") for s in (t["fields"].get("stages") or []) if s.get("state") != "done"), None)
+        if open_stage:
+            raise HTTPException(409, f"{tid} is not closed as done: its stage {open_stage} is not done. Drop it instead, "
+                                     "or let the stages finish.")
     if action == "answer" and seen is not None:
         stale = changed_since(c, tid, seen)
         if stale:
@@ -951,6 +957,9 @@ def stages_refused(c: psycopg.Connection, tid: str, change: dict) -> str:
             isinstance(s, dict) and 0 < len(str(s.get("name") or "").strip()) <= 60 and s.get("state") in STAGE_STATES
             for s in new):
         return f"{tid}: stages are a list of at most 30, each with a name and a state ({', '.join(STAGE_STATES)})"
+    names = [" ".join(str(s.get("name")).split()).lower() for s in new]
+    if len(set(names)) != len(names):
+        return f"{tid}: each stage has its own name"
     if had and [s.get("name") for s in new] != [s.get("name") for s in had]:
         return f"{tid}: the stages are set once; their names and order do not change"
     for i, s in enumerate(new):
@@ -4099,7 +4108,8 @@ def api_enqueue(ctx=Depends(signed)):
             runner_only(who)
         except HTTPException:
             raise HTTPException(400, "route_as is set only by a runner, for an ask split from the owner's message")
-    reserved = sorted({"approval", "resume_session", "beside", "keep_model", "script", "routine", "found"} & set(payload))
+    reserved = sorted({"approval", "resume_session", "beside", "keep_model", "script", "routine", "found", "handed_back"}
+                      & set(payload))
     if reserved:            # only the console queues these, for a step the owner approved (docs/GATE.md)
         raise HTTPException(400, f"{', '.join(reserved)} is set only by the console or a runner, not by a caller")
     if "answer" in payload:  # the job made for his Answer on a ticket, and only that one, carries it (docs/INTAKE.md)
@@ -4223,6 +4233,7 @@ def api_claim(ctx=Depends(signed)):
             c.execute("update jobs set state = 'failed', finished_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
                       "where id = %s", (Jsonb(why), j["id"]))
             bring_back(c, j["id"], "failed", why)
+            handed_back(c, j["id"], "failed", why)      # handed work that ended this way wakes the chief too
             return {"job": None}
         if j and j["kind"] in ("routine", "intake") and j.get("created_by") not in (S.console.name, S.owner.name):
             # Only the console makes these (a routine's script runs under the runner's name), or the owner himself. One
@@ -4278,6 +4289,8 @@ def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
         j = c.execute("update jobs set heartbeat_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
                       "where id = %s and claimed_by = %s and state = 'claimed' returning agent, attempts, "
                       "coalesce(result ? 'stop_asked', false) as stop", (Jsonb(extra), jid, who)).fetchone()
+        if j and extra.get("session"):
+            step_session(c, jid, extra["session"], who)
         # The project folder a job turned out to work in connects it to other work in that
         # folder. The agent's own folder connects nothing: it is where unplaced work starts.
         if j and extra.get("cwd"):
@@ -4470,7 +4483,18 @@ def api_finish(jid: uuid.UUID, ctx=Depends(signed)):
             bring_back(c, jid, state, d.get("result") or {})
         if n == 1:
             handed_back(c, jid, state, d.get("result") or {})
+            ses = str((d.get("result") or {}).get("session") or (d.get("result") or {}).get("session_id") or "")
+            if ses:
+                step_session(c, jid, ses, who)
     return {"ok": n == 1, **({"withdrawn": gone} if gone else {})}
+
+
+def step_session(c: psycopg.Connection, jid, session: str, runner: str) -> int:
+    """A step he approved while its job ran, before that job's tool had said its session: it learns the session now,
+    so it resumes that session on that machine instead of starting a fresh one (a review of 0.9.88)."""
+    return c.execute("update jobs set payload = payload || jsonb_build_object('resume_session', %s::text), runner = %s "
+                     "where state = 'queued' and kind = 'call' and payload ? 'approval' and not payload ? 'resume_session' "
+                     "and %s = any(links)", (session[:300], runner, f"job:{jid}")).rowcount
 
 
 def handed_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) -> uuid.UUID | None:
@@ -4487,10 +4511,17 @@ def handed_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict)
     m = THREAD_NAME.fullmatch(src)
     if not m or m.group(1) != chief or chief not in profiles.all_profiles():
         return None
-    said = " ".join(str(result.get("said") or result.get("error") or "").split())
     thread = str((j["payload"] or {}).get("thread") or "")
+    # the agent's whole answer, as it said it in its thread (the job's result keeps only the start of it)
+    last = c.execute("select body from messages where thread = %s and sender = %s order by recorded_at desc limit 1",
+                     (thread, j["agent"])).fetchone() if thread and state == "done" else None
+    try:
+        full = str(json.loads(last["body"]).get("text") or "") if last else ""
+    except (ValueError, TypeError, AttributeError):
+        full = ""
+    said = (full or str(result.get("said") or result.get("error") or "")).strip()
     text = (f"{j['agent']} has {'finished' if state == 'done' else 'stopped, failed,'} the work you handed on"
-            + (f" ([its thread]({thread_page(thread)}))" if thread else "") + ": " + (said[:3000] or "nothing was said")
+            + (f" ([its thread]({thread_page(thread)}))" if thread else "") + ":\n\n" + (said[:20000] or "nothing was said")
             + "\nMove it on: start the next step, hand it to whoever does it, or tell the owner what waits on him.")
     msg = store.say(c, S.console, chief, src, text)
     return store.enqueue_job(c, "console", "talk", agent=chief, runner=profiles.all_profiles()[chief].runner or None,
@@ -4832,6 +4863,14 @@ def api_gate_check(ctx=Depends(signed)):
         if treatment == "never ask" and not refused:     # a refusal of this exact action outranks the rule
             return {"allow": True, "treatment": treatment}
         if a and a["state"] == "approved":
+            # once his yes has a step of its own, only that step may use it: the job that asked, still running, may
+            # not run it first and leave the step a used card (a review of 0.9.88)
+            step = c.execute("select id from jobs where payload->>'approval' = %s and state in ('queued', 'claimed')",
+                             (str(a["id"]),)).fetchone()
+            if step and str(step["id"]) != str(job or ""):
+                return {"allow": False, "approval": str(a["id"]), "reason":
+                        f"BLOCKED by Sutradhar: the owner approved this '{typ}' action; it runs as its own step after this "
+                        "job ends, in this session. Do not run it here."}
             c.execute("update approvals set state = 'used', used_at = now() where id = %s", (a["id"],))
             return {"allow": True, "treatment": treatment, "approval": str(a["id"])}
         if a and a["state"] == "pending":
@@ -4936,7 +4975,8 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                 session = "" if j["kind"] == "session" else str(was.get("session") or was.get("session_id") or "")
                 how = {"beside": True} if beside else {"resume_session": session} if session else {}
                 step = store.enqueue_job(c, "owner", "call", agent=j["agent"], ticket=j["ticket_id"], front=True,
-                                  runner=(j["claimed_by"] if session else None) or j["runner"], payload={
+                                  runner=(j["claimed_by"] if session or (running and not beside) else None) or j["runner"],
+                                  payload={
                     # His own answer, not a relay: a model that reads "approved" from another agent rightly refuses it,
                     # so the step says where the approval was given and names its record.
                     "instruction": "The owner approved this action, which you were stopped on earlier: "

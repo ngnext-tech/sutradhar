@@ -1547,7 +1547,9 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     # A turn of a thread: the owner's message, or work the chief handed on into a new thread (docs/CHIEF.md).
     handed = bool(p.get("handoff")) and (p["handoff"] or {}).get("by") == job.get("created_by") and \
         getattr(profiles.all_profiles().get(str(job.get("created_by") or "")), "chief", False)
-    in_thread = job.get("kind") == "talk" and (job.get("created_by") == "owner" or handed) and bool(p.get("thread"))
+    # and the console's report to the chief that handed work has ended, in the chief's own thread (0.9.88)
+    back = job.get("created_by") == "console" and bool(p.get("handed_back"))
+    in_thread = job.get("kind") == "talk" and (job.get("created_by") == "owner" or handed or back) and bool(p.get("thread"))
     st = thread_state(api, thread) if in_thread else {}
 
     # A message of the owner's that may hold several asks is split before any work starts, in an agent's

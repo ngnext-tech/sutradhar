@@ -7810,3 +7810,42 @@ def test_fixes_of_the_first_review_of_0988(site):
         assert e.status == 400 and "an outcome" in str(e), e
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+def test_more_fixes_of_the_first_review_of_0988(site):
+    """Duplicate stage names are refused; his own closing waits for the stages; an approved card is used only by its
+    step; a step learns the session its job reports after his yes."""
+    from sutradhar_agent.client import ApiError
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+    tid = "T-9885"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, title="Release 3", status="open")})
+    try:
+        helper.event(tid, "ticket.changed", {"set": {"stages": [{"name": "tests", "state": "waiting"}, {"name": "Tests", "state": "waiting"}]}})
+        raise AssertionError("two stages of one name")
+    except ApiError as e:
+        assert e.status == 400 and "its own name" in str(e), e
+    helper.event(tid, "ticket.changed", {"set": {"stages": [{"name": "build", "state": "waiting"}]}})
+    r = client.post(f"/ticket/{tid}/answer", data={"action": "done", "text": "shipped"}, headers={"X-Requested-With": "fetch"})
+    assert r.status_code == 409 and "stage build is not done" in r.text
+    # a card he approved, whose step is queued, is not used by the job that asked while it still runs
+    with console.S.pool.connection() as c:
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, runner="runner-t", payload={"instruction": "x"})
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+    typ, summary, detail = classify("Bash", {"command": "git push origin rel-9885"})
+    ask = {"type": typ, "summary": summary, "detail": detail, "fingerprint": fingerprint(typ, detail), "job": str(jid)}
+    aid = helper.call("POST", "/api/gate/check", ask)["approval"]
+    for _ in range(2):
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+    v = helper.call("POST", "/api/gate/check", ask)
+    assert v["allow"] is False and "runs as its own step" in v["reason"]
+    # the job says its session only now: the queued step learns it, and will resume it
+    api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": "5e55-late", "cli": "claude"})
+    with console.S.pool.connection() as c:
+        st = c.execute("select payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()["payload"]
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert st.get("resume_session") == "5e55-late"

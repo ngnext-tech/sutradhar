@@ -80,7 +80,7 @@ Each part's document has its own "Limits" section. The ones a contributor should
 | Search | Words and phrases only, no search by meaning. A reader change that changes keys needs a reload and `verify` | `docs/SEARCH.md` |
 | Sessions | Cannot be listed or closed from the console. None on a machine without a runner | `docs/SESSIONS.md` |
 | Threads | `claude`, `codex` and `grok` sessions are continued; a codex resume is proven in tests only until codex has credits again. Threads cannot be renamed or closed. Approval requests stand in an agent's first thread, and in the thread he opened where one was made | `docs/THREADS.md` |
-| Chief | Confirm-first is a rule in its brief, not a check in code. A new agent's key is made on the server only. The chief does not see the answers of the agent it handed to | `docs/CHIEF.md` |
+| Chief | Confirm-first is a rule in its brief, not a check in code. A new agent's key is made on the server only. Since 0.9.88 the chief sees the first answer of the agent it handed to, in its own thread, not the later ones | `docs/CHIEF.md` |
 | Console layout | The sidebar's counts and dots follow what happens every 15 seconds while a page stands open, not at once. A runner's state is known only since the console last started; the usage per tool is kept over a restart | `docs/CONSOLE.md` |
 | Standby console | Answers on tickets only. The owner's key is protected by the operating system on Windows only | `sutradhar_console/standby.py`, `sutradhar_db/signing.py` |
 | Security | All writer credential files on the server are readable by one user. The console's port is plain HTTP, on an address chosen at install time. Through a public name Cloudflare can read what passes | `docs/INSTALL.md` |

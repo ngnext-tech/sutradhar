@@ -50,8 +50,8 @@ def parse_value(raw: str):
     raw = raw.strip()
     if raw == "":
         return ""
-    if raw[0] in '"[':
-        return json.loads(raw)  # strings and lists are written as JSON, which is valid YAML
+    if raw[0] in '"[{':
+        return json.loads(raw)  # strings, lists and objects (a proposal) are written as JSON, which is valid YAML
     return raw
 
 

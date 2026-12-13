@@ -74,6 +74,7 @@ A piece of work with fixed steps, such as a release, is one ticket with stages, 
 
 ```
 sut stage T-0001 --plan "build,tests,review,fix-checks,check before ship,push,switch,verify"
+sut stage T-0001 build done "commit 0123abcd, signed"
 sut stage T-0001 tests done "401 passed on the test copy"
 sut stage T-0001
 ```
@@ -121,4 +122,4 @@ Leave `model` empty to let the picker choose, by the work, from the model catalo
 
 - The confirm-first rule is in the chief's brief: a rule for a model, not a check in code. The console checks who hands work on and who writes agents, not whether the owner said yes. The check before commands (`docs/GATE.md`) still stands in front of anything risky the chief or the agent does.
 - A new agent's key is made on the server. An agent whose runner is on another machine also needs a key made there (`python -m sutradhar_db key-new NAME`, then `writer-add NAME --kind agent --pubkey HEX` on the server). Until then its jobs fail with "has no signing key".
-- The chief does not see the handed-over agent's answers in its own thread. The owner reads them in that agent's thread, which the link opens.
+- The chief sees the handed-over agent's answer when that first turn ends, in its own thread (0.9.88); later turns in the agent's thread it does not see. The owner reads them all in that agent's thread, which the link opens.

@@ -382,7 +382,10 @@ def main() -> int:
                            else "Stages: " + ", ".join(s["name"] for s in stages)}
                 if os.environ.get("NG_NEXT_SUTRADHAR_JOB"):
                     payload["job"] = os.environ["NG_NEXT_SUTRADHAR_JOB"]
-                api.event(a.id, "ticket.changed", payload)
+                e = api.event(a.id, "ticket.changed", payload)
+                if e.get("queued"):
+                    print(queued())
+                    return 0
             for s in stages:
                 print(f"{'x' if s.get('state') == 'done' else '!' if s.get('state') == 'failed' else ' '} {s.get('name')}"
                       + (f": {s.get('shows')}" if s.get("shows") else ""))
