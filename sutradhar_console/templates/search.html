@@ -5,7 +5,7 @@
 {% block main %}
 <h1 class="tt">Search</h1>
 <form class="find" method="get" action="/search">
-  <input type="search" name="q" value="{{ q }}" placeholder="Words, a name, or an exact phrase in quotes" aria-label="Search" autofocus>
+  <input type="search" name="q" value="{{ q }}" placeholder="Words, a name, or a ticket number" aria-label="Search" autofocus>
   <select name="where" aria-label="Where">
     <option value="all" {{ 'selected' if where == 'all' }}>Everything</option>
     <option value="ledger" {{ 'selected' if where == 'ledger' }}>Tickets and Talk</option>
@@ -14,7 +14,7 @@
   </select>
   <button type="submit">Search</button>
 </form>
-<p class="hint">An address, a path or a file name is matched exactly as written. Put a phrase in double quotes to match it exactly.
+<p class="hint">A ticket's number alone (T-0042, or just 42) opens that ticket. An address, a path or a file name is matched exactly as written. Put a phrase in double quotes to match it exactly.
 {{ "{:,}".format(held.n) }} messages of session history are held{% if held.newest %}, the newest from <time datetime="{{ held.newest.isoformat() }}">{{ held.newest.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}.</p>
 {% if res %}
 {% if res.said %}<p>{{ res.said }}</p>{% else %}

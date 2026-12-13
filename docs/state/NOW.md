@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.89 (`VERSION`; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+0.9.90 (`VERSION`; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -58,12 +58,17 @@ The state of a particular installation (what runs where, since when, what waits 
 - **0.9.88: one run per ticket; his answer never dropped or asked again; groundwork for releases run by agents.**
   - An approved step whose job still runs waits for it and resumes its session (a `job:ID` link); it is told not to run if what it acts on changed. Only a stopped interactive session keeps a step beside it (`docs/GATE.md`).
   - An agent's closing or asking is refused while an answer of his waits; a closed ticket goes back to him only with `--reopen`; a job that started before his latest answer reads it first (`--read N`); a short reply to the agent's own question is not bound to a ticket; his later words in a job's ticket log are marked as not that job's (`docs/INTAKE.md`).
-  - Waiting on me shows an agent's proposed outcomes by group, approved in his name with the reason in each log (`docs/CONSOLE.md`); Answer forms carry a page-made submission id, so a resend with the script off is one write.
+  - Waiting on you shows an agent's proposed outcomes by group, approved in his name with the reason in each log (`docs/CONSOLE.md`); Answer forms carry a page-made submission id, so a resend with the script off is one write.
   - Work the chief hands on wakes the chief when it ends (`handoff_wakes_chief`); a release is a ticket with stages in order (`sut stage`); `deploy/switch.sh --detach` and `deploy\switch-laptop.ps1` switch a machine even when started by a job of the runner they restart, and the restarted runner reports on the ticket (`docs/CHIEF.md`, `docs/INSTALL.md`).
   - The check asks for a write to the owner's files by a relative path; a session an agent queues trusts a new folder only on his approval (`trust.folder`); a routine without a script is held to its day's limit.
 - **Not built yet, next in the planned order:** outbound routes (mail, posts), each send carrying a key so a retry cannot act twice; a container or operating-system sandbox around unattended runs.
 - **Thread sync** covers `claude` threads, and since 0.9.52 `grok` sessions when a pass names them (written by Grok's own agent against version 1.0.104; its CLI listed and exported a session installed from the three archived files; a resume inside its own screen is not shown, and no pass against a real machine's Grok folder has run). Nothing in this repository syncs `codex` threads.
-- **0.9.89 (in hand): the faults the live acceptance of 0.9.88 found, first; built and released by the chief and the agents.**
+- **0.9.90 (in hand): the console as a person uses it, on a phone and at a desk** (`docs/CONSOLE.md`, the last section).
+  - A photo or a file is given wherever he writes (a thread, a ticket, a row of the waiting list, an approval), by the control, by paste or by dropping it on the page; a picture is shown as the picture before and after it is sent.
+  - The waiting list is one list he can find in, narrow and sort; a row opens where it stands to be answered.
+  - A ticket's number in the search box opens the ticket; a ticket's number written on a page is a link.
+  - Plain words in place of the ledger's short ones (what an approval is for, a ticket's state, "You"), one way of saying a time, an approval that needs two presses says so and counts, and nothing on a phone is wider than its screen.
+- **0.9.89: the faults the live acceptance of 0.9.88 found, first; built and released by the chief and the agents.**
   - A ticket is not put on the owner's list while its card waits at the check, while work the chief handed on for it is going, or, for work an agent called that ended well, before that caller had `called_work_waits_minutes` to move it on; an approved step of handed work wakes the chief; handed work that fails wakes the chief before its ticket is asked, however it ended; each job of a handed chain puts its whole answer on the ticket, and his Answer goes to whoever worked the ticket last: the agent it was handed to, or the chief when the chief's turn after that work was the last (`docs/INTAKE.md` section 5, `docs/CHIEF.md`).
   - The card is the only ask for every job on its ticket, not only the job that raised it (`docs/INTAKE.md`).
   - The server switch's log names the migrations a run applied, or says none (`docs/INSTALL.md`).

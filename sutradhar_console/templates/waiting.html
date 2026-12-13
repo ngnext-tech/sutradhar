@@ -12,19 +12,19 @@
 {% if not total %}<p class="empty">Nothing is waiting on you.</p>{% else %}
 <div class="wbar" id="wbar">
   <input id="filter" type="search" placeholder="Find by word or ticket number" aria-label="Find in this list" autocomplete="off">
-  <div class="wtools">
+</div>
+<div class="wtools" id="wtools">
     <div class="wchips" role="group" aria-label="Show">
       <button type="button" class="wchip on" data-show="all" aria-pressed="true">All <b>{{ total }}</b></button>
       {% if urgent_count %}<button type="button" class="wchip" data-show="urgent" aria-pressed="false">Urgent <b>{{ urgent_count }}</b></button>{% endif %}
       {% if approvals %}<button type="button" class="wchip" data-show="approvals" aria-pressed="false">Approvals <b>{{ approvals|length }}</b></button>{% endif %}
       {% if due_count %}<button type="button" class="wchip" data-show="due" aria-pressed="false">Due soon <b>{{ due_count }}</b></button>{% endif %}
-      {% if lane_counts|length > 1 %}{% for lane, n in lane_counts %}<button type="button" class="wchip" data-show="lane:{{ lane }}" aria-pressed="false">{{ lane }} <b>{{ n }}</b></button>{% endfor %}{% endif %}
+      {% if lane_counts|length > 1 %}{% for lane, n in lane_counts %}<button type="button" class="wchip lane" data-show="lane:{{ lane }}" aria-pressed="false">{{ lane }} <b>{{ n }}</b></button>{% endfor %}{% endif %}
     </div>
     <p class="wshown" id="wshown" role="status" hidden></p>
     <label class="wsort">Sort <select id="wsort" aria-label="Sort the list">
       <option value="urgent">Urgent first</option><option value="new">Newest first</option><option value="old">Oldest first</option>
       <option value="due">Due date</option><option value="num">Ticket number</option></select></label>
-  </div>
 </div>
 {% if approvals %}
 <section id="wapprovals"><h2>Approvals</h2>

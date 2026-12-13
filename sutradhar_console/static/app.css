@@ -454,14 +454,16 @@ a.tlink { text-decoration: underline; text-decoration-color: var(--line); text-u
 a.tlink:hover { text-decoration-color: currentColor; }
 
 /* 0.9.90: the waiting list. A row a ticket; it opens where it stands. A bar above finds, narrows and sorts. */
-.wbar { position: sticky; top: 0; z-index: 3; background: var(--paper); padding: 0.5rem 0 0.4rem; margin: 0 0 0.3rem; border-bottom: 1px solid var(--line); }
+.wbar { padding: 0.5rem 0 0; }
 .wbar #filter { margin: 0; }
-.wtools { display: none; align-items: center; gap: 0.6rem; margin-top: 0.5rem; }
+.wtools { display: none; align-items: center; gap: 0.4rem 0.6rem; position: sticky; top: var(--barh, 0px); z-index: 3; background: var(--paper);
+          padding: 0.5rem 0 0.45rem; margin: 0 0 0.3rem; border-bottom: 1px solid var(--line); }
 body.js .wtools { display: flex; }
 .wchips { display: flex; gap: 0.4rem; overflow-x: auto; flex: 1; padding: 2px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
 .wchips::-webkit-scrollbar { display: none; }
 .wchip { flex: 0 0 auto; min-height: 2.25rem; padding: 0.25rem 0.75rem; border-radius: 99px; background: var(--card); color: var(--ink);
-         border: 1px solid var(--line); font-weight: 500; font-size: 0.9rem; text-transform: capitalize; }
+         border: 1px solid var(--line); font-weight: 500; font-size: 0.9rem; }
+.wchip.lane { text-transform: capitalize; }
 .wchip b { color: var(--soft); font-weight: 600; margin-left: 0.2rem; }
 .wchip.on { background: var(--ink); color: var(--paper); border-color: var(--ink); } .wchip.on b { color: inherit; opacity: 0.75; }
 .wsort { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 0.35rem; color: var(--soft); font-size: 0.9rem; }
@@ -507,7 +509,7 @@ details.morerule .treat { margin-top: 0.4rem; } details.morerule select { font: 
   select, input, textarea { font-size: 16px; }       /* a phone zooms the page on a smaller field */
   .say .with { font-size: 0.85rem; } .say .with select { font-size: 16px; max-width: 70vw; }
 }
-.wtools { flex-wrap: wrap; } .wchips { flex: 1 1 100%; } .wsort { margin-left: auto; } .wshown { margin: 0; flex: 1; align-self: center; }
+.wtools { flex-wrap: wrap; } .wchips { flex: 1 1 0; min-width: 0; } .wsort { flex: 0 0 auto; } .wshown { margin: 0; flex: 1 1 100%; order: 3; }
 .approvalcard .give .givetext { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .approvalcard .give { padding: 0 0.75rem; }
 .say .with select { border: 1px solid var(--line); border-radius: 99px; background: var(--card); color: var(--soft); padding: 0.15rem 0.5rem; max-width: 100%; text-overflow: ellipsis; }
@@ -518,12 +520,16 @@ details.morerule .treat { margin-top: 0.4rem; } details.morerule select { font: 
 @media (max-width: 900px) {
   .bar.plain .find { display: inline-flex; }
   .bar.plain { position: sticky; top: 0; z-index: 4; background: var(--paper); padding-right: 0.5rem; }
-  .bar.plain { height: calc(3.4rem + env(safe-area-inset-top)); min-height: 0; }
-  .wbar { top: env(safe-area-inset-top); padding-top: 0.5rem; } .wbar #filter { height: 2.9rem; }   /* the find box goes under the bar; the chips and the sort stay */
+
 }
 /* 0.9.90: nothing on a narrow screen is wider than the screen. */
 @media (max-width: 760px) {
   .setwrap, .setwrap > *, .setrow, .setlabel, .setcontrol { min-width: 0; max-width: 100%; }
   .setcontrol input, .setcontrol select, .setcontrol textarea { max-width: 100%; min-width: 0; }
   .setrow .help, .setrow .from, .setrow details { overflow-wrap: anywhere; }
+}
+button, .wchip, .give, summary, a.row { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+@media (max-width: 640px) {
+  .wsort { font-size: 0; gap: 0; } .wsort select { font-size: 16px; max-width: 8.6rem; }      /* the word "Sort" gives its room to the marks */
+  .bar.plain { min-height: 0; padding-top: calc(0.25rem + env(safe-area-inset-top)); padding-bottom: 0.25rem; }
 }

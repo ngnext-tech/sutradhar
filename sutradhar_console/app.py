@@ -514,6 +514,7 @@ templates.env.filters["plain_action"] = lambda t: PLAIN_ACTIONS.get(str(t), str(
 templates.env.filters["plain_status"] = lambda s: PLAIN_STATUS.get(str(s), str(s))
 templates.env.filters["plain_rule"] = lambda s: PLAIN_RULE.get(str(s), str(s))
 templates.env.filters["you"] = lambda name: "You" if str(name) == "owner" else str(name)
+templates.env.filters["plain_job"] = lambda s: {"queued": "waiting", "claimed": "running"}.get(str(s), str(s))
 
 
 def day_of(text) -> dt.date | None:

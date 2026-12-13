@@ -4,7 +4,7 @@
 {% block title %}Activity · Sutradhar{% endblock %}
 {% block main %}
 <div class="head"><h1>Activity</h1></div>
-<ul class="counts">{% for s in statuses %}<li><b>{{ counts.get(s, 0) }}</b> {{ s }}</li>{% endfor %}</ul>
+<ul class="counts">{% for s in statuses %}<li title="{{ s }}"><b>{{ counts.get(s, 0) }}</b> {{ s | plain_status | lower }}</li>{% endfor %}</ul>
 <p class="hint">Notifications for this device, and your other devices, are under <a href="/settings#notifications">Settings</a>.</p>
 <h2>Runners</h2>
 {% if runners %}<ul class="plain">{% for r in runners %}<li><b>{{ r.runner }}</b> last seen <time datetime="{{ r.seen.isoformat() }}">{{ r.seen.strftime("%Y-%m-%d %H:%M") }}</time></li>{% endfor %}</ul>
@@ -16,7 +16,7 @@
 <p><a href="/settings">How this installation is set, and its agents</a> · <a href="/routines">What runs by itself, for which agent, how often and how</a></p>
 <h2>Jobs</h2>
 {% if jobs %}<ol class="log">{% for j in jobs %}
-  <li id="job-{{ j.id }}"><span class="st st-{{ j.state }}">{{ j.state }}</span> <b>{{ j.agent or j.kind }}</b>{% if j.routine %} · {{ j.routine }}{% endif %}{% if j.ticket_id %} · <a href="/ticket/{{ j.ticket_id }}">{{ j.ticket_id }}</a>{% endif %} · {{ j.kind }}{% if j.claimed_by %} · {{ j.claimed_by }}{% endif %}
+  <li id="job-{{ j.id }}"><span class="st st-{{ j.state }}" title="{{ j.state }}">{{ j.state | plain_job }}</span> <b>{{ j.agent or j.kind }}</b>{% if j.routine %} · {{ j.routine }}{% endif %}{% if j.ticket_id %} · <a href="/ticket/{{ j.ticket_id }}">{{ j.ticket_id }}</a>{% endif %} · {{ j.kind }}{% if j.claimed_by %} · {{ j.claimed_by }}{% endif %}
   <time datetime="{{ j.created_at.isoformat() }}">{{ j.created_at.strftime("%Y-%m-%d %H:%M") }}</time>
   {% if j.state == "claimed" %}<p class="pre">Running{% if j.claimed_at %} since <time datetime="{{ j.claimed_at.isoformat() }}">{{ j.claimed_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if j.step %}. Now: {{ j.step }}{% endif %}</p>
   {% if not j.can_stop %}<p class="hint">Its runner is older than 0.9.86 and cannot stop it from here.</p>
@@ -27,7 +27,7 @@
 {% endfor %}</ol>{% else %}<p class="empty">No jobs yet.</p>{% endif %}
 <h2>Ticket changes</h2>
 {% if events %}<ol class="log">{% for e in events %}
-  <li><span class="who w-{{ e.writer }}">{{ e.writer }}</span> <a href="/ticket/{{ e.ticket_id }}">{{ e.ticket_id }}</a> {{ e.title[:80] }}
+  <li><span class="who w-{{ e.writer }}">{{ e.writer | you }}</span> <a href="/ticket/{{ e.ticket_id }}">{{ e.ticket_id }}</a> {{ e.title[:80] }}
   <time datetime="{{ e.at.isoformat() }}">{{ e.at.strftime("%Y-%m-%d %H:%M") }}</time><p class="pre">{{ e.what[:400] }}</p></li>
 {% endfor %}</ol>{% else %}<p class="empty">No changes since the import.</p>{% endif %}
 {% endblock %}

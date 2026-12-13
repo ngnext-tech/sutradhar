@@ -1153,3 +1153,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the limits of work the chief hands on were written where handing on is described. The document on the waiting list still said his closing cancels an approved step; the documents on reviews, that a tool that worked on a ticket never reviews it; the document on routing, that a rule scoped to a ticket is applied. The settings table said the outbound reader reads before the owner is asked, where its own document says beside. And "at least every ten seconds" did not say from what the ten seconds run: from the answer to the last look, so a slow answer comes on top. The full review of 0.9.89 found each by reading the code against every document, not the one the feature lives in.
 - Wrong model: "the limit is documented"; it was, in the place its author had open. A reader of another document reads a promise there and has no reason to look further.
 - Rule: when a limit is written, the words of the promise it breaks are searched for in every document (by the behaviour: "cancels", "never", "is applied", not by the feature's name), and each place gets the exception or a pointer to it. A time in a promise says what it is counted from.
+
+## 2026-12-13: a control that works and cannot be found is missing
+
+- Expected: the owner gives a screenshot with a message or an answer.
+- Happened: giving a file had been built and tested releases before: a "+" beside the message box of a thread, the word "Attach" in a row of buttons on a ticket's page. The waiting list, where he answers most, had none. What he sent was shown back as a line with its path on the server. He reported that there was no way to add a screenshot, neither by choosing one nor by pasting.
+- Wrong model: "it is built: the route takes the file and a test proves it". Nobody had looked at the screens he uses, at his sizes, asking whether a person not told about the control would find it, and whether what came back looked like what he gave.
+- Rule: a thing made for a person is checked on the screen he uses it on, at a phone's width and a desk's: found without being told, present wherever the same need arises, and its result shown as the thing itself. A test of the route is not that check.
+
+## 2026-12-13: a step that needs two presses looked done after one
+
+- Expected: an approval that needs his yes twice is given twice.
+- Happened: the card said "ask twice" in small words under the command and the button said "Approve". He pressed once, took it as given, and the step waited. The page had said "Approved once (1 of 2)" after the press, in the same small line.
+- Wrong model: "the state is on the page"; it was, where nobody looks after pressing a button.
+- Rule: a step that needs more than one press says so before the first, in the card's own body, and after each press the count stands where the eye already is: on the card and on the button.

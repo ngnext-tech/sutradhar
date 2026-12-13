@@ -10,6 +10,17 @@
   // What this installation calls the machine that holds the ledger; the page says it on <body>.
   var server = document.body.dataset.server || "the server";
   document.body.classList.add("js");
+  // How tall the bar at the top stands now (none on a wide screen): what sticks below it sticks below it.
+  var topbar = document.querySelector("header.bar");
+  function barHeight() { document.documentElement.style.setProperty("--barh", (topbar ? topbar.offsetHeight : 0) + "px"); }
+  barHeight(); window.addEventListener("resize", barHeight);
+  // "/" goes to finding: the list's own box where there is one, the search page elsewhere.
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "/" || ev.ctrlKey || ev.metaKey || ev.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) || ev.target.isContentEditable) { return; }
+    var box = document.getElementById("filter") || document.querySelector('form.find input[name="q"]');
+    ev.preventDefault();
+    if (box) { box.focus(); box.select(); } else { location.href = "/search"; }
+  });
   // A time is said as a person would: the hour alone for today, "Yesterday" with it, the day for this year, the year
   // only for an older one. The whole of it stands in the title, for whoever wants the minute and the day.
   var fmtFull = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
