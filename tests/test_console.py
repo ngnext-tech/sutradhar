@@ -74,6 +74,15 @@ def every_tool_can_run_at_the_start(request):
     yield
 
 
+@pytest.fixture(autouse=True)
+def called_work_goes_to_him_at_once(monkeypatch):
+    """Since 0.9.89 a ticket left open by work an agent called waits for that agent first (called_work_waits_minutes).
+    The tests of how a ticket comes back were written with jobs an agent made and read the ticket at once; they keep
+    doing so. The tests of the wait set it themselves."""
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_CALLED_WORK_WAITS_MINUTES", "0")
+    yield
+
+
 def tool_row(console, cli, model="", runner="runner-t"):
     with console.S.pool.connection() as c:
         return c.execute("select * from tool_state where runner = %s and cli = %s and model = %s", (runner, cli, model)).fetchone()
@@ -8191,4 +8200,234 @@ def test_a_step_held_behind_a_held_job_lets_it_go_when_freed_early(site):
         r = c.execute("select result from jobs where id = %s", (step,)).fetchone()["result"]
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert got and got["id"] == str(step) and "held_behind" not in (r or {})
+
+
+# ---------------------------------------------------------------- 0.9.89: who has answered, and who may ask
+
+def _open_ticket(console, tid, title):
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        c.execute("update jobs set result = result - 'outcome_waits' where result ? 'outcome_waits'")
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, title=title, status="open")})
+
+
+def _status(console, tid):
+    with console.S.pool.connection() as c:
+        return c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"]
+
+
+def _running(c, by, tid, agent="helper", payload=None, kind="call"):
+    jid = store.enqueue_job(c, by, kind, agent=agent, ticket=tid, runner="runner-t", payload=payload or {"instruction": "x"})
+    c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() - interval '1 minute' "
+              "where id = %s", (jid,))
+    return jid
+
+
+def _ended(c, jid, minutes=0):
+    c.execute("update jobs set state = 'done', finished_at = now() - make_interval(mins => %s) where id = %s", (minutes, jid))
+
+
+def test_work_an_agent_called_leaves_its_open_ticket_to_the_caller_first(site, monkeypatch):
+    """13 Dec 2026: an agent called another for a ticket and told it to leave the ticket open; the called job wrote
+    what it did on the ticket and ended, and the console at once put the ticket on the owner's Waiting list ("ended
+    without writing its outcome", beside the agent's notes). The caller closed it nine minutes later. Work an agent
+    called is the caller's to move on; the owner is asked only when nobody has, after called_work_waits_minutes."""
+    client, console, remote, _ = site
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_CALLED_WORK_WAITS_MINUTES", "30")
+    _open_ticket(console, "T-9791", "Called work")
+    with console.S.pool.connection() as c:
+        called = _running(c, "helper", "T-9791")
+        store.append(c, remote["helper"], "T-9791", "ticket.note", {"text": "Removed the test folder; left open for the caller."})
+        assert console.outcome_back(c, called, "done", {"said": "Removed it."}) == []        # at once on 0.9.88
+        _ended(c, called)
+        assert console.release_waits(c) == 0                                                  # the caller's time runs
+    assert _status(console, "T-9791") == "open"
+    with console.S.pool.connection() as c:
+        _ended(c, called, minutes=31)                # nobody moved it on: now he hears, in words that are true of it
+        assert console.release_waits(c) == 1
+        t = c.execute("select status, fields->>'waiting_on' as w from tickets where id = 'T-9791'").fetchone()
+        note = c.execute("select payload->>'note' as n from events where ticket_id = 'T-9791' and writer = 'console' "
+                         "order by seq desc limit 1").fetchone()["n"]
+    assert (t["status"], t["w"]) == ("waiting-owner", "owner")
+    assert "left this ticket open" in note and "nothing has moved it since" in note and "without writing" not in note
+    # the caller moved it on in time: he is never asked
+    _open_ticket(console, "T-9792", "Called work, moved on by its caller")
+    with console.S.pool.connection() as c:
+        called = _running(c, "helper", "T-9792")
+        assert console.outcome_back(c, called, "done", {"said": "Done."}) == []
+        _ended(c, called)
+        store.append(c, remote["helper"], "T-9792", "ticket.changed", {"set": {"status": "waiting-outside", "waiting_on": "the vendor"}})
+        _ended(c, called, minutes=31)
+        assert console.release_waits(c) == 0
+        assert not c.execute("select 1 from jobs where id = %s and result ? 'outcome_waits'", (called,)).fetchone()
+    assert _status(console, "T-9792") == "waiting-outside"
+    # his own ask (his Answer's job, a turn of his chat) comes back to him at once, as before; so does called work that failed
+    _open_ticket(console, "T-9793", "His own ask")
+    with console.S.pool.connection() as c:
+        own = _running(c, "owner", "T-9793")
+        assert console.outcome_back(c, own, "done", {"said": "Looked into it."}) == ["T-9793"]
+    _open_ticket(console, "T-9794", "Called work that failed")
+    with console.S.pool.connection() as c:
+        called = _running(c, "helper", "T-9794")
+        assert console.outcome_back(c, called, "failed", {"error": "the build broke"}) == ["T-9794"]
+    # a step he approved belongs to whoever called the job that was stopped on it: his tap does not make it his ask
+    _open_ticket(console, "T-9795", "A step of called work")
+    with console.S.pool.connection() as c:
+        origin = _running(c, "helper", "T-9795")
+        aid = uuid.uuid4()
+        c.execute("insert into approvals (id, action_type, fingerprint, summary, requested_by, job_id, needed, state) "
+                  "values (%s, 'delete.files', %s, 'remove a folder', 'helper', %s, 1, 'used')", (aid, secrets.token_hex(8), origin))
+        _ended(c, origin)
+        step = _running(c, "owner", "T-9795", payload={"instruction": "approved", "approval": str(aid)})
+        assert console.asked_by(c, c.execute("select created_by, payload from jobs where id = %s", (step,)).fetchone()) == "helper"
+        assert console.outcome_back(c, step, "done", {"said": "Removed."}) == []
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        c.execute("update jobs set result = result - 'outcome_waits' where result ? 'outcome_waits'")
+
+
+def test_a_request_waiting_at_the_check_holds_its_ticket_off_his_list(site):
+    """13 Dec 2026: a job asked him at the check and ended; the console put its ticket on his Waiting list beside the
+    card ("read the outcome and say what next"). The card is the ask: the ticket comes back only when the card goes
+    without a step."""
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper = Via(client, remote["helper"])
+    _open_ticket(console, "T-9796", "Push the fix")
+    with console.S.pool.connection() as c:
+        jid = _running(c, "owner", "T-9796")
+    typ, summary, detail = classify("Bash", {"command": "git push origin rel-9896"})
+    aid = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                   "fingerprint": fingerprint(typ, detail), "job": str(jid)})["approval"]
+    with console.S.pool.connection() as c:
+        assert console.outcome_back(c, jid, "done", {"said": "The push waits for his approval."}) == []     # ["T-9796"] on 0.9.88
+        assert console.card_waiting(c, "T-9796", pending=True)["id"] == uuid.UUID(aid)
+        _ended(c, jid)
+        assert console.release_waits(c) == 0
+    assert _status(console, "T-9796") == "open"
+    client.post(f"/approval/{aid}", data={"action": "refuse", "text": "not today", "treat": ""})
+    with console.S.pool.connection() as c:
+        assert console.card_waiting(c, "T-9796") is None
+        assert console.release_waits(c) == 1                 # no step will run: the ticket is his to move on
+    assert _status(console, "T-9796") == "waiting-owner"
+
+
+def test_the_card_is_the_only_ask_for_every_job_on_its_ticket(site):
+    """13 Dec 2026: one agent's job raised a card for a ticket; 35 seconds after the owner had approved it, another
+    job on the ticket put the ticket in his hands to "tap Approve". Until 0.9.89 only the job that raised a card was
+    held to it. The step made for the card may still ask: what it acts on may have changed."""
+    from sutradhar_agent.client import ApiError
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper = Via(client, remote["helper"])
+    _open_ticket(console, "T-9797", "Switch the server")
+    with console.S.pool.connection() as c:
+        asker = _running(c, "owner", "T-9797")
+        other = _running(c, "owner", "T-9797")
+    typ, summary, detail = classify("Bash", {"command": "git push origin rel-9897"})
+    aid = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                   "fingerprint": fingerprint(typ, detail), "job": str(asker)})["approval"]
+
+    def ask(job):
+        return helper.event("T-9797", "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
+                            "next_step": "Tap Approve on the card."}, "job": str(job)})
+
+    def refused(job, word):
+        try:
+            ask(job)
+        except ApiError as e:
+            assert e.status == 409 and "the card asks him" in str(e) and word in str(e), e
+            return True
+        return False
+
+    assert refused(other, "pending"), "another job on the ticket asked him beside a waiting card"
+    for _ in range(2):
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+    with console.S.pool.connection() as c:
+        step = c.execute("select id, state from jobs where payload->>'approval' = %s", (aid,)).fetchone()
+        assert step and step["state"] == "queued"
+        _ended(c, asker)
+    assert refused(other, "approved"), "another job asked him to tap what he had tapped"
+    with console.S.pool.connection() as c:       # the step runs and finds the branch changed: it may ask
+        c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (step["id"],))
+    assert ask(step["id"])["ticket"] == "T-9797"
+    with console.S.pool.connection() as c:       # once the step has ended, the ticket is anyone's to put in his hands again
+        store.append(c, console.S.console, "T-9797", "ticket.changed", {"set": {"status": "open"}})
+        _ended(c, step["id"])
+    assert ask(other)["ticket"] == "T-9797"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+def test_work_the_chief_hands_on_for_a_ticket_keeps_the_ticket_off_his_list(site):
+    """13 Dec 2026: the chief handed a ticket's work to an agent and ended its turn; the console put the ticket on the
+    owner's Waiting list although the work was going, and again when the handed agent's request waited at the check.
+    Handed work, the chief's turn after it and a step of it he approved count as work on the ticket it was handed for;
+    the step's end wakes the chief as the turn's end does."""
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, root = site
+    client.post("/login", data={"password": "a long password"})
+    agents = root / "data" / "agents"
+    (agents / "lead.md").write_text('---\nname: lead\ntitle: "The chief"\ncli: claude\nrunner: runner-t\nchief: true\n---\n'
+                                    'You hand work on.\n', encoding="utf-8")
+    w = signing.create_writer("lead", with_login=False)
+    store.register_writer(store.default_db(), w.name, w.key_id, w.public_bytes, "agent")
+    lead, helper, api = Via(client, w), Via(client, remote["helper"]), Via(client, remote["runner-t"])
+    try:
+        _open_ticket(console, "T-9798", "Release 2.0")
+        with console.S.pool.connection() as c:
+            turn = _running(c, "owner", "T-9798", agent="lead")
+        t = secrets.token_hex(4)
+        env = lead._envelope(lead.w, signing.make_message("lead", "helper", f"agent/helper/{t}", "Build 2.0."))
+        made = lead.call("POST", "/api/threads/handoff", {"agent": "helper", "t": t, "title": "Build 2.0", "notes": "",
+                                                           "from": "agent/lead", "message": env, "job": str(turn)})
+        assert made["ticket"] == "T-9798"            # not named: the ticket the chief's own job is on
+        handed = uuid.UUID(made["job"])
+        with console.S.pool.connection() as c:
+            j = c.execute("select ticket_id, payload from jobs where id = %s", (handed,)).fetchone()
+            assert j["ticket_id"] is None and j["payload"]["for_ticket"] == "T-9798"
+            assert console.outcome_back(c, turn, "done", {"said": "Handed to helper."}) == []      # ["T-9798"] on 0.9.88
+            _ended(c, turn)
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (handed,))
+        # the handed job asks him at the check and ends: the chief is woken, and its turn is work on the ticket
+        typ, summary, detail = classify("Bash", {"command": "git push origin rel-9898"})
+        aid = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                       "fingerprint": fingerprint(typ, detail), "job": str(handed)})["approval"]
+        api.call("POST", f"/api/jobs/{handed}/finish", {"state": "done", "result": {"said": "The push waits for him."}})
+        with console.S.pool.connection() as c:
+            woke = c.execute("select id, payload from jobs where state = 'queued' and payload->>'handed_back' = %s",
+                             (str(handed),)).fetchone()
+            assert woke and woke["payload"]["for_ticket"] == "T-9798"
+            assert console.work_waiting(c, "T-9798", running=True)["id"] == woke["id"]
+            c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (woke["id"],))
+            assert console.card_waiting(c, "T-9798", pending=True)       # the card of the handed job is the ticket's
+            assert console.release_waits(c) == 0
+        assert _status(console, "T-9798") == "open"
+        # he approves: the step is that handed work still, and its end wakes the chief
+        for _ in range(2):
+            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+        with console.S.pool.connection() as c:
+            step = c.execute("select id, payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()
+            assert step["payload"]["for_ticket"] == "T-9798" and step["payload"]["handoff"]["by"] == "lead"
+            assert console.release_waits(c) == 0                         # the step is about to run
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (step["id"],))
+        api.call("POST", f"/api/jobs/{step['id']}/finish", {"state": "done", "result": {"said": "Pushed."}})
+        with console.S.pool.connection() as c:
+            again = c.execute("select id from jobs where state = 'queued' and agent = 'lead' and payload->>'handed_back' = %s",
+                              (str(step["id"]),)).fetchone()
+            assert again, "the end of a step of handed work reached nobody"
+            assert console.release_waits(c) == 0
+            # the chief's turn ends and nothing is left moving: only now is the ticket his
+            c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (again["id"],))
+            assert console.release_waits(c) == 1
+        assert _status(console, "T-9798") == "waiting-owner"
+        # a caller cannot mark its own job as work on a ticket: only the console does
+        r = signed(client, remote["helper"], "POST", "/api/jobs", {"agent": "helper", "kind": "call",
+                   "payload": {"instruction": "x", "for_ticket": "T-9798"}})
+        assert r.status_code == 400 and "for_ticket" in r.json()["detail"]
+    finally:
+        (agents / "lead.md").unlink(missing_ok=True)
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 

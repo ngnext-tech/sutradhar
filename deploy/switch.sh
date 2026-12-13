@@ -144,13 +144,27 @@ git merge-base --is-ancestor "$COMMIT" FETCH_HEAD 2> /dev/null || back "$COMMIT 
 git merge-base --is-ancestor HEAD "$COMMIT" 2> /dev/null || back "$COMMIT is not a fast-forward of $BEFORE" 5
 git merge -q --ff-only "$COMMIT" || back "the fast-forward to $COMMIT failed" 5
 case "$(git rev-parse HEAD)" in "$COMMIT"*) ;; *) back "HEAD is $(git rev-parse HEAD), not $COMMIT" 5 ;; esac
+# what the database holds before this run's migrations, so the log can say what this run applied (0.9.89: it printed
+# the latest version there is, which read as "applied" on a run that applied nothing)
+HAD=$(sql 'select version from sutradhar.schema_migrations order by version' 2> /dev/null) || HAD="?"
 "$VENV/bin/python" -m sutradhar_db init || {
   # a migration may have applied before one failed: the old version is not started against a changed database
   stopped_note "a migration failed; the runner stays stopped and the checkout stays at $COMMIT; see the log"
   say "STOPPED: a migration failed; the runner stays stopped and the checkout stays at $COMMIT. The console still runs"
   say "the version before. Fix the migration, or restore the database from $DUMP and move the checkout back to $BEFORE."
   exit 6; }
-say "migrations applied: $(sql 'select max(version) from sutradhar.schema_migrations')"
+NOW=$(sql 'select version from sutradhar.schema_migrations order by version' 2> /dev/null) || NOW="?"
+if [ "$HAD" = "?" ] || [ "$NOW" = "?" ]; then
+  say "migrations: the record of them could not be read, so what this run applied is not known"
+else
+  new=$(printf '%s\n' "$NOW" | while IFS= read -r v; do
+          [ -n "$v" ] || continue
+          printf '%s\n' "$HAD" | grep -q -x -F -e "$v" || printf '%s ' "$v"
+        done)
+  last=$(printf '%s\n' "$NOW" | tail -n 1)
+  if [ -n "$new" ]; then say "migrations applied by this run: ${new% } (the database is now at $last)"
+  else say "migrations applied by this run: none (the database was already at ${last:-no migration})"; fi
+fi
 if [ -n "$TICKET" ]; then
   mkdir -p "$STATE" 2> /dev/null || true
   # read by the runner when it starts again: it writes to the ticket what it came back on

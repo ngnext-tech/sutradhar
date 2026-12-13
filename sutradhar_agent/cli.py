@@ -36,8 +36,9 @@
   sut review T-0001 --repo PATH --range A..B [--author-cli claude] [--author-model opus] [--full]
                                          a second model reviews that change; run again after fixes for the second
                                          pass. The verdict goes on the ticket (docs/REVIEW.md)
-  sut handoff AGENT "what to do" --title T [--notes "what was agreed"]
-                                         the chief only: hand agreed work to an agent in a new thread of its own
+  sut handoff AGENT "what to do" --title T [--notes "what was agreed"] [--ticket T-0001]
+                                         the chief only: hand agreed work to an agent in a new thread of its own.
+                                         --ticket: the ticket the work is for (not given: the one this job is on)
   sut agent-new NAME --title T --brief "who it is" [--cli claude] [--model M] [--runner R] [--cwd PATH]
                 [--rules a.md,b.md] [--lanes x,y]  the chief only, on the owner's yes: write a new agent
   sut rules [AREA]                       the rule files there are | the rules of one area, to
@@ -327,7 +328,7 @@ def main() -> int:
                    help="the tool that wrote the change; not given: the asking agent's own")
     p.add_argument("--author-model", default=os.environ.get("NG_NEXT_SUTRADHAR_AUTHOR_MODEL", ""))
     p = sub.add_parser("handoff"); p.add_argument("agent"); p.add_argument("text"); p.add_argument("--title", required=True)
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default=""); p.add_argument("--ticket", default="")
     p = sub.add_parser("agent-new"); p.add_argument("name"); p.add_argument("--title", required=True)
     p.add_argument("--brief", required=True)
     for f in ("cli", "model", "mode", "runner", "cwd", "rules", "lanes"):
@@ -588,8 +589,10 @@ def main() -> int:
             thread = f"agent/{a.agent}/{t}"
             env = api._envelope(api.w, signing.make_message(api.w.name, a.agent, thread, a.text))
             j = api.call("POST", "/api/threads/handoff", {"agent": a.agent, "t": t, "title": a.title, "notes": a.notes,
-                                                          "from": os.environ.get("NG_NEXT_SUTRADHAR_THREAD", ""), "message": env})
-            print(f"handed to {a.agent} in a new thread: {j['page']} (job {j['job']})")
+                                                          "from": os.environ.get("NG_NEXT_SUTRADHAR_THREAD", ""), "message": env,
+                                                          "ticket": a.ticket, "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")})
+            print(f"handed to {a.agent} in a new thread: {j['page']} (job {j['job']})"
+                  + (f", for {j['ticket']}" if j.get("ticket") else ""))
         elif a.cmd == "agent-new":
             split = lambda v: [x.strip() for x in v.split(",") if x.strip()]
             d = {"name": a.name, "title": a.title, "brief": a.brief, **{k: getattr(a, k) for k in ("cli", "model", "mode", "runner", "cwd") if getattr(a, k)}}

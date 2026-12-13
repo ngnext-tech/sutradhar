@@ -138,6 +138,26 @@ runner never comes back, it is held for credits), the console's sweep brings the
 counting as not moving, as the last job would have. Reminders, routines, reviews and fresh readers' runs are not
 work on a ticket in this sense.
 
+Three things keep an open ticket off his list a while longer (0.9.89; on 13 Dec 2026 each of them put a ticket on his
+Waiting list that was not his to move):
+
+- **A request of the ticket's waits for his answer at the check.** The card is the ask. A ticket whose job ended with
+  its request still waiting is held as it is while work on it is going; it comes back only when the card goes without
+  a step (he refused it, it was withdrawn), within a minute. When he approves, the step is work on the ticket, and its
+  end is read as any job's.
+- **The work was called by another writer** (an agent's `sut call`, the chief's handoff, a step of either that he
+  approved), and it ended well. The ticket is its caller's to move on: the caller reads the answer on the ticket and
+  closes it, asks him, or starts the next piece. The ticket waits `called_work_waits_minutes` (30) for that, and goes
+  to his list only if nobody moved its status by then, with a line that says so. Work he asked for himself (his
+  Answer, a turn of his chat) and work that failed come back at once, as before. `none` turns the wait off.
+- **The chief handed the ticket's work on** (`sut handoff`, `docs/CHIEF.md`). The handed turn, the chief's turn when
+  it ends, and a step of the handed turn he approved count as work on the ticket the handoff was for, though none of
+  them carries it.
+
+The line the console writes when it does bring a ticket back says what is true of the job: it "ended and left this
+ticket open, without saying where it stands". (Until 0.9.89 it said the job "ended without writing its outcome",
+beside the agent's own notes.)
+
 The answer read for all this is the runner's note of it on the ticket, or, when that note could not be written even
 after three tries (the server's own trouble), the whole answer the runner kept in the job's result; the runner's
 1,500-character cut only when neither exists. <!-- limit:long-answer-in-part --> Not guaranteed yet (known limit, to be lifted in a later release): when the
@@ -167,7 +187,7 @@ run then put the closed ticket back in his hands with a question already overtak
   it says why and repeats with `--read N`, the number of his latest answer. `sut set` sends the job's id so the
   ledger can tell.
 
-- **Asking him while its card stands**: the card is the ask. A job whose own request at the check waits for him, or was approved and has not yet run, is refused when it puts the ticket in his hands, whatever its words; it adds a note instead. Once the step has run, or the card was refused or withdrawn, the job may ask him again. His tap changes nothing else on the ticket.
+- **Asking him while a card of the ticket stands**: the card is the only ask. While a request at the check that a job on the ticket raised (a job that carries it, a reply of his bound to it, work the chief handed on for it) waits for him, or was approved and its step has not ended, every writer is refused when it puts the ticket in his hands, whatever its words: the job that raised the card (since 0.9.88) and any other job or agent (0.9.89). It adds a note instead; something else that must be asked goes in the note, and he reads it with the step's outcome. Only the step made for the card may still ask: it may find that what it acts on has changed. Once the step has ended, or the card was refused or withdrawn, the ticket may be put in his hands again. His tap changes nothing else on the ticket.
 
 - **Known limits, to be lifted in a later release:** a `waiting-owner` write that waited in a machine's outbox and arrives after its job ended is refused, and kept aside under `refused/` on that machine; these checks trust what the writer says about itself: a job that leaves out its id, or names another running job of its own agent, is not held to the later-answer check; an agent registered by the owner under the name `import` keeps that writer's exemptions; whether his words came after a job started is judged by the server's time in the console, but by signing time, with five seconds' grace, in the job's own view of its log.
 

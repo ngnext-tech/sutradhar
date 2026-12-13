@@ -62,6 +62,10 @@ DEFAULTS: dict = {
     # the ticket, else the chief), or only records them.
     "answer_starts_work": "yes",        # "yes" or "no"
     "handoff_wakes_chief": "yes",       # "yes" or "no": handed work that ends is reported to the chief, who moves it on
+    # Work another writer than the owner called (an agent's `sut call`, the chief's handoff) that ends well and leaves
+    # its ticket open: the minutes its caller has to move the ticket on before it goes to the owner's Waiting list.
+    # 0 ("none"): it goes to him at once, as before 0.9.89.
+    "called_work_waits_minutes": 30,
     # Which model CLI does Sutradhar's own small jobs (splitting a long message into asks, choosing a
     # folder): "claude", "codex", or "ask", which means the owner has not chosen yet and those jobs are not
     # done: a message is handed to the agent whole. The tool that ran the installation is never assumed.
@@ -189,7 +193,7 @@ def get(key: str, runner: str = ""):
                   data.get(key)):
         if found is None or found == "":
             continue
-        if key in ("job_timeout_seconds", "long_job_minutes", "window_wait_at") \
+        if key in ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes") \
                 and str(found).strip().lower() in ("none", "never", "no limit"):
             return 0                    # the words the page and this file take for "no limit", read as the parser reads them
         try:
@@ -272,7 +276,7 @@ def copy_transcripts(runner: str = "") -> str:
 # ---------------------------------------------------------------- changing a setting
 
 WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds", "review_small_lines",
-                 "long_job_minutes", "model_catalog_every")
+                 "long_job_minutes", "model_catalog_every", "called_work_waits_minutes")
 REVIEW_WITH = ("auto", "claude", "codex", "grok")
 KEPT_COPIES = 30
 # The largest whole number a setting takes: far beyond any sensible value, and within what the database can count in
@@ -289,7 +293,8 @@ def parse(key: str, text: str):
     if key not in DEFAULTS:
         raise ValueError(f"there is no setting {key!r}")
     t = " ".join(str(text).split())
-    if key in ("job_timeout_seconds", "long_job_minutes", "window_wait_at") and t.lower() in ("none", "0", "never", "no limit"):
+    if key in ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes") \
+            and t.lower() in ("none", "0", "never", "no limit"):
         return 0
     if key == "window_wait_at":
         if not t.rstrip("%").strip().isdigit() or not 50 <= int(t.rstrip("%").strip()) <= 100:

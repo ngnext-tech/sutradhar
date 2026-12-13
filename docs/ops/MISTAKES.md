@@ -950,3 +950,24 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the release freed every held step linked to an ended job, so a step held for a usage limit was started at every poll; marking the right holds then made the marked step an older waiting job ahead of the very job it waited for, so Try now did nothing.
 - Wrong model: "a hold is a time"; a hold has a reason, and only that reason may end it early, and a held job must never stand ahead of other work.
 - Rule: give each hold its own mark, release a hold only for its own reason, clear the mark when the work is handed out, and teach claim_next that a held job blocks nothing. Test it through the put-back and the claim, never by writing the mark by hand.
+
+## 2026-12-13: "nobody decided the ticket" was read as "the owner must"
+
+- Expected: a ticket comes to the owner when it is his to move on.
+- Happened: three tickets were put on his Waiting list within an hour that were not his. A job another agent had called wrote what it did and left the ticket open for its caller, as told: the console said it "ended without writing its outcome", beside its notes, and asked him what next; the caller closed it nine minutes later. The chief handed a ticket's work on and ended its turn: the ticket went to him although the work was running, because handed work carried no ticket. And a job ended with its request waiting at the check: the ticket went to him beside the card.
+- Wrong model: "an open ticket with no job on it has nobody"; it may have a caller who asked for the work, a card that already asks him, or work going on for it under another job.
+- Rule: before putting a ticket in the owner's hands, ask who the work was for and what already asks him: a waiting card holds the ticket, handed work counts on the ticket it was handed for, and called work that ended well goes to its caller first, for a set time, then to him. A line written about a job says only what was checked of it.
+
+## 2026-12-13: a rule about asking was tied to the job, not to the ticket
+
+- Expected: while a card waits for the owner, or he has approved it and its step has not run, nothing else asks him for the same thing.
+- Happened: the rule held only for the job that had raised the card. Another job on the ticket, the chief's turn, put the ticket in his hands to "tap Approve" 35 seconds after he had approved.
+- Wrong model: "the job that asked is the one that would ask again"; several jobs work one ticket, and each sees the card as not its own.
+- Rule: a rule about what the owner is asked belongs to the thing he is asked about (the ticket), not to the job that happened to ask; state its one exception (the step made for the card) in the same place.
+
+## 2026-12-13: a log line said "applied" for what was only "present"
+
+- Expected: the switch's log says what the run did.
+- Happened: after the migration step it printed "migrations applied:" and the highest version in the database. A switch to the commit already running, which applied nothing, logged the latest migration as applied.
+- Wrong model: "the state after the step is what the step did"; the state after is the sum of every run before it.
+- Rule: a line that reports an action is computed from before and after that action (what is there now that was not there before), and says "none" in words when the difference is empty.

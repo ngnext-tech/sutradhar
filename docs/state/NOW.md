@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.88 (`VERSION`; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+0.9.89 (`VERSION`; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -63,7 +63,9 @@ The state of a particular installation (what runs where, since when, what waits 
   - The check asks for a write to the owner's files by a relative path; a session an agent queues trusts a new folder only on his approval (`trust.folder`); a routine without a script is held to its day's limit.
 - **Not built yet, next in the planned order:** outbound routes (mail, posts), each send carrying a key so a retry cannot act twice; a container or operating-system sandbox around unattended runs.
 - **Thread sync** covers `claude` threads, and since 0.9.52 `grok` sessions when a pass names them (written by Grok's own agent against version 1.0.104; its CLI listed and exported a session installed from the three archived files; a resume inside its own screen is not shown, and no pass against a real machine's Grok folder has run). Nothing in this repository syncs `codex` threads.
-
+- **0.9.89 (in hand): the faults the live acceptance of 0.9.88 found, first; built and released by the chief and the agents.**
+  - A ticket is not put on the owner's list while its card waits at the check, while work the chief handed on for it is going, or, for work an agent called that ended well, before that caller had `called_work_waits_minutes` to move it on; an approved step of handed work wakes the chief (`docs/INTAKE.md` section 5, `docs/CHIEF.md`).
+  - The card is the only ask for every job on its ticket, not only the job that raised it (`docs/INTAKE.md`).
 ## Known limits
 
 Each part's document has its own "Limits" section. The ones a contributor should know first:

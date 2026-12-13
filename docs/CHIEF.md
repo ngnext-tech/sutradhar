@@ -45,7 +45,7 @@ An agent like the others: a profile in `agents/`, with `chief: true` in its head
 3. **On his yes** it either does the work itself, or hands it on:
 
    ```
-   sut handoff AGENT "what to do, with everything agreed" --title "short title" --notes "goal, where, how, limits"
+   sut handoff AGENT "what to do, with everything agreed" --title "short title" --notes "goal, where, how, limits" [--ticket T-0001]
    ```
 
    This makes a new thread of that agent:
@@ -55,7 +55,9 @@ An agent like the others: a profile in `agents/`, with `chief: true` in its head
 
    A line in each thread links to the other. The agent's first turn starts from those notes, as any thread does that cannot continue a session.
 
-   When that first turn ends, the chief is told in the thread it handed from, with what the agent said, and given a turn there to move the work on: the next step, the next agent, or what waits on the owner (0.9.88; setting `handoff_wakes_chief`). A stage of a larger piece of work does not wait for anyone to notice that the one before it has ended.
+   When that first turn ends, the chief is told in the thread it handed from, with what the agent said, and given a turn there to move the work on: the next step, the next agent, or what waits on the owner (0.9.88; setting `handoff_wakes_chief`). A stage of a larger piece of work does not wait for anyone to notice that the one before it has ended. A step of that turn the owner approved at the check reports back the same way when it ends (0.9.89): the chief asked for something that needs his word, he gave it, and the chief hears that it was done.
+
+   **The ticket the work is for** (0.9.89): the one named with `--ticket`, else the one the chief's own running job is on or was handed back for. The handed turn does not carry the ticket (its answer goes to the chief, and it does not wait behind the ticket's other jobs), but it counts as work on it, as do the chief's turn when it ends and an approved step of it: the ticket is not put on the owner's Waiting list while any of them is going, and a request one of them raises at the check is the ticket's card (`docs/INTAKE.md`, section 5). When the chain stops with the ticket still open and nothing deciding it, the ticket goes to him.
 4. **A new agent**, when the owner asks for one:
    - The chief drafts the profile in its reply: name, title, tool, model, machine, folder, rules, and a brief of a few sentences. Then it asks.
    - On his yes it writes the agent:
@@ -123,4 +125,4 @@ Leave `model` empty to let the picker choose, by the work, from the model catalo
 - The confirm-first rule is in the chief's brief: a rule for a model, not a check in code. The console checks who hands work on and who writes agents, not whether the owner said yes. The check before commands (`docs/GATE.md`) still stands in front of anything risky the chief or the agent does.
 - A new agent's key is made on the server. An agent whose runner is on another machine also needs a key made there (`python -m sutradhar_db key-new NAME`, then `writer-add NAME --kind agent --pubkey HEX` on the server). Until then its jobs fail with "has no signing key".
 - Known limit: the chief's report is the agent's reply as the console stored it; a reply still waiting in the agent machine's outbox when the job ends reaches the chief only as the job's short summary.
-- The chief sees the handed-over agent's answer when that first turn ends, in its own thread (0.9.88); later turns in the agent's thread it does not see. The owner reads them all in that agent's thread, which the link opens.
+- The chief sees the handed-over agent's answer when that first turn ends, in its own thread (0.9.88), and the answer of a step of that turn the owner approved (0.9.89); later turns in the agent's thread it does not see. The owner reads them all in that agent's thread, which the link opens.

@@ -131,3 +131,58 @@ def test_a_running_runner_reports_only_a_stopped_switch(tmp_path, monkeypatch):
     note.write_text(json.dumps({"ticket": "T-9001", "stopped": "the fetch failed"}), encoding="utf-8")
     text = runner.report_switch(api, "runner-x", tmp_path, only_stopped=True)
     assert "stopped: the fetch failed" in text and not note.exists()
+
+
+def _made_up_installation(tmp_path, applies=""):
+    """An installation the real script can run against from end to end: a checkout, a source one commit ahead, and
+    stand-ins on PATH for the programs it runs as another user or of the database and the services. `applies`: the
+    migration the stand-in for `python -m sutradhar_db init` records, if any."""
+    import os
+    home, state, bins, versions = tmp_path / "home", tmp_path / "state", tmp_path / "bin", tmp_path / "versions"
+    app, venv, src = home / "app", home / "venv" / "bin", tmp_path / "src"
+    for d in (app, venv, state, bins):
+        d.mkdir(parents=True)
+
+    def git(*a, cwd=app):
+        return subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                               *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    (app / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+    git("add", "VERSION"); git("commit", "-q", "-m", "one")
+    git("clone", "-q", str(app), str(src), cwd=tmp_path)
+    (src / "VERSION").write_text("2.0.1\n", encoding="utf-8")
+    git("commit", "-q", "-a", "-m", "two", cwd=src)
+    versions.write_text("0001_core\n0002_more\n", encoding="utf-8")
+
+    def stand_in(folder, name, body):
+        (folder / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        (folder / name).chmod(0o755)
+
+    stand_in(bins, "sudo", 'while [ $# -gt 0 ]; do case "$1" in -n) shift ;; -u) shift 2 ;; *) break ;; esac; done\nexec "$@"\n')
+    stand_in(bins, "psql", f'case "$*" in *schema_migrations*) cat "{versions}" ;; *) echo 0 ;; esac\n')
+    stand_in(bins, "pg_dump", "echo a dump\n")
+    stand_in(bins, "pg_restore", "exit 0\n")
+    stand_in(bins, "systemctl", 'case "$1" in is-active) echo active ;; esac\nexit 0\n')
+    stand_in(bins, "curl", "case \"$*\" in *http_code*) printf 200 ;; *) printf '{\"ok\": true}' ;; esac\n")
+    stand_in(venv, "python", f'echo "{applies}" >> "{versions}"\n' if applies else "exit 0\n")
+    env = {**os.environ, "PATH": f"{bins}{os.pathsep}{os.environ['PATH']}", "NG_NEXT_SUTRADHAR_HOME": str(home),
+           "NG_NEXT_SUTRADHAR_STATE": str(state), "NG_NEXT_SUTRADHAR_HOST": "127.0.0.1"}
+    return git("rev-parse", "HEAD", cwd=src), src, app, env
+
+
+@pytest.mark.skipif(not shutil.which("sh") or not shutil.which("git") or __import__("os").name == "nt",
+                    reason="runs the server's script from end to end: needs a POSIX system with git")
+def test_the_switch_says_which_migrations_this_run_applied(tmp_path):
+    """13 Dec 2026: a switch to the commit already running logged "migrations applied: 0028...", the latest version
+    there is, although it had applied none. The log says what this run applied (0.9.89)."""
+    (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()
+    head, src, app, env = _made_up_installation(tmp_path / "a")
+    r = subprocess.run(["sh", str(SCRIPT), head, "--source", str(src)], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "migrations applied by this run: none (the database was already at 0002_more)" in r.stdout, r.stdout
+    assert "switched: HEAD " + head in r.stdout and (app / "VERSION").read_text(encoding="utf-8").strip() == "2.0.1"
+    head, src, app, env = _made_up_installation(tmp_path / "b", applies="0003_new")
+    r = subprocess.run(["sh", str(SCRIPT), head, "--source", str(src)], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "migrations applied by this run: 0003_new (the database is now at 0003_new)" in r.stdout, r.stdout
