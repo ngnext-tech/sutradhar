@@ -515,6 +515,7 @@ templates.env.filters["plain_action"] = lambda t: PLAIN_ACTIONS.get(str(t), str(
 templates.env.filters["plain_status"] = lambda s: PLAIN_STATUS.get(str(s), str(s))
 templates.env.filters["plain_rule"] = lambda s: PLAIN_RULE.get(str(s), str(s))
 templates.env.filters["you"] = lambda name: "You" if str(name) == "owner" else str(name)
+templates.env.filters["whole"] = lambda v: v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, indent=1)
 templates.env.filters["plain_job"] = lambda s: {"queued": "waiting", "claimed": "running"}.get(str(s), str(s))
 
 
@@ -5368,7 +5369,10 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
             # to shows where the request stands, and its card can be pressed. (0.9.90: until then the same form sent
             # twice was both approvals.)
             if request.headers.get("x-requested-with") == "fetch":
-                return JSONResponse({"approval": str(aid), "state": a["state"], "repeat": True})
+                # said in words: a thread page from before this release shows what a refusal says and frees its
+                # buttons; told "done", it waited for a change of the card that never came
+                raise HTTPException(409, "Not counted: this page is older than the console, or this press was already "
+                                         "counted. Load the page again, then press on the card as it stands.")
             return RedirectResponse(back if back.startswith("/talk/") or back == "/waiting" else "/waiting", status_code=303)
         elif action == "approve":
             n = a["confirmations"] + 1

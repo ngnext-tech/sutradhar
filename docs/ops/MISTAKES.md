@@ -1181,3 +1181,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the control to give a file was put on every form with a text box, the approval card among them. His words on an approval are kept with the approval and are not part of what the step is told; the picture would have been stored and shown to nobody. A review found it; the control was taken off that card.
 - Wrong model: "wherever he writes, he can give a file", applied by the look of the form (it has a box) and not by where the form's words go.
 - Rule: before a way of saying more is added to a form, follow the form's words to whoever acts on them. If nobody does, the form gets no such control, or the words are first given a reader.
+
+## 2026-12-13: a pattern corrected one case at a time, three times
+
+- Expected: the masking of what looks like a credential in a search result masks at least everything it masked before a change to it.
+- Happened: the pattern was changed to see a word at the end of a longer name (`access_token`). Each review named one case the change had broken; each fix was tried against that case and a few beside it, and opened the next: the name of the following line taken for the value, the longer name before a space no longer seen, a word that is itself a name taken for the value. Three rounds.
+- Wrong model: "the case the review named is the fault". The fault was changing a pattern without the list of what it must keep doing.
+- Rule: before a pattern that guards something is changed, write down the cases it handles now and the ones it should, as one table in a test, and run the old pattern and the new against all of it. A case found later is added to the table, never tried alone.
+
+## 2026-12-13: a field added to a form, and a request without it taken as before
+
+- Expected: a press sent twice on an approval that needs two is one press.
+- Happened: the form was given the count of approvals its card showed, and the server refused a press whose count did not match. A press with no count at all (a page from before the field, or anything that left it out) was still counted, so the same request sent twice still gave both approvals. A review found it.
+- Wrong model: "old pages send no field, so no field means an old, honest press". What the check guards is exactly the case where the sender's view is not known.
+- Rule: when a request must prove what its sender saw, a request without the proof is refused like one with the wrong proof, and what the refusal says to an old page is tried on an old page.

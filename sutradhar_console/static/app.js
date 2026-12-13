@@ -301,7 +301,7 @@
   // Where what was pasted or dropped at `el` goes. Inside a form: that form, when it takes files and stands open, in
   // sight and unanswered; a form that takes none (an approval's words, a search box) takes none, and nothing is sent
   // elsewhere in its place. Outside every form: the nearest box that takes files.
-  function givingAt(el) {
+  function givingAt(el, dropped) {
     var f = el && el.closest ? el.closest("form") : null;
     if (f) {
       var c = f.closest(".card");
@@ -315,9 +315,11 @@
       var open = own && givingForm(own.querySelector(".give")) && !card.hidden && !card.classList.contains("gone") && (card.tagName !== "DETAILS" || card.open);
       return open ? own : null;
     }
-    // nor on what stands around the page's own matter: the card of what waits at a thread's top, the sidebar, the
-    // panel, the bar. Only the page's open ground leads to the nearest box.
-    if (el && el.closest && el.closest("input, textarea, select, .waitcard, .waitwrap, #side, #panel, header, dialog")) { return null; }
+    if (el && el.closest && el.closest("input, textarea, select")) { return null; }
+    // A drop says where: on what stands around the page's own matter (the card of what waits at a thread's top, the
+    // sidebar, the panel, the bar) it goes nowhere. A paste says nothing of where: with the cursor left on one of
+    // those (a tab of the panel just pressed) it goes to the nearest box, as it does from the page's open ground.
+    if (dropped && el && el.closest && el.closest(".waitcard, .waitwrap, #side, #panel, header, dialog")) { return null; }
     return nearestGiving();
   }
   function filesOf(dt) { return dt && dt.files && dt.files.length ? dt.files : null; }
@@ -337,14 +339,14 @@
   document.addEventListener("dragover", function (ev) {
     if (!draggingFiles(ev)) { return; }
     ev.preventDefault();                                 // a file dropped beside the box must not replace the page
-    var f = givingAt(ev.target); over(f);
+    var f = givingAt(ev.target, true); over(f);
     ev.dataTransfer.dropEffect = f ? "copy" : "none";
   });
   document.addEventListener("dragleave", function (ev) { if (!ev.relatedTarget) { over(null); } });
   document.addEventListener("drop", function (ev) {
     if (!draggingFiles(ev)) { return; }
     ev.preventDefault();
-    var f = givingAt(ev.target); over(null);
+    var f = givingAt(ev.target, true); over(null);
     if (f && filesOf(ev.dataTransfer)) { giverOf(f).add(ev.dataTransfer.files); }
   });
   function withFiles(text, given) {

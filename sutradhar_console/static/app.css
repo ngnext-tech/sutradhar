@@ -543,3 +543,4 @@ details.wrow[open] > summary .needs { -webkit-line-clamp: unset; }
 .morerule > input:not(:checked) ~ .rulebox { display: none; }
 .morerule .rulebox { margin-top: 0.4rem; padding: 0.5rem 0.7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
 .morerule .treat { margin-top: 0.2rem; } .morerule select { font: inherit; font-size: 1rem; } .morerule .hint { margin: 0.4rem 0 0; }
+details.whole { margin: -0.2rem 0 0.6rem; font-size: 0.88rem; color: var(--soft); } details.whole summary { cursor: pointer; } details.whole pre { margin-top: 0.4rem; max-height: 50vh; overflow: auto; }

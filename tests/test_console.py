@@ -9194,7 +9194,18 @@ def test_plain_words_for_days_for_kinds_of_action_and_for_a_log_entry(site):
     # a longer name above a line with a real secret must not take that line's name for its value
     shown = mask(event_words({"note": "Rotate access_token", "set": {"password": "abcd1234efgh5678"}}))
     assert "abcd1234efgh5678" not in shown and mask("bearer abcd1234efgh5678") == "bearer [masked]"
-    assert mask("access_token abcd1234efgh5678") == "access_token [masked]"          # the longer name, a space, the value
+    # One table of what the masking must do, the cases three reviews of 0.9.90 found among it: a change to a pattern
+    # is run against all of it, never against the one case last named.
+    V = "abcd1234efgh5678"
+    for text in (f"password {V}", f"password: {V}", f"password={V}", f'"token": "{V}"', f"bearer {V}", f"api_key {V}",
+                 f"access_token {V}", f"access_token: {V}", f"db_password={V}", f"client-secret: {V}", f"GITHUB_TOKEN {V}",
+                 f"Rotate access_token\npassword: {V}", f"Rotate the api_token\npassword {V}", f"GITHUB_TOKEN password {V}",
+                 f"access_token password {V}", f"token client_secret {V}", f"secret private_key: {V}",
+                 f"authorization bearer {V}", f"token\n{V}"):
+        assert V not in mask(text), text
+    assert mask(f"access_token {V}") == "access_token [masked]" and mask(f"api_token\npassword {V}") == "api_token\npassword [masked]"
+    for text in ("the tokens were counted yesterday", "a password is needed", "see the token page", "secretary of the board"):
+        assert mask(text) == text, text
 
 
 def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
@@ -9235,6 +9246,19 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
         with console.S.pool.connection() as c:
             assert c.execute(held, (aid,)).fetchone() == {"state": "pending", "confirmations": 1}, count
     assert rule() == before
+    # An action through a connector: the card's first line is cut, and all of what it asks stands folded under it,
+    # so who a message goes to is on the card even when it stands after a long body.
+    typ3, summary3, detail3 = classify("mcp__mail__send_message", {"body": "x" * 300, "to": "someone@example.test"})
+    sent = Via(client, remote["helper"]).call("POST", "/api/gate/check", {
+        "type": typ3, "summary": summary3, "detail": detail3, "fingerprint": fingerprint(typ3, detail3)})["approval"]
+    shown = client.get("/waiting").text
+    shown = shown[shown.index(f'id="approval-{sent}"'):]
+    shown = shown[:shown.index("</article>")]
+    assert "someone@example.test" not in summary3 and "someone@example.test" in shown and "All of what it asks to do" in shown
+    client.post(f"/approval/{sent}", data={"action": "refuse", "text": "", "treat": ""})
+    # In a thread the press is answered in words, so a page from before this release frees its buttons and says why.
+    old = client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""}, headers={"X-Requested-With": "fetch"})
+    assert old.status_code == 409 and "Load the page again" in old.json()["detail"]
     # the count the rendered card carries is the one the server takes
     card = client.get("/waiting").text
     card = card[card.index(f'id="approval-{aid}"'):]

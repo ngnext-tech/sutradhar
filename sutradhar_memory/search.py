@@ -36,10 +36,11 @@ MASKS = [
     # A name and its value (`access_token: ...`, `db_password=...`): the word may end a longer name, so a name's
     # underscore or hyphen before it does not hide it. Read before the next pattern, so that pattern finds no value left.
     re.compile(r"(?i)(?<![A-Za-z0-9])(pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(\"?\s*[:=]\s*\"?)([^\s\"',;]{8,})"),
-    # The word and then a value after a space (`bearer ...`, `access_token ...`). Read after the pattern above, never
-    # in one with it: as one pattern, "Rotate access_token" above a `password:` line took "password:" for the value
-    # and left the password itself to be shown (a review of 0.9.90). After it, that line's value is already masked.
-    re.compile(r"(?i)(?<![A-Za-z0-9])(pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(\s+)([^\s\"',;]{8,})"),
+    # The word and then a value after a space (`bearer ...`, `access_token ...`). What follows is not taken for the
+    # value when it is itself such a word or a name ending in one (`api_token` and then `password VALUE` on the next
+    # line: "password" was masked and the value left, in two reviews of 0.9.90): that word is then read as the name
+    # it is, by this pattern or the one above.
+    re.compile(r"(?i)(?<![A-Za-z0-9])(pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(\s+)(?!(?:[A-Za-z0-9]+[_-])*(?:pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(?![A-Za-z0-9]))([^\s\"',;]{8,})"),
 ]
 
 
