@@ -8076,3 +8076,25 @@ def test_fixes_of_the_third_full_review_of_0988(site):
                         "job": str(step)})["seq"]
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+def test_a_held_back_step_lets_its_job_run_first_and_a_hand_back_keeps_its_runner(site, monkeypatch):
+    """A step whose job was put back after a restart does not take the runner's turn for ever: the job is taken in its
+    place. An approved hand-back is queued for its agent's own runner (reviews of 0.9.88)."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-7994", "ticket.created", {"fields": dict(FIELDS, id="T-7994", title="Put back", status="open")})
+        job = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-7994", runner="runner-t", payload={"instruction": "x"})
+        step = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-7994", runner="runner-t", front=True,
+                                 payload={"instruction": "approved", "approval": str(uuid.uuid4())})
+        c.execute("update jobs set links = array_append(links, %s) where id = any(%s)", (f"job:{job}", [job, step]))
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    assert got and got["id"] == str(job)                    # the job it waits for, not the step, and not nothing
+    with console.S.pool.connection() as c:
+        st = c.execute("select state from jobs where id = %s", (step,)).fetchone()["state"]
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert st == "queued"
+    import inspect
+    assert "runner=getattr(profiles.all_profiles().get(agent)" in inspect.getsource(console.apply_proposal)

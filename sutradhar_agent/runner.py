@@ -1969,6 +1969,9 @@ def main() -> int:
     review_look = 0.0                    # when a full runner next asks for a code review only
     while True:
         told_file = file_note(told_file, log)
+        # a switch that stopped without restarting this runner left its note too: told as soon as it is there
+        if (shipper.state_dir() / "switched.json").exists():
+            report_switch(api, a.name)
         for k in [k for k, (t, _, _) in active.items() if not t.is_alive()]:
             del active[k]
         body = claim_body(told_file)

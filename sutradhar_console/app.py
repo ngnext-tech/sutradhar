@@ -2488,7 +2488,8 @@ def api_ticket(tid: str, log: int = 8, since: int | None = None, ctx=Depends(sig
             lines += [{"seq": e["seq"], "writer": "file", "at": "", "text": ln} for ln in old[-log:]]
         else:
             lines.append({"seq": e["seq"], "writer": e["writer"], "at": e["at"].isoformat(),
-                          "text": describe(e), "answer": (e["payload"] or {}).get("via") == "answer"})
+                          "text": describe(e), "answer": (e["payload"] or {}).get("via") == "answer"
+                          and settings.answer_starts_work()})       # an answer with no job of its own is for this job
     return {"id": t["id"], "fields": t["fields"], "last_seq": t["last_seq"], "log": lines,
             "answers_in_hand": in_hand, "questions_in_hand": questions_in_hand,
             **({"changed_by": after["writer"] if after else ""} if since is not None else {})}
@@ -4292,10 +4293,16 @@ def api_claim(ctx=Depends(signed)):
                 for ln in (j.get("links") or []) if ln.startswith("job:")):
             # a step he approved waits for the job it was stopped in to end, also when that job was put back after its
             # runner restarted (a review of 0.9.88): it goes back, unclaimed, and runs after that job
-            # (held a little, so the job it waits for, older and put back, is the one taken next)
-            c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = attempts - 1, "
-                      "not_before = now() + interval '30 seconds' where id = %s", (j["id"],))
-            return {"job": None}
+            # held until the job it waits for can run, and that job, if this runner may take it, is taken now instead
+            first = next(ln[4:] for ln in (j.get("links") or []) if ln.startswith("job:"))
+            c.execute("update jobs s set state = 'queued', claimed_by = null, claimed_at = null, attempts = s.attempts - 1, "
+                      "not_before = greatest(now(), coalesce((select o.not_before from jobs o where o.id::text = %s), now())) "
+                      "+ interval '30 seconds' where s.id = %s", (first, j["id"]))
+            j = None if only else c.execute("update jobs set state = 'claimed', claimed_by = %s, claimed_at = now(), heartbeat_at = now(), "
+                          "attempts = attempts + 1 where id::text = %s and state = 'queued' and not_before <= now() "
+                          "and (runner is null or runner = %s) returning *", (who, first, who)).fetchone()
+            if not j:
+                return {"job": None}
         if j and (j.get("result") or {}).get("stop_asked"):
             # He stopped it, and it was put back before its runner could end it: it is not started again.
             why = {"error": "stopped by the owner"}

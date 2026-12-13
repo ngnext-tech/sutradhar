@@ -97,6 +97,22 @@ def test_starting_a_switch_is_asked_at_the_check():
     for cmd in ("cat deploy/switch.sh", "git add deploy/switch.sh deploy/switch-laptop.ps1", "cp deploy/switch.sh /tmp/switch.sh",
                 "diff a/switch.sh b/switch.sh", 'git commit -m "fix switch.sh waits"'):
         assert classify("Bash", {"command": cmd}) is None, cmd                 # named, not run
+    for cmd in ("sh -n deploy/switch.sh", "scripts/kill-switch.sh"):
+        assert classify("Bash", {"command": cmd}) is None, cmd                 # a syntax check; another script
     for cmd in ("setsid deploy/switch.sh 0123abcd --source x", "zsh deploy/switch.sh 0123abcd", ". deploy/switch.sh 0123abcd",
-                "sudo -n deploy/switch.sh 0123abcd --source x"):
+                "sudo -n deploy/switch.sh 0123abcd --source x", "source deploy/switch.sh 0123abcd",
+                "systemd-run --user deploy/switch.sh 0123abcd --source x",
+                r"powershell -NoProfile -ExecutionPolicy Bypass -File C:\work\app\deploy\switch-laptop.ps1 -Commit 0123abcd"):
         assert (classify("Bash", {"command": cmd}) or [None])[0] == "production.deploy", cmd
+
+
+
+@pytest.mark.skipif(not shutil.which("sh"), reason="needs a POSIX shell")
+def test_a_switch_that_stops_leaves_a_note_for_the_ticket(tmp_path):
+    """Any stop, not only the ones the script explains, leaves a note the runner reports (a review of 0.9.88)."""
+    import os
+    env = {**os.environ, "NG_NEXT_SUTRADHAR_HOME": str(tmp_path / "no-such-home"), "NG_NEXT_SUTRADHAR_STATE": str(tmp_path / "st")}
+    r = subprocess.run(["sh", str(SCRIPT), "0123abcd", "--source", "x", "--ticket", "T-0001"], capture_output=True, text=True, env=env)
+    assert r.returncode != 0
+    note = json.loads((tmp_path / "st" / "switched.json").read_text(encoding="utf-8"))
+    assert note["ticket"] == "T-0001" and "stopped" in note["stopped"]

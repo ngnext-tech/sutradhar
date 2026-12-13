@@ -54,8 +54,9 @@ SHELL = [
                           r"|(^|[;&|\s])(sh|bash|pwsh|powershell)\s+\S*deploy\S*|(^|[;&|\s])\./\S*deploy\S*"
                           r"|(^|[;&|\s])\.\\\S*deploy\S*"
                           # a switch script run, not named: as a command, through a launcher or an interpreter
-                          r"|(^|[;&|(]\s*|&\s+)(sudo(\s+-\S+)*\s+)?((setsid|nohup|env|exec|time)(\s+-\S+)*\s+)*"
-                          r"((sh|bash|zsh|dash|ksh|pwsh|powershell|\.)(\s+-\S+)*\s+)?['\"]?[^\s'\"]*switch(-laptop)?\.(sh|ps1)\b"),
+                          r"|(^|[;&|(]\s*|&\s+)(sudo(\s+-\S+)*\s+)?((setsid|nohup|env|exec|time|systemd-run)(\s+-\S+)*\s+)*"
+                          r"((sh|bash|zsh|dash|ksh|pwsh|powershell|powershell\.exe|pwsh\.exe|\.|source)(?!\s+-n\b)(\s+\S+)*?\s+)?"
+                          r"['\"]?([^\s'\"]*[\\/])?switch(-laptop)?\.(sh|ps1)\b"),
     ("production.service", r"\bsystemctl\s+(restart|stop|start|reload|enable|disable|mask|kill)\b"
                            r"|\bservice\s+\S+\s+(restart|stop|start)\b|(^|[;&|(]\s*)(sudo\s+)?(reboot|shutdown|poweroff)(\s|$)"
                            r"|\b(Restart|Stop|Start)-Service\b|\b(Restart|Stop)-Computer\b|\bpm2\s+(restart|stop|delete|reload)\b"

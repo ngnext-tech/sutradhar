@@ -4,7 +4,11 @@
   <pre class="oldlog">{{ a.detail.command if a.detail.command else a.summary }}</pre>
   {% if a.state == 'pending' %}
   <p class="needs"><span>Rule now</span> {{ a.treatment }}{% if a.first_of_type %} (first time this type has come up){% endif %}{% if a.needed == 2 and a.confirmations == 1 %}. <b>Approved once (1 of 2). Approve again to let it run.</b>{% endif %}</p>
+  {% if a.action_type == "trust.folder" %}
+  <p class="needs">If you approve, the agent's interactive session opens in {{ a.detail.folder or "that folder" }}, in bypass mode unless it was asked otherwise, and that folder is marked trusted for the CLI from then on.</p>
+  {% else %}
   <p class="needs">If you approve, {{ a.requested_by }} runs this one step itself, with write access for that step only, and reports in its thread.</p>
+  {% endif %}
   <form class="approval" method="post" action="/approval/{{ a.id }}">
     <input type="hidden" name="back" value="{{ back }}">
     <textarea name="text" rows="2" placeholder="Anything to add, in your words (optional)" aria-label="Words for this approval"></textarea>
