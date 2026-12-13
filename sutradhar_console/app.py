@@ -4864,7 +4864,14 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
         said = f"{outcome}: {a['summary']}" + (f" | rule for {a['action_type']} from now on: {treat}" if treat in TREATMENTS else "") \
                + (f" | {text}" if text else "")
         store.say(c, S.owner, a["requested_by"], f"gate/{aid}", said)
-        if outcome == "approved" and a["job_id"]:      # hand the step back to the agent that was stopped
+        if outcome == "approved" and a["job_id"] and a["action_type"] == "trust.folder":
+            # a session that waited for his word on its folder is opened now, as it was asked for (0.9.88)
+            j = c.execute("select agent, runner, payload, created_by, ticket_id from jobs where id = %s and kind = 'session'",
+                          (a["job_id"],)).fetchone()
+            if j:
+                store.enqueue_job(c, j["created_by"], "session", agent=j["agent"], ticket=j["ticket_id"], runner=j["runner"],
+                                  front=True, payload={**(j["payload"] or {}), "approval": str(aid)})
+        elif outcome == "approved" and a["job_id"]:      # hand the step back to the agent that was stopped
             j = c.execute("select agent, kind, ticket_id, runner, payload, state, claimed_by, result from jobs where id = %s",
                           (a["job_id"],)).fetchone()
             if j and j["agent"]:

@@ -7677,3 +7677,43 @@ def test_a_short_reply_to_the_agents_own_question_is_not_bound_to_a_ticket(site)
         job = c.execute("select payload from jobs where id = %s", (uuid.UUID(r.json()["id"]),)).fetchone()
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert job["payload"]["bound"][0]["id"] == tid
+
+
+def test_an_agents_session_trusts_a_new_folder_only_on_the_owners_word(site, monkeypatch, tmp_path):
+    """0.9.88: a session an agent queued marked its folder trusted for the CLI at launch, and the owner was told only
+    after it opened. Now, in a folder not trusted yet, it waits for his approval of that folder; on his yes it opens."""
+    from sutradhar_agent import runner, sessions
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    folder = tmp_path / "project-x"
+    folder.mkdir()
+    opened = []
+    monkeypatch.setattr(sessions, "is_trusted", lambda f: False)
+    monkeypatch.setattr(sessions, "open_session", lambda jid, pr, p, env: opened.append(p) or {
+        "name": "Helper-3", "session_id": "s3", "folder": str(folder), "pid": 9, "trust_recorded": True})
+    api = Via(client, remote["runner-t"])
+    jid = signed(client, remote["helper"], "POST", "/api/jobs", {"agent": "helper", "kind": "session",
+                 "payload": {"on": "runner-t", "folder": str(folder)}}).json()["id"]
+    claimed = api.call("POST", "/api/jobs/claim")["job"]
+    assert claimed["id"] == jid
+    runner.handle(claimed, api, "runner-t", 60)
+    assert opened == []                                                     # nothing opened, nothing trusted
+    with console.S.pool.connection() as c:
+        a = c.execute("select id, summary from approvals where job_id = %s", (uuid.UUID(jid),)).fetchone()
+        st = c.execute("select state, result from jobs where id = %s", (uuid.UUID(jid),)).fetchone()
+    assert a and str(folder.resolve()) in a["summary"] and st["state"] == "failed"
+    for _ in range(2):
+        client.post(f"/approval/{a['id']}", data={"action": "approve", "text": "", "treat": ""})
+    again = api.call("POST", "/api/jobs/claim")["job"]
+    assert again and again["kind"] == "session" and again["payload"]["approval"] == str(a["id"])
+    runner.handle(again, api, "runner-t", 60)
+    assert len(opened) == 1 and opened[0]["folder"] == str(folder)
+    # The owner's own session is opened at once: his naming the folder is the approval.
+    with console.S.pool.connection() as c:
+        mine = store.enqueue_job(c, "owner", "session", agent="helper", runner="runner-t", payload={"folder": str(folder)})
+    runner.handle(api.call("POST", "/api/jobs/claim")["job"], api, "runner-t", 60)
+    assert len(opened) == 2
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")

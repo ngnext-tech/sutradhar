@@ -72,6 +72,16 @@ def cli_records() -> list[dict]:
     return out
 
 
+def is_trusted(folder: Path) -> bool:
+    """Whether the CLI already counts the folder as trusted (its own flag)."""
+    p = Path.home() / ".claude.json"
+    try:
+        j = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (j.get("projects") or {}).get(str(folder).replace("\\", "/"), {}).get("hasTrustDialogAccepted") is True
+
+
 def trust(folder: Path) -> bool:
     """Record the folder as trusted for the CLI (the flag its own trust question sets), so
     no question waits at the machine. The owner naming the folder is the approval. Returns

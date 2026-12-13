@@ -895,6 +895,22 @@ def handle_session(job: dict, api: Client, name: str, pr: profiles.Profile, me, 
     jid, agent = job["id"], pr.name
     p = job.get("payload") or {}
     log(f"job {jid[:8]} session for {agent} in {p.get('folder') or pr.cwd}")
+    # Opening a session marks its folder trusted for the CLI. The owner naming the folder is that approval; a session
+    # queued by anyone else, in a folder not trusted yet, waits for his own word on that folder at the check (0.9.88).
+    folder = Path(str(p.get("folder") or pr.cwd or "")).expanduser()
+    if job.get("created_by") not in ("owner", "console") and folder.is_dir() and not sessions.is_trusted(folder.resolve()):
+        from .gate import fingerprint
+        detail = {"folder": str(folder.resolve()), "agent": agent}
+        try:
+            v = api.call("POST", "/api/gate/check", {
+                "type": "trust.folder", "summary": f"open a session as {agent} in {folder.resolve()} and mark that folder trusted",
+                "detail": detail, "fingerprint": fingerprint("trust.folder", detail), "job": jid})
+        except (ApiError, Offline) as e:
+            return fail(f"the session was not opened: the check could not be asked ({e})")
+        if not v.get("allow"):
+            return fail(f"the session was not opened: {job.get('created_by')} asked for it in {folder.resolve()}, a folder "
+                        f"not trusted yet, and trusting it waits for the owner's word (approval {str(v.get('approval') or '')[:8]}). "
+                        "On his yes the session is opened.")
     try:
         out = sessions.open_session(jid, pr, p, session_env(agent, api, jid))
     except sessions.Failed as e:
