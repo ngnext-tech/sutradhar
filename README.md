@@ -44,7 +44,7 @@ Sutradhar is built from those findings. See `docs/DESIGN.md`.
 2. Tickets live in the ledger, as signed events in a database, never in a model's memory or a chat.
 3. Sessions are disposable. Any session starts by reading the ledger; a hook makes that automatic.
 4. Scripts decide when something runs. A model is woken only when judgement is needed.
-5. The owner has one "waiting on me" view, with a comment per item.
+5. The owner has one view of what waits on him ("Waiting on you"), with a comment per item.
 
 ## What it does today
 

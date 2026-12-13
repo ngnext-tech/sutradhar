@@ -1474,7 +1474,7 @@ def test_the_second_answer_becomes_the_rule(site):
                                                         "fingerprint": fingerprint(typ, detail)})
     v = ask("rm /tmp/a.log")
     assert v["allow"] is False                                   # delete.temp falls under the seed rule for delete
-    client.post(f"/approval/{v['approval']}", data={"action": "refuse", "text": "leave it", "treat": "never ask"})
+    client.post(f"/approval/{v['approval']}", data={"action": "refuse", "text": "leave it", "treat": "never ask", "treat_on": "1"})
     assert "owner refused" in ask("rm /tmp/a.log")["reason"]      # this one stays refused
     assert ask("rm /tmp/b.log")["allow"] is True                  # the type is now never asked
     assert ask("rm -rf src/")["allow"] is False                   # other deleting still is
@@ -7698,7 +7698,7 @@ def test_a_group_approval_has_no_ceiling_counts_urgent_ones_and_cuts_no_next_ste
             "select id, last_seq from tickets where id = any(%s) order by id", (ids,)).fetchall()]
         before = c.execute("select count(*) as n from tickets where status = 'waiting-owner' and priority = 'urgent'").fetchone()["n"]
     page = client.get("/waiting").text
-    assert f", {before} urgent</p>" in page and '<b class="urgent">urgent</b>' in page        # counted, and marked in its group
+    assert f", {before} urgent</span></p>" in page and '<b class="urgent">urgent</b>' in page        # counted, and marked in its group
     r = client.post("/waiting/approve", data={"outcome": "drop", "pick": picks})
     where = urllib.parse.unquote_plus(r.headers["location"])
     with console.S.pool.connection() as c:
@@ -9180,6 +9180,9 @@ def test_plain_words_for_days_for_kinds_of_action_and_for_a_log_entry(site):
     # a field's name stays as stored, so what looks like a credential is still masked (the first cut wrote "api key")
     from sutradhar_memory.search import mask
     assert "abcd1234efgh5678" not in mask(event_words({"set": {"api_key": "abcd1234efgh5678"}}))
+    for name in ("access_token", "db_password", "client-secret"):                     # the word at the end of a longer name
+        assert "abcd1234efgh5678" not in mask(event_words({"set": {name: "abcd1234efgh5678"}})), name
+    assert mask("the tokens were counted yesterday") == "the tokens were counted yesterday"
 
 
 def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
@@ -9196,10 +9199,20 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
     card = card[:card.index("</article>")]
     assert "helper wants to delete files" in card and "needs your yes twice" in card and ">Approve</button>" in card
     # no control to give a file here: his words on an approval are kept with it and do not go to the step
-    assert 'type="file"' not in card and "Change how this kind of action is asked" in card
-    client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
+    assert 'type="file"' not in card and "Also change how this kind of action is asked from now on" in card
+
+    def rule():
+        with console.S.pool.connection() as c:
+            r = c.execute("select treatment from risk_rules where action_type = %s", (typ,)).fetchone()
+        return r["treatment"] if r else None
+    before = rule()
+    # "From now on" is taken only with its box ticked, and only when the request is settled: a choice left in the folded
+    # part, or given with the first of two presses, is not the rule (it was, at once, and the same action passed).
+    client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "never ask", "treat_on": "1"})
+    assert rule() == before
     card = client.get("/waiting").text
     card = card[card.index(f'id="approval-{aid}"'):]
     card = card[:card.index("</article>")]
     assert "Approved once (1 of 2)" in card and "Approve again (2 of 2)" in card
-    client.post(f"/approval/{aid}", data={"action": "refuse", "text": "", "treat": ""})
+    client.post(f"/approval/{aid}", data={"action": "refuse", "text": "", "treat": "never ask"})        # the box not ticked
+    assert rule() == before

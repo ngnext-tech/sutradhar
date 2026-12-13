@@ -17,7 +17,9 @@
       <button name="action" value="approve" type="submit">{{ "Approve again (2 of 2)" if a.confirmations else "Approve" }}</button>
       <button name="action" value="refuse" type="submit" class="alt">Refuse</button>
     </div>
-    <details class="morerule"><summary>Change how this kind of action is asked</summary>
+    <div class="morerule">
+    <input type="checkbox" name="treat_on" value="1" id="rule-{{ a.id }}"><label class="ruleon" for="rule-{{ a.id }}">Also change how this kind of action is asked from now on</label>
+    <div class="rulebox">
     <p class="needs rule"><span>Rule now</span> {{ a.treatment }}</p>
     <label class="treat">From now on, {{ a.action_type }}:
       <select name="treat">
@@ -27,7 +29,9 @@
         {% if a.action_type != "trust.folder" %}<option value="never ask">never ask</option>{% endif %}
       </select>
     </label>
-    </details>
+    <p class="hint">Saved when this request is settled: with Refuse, or with the last Approve. Untick to leave the rule as it is.</p>
+    </div>
+    </div>
     <p class="result" role="status" hidden></p>
   </form>
   {% elif a.state == 'approved' %}

@@ -316,8 +316,12 @@ def home(_: str = Depends(owner)):
 
 @app.get("/waiting", response_class=HTMLResponse)
 def waiting(request: Request, _: str = Depends(owner)):
-    rows = [{"id": i, "title": t.get("title", ""), "lane": t.get("lane", ""), "priority": t.get("priority", ""),
-             "needs": t.get("next_step", ""), "seen": t.get("_seen")}
+    # A field the working copy holds as something other than words (nothing, a list) is drawn as nothing: one such
+    # ticket must not take the page away, least of all while the server is away (found by a review of 0.9.90).
+    def word(v) -> str:
+        return v if isinstance(v, str) else ""
+    rows = [{"id": i, "title": word(t.get("title")), "lane": word(t.get("lane")), "priority": word(t.get("priority")),
+             "needs": word(t.get("next_step")), "seen": t.get("_seen")}
             for i, t in tickets().items() if t.get("status") == "waiting-owner"]
     urgent = [r for r in rows if r["priority"] == "urgent"]
     lanes: dict[str, list] = {}

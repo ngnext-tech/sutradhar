@@ -5,7 +5,7 @@
 {% block main %}
 <div class="head">
   <h1>Waiting on you</h1>
-  <p class="count"><b id="left">{{ total }}</b> to answer{% if urgent_count %}, {{ urgent_count }} urgent{% endif %}</p>
+  <p class="count"><b id="left">{{ total }}</b> to answer<span id="wurgent">{% if urgent_count %}, {{ urgent_count }} urgent{% endif %}</span></p>
 </div>
 {% if applied %}<p class="notice" role="status">Done as you approved: {{ applied }}</p>{% endif %}
 {% if skipped %}<p class="notice warn" role="status">Not done: {{ skipped }}</p>{% endif %}
@@ -38,7 +38,7 @@
 <p class="hint">An agent read each ticket and proposes one outcome with its reason. Untick what you want to keep, then approve the group; each ticket is carried out in your name, with the reason in its log.</p>
 {% for key, label, rows in groups %}
 <details class="lane" open>
-  <summary><h2>{{ label }}</h2><b>{{ rows|length }}</b></summary>
+  <summary><h2>{{ label }}</h2><b class="gcount" data-n="{{ rows|length }}">{{ rows|length }}</b></summary>
   <form method="post" action="/waiting/approve">
     <input type="hidden" name="outcome" value="{{ key }}">
     {% for r in rows %}

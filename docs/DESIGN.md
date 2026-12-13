@@ -31,7 +31,7 @@ Any intake step has to handle these, because they are normal, not errors:
 | Rules drifting back after being changed | Rules are a versioned file loaded on every run and changed only by the owner's written word |
 | Status claims that were wrong | Status comes from a probe (file, process, URL), not from recollection |
 | Asking the owner for facts already on record | A lookup in the known stores is mandatory before any question to the owner |
-| Approvals buried under other approvals | One approval queue, separate from chat, with a single "waiting on me" view and a comment per item |
+| Approvals buried under other approvals | One approval queue, separate from chat, with a single view of what waits on him ("Waiting on you") and a comment per item |
 | Work bounced back to the owner | Whoever is asked does the whole ask; a worker that truly lacks something asks whoever has it, never the owner and never a chain |
 | Agents inherited an org chart with their names, so one ask became a chain of hand-offs | A name is a face: a voice and a thread. It owns no kind of work. Rules belong to areas and are loaded by whoever steps in |
 | Three bot messages per owner message | The script that did the work reports the result; a model speaks only when judgement is needed |
@@ -79,5 +79,5 @@ Why a wiki was ruled out as the ledger: where every agent and script writes thro
 
 ## Open decisions
 
-- Decided 2026-12-03: the owner's "waiting on me" view is a screen of the console (`docs/ARCHITECTURE.md`).
+- Decided 2026-12-03: the owner's view of what waits on him ("Waiting on you") is a screen of the console (`docs/ARCHITECTURE.md`).
 - Which routines carried over from an earlier system become pure scripts, script-plus-model-on-exception, or model-every-time.

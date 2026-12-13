@@ -3,7 +3,7 @@
   <summary>
     <h3><span class="tid">{{ r.id }}</span> {{ r.title }}</h3>
     <p class="needs"><span>Needs</span> {{ r.needs }}</p>
-    <p class="chips">{% if r.priority == 'urgent' %}<span class="chip hot">Urgent</span>{% endif %}{% if r.due_words %}<span class="chip{{ ' hot' if r.due_late else (' warm' if r.due_soon else '') }}">{{ r.due_words }}</span>{% endif %}{% if r.lane %}<span class="chip lane">{{ r.lane }}</span>{% endif %}{% if r.asked_words %}<span class="chip plain">asked {{ r.asked_words }}</span>{% endif %}</p>
+    <p class="chips">{% if r.priority == 'urgent' %}<span class="chip hot">Urgent</span>{% endif %}{% if r.due_words %}<span class="chip{{ ' hot' if r.due_late else (' warm' if r.due_soon else '') }}{{ ' said' if not r.due_on }}">{{ r.due_words }}</span>{% endif %}{% if r.lane %}<span class="chip lane">{{ r.lane }}</span>{% endif %}{% if r.asked_words %}<span class="chip plain">asked {{ r.asked_words }}</span>{% endif %}</p>
   </summary>
   <form class="answer" method="post" action="/ticket/{{ r.id }}/answer" data-seen="{{ r.seen if r.seen is not none else '' }}">
     <input type="hidden" name="seen" value="{{ r.seen if r.seen is not none else '' }}">

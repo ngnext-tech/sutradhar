@@ -33,7 +33,8 @@ MASKS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
     re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}"),
-    re.compile(r"(?i)\b(pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(\"?\s*[:=]\s*\"?|\s+)([^\s\"',;]{8,})"),
+    # the word may end a longer name (access_token, db_password): a name's underscore or hyphen is no letter before it
+    re.compile(r"(?i)(?<![A-Za-z0-9])(pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(\"?\s*[:=]\s*\"?|\s+)([^\s\"',;]{8,})"),
 ]
 
 

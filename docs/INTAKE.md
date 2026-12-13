@@ -256,7 +256,7 @@ is then carried out in its session (`docs/GATE.md`), so two runs never act on on
 - A ticket taken off a queued chat turn's binding stays among that turn's links (set when it was queued), so new work on
   the ticket waits for the turn, even while the turn's runner is away. Known limit, to be lifted in a later release.
 
-- Binding covers tickets. An approval card is answered on the waiting page, where it is already tied to the exact action.
+- Binding covers tickets. An approval card is answered on the card itself, on the waiting page or in the agent's thread (`docs/GATE.md`), where it is already tied to the exact action.
 - "Pending in this thread" means tickets the agent itself put in his hands. A ticket another writer made waiting is answered on the waiting page.
 - The split uses a model, so it can miss a boundary. What it cannot do is invent an ask or silently drop words: both are checked by rule. He is told to correct the split by number.
 - The lookup matches words, not meaning. It errs towards showing too much.

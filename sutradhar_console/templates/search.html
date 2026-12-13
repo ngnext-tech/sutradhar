@@ -14,7 +14,7 @@
   </select>
   <button type="submit">Search</button>
 </form>
-<p class="hint">A ticket's number alone (T-0042, or just 42) opens that ticket. An address, a path or a file name is matched exactly as written. Put a phrase in double quotes to match it exactly.
+<p class="hint">With Everything or Tickets and Talk chosen, a ticket's number alone (T-0042, or just 42) opens that ticket. An address, a path or a file name is matched exactly as written. Put a phrase in double quotes to match it exactly.
 {{ "{:,}".format(held.n) }} messages of session history are held{% if held.newest %}, the newest from <time datetime="{{ held.newest.isoformat() }}">{{ held.newest.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}.</p>
 {% if res %}
 {% if res.said %}<p>{{ res.said }}</p>{% else %}

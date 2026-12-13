@@ -499,13 +499,13 @@ templates.env.filters["machine_words"] = about.machine_words
 
 # What a page says in place of the ledger's own short words (0.9.90). The short word stays in the record and beside it.
 PLAIN_ACTIONS = {
-    "delete.files": "delete files", "delete.temp": "delete temporary files", "delete.container": "remove a container or an image",
+    "delete.files": "delete files", "delete.temp": "delete temporary files", "delete.container": "remove a container or an image, or delete files inside a container",
     "delete.remote": "delete something on another machine or service", "delete.git": "discard work in a repository",
     "delete.data": "delete data", "protect.rules": "change a protected file (rules, settings or the check itself)",
     "production.dns": "change DNS records", "production.service": "stop, start or change a running service",
     "production.deploy": "change what runs on a machine",
     "post.public": "post or send something to other people (a pull request, an issue, a post, a mail)",
-    "post.message": "send a message to someone", "post.code": "send code or a package out (a push, a publish, a release)",
+    "post.message": "send a message to someone", "post.code": "send code or a package out, or make a repository (a push, a publish, a release)",
     "trust.folder": "open a session in a folder it has not used before",
 }
 PLAIN_STATUS = {"waiting-owner": "Waiting on you", "waiting-outside": "Waiting on someone else", "open": "In hand",
@@ -558,7 +558,7 @@ def waiting_row(r: dict, today: dt.date) -> dict:
     asked, due = day_of(r.get("asked")), day_of(r.get("due"))
     words, late, soon = due_words(due, today)
     if not due and str(r.get("due") or "").strip():        # a due field in other words ("after the supplier confirms") is shown as written
-        words = "due " + " ".join(str(r["due"]).split())[:60]
+        words = "due " + " ".join(str(r["due"]).split())
     num = re.sub(r"\D", "", str(r["id"]))
     # a lane, a title or a need the ledger holds as nothing is drawn as nothing: one such ticket must not break the page
     r = {**r, "lane": str(r.get("lane") or ""), "title": str(r.get("title") or ""), "needs": str(r.get("needs") or "")}
@@ -5337,9 +5337,13 @@ def api_gate_check(ctx=Depends(signed)):
 
 @app.post("/approval/{aid}")
 def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), text: str = Form(""),
-                    treat: str = Form(""), back: str = Form(""), _: str = Depends(owner)):
+                    treat: str = Form(""), treat_on: str = Form(""), back: str = Form(""), _: str = Depends(owner)):
     """The owner's answer to one request, from "Waiting on you" or from the card in the agent's
     thread: the same record, so the two places cannot disagree."""
+    # "From now on" is his only when he ticked the box that shows the choice (0.9.90): the choice stands folded away
+    # on the card, and a value left in it, unseen, must not become the rule.
+    if not treat_on:
+        treat = ""
     text = text.strip()
     back = back if re.fullmatch(r"/talk/[A-Za-z0-9_.-]+(\?t=[0-9a-f]{8})?", back) else "/waiting"
     if action == "approve":
@@ -5368,6 +5372,10 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
         # The second question: how this type is treated from now on. Saved as the owner's rule.
         if treat == "never ask" and a["action_type"] == "trust.folder":
             treat = ""          # each new folder a session would trust is his own word, every time (0.9.88)
+        # Saved when the request is settled, not on the first of two presses (0.9.90: "never ask" given with the first
+        # press was the rule at once, and the same action asked again passed while its card still waited for the second).
+        if outcome == "approved once":
+            treat = ""
         if treat in TREATMENTS:
             c.execute("insert into risk_rules (action_type, treatment, decided_by, note) values (%s, %s, 'owner', %s) "
                       "on conflict (action_type) do update set treatment = excluded.treatment, decided_by = 'owner', "

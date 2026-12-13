@@ -537,3 +537,9 @@ button, .wchip, .give, summary, a.row { touch-action: manipulation; -webkit-tap-
 .needs, .changes li { overflow-wrap: anywhere; }
 details.wrow[open] > summary .needs { -webkit-line-clamp: unset; }
 .card.proposal[hidden] { display: none; }
+.chip.said { white-space: normal; overflow-wrap: anywhere; border-radius: 10px; }       /* a day said in words, whole */
+.morerule { margin-top: 0.7rem; font-size: 0.88rem; color: var(--soft); }
+.morerule > input { margin: 0 0.4rem 0 0; vertical-align: -0.1em; } .morerule .ruleon { cursor: pointer; }
+.morerule > input:not(:checked) ~ .rulebox { display: none; }
+.morerule .rulebox { margin-top: 0.4rem; padding: 0.5rem 0.7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+.morerule .treat { margin-top: 0.2rem; } .morerule select { font: inherit; font-size: 1rem; } .morerule .hint { margin: 0.4rem 0 0; }

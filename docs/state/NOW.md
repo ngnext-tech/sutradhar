@@ -64,7 +64,7 @@ The state of a particular installation (what runs where, since when, what waits 
 - **Not built yet, next in the planned order:** outbound routes (mail, posts), each send carrying a key so a retry cannot act twice; a container or operating-system sandbox around unattended runs.
 - **Thread sync** covers `claude` threads, and since 0.9.52 `grok` sessions when a pass names them (written by Grok's own agent against version 1.0.104; its CLI listed and exported a session installed from the three archived files; a resume inside its own screen is not shown, and no pass against a real machine's Grok folder has run). Nothing in this repository syncs `codex` threads.
 - **0.9.90 (in hand): the console as a person uses it, on a phone and at a desk** (`docs/CONSOLE.md`, the last section).
-  - A photo or a file is given wherever he writes (a thread, a ticket, a row of the waiting list, an approval), by the control, by paste or by dropping it on the page; a picture is shown as the picture before and after it is sent.
+  - A photo or a file is given wherever he writes (a thread, a ticket, a row of the waiting list; not an approval, whose words do not go to the step), by the control, by paste or by dropping it on the page; a picture is shown as the picture before and after it is sent.
   - The waiting list is one list he can find in, narrow and sort; a row opens where it stands to be answered.
   - A ticket's number in the search box opens the ticket; a ticket's number written on a page is a link.
   - Plain words in place of the ledger's short ones (what an approval is for, a ticket's state, "You"), one way of saying a time, an approval that needs two presses says so and counts, and nothing on a phone is wider than its screen.

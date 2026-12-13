@@ -245,8 +245,11 @@
                           + two(d.getMinutes()) + two(d.getSeconds()) + "." + file.name.split(".").pop(), { type: file.type });
         } catch (e) { /* an old browser: the name stays */ }
       }
+      // the same file given again after it was not taken: the new try takes the failed one's place
+      items.filter(function (o) { return o.bad && o.file.name === file.name && o.file.size === file.size; })
+        .forEach(function (o) { drop(o); items.splice(items.indexOf(o), 1); o.li.remove(); });
       var li = document.createElement("li"), note = document.createElement("span"), x = document.createElement("button");
-      var it = { file: file, note: note, path: "", busy: true, url: "" };
+      var it = { file: file, note: note, path: "", busy: true, url: "", li: li };
       li.className = "busy";
       if (/^image\//.test(file.type)) {                 // show the picture itself, at once, while it is sent
         var im = document.createElement("img"); it.url = URL.createObjectURL(file); im.src = it.url; im.alt = "";
@@ -298,6 +301,18 @@
     });
     return open.length === 1 && givingForm(open[0].querySelector(".give")) ? open[0] : null;
   }
+  // Where what was pasted or dropped at `el` goes. Inside a form: that form, when it takes files and stands open, in
+  // sight and unanswered; a form that takes none (an approval's words, a search box) takes none, and nothing is sent
+  // elsewhere in its place. Outside every form: the nearest box that takes files.
+  function givingAt(el) {
+    var f = el && el.closest ? el.closest("form") : null;
+    if (f) {
+      var c = f.closest(".card");
+      return givingForm(el) && !(c && (c.hidden || c.classList.contains("gone"))) ? f : null;
+    }
+    if (el && el.closest && el.closest("input, textarea, select, .card.gone")) { return null; }
+    return nearestGiving();
+  }
   function filesOf(dt) { return dt && dt.files && dt.files.length ? dt.files : null; }
   function draggingFiles(ev) { return ev.dataTransfer && Array.prototype.indexOf.call(ev.dataTransfer.types || [], "Files") >= 0; }
   document.addEventListener("focusin", function (ev) { var f = givingForm(ev.target); if (f) { giverOf(f); } });
@@ -306,7 +321,7 @@
     var fl = filesOf(ev.clipboardData); if (!fl) { return; }
     // Words copied from a spreadsheet or a document come with a picture of themselves: he pasted the words.
     try { if ((ev.clipboardData.getData("text/plain") || "").trim()) { return; } } catch (e) { /* no text to ask for */ }
-    var f = givingForm(ev.target) || nearestGiving(); if (!f) { return; }
+    var f = givingAt(ev.target); if (!f) { return; }
     ev.preventDefault(); giverOf(f).add(fl);
     if (f.tagName === "FORM" && f.closest("details") && !f.closest("details").open) { f.closest("details").open = true; }
   });
@@ -315,14 +330,14 @@
   document.addEventListener("dragover", function (ev) {
     if (!draggingFiles(ev)) { return; }
     ev.preventDefault();                                 // a file dropped beside the box must not replace the page
-    var f = givingForm(ev.target) || nearestGiving(); over(f);
+    var f = givingAt(ev.target); over(f);
     ev.dataTransfer.dropEffect = f ? "copy" : "none";
   });
   document.addEventListener("dragleave", function (ev) { if (!ev.relatedTarget) { over(null); } });
   document.addEventListener("drop", function (ev) {
     if (!draggingFiles(ev)) { return; }
     ev.preventDefault();
-    var f = givingForm(ev.target) || nearestGiving(); over(null);
+    var f = givingAt(ev.target); over(null);
     if (f && filesOf(ev.dataTransfer)) { giverOf(f).add(ev.dataTransfer.files); }
   });
   function withFiles(text, given) {
@@ -363,9 +378,10 @@
           : j.said || words[action];
         text.value = "";
         if (action !== "note" && document.getElementById("left")) {
-          card.classList.add("gone"); document.dispatchEvent(new Event("waiting-changed"));
+          card.classList.add("gone");
           var left = document.getElementById("left"); left.textContent = Math.max(0, parseInt(left.textContent, 10) - 1);
           var tab = document.querySelector(".waitrow .n"); if (tab) { tab.textContent = left.textContent; }
+          document.dispatchEvent(new Event("waiting-changed"));       // the list's marks and heading count again, after this count
         } else if (action !== "note") { location.reload(); }
       }).catch(function (e) {
         out.hidden = false; out.classList.add("bad"); out.textContent = e.message;
@@ -399,17 +415,19 @@
     }
     // what a mark narrows to: a ticket, with or without a proposal ("approvals" are the cards, never a ticket)
     function fits(d, s) { return s === "all" || (s === "urgent" && d.urgent === "1") || (s === "due" && d.soon === "1") || s === "lane:" + d.lane; }
-    function wapply() {
+    var wurgent = document.getElementById("wurgent"), wleft = document.getElementById("left");
+    function wapply(ev) {
+      var answered = !!(ev && ev.type === "waiting-changed");       // he answered a row a moment ago: nothing moves under him
       // every row of the page: the standby console draws the same rows under a heading per lane, with no bar
       var q = filter.value.trim().toLowerCase(), rows = all("details.wrow"), narrowed = !!q || show !== "all";
       var cards = wappr ? all(".card", wappr) : [], props = wprop ? all(".card.proposal", wprop) : [];
       var live = rows.filter(function (r) { return !r.classList.contains("gone"); }), seen = 0;
       rows.forEach(function (r) {
         // one just answered stays where it was, with what became of it, until he narrows or sorts the list
-        var gone = r.classList.contains("gone"), ok = gone ? !narrowed : matches(r.dataset.text || "", q) && fits(r.dataset, show);
+        var gone = r.classList.contains("gone"), ok = gone ? (answered ? !r.hidden : !narrowed) : matches(r.dataset.text || "", q) && fits(r.dataset, show);
         r.hidden = !ok; if (ok && !gone) { seen++; }
       });
-      if (wlist && wsort) {
+      if (wlist && wsort && !answered) {
         var k = keys[wsort.value] || keys.urgent, down = wsort.value === "new";
         rows.filter(function (r) { return r.parentNode === wlist; }).map(function (r) { return { r: r, k: k(r.dataset) }; })
           .sort(function (a, b) { return down ? cmp(b.k, a.k) : cmp(a.k, b.k); })
@@ -434,7 +452,16 @@
       });
       var total = live.length + cards.length + props.length;
       if (shown) { shown.hidden = !narrowed; shown.textContent = "Showing " + (seen + aseen + pseen) + " of " + total; }
-      if (wnone) { wnone.hidden = !narrowed || seen + aseen + pseen > 0; }
+      if (wnone) { wnone.hidden = !narrowed || seen + aseen + pseen > 0 || rows.some(function (r) { return !r.hidden; }); }
+      // a group of proposals says how many of it stand ticked in sight: that many are approved with it
+      all("details.lane", wprop || document.createElement("div")).forEach(function (g) {
+        var b = g.querySelector(".gcount"), n = all(".card.proposal:not([hidden])", g).length;
+        if (b) { b.textContent = String(n) === b.dataset.n ? n : n + " of " + b.dataset.n; }
+      });
+      // the heading counts as the marks do
+      var urgentNow = live.concat(props).filter(function (r) { return r.dataset.urgent === "1"; }).length;
+      if (wurgent && wlist) { wurgent.textContent = urgentNow ? ", " + urgentNow + " urgent" : ""; }
+      if (wleft && wlist) { wleft.textContent = total; }
       // each mark counts what it would show now: a ticket answered a moment ago is no longer counted
       chips.forEach(function (c) {
         var s = c.dataset.show, on = s === show, b = c.querySelector("b");
@@ -459,12 +486,6 @@
       }, true);
     }
   }
-  // "From now on" for a kind of action is a choice he sees while he makes it: folded away again, it is taken back.
-  document.addEventListener("toggle", function (ev) {
-    var d = ev.target;
-    if (d.matches && d.matches("details.morerule") && !d.open) { var sel = d.querySelector('select[name="treat"]'); if (sel) { sel.value = ""; } }
-  }, true);
-
   // Talk: send without leaving, then watch for the reply.
   var thread = document.getElementById("thread"), say = document.getElementById("say");
   if (thread && say) {
@@ -572,7 +593,8 @@
       var out = form.querySelector(".result"), buttons = form.querySelectorAll("button");
       buttons.forEach(function (b) { b.disabled = true; });
       post(form.getAttribute("action"), { action: ev.submitter.value, text: form.elements.text.value,
-                                          treat: form.elements.treat.value, back: form.elements.back.value })
+                                          treat: form.elements.treat.value, back: form.elements.back.value,
+                                          treat_on: form.elements.treat_on && form.elements.treat_on.checked ? "1" : "" })
         .then(function () { poll(); })
         .catch(function (e) {
           out.hidden = false; out.classList.add("bad"); out.textContent = e.message;
