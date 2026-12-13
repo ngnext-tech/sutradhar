@@ -4309,6 +4309,9 @@ def api_claim(ctx=Depends(signed)):
                           "and (runner is null or runner = %s) returning *", (who, first, who)).fetchone()
             if not j:
                 return {"job": None}
+        if j and (j.get("result") or {}).get("held_behind"):
+            # handed out at last: the mark of its hold behind the job ends here, so a later hold of its own stays held
+            c.execute("update jobs set result = result - 'held_behind' where id = %s", (j["id"],))
         if j and (j.get("result") or {}).get("stop_asked"):
             # He stopped it, and it was put back before its runner could end it: it is not started again.
             why = {"error": "stopped by the owner"}

@@ -8163,3 +8163,32 @@ def test_a_step_held_behind_its_job_is_freed_when_the_job_ends_and_a_limit_hold_
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert got and got["id"] == str(behind) and st is True
 
+
+def test_a_step_held_behind_a_held_job_lets_it_go_when_freed_early(site):
+    """Through the put-back: the job is held for a limit, the step goes back marked held_behind; Try now frees the job,
+    which is then handed out (the step does not stand ahead of it), and once it ends the step runs (a review of 0.9.88)."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-7992", "ticket.created", {"fields": dict(FIELDS, id="T-7992", title="Held", status="open")})
+        job = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-7992", runner="runner-t", payload={"instruction": "x"})
+        step = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-7992", runner="runner-t", front=True,
+                                 payload={"instruction": "approved", "approval": str(uuid.uuid4())})
+        c.execute("update jobs set links = array_append(links, %s) where id = any(%s)", (f"job:{job}", [job, step]))
+        c.execute("update jobs set not_before = now() + interval '4 hours', result = '{\"held_cli\": \"claude\"}'::jsonb "
+                  "where id = %s", (job,))
+    assert api.call("POST", "/api/jobs/claim")["job"] is None          # the step is put back behind its held job
+    with console.S.pool.connection() as c:
+        r = c.execute("select result from jobs where id = %s", (step,)).fetchone()["result"]
+        assert r.get("held_behind") == str(job)
+        c.execute("update jobs set not_before = now() where id = %s", (job,))      # Try now
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    assert got and got["id"] == str(job)
+    api.call("POST", f"/api/jobs/{job}/finish", {"state": "done", "result": {"chars": 1}})
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    with console.S.pool.connection() as c:
+        r = c.execute("select result from jobs where id = %s", (step,)).fetchone()["result"]
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert got and got["id"] == str(step) and "held_behind" not in (r or {})
+

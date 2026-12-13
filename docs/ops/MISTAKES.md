@@ -943,3 +943,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: a run closed the ticket while his later answer waited; the console cancelled that answer as it should for his own closing, and another run then put the closed ticket back in his hands with an overtaken question, so he answered twice.
 - Wrong model: "a closed ticket needs no more work"; the closing was an agent's, made without reading what he had said since.
 - Rule: an agent's closing or question is refused while his answer waits or when he answered after the job started; only his own closing sets his waiting answer aside.
+
+## 2026-12-13: a release of held work did not ask why it was held
+
+- Expected: a step held behind its job starts as soon as that job ends.
+- Happened: the release freed every held step linked to an ended job, so a step held for a usage limit was started at every poll; marking the right holds then made the marked step an older waiting job ahead of the very job it waited for, so Try now did nothing.
+- Wrong model: "a hold is a time"; a hold has a reason, and only that reason may end it early, and a held job must never stand ahead of other work.
+- Rule: give each hold its own mark, release a hold only for its own reason, clear the mark when the work is handed out, and teach claim_next that a held job blocks nothing. Test it through the put-back and the claim, never by writing the mark by hand.
