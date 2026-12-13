@@ -1725,9 +1725,18 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     unnoted = False
     if job.get("ticket_id"):
         unnoted |= not note_answer(api, me, jid, job["ticket_id"], said, uuid.uuid5(uuid.UUID(jid), "note"))
+    noted = {job.get("ticket_id")}
     for b in p.get("bound") or []:
-        if b.get("id") and b["id"] != job.get("ticket_id"):
+        if b.get("id") and b["id"] not in noted:
+            noted.add(b["id"])
             unnoted |= not note_answer(api, me, jid, b["id"], said, uuid.uuid5(uuid.UUID(jid), f"note:{b['id']}"))
+    # And on the ticket the work was handed on for (for_ticket, which only the console sets: the chief's handoff, the
+    # chief's turn after it, a step of either). Such a job does not carry the ticket, and the console tells the ticket
+    # of its end all the same: without this note it read only the 1,500-character cut below, so a draft further down a
+    # long answer reached neither the ticket nor the fresh reader (a fix-check of 0.9.89).
+    handed_for = p.get("for_ticket")
+    if isinstance(handed_for, str) and handed_for and handed_for not in noted:
+        unnoted |= not note_answer(api, me, jid, handed_for, said, uuid.uuid5(uuid.UUID(jid), f"note:{handed_for}"))
     nothing = job.get("kind") == "routine" and said.strip().strip(".").upper() == "NOTHING"
     if thread and not nothing:
         api.message(to, thread, said, job.get("ticket_id") or "", signer=me,
@@ -2030,7 +2039,7 @@ def main() -> int:
     offline = False
     active: dict = {}                    # job id -> (thread, agent, kind)
     told_file = ""                       # what the log last said about this machine's settings file
-    review_look = 0.0                    # when a full or quiet runner next asks for a code review only
+    review_asked = 0.0                   # when a full or quiet runner last asked for a code review only
 
     def look() -> bool:
         """Says what this runner runs (running.json) and returns whether a switch asks it to take no new job."""
@@ -2056,12 +2065,16 @@ def main() -> int:
             # for it, and this may be the only runner that can take it; a quiet runner that took none left a switch
             # waiting on a builder that waited on its review: a review of 0.9.89). Asked at the poll interval, at
             # least every ten seconds while quiet (the asking also tells the console this runner is there), one review
-            # at a time. Nothing else is asked for.
-            if len(active) > parallel() or time.time() < review_look or any(
+            # at a time. Nothing else is asked for. The time to the next look is counted from the last one with the
+            # interval as it is now, not fixed when that look was made: a full runner with a long poll that had just
+            # looked kept that far-off time when a switch then asked, and the review a builder had meanwhile asked for
+            # waited a whole poll, longer than the switch waits (a fix-check of 0.9.89).
+            every = min(poll(), RUNNING_EVERY) if quiet else poll()
+            if len(active) > parallel() or time.time() < review_asked + every or any(
                     kind == "codereview" for _, _, kind in active.values()):
                 rest(1, look)
                 continue
-            review_look = time.time() + (min(poll(), RUNNING_EVERY) if quiet else poll())
+            review_asked = time.time()
             body["only"] = "codereview"
         try:
             job = api.call("POST", "/api/jobs/claim", body)["job"]

@@ -122,9 +122,12 @@ say "before: $BEFORE ($(cat VERSION))"
 mkdir -p "$STATE" 2> /dev/null || true
 # written whole: under a temporary name, then renamed, so the runner never reads a request that is half there (it reads
 # the file every couple of seconds; a review of 0.9.89)
-{ printf '{"until": %s}\n' "$(( $(date +%s) + WAIT + 900 ))" > "$STATE/.quiet.json.$$.tmp" \
-    && mv -f "$STATE/.quiet.json.$$.tmp" "$STATE/quiet.json"; } 2> /dev/null \
-  || { rm -f "$STATE/.quiet.json.$$.tmp" 2> /dev/null; say "the request to the runner to take no new job could not be written in $STATE"; }
+ask_quiet() {
+  { printf '{"until": %s}\n' "$(( $(date +%s) + WAIT + 900 ))" > "$STATE/.quiet.json.$$.tmp" \
+      && mv -f "$STATE/.quiet.json.$$.tmp" "$STATE/quiet.json"; } 2> /dev/null \
+    || { rm -f "$STATE/.quiet.json.$$.tmp" 2> /dev/null; return 1; }
+}
+ask_quiet || say "the request to the runner to take no new job could not be written in $STATE"
 acked=0; n=0
 while [ "$n" -lt "${NG_NEXT_SUTRADHAR_QUIET_WAIT:-20}" ]; do
   if grep -q '"quiet": true' "$STATE/running.json" 2> /dev/null; then
@@ -142,7 +145,11 @@ while :; do
   [ "$waited" -ge "$WAIT" ] && { say "STOPPED: $busy job(s) still running after ${WAIT}s; nothing done"
     stopped_note "$busy job(s) still running after ${WAIT}s; nothing was changed; start it again when the machine is idle"
     exit 3; }
-  sleep 10; waited=$((waited + 10))
+  # The request runs out by the clock (so that a switch that died leaves no runner idle for ever), and a machine
+  # that was suspended longer than its whole time wakes to a runner that takes jobs again. It is written again at
+  # every look, so one that ran out stands again within seconds and never runs out while this script is awake (a
+  # fix-check of 0.9.89: it was written once).
+  sleep 10; waited=$((waited + 10)); ask_quiet || true
 done
 say "idle after ${waited}s"
 # nothing new is claimed while the database is dumped and migrated: the runner stays stopped until the console answers

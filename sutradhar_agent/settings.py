@@ -287,6 +287,13 @@ KEPT_WORDS = "the folder of kept copies"
 RECORD_WORDS = "the record of changes"
 
 
+def plain_number(t: str) -> bool:
+    """Whether a typed value is a whole number in plain digits, 0 to 9, at most twelve of them: what int() reads.
+    Not isdigit(): a superscript two is a digit to it and no number to int(), so the pair "isdigit(), then int()"
+    fails on it with Python's own words in place of the sentence a refusal owes him (a fix-check of 0.9.89)."""
+    return bool(re.fullmatch(r"[0-9]{1,12}", t))
+
+
 def parse(key: str, text: str):
     """The value the owner typed for one setting, checked, in the form the file keeps it.
     Raises ValueError with a sentence the owner can read when it cannot be used."""
@@ -297,11 +304,11 @@ def parse(key: str, text: str):
             and t.lower() in ("none", "0", "never", "no limit"):
         return 0
     if key == "window_wait_at":
-        if not t.rstrip("%").strip().isdigit() or not 50 <= int(t.rstrip("%").strip()) <= 100:
+        if not plain_number(t.rstrip("%").strip()) or not 50 <= int(t.rstrip("%").strip()) <= 100:
             raise ValueError("a whole number of percent from 50 to 100, or none")
         return int(t.rstrip("%").strip())
     if key in WHOLE_NUMBERS:
-        if not t.isdigit() or len(t) > 12 or not 1 <= int(t) <= MOST_WHOLE:
+        if not plain_number(t) or not 1 <= int(t) <= MOST_WHOLE:
             raise ValueError(f"a whole number from 1 to {MOST_WHOLE:,}")
         return int(t)
     if key == "poll_seconds":
@@ -330,7 +337,7 @@ def parse(key: str, text: str):
         return ", ".join(dict.fromkeys(names))
     if key == "probe_minutes":
         steps = [x for x in re.split(r"[,\s]+", word) if x]
-        if not steps or len(steps) > 8 or any(not x.isdigit() or not 1 <= int(x) <= 10080 for x in steps):
+        if not steps or len(steps) > 8 or any(not plain_number(x) or not 1 <= int(x) <= 10080 for x in steps):
             raise ValueError("up to eight whole numbers of minutes from 1 to 10080 with commas between them, such as 15, 30, 60, 120")
         return ", ".join(str(int(x)) for x in steps)
     if key == "fast_when":

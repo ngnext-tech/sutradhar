@@ -214,8 +214,7 @@ def sweep(c, now: float) -> dict:
         tell_owner(c, j["agent"] or "", f"A {what} job for {j['agent'] or 'an agent'} was given up: the runner stopped answering "
                    "three times while working on it. Nothing more will happen to it unless it is started again.", j["ticket_id"] or "")
         c.execute("update jobs set result = result || '{\"told\": true}'::jsonb where id = %s", (j["id"],))
-        bring_back(c, j["id"], "failed", {"error": "the runner stopped answering three times while working on it"})
-        handed_back(c, j["id"], "failed", {"error": "the runner stopped answering three times while working on it"})
+        job_ended(c, j["id"], "failed", {"error": "the runner stopped answering three times while working on it"})
         did["gave_up"] += 1
     # His Answer's job not yet started on a ticket closed since by a way that did not stop it: stopped now.
     did["stopped"] = closed_stops_answers(c)
@@ -780,16 +779,19 @@ def waiting(request: Request, _: str = Depends(owner)):
     # the notice says only what the ledger shows he did in the last minutes: an address cannot make it claim more
     said = [x.strip() for x in request.query_params.get("applied", "").split(",") if re.fullmatch(r"T-\d{4,}", x.strip())]
     more = request.query_params.get("more", "")
+    # What it is held to is an approval, not any change of his: the event apply_proposal writes when it carries one out
+    # (APPROVED). Until a fix-check of 0.9.89 a note of his on another ticket counted as "1 more", and named a ticket
+    # he had only written on as done as he approved.
     with S.pool.connection() as c:
-        applied = [x for x in said if c.execute("select 1 from events where ticket_id = %s and writer = %s and "
-                                                 "recorded_at > now() - interval '10 minutes' limit 1",
-                                                 (x, S.owner.name)).fetchone()]
-        # "and N more" is held to the ledger too: never more than the other tickets he changed in those minutes
-        # (until a review of 0.9.89 the number was shown as the address gave it)
-        others = c.execute("select count(distinct ticket_id) as n from events where writer = %s and ticket_id <> all(%s) "
-                           "and recorded_at > now() - interval '10 minutes'", (S.owner.name, applied)).fetchone()["n"] \
-            if applied and more.isdigit() and 0 < len(more) < 7 else 0
-    more_n = min(int(more), others) if others else 0
+        applied = [x for x in said if c.execute("select 1 from events where ticket_id = %s and " + APPROVED + " limit 1",
+                                                 (x, [S.owner.name, S.console.name])).fetchone()]
+        # "and N more" is held to the ledger too: never more than the other tickets whose proposal he approved in
+        # those minutes (until a review of 0.9.89 the number was shown as the address gave it). The count is read
+        # only when it is plain digits: "²" is a digit to isdigit() and no number to int(), and broke the page.
+        more_n = int(more) if applied and re.fullmatch(r"[0-9]{1,6}", more) else 0
+        if more_n:
+            more_n = min(more_n, c.execute("select count(distinct ticket_id) as n from events where ticket_id <> all(%s) and "
+                                           + APPROVED, (applied, [S.owner.name, S.console.name])).fetchone()["n"])
     return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) + len(approvals),
                 approvals=approvals, answered=answered, back="/waiting", groups=groups, urgent_count=len(urgent) + urgent_proposed,
                 applied=", ".join(applied) + (f" and {more_n} more" if applied and more_n else ""),
@@ -807,7 +809,7 @@ def approve_proposals(outcome: str = Form(...), pick: list[str] = Form([]), _: s
     # page's message held): each in a transaction of its own, so a long list is slow, never half done
     for v in pick:
         tid, _sep, seq = v.partition(":")
-        if not re.fullmatch(r"T-\d{4,}", tid) or not seq.isdigit():
+        if not re.fullmatch(r"T-\d{4,}", tid) or not re.fullmatch(r"[0-9]{1,18}", seq):     # (plain digits: see the notice)
             continue
         with S.pool.connection() as c:
             try:
@@ -886,10 +888,17 @@ NO_SEEN = ("This page does not say which version of {tid} it showed (it was open
            "not taken: reload the page and answer again.")
 
 
+# An event that carried out a proposal he approved on the Waiting page, in the last ten minutes: written by the console
+# or in his name by apply_proposal, and marked `approved` with the outcome. An agent signs as itself, so it cannot write
+# one. (Parameters: the two writers' names.)
+APPROVED = ("writer = any(%s) and payload ? 'approved' and recorded_at > now() - interval '10 minutes'")
+
+
 def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub: str = "", seen: int | None = None,
-                   also: dict | None = None) -> dict:
+                   also: dict | None = None, approved: str = "") -> dict:
     """Record the owner's answer in the owner's words, signed as the owner. With seen (the Answer button), an answer
-    to a ticket someone else changed after the page showed it is refused (changed_since)."""
+    to a ticket someone else changed after the page showed it is refused (changed_since). `approved`: the outcome of
+    the proposal this decision carries out, when it is one he approved on the Waiting page (APPROVED)."""
     lock_ticket(c, tid)
     t = c.execute("select fields, status from tickets where id = %s", (tid,)).fetchone()
     if not t:
@@ -917,6 +926,8 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
         payload["sub"] = sub        # which submission of the form this was: the same one sent again starts nothing
     if seen is not None and payload.get("via") == "answer":
         payload["seen"] = seen      # the ticket as he read it when he answered, kept with his words
+    if approved:
+        payload["approved"] = approved
     e = store.append(c, S.owner, tid, kind, payload)
     if payload.get("set", {}).get("status") in ("done", "dropped"):
         closed_stops_answers(c, tid, his=True)
@@ -977,7 +988,8 @@ def apply_proposal(c: psycopg.Connection, tid: str, seq: int, outcome: str) -> s
         return f"{tid}: no agent has worked this ticket and there is no chief, so nobody could take it; answer it instead"
     if outcome != "answer":
         # spent before his decision is written (an answer spends it in its own event, below)
-        store.append(c, S.console, tid, "ticket.changed", {"set": {"proposal": {}}, "note": f"Proposal {outcome} approved by him."})
+        store.append(c, S.console, tid, "ticket.changed", {"set": {"proposal": {}}, "note": f"Proposal {outcome} approved by him.",
+                                                           "approved": outcome})
     if outcome in ("done", "drop"):
         owner_decision(c, tid, outcome, f"approved the proposal: {reason}")
     elif outcome == "merge":
@@ -996,7 +1008,7 @@ def apply_proposal(c: psycopg.Connection, tid: str, seq: int, outcome: str) -> s
     else:
         text = f"Yes, as recommended: {prop['recommendation']} (approved from the proposal: {reason})"
         # his Answer, signed against the version he saw, spends the proposal in the same event
-        e = owner_decision(c, tid, "answer", text, seen=seq, also={"proposal": {}})
+        e = owner_decision(c, tid, "answer", text, seen=seq, also={"proposal": {}}, approved=outcome)
         answer_starts_work(c, tid, e["seq"], text, go=True)
     return ""
 
@@ -1185,13 +1197,14 @@ def worker_of(c: psycopg.Connection, tid: str) -> str:
     """Who an answer on this ticket goes to: the agent that last worked it (a job on it, or a chat turn of his own the
     console bound to it, that a runner took; a binding on any other job, such as one from before 0.9.84, is not), else the chief. "" when there is neither. A fresh reader's run (marked review) or a
     code review (its own kind), and a job that was never started, are not working it; an ordinary job of the agent
-    that also reads or reviews is."""
+    that also reads or reviews is. Work the chief handed on for the ticket, and the chief's turn when that work ended,
+    are work on it here as everywhere (ON_TICKET: until a fix-check of 0.9.89 this was the one place that did not
+    count them, so his Answer went to whoever had worked the ticket before it was handed on)."""
     agents = profiles.all_profiles()
-    r = c.execute("select agent from jobs where agent = any(%s) and kind = any(%s) and claimed_at is not null "
-                  "and state in ('claimed', 'done', 'failed') and coalesce(payload->>'review', '') <> 'true' "
-                  "and (ticket_id = %s or (kind = 'talk' and created_by = 'owner' and payload->'bound' @> %s)) "
-                  "order by claimed_at desc limit 1",
-                  (sorted(agents), list(WORK_KINDS), tid, Jsonb([{"id": tid}]))).fetchone()
+    r = c.execute("select j.agent from jobs j where j.agent = any(%(agents)s) and j.kind = any(%(kinds)s) "
+                  "and j.claimed_at is not null and j.state in ('claimed', 'done', 'failed') "
+                  "and coalesce(j.payload->>'review', '') <> 'true' and " + ON_TICKET + " order by j.claimed_at desc limit 1",
+                  {"agents": sorted(agents), "kinds": list(WORK_KINDS), "tid": tid, "bound": Jsonb([{"id": tid}])}).fetchone()
     if r:
         return r["agent"]
     chief = sorted(n for n, pr in agents.items() if pr.chief)
@@ -1370,14 +1383,32 @@ def answer_of(job: dict) -> dict:
 def final_answer(c: psycopg.Connection, tid: str, j: dict, result: dict) -> tuple[str, bool]:
     """(what an ended job answered, whether the runner's note of it is on this ticket). The whole answer: the runner's
     note of this job's final answer on the ticket, else the whole answer the runner kept when such a note was refused
-    (unnoted), else the runner's 1,500-character cut. A progress note the agent wrote earlier is not its answer."""
+    (unnoted), else the answer as the job said it in its own thread, else the runner's 1,500-character cut. A progress
+    note the agent wrote earlier is not its answer. (The thread's copy: a job that does not carry this ticket, work
+    handed on for it, is noted on it only by a runner of 0.9.89 or later; one taken by an older runner while the
+    machines are being switched leaves its whole answer in its thread alone, where the chief's wake-up reads it too.)"""
     since = j["claimed_at"] or j["created_at"]
     noted = c.execute("select payload->>'text' as text from events where ticket_id = %s and kind = 'ticket.note' "
                       "and writer = %s and recorded_at >= %s and payload->>'job' = %s order by seq desc limit 1",
                       (tid, j["agent"] or "", since, str(j["id"]))).fetchone()
     if noted and " ".join(str(noted["text"] or "").split()):
         return " ".join(str(noted["text"]).split()), True
-    return " ".join(str(result.get("unnoted") or result.get("said") or "").split()), bool(noted)
+    whole = str(result.get("unnoted") or "")
+    if not whole:
+        p = j.get("payload") or {}
+        said = c.execute("select body from messages where id = %s and sender = %s and thread = %s",       # the id the runner
+                         (uuid.uuid5(uuid.UUID(str(j["id"])), "reply"), j["agent"] or "",                 # gives the answer
+                          str(p.get("thread") or p.get("reply_thread") or ""))).fetchone()
+        whole = str(said["body"] or "") if said else ""
+    return " ".join((whole or str(result.get("said") or "")).split()), bool(noted)
+
+
+def cut_shown(said: str) -> str:
+    """An answer the ticket does not hold in a note, as the console's own line shows it: its first 1,500 characters,
+    and, when that is not all of it, the plain statement that it is cut and where the rest is. The line is what the
+    owner and the fresh reader read; a cut that does not say it is one reads as the whole answer."""
+    return said[:1500] + (" [cut here: the whole answer is kept with the job, and in its thread when it has one]"
+                          if len(said) > 1500 else "")
 
 
 def waits_on(c: psycopg.Connection, jid, tid: str, waiting: bool) -> None:
@@ -1486,7 +1517,7 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
                     if not h_noted:
                         store.append(c, S.console, tid, "ticket.note", {"job": str(h["id"]), "text": (
                             f"Job {str(h['id'])[:8]} ({h['agent'] or 'a job'}) ended while other work on this ticket was "
-                            f"going; its answer: {h_said[:1500]}")})
+                            f"going; its answer: {cut_shown(h_said)}")})
                 waits_on(c, h["id"], tid, False)
             if read and reviewer in profiles.all_profiles() and reviewer != j["agent"] \
                     and proof.is_outbound(" ".join(read)) and not c.execute(
@@ -1509,7 +1540,7 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
                     + ("Checked now: no work on this ticket is running or about to start, and no request of it waits for "
                        "your answer at the check. " if only else "")
                     + (("Its answer is in its note on this ticket." if only else "Its answer is the note above.") if noted
-                       else f"Its answer: {said[:1500]}" if said else "It gave no answer."))
+                       else f"Its answer: {cut_shown(said)}" if said else "It gave no answer."))
         # A failed job his answer was for (his Answer, or his chat reply bound to it), this one or one held for this
         # ticket, brings it back whatever its earlier attempt left it as (waiting-outside, for one), now or when the other
         # work on it ends: his instruction is otherwise lost with nobody told.
@@ -1519,22 +1550,29 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
             "and (payload->'answer'->>'ticket' = %s or (kind = 'talk' and payload->'bound' @> %s)) limit 1",
             (jid, tid, tid, Jsonb([{"id": tid}]))).fetchone())
         returns = t["status"] == "open" or (owed and t["status"] not in ("done", "dropped", "waiting-owner"))
-        if returns and not busy and state == "done" and not only and called_work_waits(c, j):
-            waits_on(c, jid, tid, True)         # its caller moves it on; the sweep brings it back if nobody has
-            continue
+        if returns and not busy and callers_time(c, tid, j, state):
+            # Its caller moves it on; the sweep brings it back if nobody has. Held exactly as by work still going:
+            # the mark is set, a failed job's reason is still put on the ticket below, and nothing else is written.
+            busy = True
         if returns and not heard and not busy:
             # The answers of other jobs that ended on it while this one was going are read with this one, and the
-            # owner reads those the ticket does not already hold.
+            # owner reads those the ticket does not already hold. One that failed is named too, with where its reason
+            # is (its own note, written when it failed): until a fix-check of 0.9.89 only those that ended well were
+            # named and counted, so a ticket whose handed work had failed told him to read just the chief's outcome.
             held = c.execute("select id, kind, agent, ticket_id, payload, created_at, claimed_at, created_by, state, result "
-                             "from jobs where id <> %s and state = 'done' and result->'outcome_waits' ? %s order by finished_at",
-                             (jid, tid)).fetchall()
+                             "from jobs where id <> %s and state in ('done', 'failed') and result->'outcome_waits' ? %s "
+                             "order by finished_at", (jid, tid)).fetchall()
             also = []
             for h in held:
+                if h["state"] == "failed":
+                    text += (f" Job {str(h['id'])[:8]} ({h['agent'] or 'a job'}) did not finish before it; why is in "
+                             "the note about it on this ticket.")
+                    continue
                 h_said, h_noted = final_answer(c, tid, h, h["result"] or {})
                 also.append(h_said)
                 # each is named, so the line never reads as if this job were all that happened on the ticket
                 text += f" Job {str(h['id'])[:8]} ({h['agent'] or 'a job'}) ended before it; " + (
-                    f"its answer: {h_said[:1500]}" if h_said and not h_noted else
+                    f"its answer: {cut_shown(h_said)}" if h_said and not h_noted else
                     "its answer is in its note on this ticket." if h_said else "it gave no answer.")
             for h in c.execute("select id from jobs where id <> %s and result->'outcome_waits' ? %s", (jid, tid)).fetchall():
                 waits_on(c, h["id"], tid, False)
@@ -1571,6 +1609,25 @@ def last_ended(c: psycopg.Connection, tid: str) -> dict | None:
                      {"kinds": list(WORK_KINDS), "tid": tid, "bound": Jsonb([{"id": tid}])}).fetchone()
 
 
+def callers_time(c: psycopg.Connection, tid: str, j: dict, state: str) -> bool:
+    """Whether this ticket is still its caller's to move on, as job `j` (ending now, or ended earlier and read again)
+    asks to bring it back. The time is the ticket's: it runs from the end of the last work on the ticket, it is that
+    work's caller who has it (called_work_waits), and only work that ended well gives it. Asked in outcome_back
+    itself, so every way a ticket is brought back passes it: a job's own end, the sweep's release of a waiting
+    outcome, and the sweep's second try of an outcome that could not be written. (A fix-check of 0.9.89: the rule
+    stood in the release alone, and the second try of an earlier job's outcome, a job the owner's own Answer had
+    made, brought the ticket back a minute after work that job had called had ended.)"""
+    mine = c.execute("select extract(epoch from now() - finished_at) / 60 as ended_for from jobs where id = %s "
+                     "and state in ('done', 'failed') and finished_at is not null", (j["id"],)).fetchone()
+    # (a job whose end is being reported in this moment may not be marked ended yet: it is the last to end)
+    last = last_ended(c, tid) if mine else None
+    if not last or last["id"] == j["id"]:
+        who, how, ended_for = j, state, float(mine["ended_for"]) if mine else 0.0
+    else:
+        who, how, ended_for = last, last["state"], float(last["ended_for"])
+    return how == "done" and ended_for < called_work_waits(c, who)
+
+
 def release_waits(c: psycopg.Connection) -> int:
     """The sweep's part: an ended job's outcome that waited on other work on its ticket, where that work is no longer
     moving (held for a limit or credits, or not taken by any runner for ten minutes: work_waiting), no request of the
@@ -1580,7 +1637,7 @@ def release_waits(c: psycopg.Connection) -> int:
     n = 0
     # The job that ended last is taken first: it is the one that brings its ticket back, and it reads the answers of
     # those that ended before it (a line about "job X" is then about the last thing that happened on the ticket).
-    for j in c.execute("select id, state, result from jobs where state in ('done', 'failed') "
+    for j in c.execute("select id, state, result, created_by, payload from jobs where state in ('done', 'failed') "
                        "and jsonb_typeof(result->'outcome_waits') = 'array' order by finished_at desc nulls last").fetchall():
         for tid in list(j["result"]["outcome_waits"]):
             # (a job taken earlier in this sweep may have brought the ticket back and taken this mark with it)
@@ -1591,9 +1648,10 @@ def release_waits(c: psycopg.Connection) -> int:
             # The caller's time is the ticket's, not each job's: it runs from the end of the last work on the ticket,
             # and it is that work's caller who has it. Counted per ended job, an older job's mark brought the ticket
             # back a minute after a later called job ended, and a job his own Answer made brought it back at once
-            # although work that job had called had only just ended (a review of 0.9.89).
-            last = last_ended(c, tid)
-            if last and last["state"] == "done" and last["ended_for"] is not None and last["ended_for"] < called_work_waits(c, last):
+            # although work that job had called had only just ended (a review of 0.9.89). outcome_back asks it too,
+            # for every way a ticket comes back; asked here first, so a ticket in its caller's time is not locked
+            # and read every minute.
+            if callers_time(c, tid, j, j["state"]):
                 continue
             try:
                 with c.transaction():
@@ -1629,6 +1687,17 @@ def bring_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) 
         except Exception as err:    # the ticket is on his list whatever the phone hears
             print(f"{tid} is back on the Waiting list; the notification could not be sent: {err}", flush=True)
     return True
+
+
+def job_ended(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) -> bool:
+    """A job has ended, however it ended (the runner's report, given up by the sweep, stopped before it started): the
+    chief is woken when it was handed work, and then its tickets hear. In that order, and only here: the chief's turn
+    counts as work on the ticket the work was handed for, so the ticket is asked whether anything on it still moves
+    only once that turn is queued. (A fix-check of 0.9.89: two of the three places that end a job did it the other
+    way round, put the ticket on the owner's list and then woke the chief to act on it. Three copies of one order
+    is two too many.) True when the tickets heard; else the sweep tries again."""
+    handed_back(c, jid, state, result)
+    return bring_back(c, jid, state, result)
 
 
 def answer_job(c: psycopg.Connection, jid: uuid.UUID, tid: str, seq: int) -> bool:
@@ -4478,8 +4547,7 @@ def api_claim(ctx=Depends(signed)):
             why = {"error": "stopped by the owner"}
             c.execute("update jobs set state = 'failed', finished_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
                       "where id = %s", (Jsonb(why), j["id"]))
-            bring_back(c, j["id"], "failed", why)
-            handed_back(c, j["id"], "failed", why)      # handed work that ended this way wakes the chief too
+            job_ended(c, j["id"], "failed", why)    # its ticket hears; handed work that ended this way wakes the chief too
             return {"job": None}
         if j and j["kind"] in ("routine", "intake") and j.get("created_by") not in (S.console.name, S.owner.name):
             # Only the console makes these (a routine's script runs under the runner's name), or the owner himself. One
@@ -4725,12 +4793,8 @@ def api_finish(jid: uuid.UUID, ctx=Depends(signed)):
                          "answer = 'withdrawn: the scheduled run that asked has ended' "
                          "where state = 'pending' and job_id = %s and exists "
                          "(select 1 from jobs where id = %s and kind = 'routine')", (jid, jid)).rowcount if n == 1 else 0
-        if n == 1:
-            # first, so the chief's turn counts as work on the ticket the handed work was for when the ticket is asked,
-            # just below, whether anything on it still moves
-            handed_back(c, jid, state, d.get("result") or {})
         if n == 1:      # its ticket hears how it ended, in this transaction; if that cannot be written, the sweep tries again
-            bring_back(c, jid, state, d.get("result") or {})
+            job_ended(c, jid, state, d.get("result") or {})
         if n == 1:
             ses = str((d.get("result") or {}).get("session") or (d.get("result") or {}).get("session_id") or "")
             if ses:

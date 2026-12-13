@@ -8474,8 +8474,9 @@ def test_work_the_chief_hands_on_for_a_ticket_keeps_the_ticket_off_his_list(site
         with console.S.pool.connection() as c:
             j = c.execute("select ticket_id, payload from jobs where id = %s", (handed,)).fetchone()
             assert j["ticket_id"] is None and j["payload"]["for_ticket"] == "T-9798"
-            assert console.outcome_back(c, turn, "done", {"said": "Handed to helper."}) == []      # ["T-9798"] on 0.9.88
-            _ended(c, turn)
+        api.call("POST", f"/api/jobs/{turn}/finish", {"state": "done", "result": {"said": "Handed to helper."}})
+        assert _status(console, "T-9798") == "open"                  # waiting-owner on 0.9.88
+        with console.S.pool.connection() as c:
             c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (handed,))
         # the handed job asks him at the check and ends: the chief is woken, and its turn is work on the ticket
         typ, summary, detail = classify("Bash", {"command": "git push origin rel-9898"})
@@ -8487,7 +8488,12 @@ def test_work_the_chief_hands_on_for_a_ticket_keeps_the_ticket_off_his_list(site
                              (str(handed),)).fetchone()
             assert woke and woke["payload"]["for_ticket"] == "T-9798"
             assert console.work_waiting(c, "T-9798", running=True)["id"] == woke["id"]
-            c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (woke["id"],))
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (woke["id"],))
+        # Each chief's turn ends as a turn does, through the runner's own report (a fix-check of 0.9.89: both were
+        # marked done in the database, so their ends never reached the ticket and the test asserted that the helper's
+        # step was the last job on it; dropping either turn from the chain could not fail it).
+        api.call("POST", f"/api/jobs/{woke['id']}/finish", {"state": "done", "result": {"said": "The push waits for his word."}})
+        with console.S.pool.connection() as c:
             assert console.card_waiting(c, "T-9798", pending=True)       # the card of the handed job is the ticket's
             assert console.release_waits(c) == 0
         assert _status(console, "T-9798") == "open"
@@ -8505,23 +8511,28 @@ def test_work_the_chief_hands_on_for_a_ticket_keeps_the_ticket_off_his_list(site
                               (str(step["id"]),)).fetchone()
             assert again, "the end of a step of handed work reached nobody"
             assert console.release_waits(c) == 0
-            # the chief's turn ends and nothing is left moving: only now is the ticket his
-            c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (again["id"],))
-            assert console.release_waits(c) == 1
+            assert _status(console, "T-9798") == "open"
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (again["id"],))
+        # the chief's last turn ends and nothing is left moving: only now is the ticket his, at once (the turn is the
+        # console's own, so nobody's time runs)
+        api.call("POST", f"/api/jobs/{again['id']}/finish", {"state": "done", "result": {"said": "Pushed; nothing more from me."}})
         assert _status(console, "T-9798") == "waiting-owner"
         # What he reads says what happened on the ticket, not only what the chief's first turn said (a review of
         # 0.9.89: "Job <the chief's first turn> ... nothing has moved it since. Its answer: Handed to helper", with the
-        # real outcome in two other threads). The line is about the last work that ended, names each job before it
-        # with its answer, and says what the sweep checked.
+        # real outcome in two other threads). The line is about the last work that ended, which is the chief's last
+        # turn, and names each of the four jobs before it with its answer.
         with console.S.pool.connection() as c:
             e = c.execute("select payload from events where ticket_id = 'T-9798' and writer = 'console' "
                           "and kind = 'ticket.changed' order by seq desc limit 1").fetchone()["payload"]
+            assert not c.execute("select 1 from jobs where result ? 'outcome_waits'").fetchone()
         note = e["note"]
-        assert note.startswith(f"Job {str(step['id'])[:8]} (helper) ended and left this ticket open"), note
-        assert "Pushed." in note and "The push waits for him." in note, note
-        assert f"Job {str(turn)[:8]} (lead) ended before it" in note and f"Job {str(handed)[:8]} (helper) ended before it" in note
-        assert "nothing has moved it since" not in note and "Checked now: no work on this ticket is running" in note
-        assert e["set"]["next_step"] == (f"Read the outcome of job {str(step['id'])[:8]} and of the 2 job(s) that ended "
+        assert note.startswith(f"Job {str(again['id'])[:8]} (lead) ended and left this ticket open"), note
+        assert "Its answer: Pushed; nothing more from me." in note, note
+        for jid, who, said in ((turn, "lead", "Handed to helper."), (handed, "helper", "The push waits for him."),
+                               (woke["id"], "lead", "The push waits for his word."), (step["id"], "helper", "Pushed.")):
+            assert f"Job {str(jid)[:8]} ({who}) ended before it; its answer: {said}" in note, (jid, note)
+        assert "nothing has moved it since" not in note
+        assert e["set"]["next_step"] == (f"Read the outcome of job {str(again['id'])[:8]} and of the 4 job(s) that ended "
                                          "before it (the note names each) and say what next")
         # a caller cannot mark its own job as work on a ticket: only the console does
         r = signed(client, remote["helper"], "POST", "/api/jobs", {"agent": "helper", "kind": "call",
@@ -8698,4 +8709,342 @@ def test_a_runner_that_is_working_is_not_told_to_him_as_off(site):
         console.TOLD_DOWN.discard("runner-t")
         console.SEEN.pop("runner-t", None)
         _clear_jobs(console)
+
+
+# ---------------------------------------------------------------- 0.9.89: the second reading of the come-back fixes
+
+class _Chain:
+    """A chief, and the calls a chain of handed work is made of, each through the route the real thing takes: the
+    chief's handoff, a runner's claim of a job, the runner's own report of its end."""
+
+    def __init__(self, site, chief, second=""):
+        self.client, self.console, self.remote, root = site
+        self.chief, self.agents, self.made = chief, root / "data" / "agents", []
+        self.profile(chief, 'title: "The chief"\ncli: claude\nrunner: runner-t\nchief: true')
+        if second:
+            self.profile(second, 'title: "Another agent"\ncli: claude\nrunner: runner-t')
+        w = signing.create_writer(chief, with_login=False)
+        store.register_writer(store.default_db(), w.name, w.key_id, w.public_bytes, "agent")
+        self.lead, self.api = Via(self.client, w), Via(self.client, self.remote["runner-t"])
+
+    def profile(self, name, body):
+        f = self.agents / f"{name}.md"
+        if not f.exists():
+            f.write_text(f"---\nname: {name}\n{body}\n---\nYou work.\n", encoding="utf-8")
+            self.made.append(f)
+
+    def turn(self):
+        """A turn of the chief in the owner's chat: it carries no ticket."""
+        with self.console.S.pool.connection() as c:
+            jid = store.enqueue_job(c, "owner", "talk", agent=self.chief, runner="runner-t",
+                                    payload={"thread": f"agent/{self.chief}", "instruction": "Hand it on."})
+        self.take(jid)
+        return jid
+
+    def hand(self, turn, tid, to="helper", text="Build it."):
+        t = secrets.token_hex(4)
+        env = self.lead._envelope(self.lead.w, signing.make_message(self.chief, to, f"agent/{to}/{t}", text))
+        made = self.lead.call("POST", "/api/threads/handoff", {"agent": to, "t": t, "title": "Build it", "notes": "",
+                              "from": f"agent/{self.chief}", "message": env, "job": str(turn), "ticket": tid})
+        assert made["ticket"] == tid
+        return uuid.UUID(made["job"])
+
+    def take(self, jid):
+        with self.console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now(), heartbeat_at = now() "
+                      "where id = %s", (jid,))
+
+    def end(self, jid, said="", error=""):
+        body = {"state": "failed", "result": {"error": error}} if error else {"state": "done", "result": {"said": said}}
+        assert self.api.call("POST", f"/api/jobs/{jid}/finish", body)["ok"]
+
+    def woken(self, by):
+        """The chief's turn the console queued when `by` ended, or None."""
+        with self.console.S.pool.connection() as c:
+            r = c.execute("select id from jobs where state = 'queued' and agent = %s and payload->>'handed_back' = %s",
+                          (self.chief, str(by))).fetchone()
+        return r["id"] if r else None
+
+    def close(self):
+        for f in self.made:
+            f.unlink(missing_ok=True)
+        _clear_jobs(self.console)
+
+
+def test_handed_work_that_fails_wakes_the_chief_before_its_ticket_is_asked(site):
+    """A fix-check of 0.9.89: since the end of handed work is told to the ticket it was handed for, the order of two
+    calls decides who hears first. The runner's own report of an end wakes the chief first, so the chief's turn counts
+    as work on the ticket; the sweep (a job given up after three silent runners) and the job he stopped before it
+    started did it the other way round, put the ticket on his Waiting list, and then woke the chief to act on it."""
+    import time
+    client, console, remote, _ = site
+    ch = _Chain(site, "lead3")
+    try:
+        # given up by the sweep
+        _open_ticket(console, "T-9811", "Handed, then its runner went silent")
+        turn = ch.turn()
+        handed = ch.hand(turn, "T-9811")
+        ch.end(turn, "Handed to helper.")
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'failed', finished_at = now(), claimed_at = null, "
+                      "result = '{\"error\": \"runner stopped answering 3 times\"}'::jsonb where id = %s", (handed,))
+            assert console.sweep(c, time.time())["gave_up"] == 1
+        assert ch.woken(handed), "the chief was not woken"
+        assert _status(console, "T-9811") == "open", "the ticket went to him while the chief was about to act on it"
+        _clear_jobs(console)
+        # stopped by him before a runner took it
+        _open_ticket(console, "T-9812", "Handed, then stopped before it started")
+        turn = ch.turn()
+        handed = ch.hand(turn, "T-9812")
+        ch.end(turn, "Handed to helper.")
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set result = '{\"stop_asked\": true}'::jsonb where id = %s", (handed,))
+        assert ch.api.call("POST", "/api/jobs/claim")["job"] is None
+        with console.S.pool.connection() as c:
+            assert c.execute("select state from jobs where id = %s", (handed,)).fetchone()["state"] == "failed"
+        assert ch.woken(handed), "the chief was not woken"
+        assert _status(console, "T-9812") == "open", "the ticket went to him while the chief was about to act on it"
+    finally:
+        ch.close()
+
+
+def test_his_answer_goes_to_whoever_the_ticket_was_last_handed_to(site, monkeypatch):
+    """A fix-check of 0.9.89: handed work counted as work on its ticket everywhere but in "who last worked it". An
+    agent had worked a ticket; the chief handed it to another with --ticket; that one's work ended and the ticket came
+    back; his Answer went to the first agent, who knew nothing of what the second had done."""
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_HANDOFF_WAKES_CHIEF", "no")
+    ch = _Chain(site, "lead4", second="mender")
+    try:
+        _open_ticket(console, "T-9813", "Worked by one agent, then handed to another")
+        with console.S.pool.connection() as c:
+            first = _running(c, "owner", "T-9813", agent="helper")
+        ch.end(first, "Looked into it.")
+        assert _status(console, "T-9813") == "waiting-owner"
+        with console.S.pool.connection() as c:
+            assert console.worker_of(c, "T-9813") == "helper"
+            store.append(c, console.S.owner, "T-9813", "ticket.changed", {"set": {"status": "open", "waiting_on": ""}})
+        turn = ch.turn()
+        handed = ch.hand(turn, "T-9813", to="mender")
+        ch.end(turn, "Handed to mender.")
+        ch.take(handed)
+        ch.end(handed, "Mended half of it; the rest needs his word.")
+        assert ch.woken(handed) is None                      # the setting: nobody is woken
+        with console.S.pool.connection() as c:
+            assert console.worker_of(c, "T-9813") == "mender", "the agent the ticket was handed to is not who last worked it"
+            store.append(c, console.S.console, "T-9813", "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner"}})
+        r = client.post("/ticket/T-9813/answer", data={"action": "answer", "text": "Do the rest.", "seen": seen_now(console, "T-9813")})
+        assert r.status_code == 303
+        with console.S.pool.connection() as c:
+            sent = c.execute("select agent from jobs where ticket_id = 'T-9813' and created_by = 'owner' and payload ? 'answer' "
+                             "and state = 'queued'").fetchone()
+        assert sent and sent["agent"] == "mender", sent
+        # with the chief woken, the chief's turn is the last work on the ticket, and his Answer goes to the chief
+        monkeypatch.setenv("NG_NEXT_SUTRADHAR_HANDOFF_WAKES_CHIEF", "yes")
+        _clear_jobs(console)
+        _open_ticket(console, "T-9814", "Handed, and the chief had the last turn")
+        turn = ch.turn()
+        handed = ch.hand(turn, "T-9814", to="mender")
+        ch.end(turn, "Handed to mender.")
+        ch.take(handed)
+        ch.end(handed, "Mended.")
+        woke = ch.woken(handed)
+        ch.take(woke)
+        ch.end(woke, "Noted.")
+        with console.S.pool.connection() as c:
+            assert console.worker_of(c, "T-9814") == "lead4"
+    finally:
+        ch.close()
+
+
+def test_a_handed_jobs_whole_answer_is_on_its_ticket_and_read_for_something_outbound(site, monkeypatch):
+    """A fix-check of 0.9.89: the runner put a job's answer on the ticket it carried, and on tickets his reply was
+    bound to, but not on the ticket the work was handed for. The console then read only the 1,500-character cut kept
+    on the job: a helper wrote 1,600 characters of background and then an email draft, the chief answered "Noted.",
+    and the ticket went to him with the draft neither on it nor shown to the fresh reader. Run through the runner's
+    own handling of the job."""
+    from sutradhar_agent import adapters, runner
+    client, console, remote, root = site
+    ch = _Chain(site, "lead5")
+    ch.profile("reviewer", 'title: "Checks work"\ncli: claude\nrunner: runner-t')
+    draft = "Email this draft to the customer: Dear team, the figures are attached."
+    long_answer = ("Background of the quarter, line by line. " * 40).strip() + " " + draft
+    assert long_answer.index("Email") > 1500
+    monkeypatch.setitem(adapters.ADAPTERS, "claude",
+                        lambda profile, prompt, cwd, env, timeout: adapters.Result(True, long_answer, 0, "session-9"))
+    try:
+        _open_ticket(console, "T-9815", "Quarterly figures")
+        turn = ch.turn()
+        handed = ch.hand(turn, "T-9815")
+        ch.end(turn, "Handed to helper.")
+        job = ch.api.call("POST", "/api/jobs/claim")["job"]
+        assert job["id"] == str(handed) and job["payload"]["for_ticket"] == "T-9815" and not job.get("ticket_id")
+        runner.handle(job, ch.api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            assert c.execute("select state from jobs where id = %s", (handed,)).fetchone()["state"] == "done"
+            noted = c.execute("select payload->>'text' as text from events where ticket_id = 'T-9815' and writer = 'helper' "
+                              "and kind = 'ticket.note' and payload->>'job' = %s", (str(handed),)).fetchone()
+        assert noted and draft in noted["text"], "the handed job's answer is not on the ticket it was handed for"
+        woke = ch.woken(handed)
+        ch.take(woke)
+        ch.end(woke, "Noted.")
+        assert _status(console, "T-9815") == "waiting-owner"
+        with console.S.pool.connection() as c:
+            asked = c.execute("select agent from jobs where ticket_id = 'T-9815' and payload->>'review' = 'true'").fetchall()
+        assert [r["agent"] for r in asked] == ["reviewer"], "a draft past the first 1,500 characters escaped the fresh reader"
+        assert "its answer is in its note on this ticket" in _last_change(console, "T-9815")["note"]
+        # A runner older than 0.9.89 (one machine is switched before the other) writes no such note: the console then
+        # reads the answer as the job said it in its thread, whole, not the cut kept on the job.
+        _clear_jobs(console)
+        _open_ticket(console, "T-9819", "Yearly figures")
+        turn = ch.turn()
+        handed = ch.hand(turn, "T-9819")
+        ch.end(turn, "Handed to helper.")
+        ch.take(handed)
+        with console.S.pool.connection() as c:
+            thread = c.execute("select payload->>'thread' as t from jobs where id = %s", (handed,)).fetchone()["t"]
+        Via(client, remote["helper"]).message("lead5", thread, long_answer, message_id=uuid.uuid5(handed, "reply"))
+        ch.end(handed, long_answer[:1500])
+        woke = ch.woken(handed)
+        ch.take(woke)
+        ch.end(woke, "Noted.")
+        assert _status(console, "T-9819") == "waiting-owner"
+        with console.S.pool.connection() as c:
+            asked = c.execute("select agent from jobs where ticket_id = 'T-9819' and payload->>'review' = 'true'").fetchall()
+        assert [r["agent"] for r in asked] == ["reviewer"], "the whole answer in the job's thread was not read"
+        note = _last_change(console, "T-9819")["note"]          # what the ticket shows of it says that it is cut
+        assert f"Job {str(handed)[:8]} (helper) ended before it; its answer: Background of the quarter" in note
+        assert "[cut here: the whole answer is kept with the job, and in its thread when it has one]" in note and draft not in note
+    finally:
+        ch.close()
+
+
+def test_the_line_he_reads_names_a_job_that_failed_before_the_last_one(site):
+    """A fix-check of 0.9.89: the line that brings a ticket back named the jobs that ended before the last one only
+    when they had ended well. Handed work failed, the chief was woken and ended its turn without deciding the ticket:
+    he was told to read just the chief's outcome, and the count left the failed job out."""
+    client, console, remote, _ = site
+    ch = _Chain(site, "lead6")
+    try:
+        _open_ticket(console, "T-9816", "Handed work that failed")
+        turn = ch.turn()
+        handed = ch.hand(turn, "T-9816")
+        ch.end(turn, "Handed to helper.")
+        ch.take(handed)
+        ch.end(handed, error="the build broke on the second step")
+        assert _status(console, "T-9816") == "open"              # the chief is woken first
+        woke = ch.woken(handed)
+        ch.take(woke)
+        ch.end(woke, "I will look at it tomorrow.")
+        assert _status(console, "T-9816") == "waiting-owner"
+        e = _last_change(console, "T-9816")
+        assert e["note"].startswith(f"Job {str(woke)[:8]} (lead6) ended and left this ticket open"), e["note"]
+        assert f"Job {str(handed)[:8]} (helper) did not finish before it" in e["note"], e["note"]
+        assert e["set"]["next_step"] == (f"Read the outcome of job {str(woke)[:8]} and of the 1 job(s) that ended "
+                                         "before it (the note names each) and say what next"), e["set"]["next_step"]
+        with console.S.pool.connection() as c:      # and why it failed is on the ticket, in a note of its own
+            assert c.execute("select 1 from events where ticket_id = 'T-9816' and writer = 'console' and kind = 'ticket.note' "
+                             "and payload->>'text' like %s", (f"Job {str(handed)[:8]} (helper) did not finish: the build broke%",)).fetchone()
+            assert not c.execute("select 1 from jobs where result ? 'outcome_waits'").fetchone()
+    finally:
+        ch.close()
+
+
+def test_an_outcome_tried_again_keeps_the_callers_time_of_the_ticket(site, monkeypatch):
+    """A fix-check of 0.9.89: the caller's time was the ticket's in the sweep's release of waiting outcomes, and not
+    in the sweep's second try of an outcome that could not be written. A job his Answer made called another and ended;
+    its outcome could not be written then; the called job ended well and its caller's 30 minutes began; a minute later
+    the sweep tried the first outcome again and, that job being his own ask, brought the ticket back at once."""
+    import time
+    client, console, remote, _ = site
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_CALLED_WORK_WAITS_MINUTES", "30")
+    _open_ticket(console, "T-9817", "His answer's job, tried again")
+    try:
+        with console.S.pool.connection() as c:
+            his = _running(c, "owner", "T-9817")
+            called = _running(c, "helper", "T-9817")
+            _ended(c, his, minutes=5)                   # it ended, and its outcome could not be put on the ticket then
+            c.execute("update jobs set result = '{\"said\": \"Called helper for the rest.\", \"outcome_due\": true}'::jsonb "
+                      "where id = %s", (his,))
+            assert console.outcome_back(c, called, "done", {"said": "The rest is done."}) == []
+            _ended(c, called, minutes=1)
+            console.sweep(c, time.time())
+            assert not c.execute("select 1 from jobs where id = %s and result ? 'outcome_due'", (his,)).fetchone()
+        assert _status(console, "T-9817") == "open", "the second try of an earlier outcome took the caller's time away"
+        with console.S.pool.connection() as c:
+            _ended(c, his, minutes=45)                  # (half an hour on: both are that much older)
+            _ended(c, called, minutes=31)
+            assert console.release_waits(c) == 1
+        e = _last_change(console, "T-9817")
+        assert e["note"].startswith(f"Job {str(called)[:8]} (helper) ended and left this ticket open"), e["note"]
+        assert f"Job {str(his)[:8]} (helper) ended before it" in e["note"], e["note"]
+        # a failed job tried again says why at once, whatever the ticket's time: only the ticket's return waits
+        _open_ticket(console, "T-9818", "A failed job, tried again")
+        with console.S.pool.connection() as c:
+            failed = _running(c, "helper", "T-9818")
+            called = _running(c, "helper", "T-9818")
+            c.execute("update jobs set state = 'failed', finished_at = now() - interval '5 minutes', "
+                      "result = '{\"error\": \"the disk was full\", \"outcome_due\": true}'::jsonb where id = %s", (failed,))
+            assert console.outcome_back(c, called, "done", {"said": "Done."}) == []
+            _ended(c, called, minutes=1)
+            console.sweep(c, time.time())
+            assert c.execute("select 1 from events where ticket_id = 'T-9818' and writer = 'console' and kind = 'ticket.note' "
+                             "and payload->>'text' like %s", (f"Job {str(failed)[:8]} (helper) did not finish: the disk was full%",)).fetchone()
+        assert _status(console, "T-9818") == "open"
+    finally:
+        _clear_jobs(console)
+
+
+def test_the_approval_notice_counts_only_what_he_approved_and_reads_any_address(site):
+    """A fix-check of 0.9.89: "Done as you approved: T-1 and 1 more" was held to "tickets he changed in the last ten
+    minutes", which an ordinary note of his on another ticket satisfied; and a count written with a superscript digit
+    passed isdigit() and broke the page. The notice names and counts only tickets whose proposal he approved."""
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    ids = ["T-9821", "T-9822", "T-9823"]
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        for t in ids:
+            store.append(c, console.S.owner, t, "ticket.created", {"fields": dict(
+                FIELDS, id=t, title=f"Stale item {t}", status="waiting-owner", waiting_on="owner",
+                **({} if t == "T-9823" else {"proposal": {"outcome": "drop", "reason": "Overtaken."}}))})
+    r = client.post("/waiting/approve", data={"outcome": "drop", "pick": [f"T-9821:{seen_now(console, 'T-9821')}"]})
+    assert "T-9821" in urllib.parse.unquote_plus(r.headers["location"])
+    def others(named="T-9821"):
+        """How many more the notice counts beside the ticket it names, when the address claims a great many (the
+        tests before this one approved proposals too, in these same ten minutes: counted from where it stands)."""
+        m = re.search(rf"Done as you approved: {named}(?: and (\d+) more)?</p>", client.get(f"/waiting?applied={named}&more=99999").text)
+        assert m, f"the notice does not name {named}"
+        return int(m.group(1) or 0)
+
+    with console.S.pool.connection() as c:               # a ticket that is not of his making
+        store.append(c, console.S.console, "T-9825", "ticket.created", {"fields": dict(FIELDS, id="T-9825", title="Printer", status="open")})
+    before = others()
+    with console.S.pool.connection() as c:               # an ordinary note of his on another ticket: nothing approved
+        store.append(c, console.S.owner, "T-9825", "ticket.note", {"text": "Remember to ask the printer."})
+        store.append(c, console.S.owner, "T-9823", "ticket.note", {"text": "And this one can wait."})
+    assert others() == before, "a note of his on another ticket was counted as an approval"
+    assert "Done as you approved" not in client.get("/waiting?applied=T-9823").text       # nor named as one
+    # a second approval is counted, and no more than that
+    client.post("/waiting/approve", data={"outcome": "drop", "pick": [f"T-9822:{seen_now(console, 'T-9822')}"]})
+    assert others() == before + 1
+    assert "Done as you approved: T-9821 and 1 more</p>" in client.get("/waiting?applied=T-9821&more=1").text    # never more than said
+    # a count that is not a plain number is left out, and the page still opens
+    for bad in ("%C2%B2", "%D9%A3", "-1", "1e3", ""):
+        r = client.get(f"/waiting?applied=T-9821&more={bad}")
+        assert r.status_code == 200 and "Done as you approved: T-9821</p>" in r.text, bad
+    # the same for the version a tick carries: a tick that is not a plain number is skipped, never an error
+    r = client.post("/waiting/approve", data={"outcome": "drop", "pick": ["T-9823:²"]})
+    assert r.status_code == 303
+    # taking the recommendation is an approval too, recorded in his own event
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-9824", "ticket.created", {"fields": dict(
+            FIELDS, id="T-9824", title="A recommendation", status="waiting-owner", waiting_on="owner",
+            proposal={"outcome": "answer", "reason": "It is the cheaper one.", "recommendation": "Take the yearly plan."})})
+        done = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-9824", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (done,))
+    client.post("/waiting/approve", data={"outcome": "answer", "pick": [f"T-9824:{seen_now(console, 'T-9824')}"]})
+    assert others("T-9824") == before + 2            # T-9821 and T-9822, beside those of the tests before
+    _clear_jobs(console)
 

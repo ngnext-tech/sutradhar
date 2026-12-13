@@ -533,3 +533,14 @@ def test_a_change_the_file_does_not_hold_says_which_cause_when_the_record_knows(
     for doc in ("SETTINGS.md", "CONSOLE.md"):
         text = (repo / "docs" / doc).read_text(encoding="utf-8")
         assert "**Changed since**" in text and "**Not held**" in text and "**Not written**" not in text, doc
+
+def test_a_digit_that_is_no_number_is_refused_in_words_he_can_read():
+    """A fix-check of 0.9.89 found a count checked with isdigit() and then given to int(): "²" is a digit to the one
+    and no number to the other. The same pair stood here; the refusal was Python's own ("invalid literal for int()"),
+    not the sentence the setting promises."""
+    import pytest
+    for key, bad, says in (("parallel", "²", "a whole number from 1 to"), ("window_wait_at", "9²%", "a whole number of percent"),
+                           ("probe_minutes", "15, ³", "up to eight whole numbers"), ("parallel", "1" * 13, "a whole number from 1 to")):
+        with pytest.raises(ValueError, match=says):
+            settings.parse(key, bad)
+    assert settings.parse("parallel", "4") == 4 and settings.parse("window_wait_at", "90%") == 90

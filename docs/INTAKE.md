@@ -52,8 +52,10 @@ Asks of one message are placed at the same time. A job queued by another agent o
 
 Pressing **Answer** on a ticket (in the main console, or on the standby console while the server cannot be reached)
 records his words, as before, and sends them on as one job that carries the ticket. It goes to the agent that last
-worked the ticket (the latest work on it, or a chat turn his reply was bound to; a reviewer's or a fresh reader's run
-does not count), else to the chief. The ticket's log says to whom ("Answer sent to AGENT, job ID"), and the page tells
+worked the ticket (the latest work on it, or a chat turn his reply was bound to; since 0.9.89 work the chief handed
+on for the ticket counts, and the chief's turn when that work ended, so an Answer on a ticket that was handed on
+goes to the agent it was handed to, or to the chief when the chief had the last turn, not to whoever worked it
+before the handoff; a reviewer's or a fresh reader's run does not count), else to the chief. The ticket's log says to whom ("Answer sent to AGENT, job ID"), and the page tells
 him: "Sent to AGENT; the outcome will come back to this ticket." With nobody to send it to (no agent has worked the
 ticket and no chief is set), the Answer is refused and nothing is recorded: the ticket stays on his list as it was, his
 words stay in the box, and he is told to send them to an agent on Talk or to set a chief (an Answer from the standby
@@ -161,16 +163,29 @@ Waiting list that was not his to move):
 
 When the ticket comes back after such a wait, it is the last job that ended on it that brings it. The line on the
 ticket is about that job, names each job that ended before it with its answer (or says the answer is in that job's
-note on the ticket), and says what the console checked at that moment: no work on the ticket is running or about to
-start, and no request of it waits at the check. The next step names how many outcomes there are to read.
+note on the ticket; a job that failed before it is named with where its reason is, the note written when it failed),
+and, when the sweep brings it back, says what the console checked at that moment: no work on the ticket is running
+or about to start, and no request of it waits at the check. The next step names how many outcomes there are to read,
+the failed ones among them.
+
+The caller's time is asked wherever a ticket is brought back, not only when the sweep releases a waiting outcome: at
+a job's own end, and when the sweep tries again an outcome that could not be written the first time. (Until a
+fix-check of 0.9.89 the second try of an earlier job's outcome, a job his own Answer had made, brought the ticket
+back a minute after work that job had called had ended.) A failed job's reason is put on the ticket at once all the
+same; only the ticket's return waits.
 
 The line the console writes when it does bring a ticket back says what is true of the job: it "ended and left this
 ticket open, without saying where it stands". (Until 0.9.89 it said the job "ended without writing its outcome",
 beside the agent's own notes.)
 
 The answer read for all this is the runner's note of it on the ticket, or, when that note could not be written even
-after three tries (the server's own trouble), the whole answer the runner kept in the job's result; the runner's
-1,500-character cut only when neither exists. <!-- limit:long-answer-in-part --> Not guaranteed yet (known limit, to be lifted in a later release): when the
+after three tries (the server's own trouble), the whole answer the runner kept in the job's result; else the answer
+as the job said it in its own thread; the runner's 1,500-character cut only when none of these exists. The runner
+writes that note on the ticket the job carries, on each ticket his reply was bound to, and (0.9.89) on the ticket
+the work was handed on for: until then a handed job's answer past its first 1,500 characters reached neither the
+ticket nor the fresh reader. A runner older than 0.9.89 writes no note for handed work (one machine is switched
+before the other); its answer is then read whole from its thread, and the console's line shows the first 1,500
+characters and says that it is cut and where the rest is. <!-- limit:long-answer-in-part --> Not guaranteed yet (known limit, to be lifted in a later release): when the
 runner's machine has no network as it writes the note, the note waits in its outbox and the job counts it as written,
 so the console reads only the 1,500-character cut, and does not read the note for something outbound when it arrives
 later. When all three tries failed, the console reads the whole kept answer but puts only its first 1,500 characters on

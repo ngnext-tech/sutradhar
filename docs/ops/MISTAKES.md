@@ -1034,3 +1034,66 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the test of the switch wrote the runner's answer itself, so it passed without the script's request; the part "a stop takes the request back" stopped before the request was made; the runner's test called two helpers and never the loop that uses them; the Windows wait was only read as text. This broke the rule written in the same change ("check the test by taking the line out once").
 - Wrong model: "the helpers are tested, so the behaviour is"; the fault was in how the loop and the scripts used them.
 - Rule: a test of two programs that talk through files lets each side write its own file: the script's request is read by the runner's own code and the runner's answer by the script. A part of a script that cannot be run by a test is moved into a file that can.
+
+## 2026-12-13: one order, written out in three places, right in one
+
+- Expected: handed work that ends wakes the chief first, so the chief's turn counts as work on the ticket when the ticket is asked whether anything on it still moves.
+- Happened: the fix put the two calls in that order in the runner's report of a job's end, with a comment saying why. The sweep (a job given up after three silent runners) and the claim of a job he had stopped before it started kept them the other way round: the ticket went to his Waiting list and then the chief was woken to act on it.
+- Wrong model: "the finish route is where jobs end"; a job ends in three places, and an order that matters was a convention each of them had to remember.
+- Rule: when the order of two calls matters, they become one function that is the only way to make them, and every place that made them calls it. Before reporting a fix, list every caller of each function it touched and say which were read.
+
+## 2026-12-13: a rule about the ticket, asked on one of the three ways a ticket comes back
+
+- Expected: a ticket stays its caller's for the caller's time, counted from the end of the last work on it, however it is brought back.
+- Happened: the rule was put in the sweep's release of waiting outcomes. The sweep's second try of an outcome that could not be written the first time went round it: the job tried again was the owner's own ask, so the ticket came back at once although work that job had called had ended a minute before.
+- Wrong model: "the release is where tickets come back late"; three callers reach the one function that brings a ticket back, and the rule stood in front of one of them.
+- Rule: a rule about when a ticket may come back lives inside the function that brings it back, not in a caller of it. A caller may ask it first to save work, never instead.
+
+## 2026-12-13: "which jobs are a ticket's" was written out again, and the copy was not widened
+
+- Expected: work handed on for a ticket counts as work on it everywhere, as the rule written an hour earlier says ("change every place that asks which jobs are a ticket's").
+- Happened: two places were still missed. "Who last worked this ticket" carried its own copy of the condition, so his Answer went to the agent that had worked the ticket before it was handed on. And the runner put a job's answer on the ticket it carried and on bound tickets, not on the ticket the work was handed for, so the console read a 1,500-character cut and a draft further down escaped the fresh reader.
+- Wrong model: "I changed the places I know of"; the places were found by memory, and one of them was in another program.
+- Rule: a condition that says which jobs belong to a ticket is written once and used by name; a new copy of it is a fault in itself. When a new kind of job is made to count, search both programs for every reader of the old fields (the ticket a job carries, the tickets it is bound to) and list them in the change. What a job says is on every ticket it counts for, whole.
+
+## 2026-12-13: a summary of what happened that named only what went well
+
+- Expected: the line that brings a ticket back names each job that ended on it and counts them.
+- Happened: it chose the jobs held for the ticket that had ended well. Handed work failed, the chief ended its turn without deciding, and he was told to read just the chief's outcome; the failed job's mark was cleared and the count left it out.
+- Wrong model: "a failed job has its own note, so it is told"; the note was there, and the line he reads first pointed past it.
+- Rule: a line that sums up several outcomes takes every outcome, failed ones first in mind, and its count is the count of all of them. Test it with a failure in the chain.
+
+## 2026-12-13: a test that set the state the code under test should have produced
+
+- Expected: the test of a handed chain fails if a chief's turn is dropped from the chain.
+- Happened: it marked both chief turns done in the database, so their ends never reached the ticket, and then asserted that the helper's step was the last job and that two earlier jobs were named. Through the runner's own report the chief's last turn is the last job and four are named. The same change had written the rule "test the promise from its far end ... through the runner's own report".
+- Wrong model: "marking it done is the same as its ending"; ending is the route that tells the ticket, and that route was what the test was for.
+- Rule: in a test of what happens when a job ends, a job ends only through the route a runner uses. A helper that writes the end state directly is for the jobs the test is not about, and the test says which those are.
+
+## 2026-12-13: "held to the ledger" by a looser fact than the one claimed, and a digit that is no number
+
+- Expected: the notice after an approval says only what he approved.
+- Happened: the fix capped "and N more" at the number of other tickets he had changed in ten minutes. A note of his on another ticket is a change, so the notice still claimed an approval that was not one, and its test checked only that 999999 was gone. The count was checked with isdigit() and given to int(): a superscript two passes the first and breaks the second, so the page failed. The same pair stood in the standby's Answer form and in three settings.
+- Wrong model: "bounded by something true is true"; and "isdigit() means int() will read it".
+- Rule: a claim shown to the owner is checked against the record of that very thing, which is marked when it is made if nothing marks it yet; a looser fact is not evidence. Text that becomes a number is matched as plain digits (0 to 9) with a length, and the test of a bound asserts the value shown, not the absence of one bad value.
+
+## 2026-12-13: a deadline counted by the clock, renewed by a count of something else; and a branch no test had run
+
+- Expected: the request to the runner stands for as long as the switch waits.
+- Happened: the request ran out by the clock and was renewed every twelve reads. A laptop that slept longer than the request's time straight after it was written woke to a runner that had read a request already over; twelve reads of "it takes jobs" ended the wait before the first renewal, and the working runner was restarted. The renewal itself had never run in any test: it replaced the file with a call that fails when PowerShell turns a null argument into an empty string, on Windows PowerShell 5 and on PowerShell 7, so any wait of more than a minute would have stopped the switch with an error. The server's script wrote its request once and never again.
+- Wrong model: "twelve reads is a minute"; it is a minute only while the machine is awake, and the deadline it guarded ran on while it slept. And "the write is tested": the first write was, by another branch.
+- Rule: what runs out by the clock is checked against the clock, at every step, before anything is concluded from the other side's answer; when it is found run out, what was counted against the other side is dropped. Every branch a fix adds is run by a test on each system it ships for, and a branch that only runs after a wait gets a test that makes the wait short.
+
+## 2026-12-13: a time fixed under one mode and kept when the mode changed
+
+- Expected: a runner asked to be quiet asks for a code review at least every ten seconds.
+- Happened: the next look was stored as a moment, worked out when the last look was made. A full runner with a poll of an hour stored "in an hour"; when a switch then asked, it went on skipping the look until that moment, longer than the switch waits. The test started with an empty runner and never crossed from one mode to the other.
+- Wrong model: "the interval is applied when the next look is set"; the interval depends on a state that can change before the look comes.
+- Rule: store when a thing was last done, and work out when it is due from the state as it is now. A test of behaviour in a mode enters the mode from each state that can come before it.
+
+## 2026-12-13: one rule said in three documents, corrected in one
+
+- Expected: the documents agree on when the owner is told that a runner has gone quiet.
+- Happened: the new sentence ("only when none of its jobs says it is alive either") was added in one section; the settings table and an older paragraph of the same document still said he is told whenever the runner has not asked for ten minutes while work waits.
+- Wrong model: "the section about the change is where the change is documented".
+- Rule: before a behaviour's words are changed, search every document for the old words (here: the setting's name and "asked for") and change each place, or make the others point to one.

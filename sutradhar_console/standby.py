@@ -374,7 +374,7 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
         # the server refuses it if someone else changed the ticket after that (it is then kept aside here, with why).
         shown, _, writes = seen.strip().partition("+")
         ids = [w for w in writes.split(",") if w] if writes else []
-        if not shown.isdigit() or not all(SHOWN_WRITE.fullmatch(w) for w in ids):
+        if not re.fullmatch(r"[0-9]{1,18}", shown) or not all(SHOWN_WRITE.fullmatch(w) for w in ids):     # plain digits only
             raise HTTPException(409, f"This page does not say which version of {tid} it showed. Your answer was not "
                                      "taken: reload the page and answer again.")
         payload["seen"] = int(shown)

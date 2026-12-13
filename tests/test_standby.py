@@ -465,3 +465,13 @@ def test_the_standby_is_drawn_in_the_consoles_own_frame_with_the_pages_it_cannot
     page = client.get("/waiting").text
     url = standby.console_url().rstrip("/")
     assert f'href="{url}/activity"' in page and 'class="row off"' not in page
+
+
+def test_a_version_that_is_not_a_plain_number_is_refused_not_an_error(site):
+    """A fix-check of 0.9.89 found a count checked with isdigit() and then given to int(), which "²" passes and
+    breaks. The version an Answer form carries was read the same way here: the page failed instead of saying that it
+    does not know which version it showed."""
+    standby, client, root, _ = site
+    register(standby)
+    r = fetch(client, "T-0007", "answer", "Launch on the tenth", seen="²")
+    assert r.status_code == 409 and "does not say which version" in r.text, r.text
