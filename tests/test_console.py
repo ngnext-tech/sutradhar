@@ -9194,16 +9194,45 @@ def test_plain_words_for_days_for_kinds_of_action_and_for_a_log_entry(site):
     # a longer name above a line with a real secret must not take that line's name for its value
     shown = mask(event_words({"note": "Rotate access_token", "set": {"password": "abcd1234efgh5678"}}))
     assert "abcd1234efgh5678" not in shown and mask("bearer abcd1234efgh5678") == "bearer [masked]"
-    # One table of what the masking must do, the cases three reviews of 0.9.90 found among it: a change to a pattern
-    # is run against all of it, never against the one case last named.
+    # One table of what the masking must do, the cases five reviews of 0.9.90 found among it. A change to the reading
+    # is run against all of it, and against the expression it replaced (kept as search.MASKS[3]): never against the
+    # one case last named.
+    from sutradhar_memory import search as memsearch
     V = "abcd1234efgh5678"
+
+    def before(text):                                    # how a value after such a word was hidden until 0.9.90
+        return memsearch.MASKS[3].sub(lambda m: m.group(1) + m.group(2) + "[masked]", text)
     for text in (f"password {V}", f"password: {V}", f"password={V}", f'"token": "{V}"', f"bearer {V}", f"api_key {V}",
                  f"access_token {V}", f"access_token: {V}", f"db_password={V}", f"client-secret: {V}", f"GITHUB_TOKEN {V}",
                  f"Rotate access_token\npassword: {V}", f"Rotate the api_token\npassword {V}", f"GITHUB_TOKEN password {V}",
                  f"access_token password {V}", f"token client_secret {V}", f"secret private_key: {V}",
-                 f"authorization bearer {V}", f"token\n{V}"):
+                 f"authorization bearer {V}", f"token\n{V}", f"DB_PASSWORD=password {V}", f"password = {V}",
+                 f"my.password {V}", f"export API_KEY={V} then", f"Authorization: Bearer {V}"):
         assert V not in mask(text), text
-    assert mask(f"access_token {V}") == "access_token [masked]" and mask(f"api_token\npassword {V}") == "api_token\npassword [masked]"
+    # a value that itself begins or ends with such a word is a value all the same
+    for value in ("Password@2026x", "Pass@1234567", "secret_AbCdEf123456", "token-abcd1234efgh", "hunter2-password"):
+        for text in (f"password {value}", f"wifi password {value}", f"token {value}", f"Authorization: Bearer {value}",
+                     f"bearer {value}", f"access_token {value}", f"api_key: {value}"):
+            assert value not in mask(text), text
+    assert mask(f"access_token {V}") == "access_token [masked]" and mask(f"password: {V}") == "password: [masked]"
+    # Whatever the expression before hid, the reading hides: made-up lines of names, values and what stands between,
+    # the same every run. (A value is hidden when it is no longer in the text; each value here is found nowhere else.)
+    import random
+    rnd = random.Random(990)
+    names = ["password", "passwd", "token", "secret", "api_key", "apikey", "bearer", "authorization", "client_secret", "private-key",
+             "access_token", "DB_PASSWORD", "GITHUB_TOKEN", "my.password", "x-api-key", "the", "is", "Rotate", "wifi", "see", "url"]
+    values = ["Zq1wX2eC3rV4", "Password@2026x", "secret_AbCdEf123456", "token-abcd1234efgh", "hunter2-password", "Kx9#mm2LpQ7!", "short7c",
+              "https://h.example/p?token=Yy8uU7tT6rR5", "dGVzdGluZ2E=", "Bearer"]
+    joins = [" ", "  ", "\n", ": ", "=", " = ", ":", '": "', "\t", ", ", " : "]
+    for _ in range(4000):
+        parts = []
+        for _ in range(rnd.randint(2, 6)):
+            parts += [rnd.choice(names + values), rnd.choice(joins)]
+        text = "".join(parts)
+        was, now = before(text), mask(text)
+        for value in values:
+            if len(value) >= 8 and value in text and value not in was:
+                assert value not in now, (text, was, now)
     for text in ("the tokens were counted yesterday", "a password is needed", "see the token page", "secretary of the board"):
         assert mask(text) == text, text
 

@@ -1185,9 +1185,9 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 ## 2026-12-13: a pattern corrected one case at a time, three times
 
 - Expected: the masking of what looks like a credential in a search result masks at least everything it masked before a change to it.
-- Happened: the pattern was changed to see a word at the end of a longer name (`access_token`). Each review named one case the change had broken; each fix was tried against that case and a few beside it, and opened the next: the name of the following line taken for the value, the longer name before a space no longer seen, a word that is itself a name taken for the value. Three rounds.
+- Happened: the pattern was changed to see a word at the end of a longer name (`access_token`). Each review named one case the change had broken; each fix was tried against that case and a few beside it, and opened the next: the name of the following line taken for the value, the longer name before a space no longer seen, a word that is itself a name taken for the value, a value that begins with such a word refused as one. Four rounds, the last after this entry was first written with its rule and the table still held only the cases already found. The expression was then replaced by a reading with one rule (the run after a name is a value, whatever it looks like), and the test runs it against the expression before over the table and over four thousand made-up lines.
 - Wrong model: "the case the review named is the fault". The fault was changing a pattern without the list of what it must keep doing.
-- Rule: before a pattern that guards something is changed, write down the cases it handles now and the ones it should, as one table in a test, and run the old pattern and the new against all of it. A case found later is added to the table, never tried alone.
+- Rule: before a pattern that guards something is changed, write down the cases it handles now and the ones it should, as one table in a test, and run the old pattern and the new against all of it. A case found later is added to the table, never tried alone. A table of the cases already found is not enough: keep the old pattern, and make lines the table does not hold.
 
 ## 2026-12-13: a field added to a form, and a request without it taken as before
 

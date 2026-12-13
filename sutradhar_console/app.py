@@ -515,7 +515,16 @@ templates.env.filters["plain_action"] = lambda t: PLAIN_ACTIONS.get(str(t), str(
 templates.env.filters["plain_status"] = lambda s: PLAIN_STATUS.get(str(s), str(s))
 templates.env.filters["plain_rule"] = lambda s: PLAIN_RULE.get(str(s), str(s))
 templates.env.filters["you"] = lambda name: "You" if str(name) == "owner" else str(name)
-templates.env.filters["whole"] = lambda v: v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, indent=1)
+def whole_words(v) -> str:
+    """All of what an action asks to do, for its card. A card is drawn again at every look of an open thread, so one
+    that carries a file's worth of input is shown by its start and its end, with what lies between counted."""
+    text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, indent=1)
+    if len(text) <= 16000:
+        return text
+    return f"{text[:12000]}\n… ({len(text) - 16000:,} characters between are not shown on this card) …\n{text[-4000:]}"
+
+
+templates.env.filters["whole"] = whole_words
 templates.env.filters["plain_job"] = lambda s: {"queued": "waiting", "claimed": "running"}.get(str(s), str(s))
 
 

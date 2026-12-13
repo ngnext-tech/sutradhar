@@ -33,15 +33,41 @@ MASKS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
     re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}"),
-    # A name and its value (`access_token: ...`, `db_password=...`): the word may end a longer name, so a name's
-    # underscore or hyphen before it does not hide it. Read before the next pattern, so that pattern finds no value left.
-    re.compile(r"(?i)(?<![A-Za-z0-9])(pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(\"?\s*[:=]\s*\"?)([^\s\"',;]{8,})"),
-    # The word and then a value after a space (`bearer ...`, `access_token ...`). What follows is not taken for the
-    # value when it is itself such a word or a name ending in one (`api_token` and then `password VALUE` on the next
-    # line: "password" was masked and the value left, in two reviews of 0.9.90): that word is then read as the name
-    # it is, by this pattern or the one above.
-    re.compile(r"(?i)(?<![A-Za-z0-9])(pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(\s+)(?!(?:[A-Za-z0-9]+[_-])*(?:pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(?![A-Za-z0-9]))([^\s\"',;]{8,})"),
+    # A value after a word like password or token, as it was read until 0.9.90. Kept as the measure of what the
+    # reading below must still hide (`tests/test_console.py` runs both over one table and over made-up lines).
+    re.compile(r"(?i)\b(pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(\"?\s*[:=]\s*\"?|\s+)([^\s\"',;]{8,})"),
 ]
+NAMED = r"pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key"
+NAME_END = re.compile(r"(?i)(?<![A-Za-z0-9])(?:%s)[\"']?[:=]?[\"']?$" % NAMED)       # a run of characters that ends in such a word
+NAME_IN = re.compile(r"(?i)(?<![A-Za-z0-9])(?:%s)[\"']?[:=][\"']?" % NAMED)          # the word and its value in one run
+VALUE = re.compile(r"[^\"',;]{8,}")
+OPENS = re.compile(r"[\"':=]*")
+
+
+def mask_named(text: str) -> str:
+    """A value that stands after a name ending in a word like password or token (`access_token`, `DB_PASSWORD`,
+    `Authorization:`), masked. The text is read run by run (what stands between spaces): a run that ends in such a
+    word makes the next run a value, whatever that run looks like, and a value that itself ends in such a word makes
+    the run after it one too; `name=value` in one run is read the same. So nothing depends on which of two words is
+    taken for the name: `api_token` above `password VALUE` hides both what follows `api_token` and what follows
+    `password`. (0.9.90. One expression did this until then, for the word by itself only; four changes to it, each
+    made for the one case a review had named, each showed a value the expression before had hidden.)"""
+    out, last, armed = [], 0, False
+    for m in re.finditer(r"\S+", text):
+        run, at = m.group(0), m.start()
+        inner, v = NAME_IN.search(run), None
+        if armed:
+            lead = OPENS.match(run).end()
+            if lead == len(run):
+                continue                                  # a colon or an equals sign by itself: the value is still to come
+            v = VALUE.match(run, lead)
+        elif inner:
+            v = VALUE.match(run, OPENS.match(run, inner.end()).end())
+        if v:
+            out.append(text[last:at + v.start()] + "[masked]")
+            last = at + v.end()
+        armed = bool(NAME_END.search(run))
+    return "".join(out) + text[last:]
 
 
 def mask(text: str) -> str:
@@ -51,8 +77,7 @@ def mask(text: str) -> str:
     text = MASKS[0].sub("[private key masked]", text)
     text = MASKS[1].sub("[secret masked]", text)
     text = MASKS[2].sub("[token masked]", text)
-    text = MASKS[3].sub(lambda m: m.group(1) + m.group(2) + "[masked]", text)
-    return MASKS[4].sub(lambda m: m.group(0) if m.group(3) == "[masked]" else m.group(1) + m.group(2) + "[masked]", text)
+    return mask_named(text)
 
 
 def words(s: str) -> list[str]:
