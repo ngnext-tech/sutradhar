@@ -1994,11 +1994,14 @@ def approvals_of(c: psycopg.Connection, agent: str, since: dt.datetime | None = 
     since = since or dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)
     only = ("and exists (select 1 from jobs j where j.id = a.job_id and coalesce(j.payload->>'thread', "
             "j.payload->>'reply_thread') = %s) " if thread else "")
-    return c.execute(
+    rows = c.execute(
         APPROVAL_ROWS + "where a.requested_by = %s " + only + "and (a.state = 'pending' or a.requested_at >= %s "
         "or a.decided_at >= now() - interval '1 hour' or a.used_at >= now() - interval '1 hour') "
         "and not (a.state = 'withdrawn' and a.decided_at < now() - interval '1 day') "
-        "order by a.requested_at desc limit 30", (agent, *([thread] if thread else []), since)).fetchall()[::-1]
+        # one still open is never the one left out: with thirty newer requests of the same agent, the older one he has
+        # approved once was no longer drawn, and its second press could not be given there (a review of 0.9.90)
+        "order by (a.state = 'pending') desc, a.requested_at desc limit 30", (agent, *([thread] if thread else []), since)).fetchall()
+    return sorted(rows, key=lambda r: r["requested_at"])
 
 
 def card_page(c: psycopg.Connection, who: str, job: str | None) -> str:
@@ -5343,11 +5346,11 @@ def approval_whole(request: Request, aid: uuid.UUID, _: str = Depends(owner)):
     line could be read, and a recipient or a file beyond it was approved unseen). A page of its own, because a card is
     drawn again at every look of an open thread and must not carry a file's worth of input each time."""
     with S.pool.connection() as c:
-        a = c.execute("select id, requested_by, action_type, summary, detail, state from approvals where id = %s", (aid,)).fetchone()
+        a = c.execute(APPROVAL_ROWS + "where a.id = %s", (aid,)).fetchone()
     if not a:
         raise HTTPException(404, "no such request")
     # the whole record of the action, as the step it lets through is given it: no part is chosen, so none is left out
-    return page(request, "approval_whole.html", a=a, what=a["detail"] if a["detail"] not in (None, "", {}) else a["summary"])
+    return page(request, "approval_whole.html", a=a, back="/waiting", what=a["detail"] if a["detail"] not in (None, "", {}) else a["summary"])
 
 
 @app.post("/approval/{aid}")
@@ -5372,10 +5375,11 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
     with S.pool.connection() as c:
         a = c.execute("select * from approvals where id = %s for update", (aid,)).fetchone()
         if a and a["state"] != "pending" and request.headers.get("x-requested-with") != "fetch":
-            # Settled already (the last press sent again after a lost answer, or answered in the other place): nothing
-            # changes, and he is brought to the card, which says what became of it. Not an error page.
-            return RedirectResponse((back if back.startswith("/talk/") or back == "/waiting" else "/waiting") + f"#approval-{aid}",
-                                    status_code=303)
+            # Settled already (the last press sent again after a lost answer, answered in the other place, withdrawn by
+            # the agent): nothing changes, and he is shown what became of it. Not an error page.
+            # To the request's own page, which is there whatever became of it: a list shows a withdrawn request not at
+            # all, and an answered one for a day.
+            return RedirectResponse(f"/approval/{aid}/whole", status_code=303)
         if not a or a["state"] != "pending":
             raise HTTPException(404, "this approval is no longer open")
         if action == "refuse":

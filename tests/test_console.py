@@ -9262,10 +9262,23 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
     for n in ("0", "1"):
         client.post(f"/approval/{alone}", data={"action": "approve", "text": "", "treat": "", "seen_n": n})
     again = client.post(f"/approval/{alone}", data={"action": "approve", "text": "", "treat": "", "seen_n": "1"}, follow_redirects=False)
-    assert again.status_code == 303 and again.headers["location"] == f"/waiting#approval-{alone}"
+    assert again.status_code == 303 and again.headers["location"] == f"/approval/{alone}/whole"
+    there = client.get(again.headers["location"]).text       # the request's own page: its card, with what became of it
+    assert f'id="approval-{alone}"' in there and "<b>Approved</b>" in there and "rm -rf site/plain-and-alone" in there
     with console.S.pool.connection() as c:
         assert c.execute("select state, confirmations from approvals where id = %s", (alone,)).fetchone() == {"state": "approved", "confirmations": 2}
     _clear_jobs(console)                                 # the step that approval queued is not left for the tests after
+    # A request the agent withdrew while his page stood open: the press brings him to its page, which says so (the
+    # waiting list no longer shows it at all).
+    typ5, summary5, detail5 = classify("Bash", {"command": "rm -rf site/taken-back"})
+    back5 = helper_api.call("POST", "/api/gate/check", {"type": typ5, "summary": summary5, "detail": detail5,
+                                                         "fingerprint": fingerprint(typ5, detail5)})["approval"]
+    with console.S.pool.connection() as c:
+        c.execute("update approvals set state = 'withdrawn', decided_at = now(), answer = 'no longer needed' where id = %s", (back5,))
+    late = client.post(f"/approval/{back5}", data={"action": "approve", "text": "", "treat": "", "seen_n": "0"}, follow_redirects=False)
+    assert late.headers["location"] == f"/approval/{back5}/whole" and f'id="approval-{back5}"' not in client.get("/waiting").text
+    there = client.get(late.headers["location"]).text
+    assert "<b>Withdrawn</b>" in there and "no longer needed" in there
     # In a thread the press is answered in words, so a page from before this release frees its buttons and says why.
     old = client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""}, headers={"X-Requested-With": "fetch"})
     assert old.status_code == 409 and "Load the page again" in old.json()["detail"]

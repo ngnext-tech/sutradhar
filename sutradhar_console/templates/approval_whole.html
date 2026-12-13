@@ -3,8 +3,10 @@
 {% set tab = "waiting" %}
 {% block title %}What {{ a.requested_by }} asks to do · Sutradhar{% endblock %}
 {% block main %}
-<p class="crumb"><a href="/waiting#approval-{{ a.id }}">Waiting on you</a></p>
-<h1 class="tt">All of what {{ a.requested_by }} asks to do</h1>
-<p class="meta">{{ a.action_type | plain_action }} · <span class="st st-{{ a.state }}">{{ a.state }}</span> · answered on its card, not here</p>
+<p class="crumb"><a href="/waiting">Waiting on you</a></p>
+<h1 class="tt">A request of {{ a.requested_by }}</h1>
+<p class="meta">Its card as it stands now, and under it the whole record of what it asks to do.</p>
+{% include "_approval.html" %}
+<h2>The whole record</h2>
 <pre class="file">{{ what | whole }}</pre>
 {% endblock %}
