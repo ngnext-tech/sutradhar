@@ -781,7 +781,8 @@ def approve_proposals(outcome: str = Form(...), pick: list[str] = Form([]), _: s
             continue
         with S.pool.connection() as c:
             try:
-                why = apply_proposal(c, tid, int(seq), outcome)
+                with c.transaction():       # all of it for this ticket, or none: a refused Answer keeps nothing
+                    why = apply_proposal(c, tid, int(seq), outcome)
             except (HTTPException, psycopg.Error) as err:
                 why = f"{tid}: {getattr(err, 'detail', None) or err}"
         (skipped if why else done).append(why or tid)
@@ -872,6 +873,10 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
     return e
 
 
+# Writer names the ledger treats as more than an agent: an agent never takes one (a review of 0.9.88: an agent named
+# "import" would have been exempt from the checks that keep his answers).
+RESERVED_WRITERS = {"owner", "console", "import"}
+
 PROPOSALS = {"done": "Close as done", "drop": "Drop", "merge": "Merge into another ticket",
              "agent": "Hand back to an agent", "answer": "Take the recommendation"}
 
@@ -882,7 +887,7 @@ def proposal_refused(c: psycopg.Connection, tid: str, prop) -> str:
     single tickets there. {} takes a proposal back."""
     if prop == {}:
         return ""
-    if not isinstance(prop, dict) or prop.get("outcome") not in PROPOSALS:
+    if not isinstance(prop, dict) or not isinstance(prop.get("outcome"), str) or prop.get("outcome") not in PROPOSALS:
         return f"{tid}: a proposal is an object with an outcome: {', '.join(PROPOSALS)}"
     if not 0 < len(str(prop.get("reason") or "").strip()) <= 1000:
         return f"{tid}: a proposal says why, in at most 1000 characters (reason)"
@@ -923,9 +928,12 @@ def apply_proposal(c: psycopg.Connection, tid: str, seq: int, outcome: str) -> s
         store.append(c, S.owner, tid, "ticket.changed", {"set": {"status": "open", "waiting_on": "",
                      "next_step": str(prop["next_step"])[:1000]}, "note": f"approved the proposal: hand back to an agent: {reason}"})
     else:
-        text = f"Yes, as recommended: {prop['recommendation']}"
+        text = f"Yes, as recommended: {prop['recommendation']} (approved from the proposal: {reason})"
         e = owner_decision(c, tid, "answer", text, seen=seq)
         answer_starts_work(c, tid, e["seq"], text)
+    # carried out: the proposal is spent, and never shown ticked again if the ticket comes back with a new question
+    store.append(c, S.console, tid, "ticket.changed", {"set": {"proposal": {}}, "note": f"Proposal {outcome} applied."}) \
+        if outcome in ("agent", "answer") else None
     return ""
 
 
@@ -958,7 +966,7 @@ def stages_refused(c: psycopg.Connection, tid: str, change: dict) -> str:
     return ""
 
 
-def his_answer_comes_first(c: psycopg.Connection, tid: str, change: dict, p: dict) -> str:
+def his_answer_comes_first(c: psycopg.Connection, tid: str, change: dict, p: dict, writer: str = "") -> str:
     """Why an agent's change to a ticket is refused, or "": his answers come before it (0.9.88; on 13 Dec 2026 a
     closing cancelled his "Keep both" before any job read it, and a later run put the closed ticket back in his hands
     with a question already overtaken, so he was asked again).
@@ -967,14 +975,17 @@ def his_answer_comes_first(c: psycopg.Connection, tid: str, change: dict, p: dic
     - Asking him on a ticket that is closed: only on purpose (reopen), never as a side effect of a stale run.
     - Asking him when he answered after this job started, unless the job says it read that answer (read = its number)."""
     status = change.get("status")
-    waiting = c.execute("select id from jobs where state = 'queued' and created_by = 'owner' and ticket_id = %s "
-                        "and payload ? 'answer' order by created_at limit 1", (tid,)).fetchone()
+    waiting = c.execute("select id from jobs where state = 'queued' and created_by = 'owner' and ("
+                        "(ticket_id = %s and payload ? 'answer') or (kind = 'talk' and payload->'bound' @> %s)) "
+                        "order by created_at limit 1", (tid, Jsonb([{"id": tid}]))).fetchone()
     if waiting:
         return (f"{tid}: an answer of the owner's waits to be acted on (job {str(waiting['id'])[:8]}); "
                 + ("closing now would drop it unread. Leave the ticket as it is: that job acts on his answer next."
                    if status in ("done", "dropped") else "it is acted on next, so he is not asked again. Add a note instead."))
     if status != "waiting-owner":
         return ""
+    if (p.get("reopen") or p.get("read")) and len(str(p.get("note") or "").strip()) < 12:
+        return f"{tid}: asking him again says why, in the note (--note), whenever --reopen or --read is used"
     t = c.execute("select status from tickets where id = %s", (tid,)).fetchone()
     if t and t["status"] in ("done", "dropped") and not p.get("reopen"):
         return (f"{tid} is {t['status']}: it is not put back in the owner's hands as a side effect. Add a note; if he "
@@ -990,10 +1001,14 @@ def his_answer_comes_first(c: psycopg.Connection, tid: str, change: dict, p: dic
         if card:
             return (f"{tid}: this job's request {str(card['id'])[:8]} is {card['state']} at the check; the card asks him, "
                     "and an approved step runs after this job ends. Do not put the ticket in his hands for it: add a note.")
-    started = c.execute("select claimed_at from jobs where id::text = %s", (job,)).fetchone() if job else None
+    started = c.execute("select claimed_at, agent, state from jobs where id::text = %s", (job,)).fetchone() if job else None
+    if job and (not started or started["agent"] != writer or started["state"] != "claimed"):
+        return f"{tid}: job {job[:8]} is not a running job of {writer}'s"
     if started and started["claimed_at"]:
+        # by the server's own record of when each answer was stored, against when the job was taken
         last = c.execute("select max(seq) as n from events where ticket_id = %s and writer = %s and kind = 'ticket.changed' "
-                         "and payload->>'via' = 'answer' and at > %s", (tid, S.owner.name, started["claimed_at"])).fetchone()["n"]
+                         "and payload->>'via' = 'answer' and recorded_at > %s",
+                         (tid, S.owner.name, started["claimed_at"])).fetchone()["n"]
         if last and int(p.get("read") or 0) < last:
             return (f"{tid}: the owner answered at #{last}, after this job started. Read it (sut ticket {tid}) and act on "
                     f"it; if he must still be asked, say why in the note and repeat with --read {last}.")
@@ -2250,18 +2265,19 @@ def api_event(ctx=Depends(signed)):
             blocked = review_blocks_closing(c, tid, list(change.get("evidence") or []) + had)
             if blocked:
                 raise HTTPException(400, f"{tid} is not closed: {blocked}")
-        if b.get("kind") == "ticket.changed" and "proposal" in change:
+        if b.get("kind") in ("ticket.changed", "ticket.imported") and "proposal" in change:
             bad = proposal_refused(c, tid, change["proposal"])
             if bad:
                 raise HTTPException(400, bad)
-        if b.get("kind") == "ticket.changed" and ("stages" in change or change.get("status") == "done"):
+        if b.get("kind") in ("ticket.changed", "ticket.imported") and ("stages" in change or change.get("status") == "done"):
+            lock_ticket(c, tid)         # two writers never both pass the order check on the same stages
             out_of_order = stages_refused(c, tid, change)
             if out_of_order:
                 raise HTTPException(400, out_of_order)
-        if b.get("kind") == "ticket.changed" and writer not in ("owner", "import", "console", "") and (
+        if b.get("kind") in ("ticket.changed", "ticket.imported") and writer not in ("owner", "console", "") and (
                 change.get("status") in ("done", "dropped", "waiting-owner")):
             lock_ticket(c, tid)
-            refused = his_answer_comes_first(c, tid, change, p)
+            refused = his_answer_comes_first(c, tid, change, p, writer)
             if refused:
                 raise HTTPException(409, refused)
         try:
@@ -2714,8 +2730,9 @@ def api_agent_new(ctx=Depends(signed)):
     who, d = ctx
     chief = chief_only(who)
     name = str(d.get("name") or "").strip().lower()
-    if not profiles.NAME.match(name) or len(name) > 30 or name.startswith("runner-") or name in ("owner", "console"):
-        raise HTTPException(400, "a name of lower-case letters, digits and hyphens, at most 30, not runner-... owner or console")
+    if not profiles.NAME.match(name) or len(name) > 30 or name.startswith("runner-") or name in RESERVED_WRITERS:
+        raise HTTPException(400, "a name of lower-case letters, digits and hyphens, at most 30, not runner-... and not "
+                                 + ", ".join(sorted(RESERVED_WRITERS)))
     folder = profiles.base_dir() / "agents"
     if name in profiles.all_profiles() or (folder / f"{name}.md").exists():
         raise HTTPException(409, f"an agent named {name} exists")
@@ -4871,6 +4888,8 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
         else:
             raise HTTPException(400, "unknown action")
         # The second question: how this type is treated from now on. Saved as the owner's rule.
+        if treat == "never ask" and a["action_type"] == "trust.folder":
+            treat = ""          # each new folder a session would trust is his own word, every time (0.9.88)
         if treat in TREATMENTS:
             c.execute("insert into risk_rules (action_type, treatment, decided_by, note) values (%s, %s, 'owner', %s) "
                       "on conflict (action_type) do update set treatment = excluded.treatment, decided_by = 'owner', "

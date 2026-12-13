@@ -7538,7 +7538,12 @@ def test_his_answer_is_never_dropped_by_a_closing_or_asked_again(site):
         raise AssertionError("asked without reading his answer")
     except ApiError as e:
         assert e.status == 409 and f"--read {last}" in str(e), e
-    assert change("waiting-owner", job=str(first), read=last)["seq"] > last
+    try:                                                            # and says why it asks again (a review of 0.9.88)
+        change("waiting-owner", job=str(first), read=last)
+        raise AssertionError("asked again without saying why")
+    except ApiError as e:
+        assert e.status == 409 and "says why" in str(e), e
+    assert change("waiting-owner", job=str(first), read=last, note="His answer does not say which of the two checks.")["seq"] > last
     # 3c. Closed, then a stale run asks him: refused unless reopened on purpose.
     with console.S.pool.connection() as c:
         store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "done", "evidence": ["Both checks run."]}})
@@ -7548,7 +7553,7 @@ def test_his_answer_is_never_dropped_by_a_closing_or_asked_again(site):
         raise AssertionError("a closed ticket was put back in his hands")
     except ApiError as e:
         assert e.status == 409 and "--reopen" in str(e), e
-    assert change("waiting-owner", reopen=True)["seq"]
+    assert change("waiting-owner", reopen=True, note="A new failure since it closed needs his word.")["seq"]
 
 
 def test_a_releases_stages_go_in_order(site):
@@ -7775,3 +7780,33 @@ def test_his_tap_on_a_card_takes_the_ticket_off_his_list_and_the_job_does_not_as
         t = c.execute("select status, fields->>'next_step' as n from tickets where id = %s", (tid,)).fetchone()
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert t["status"] == "open" and aid[:8] in t["n"]
+
+
+def test_fixes_of_the_first_review_of_0988(site):
+    """A bound chat reply is his waiting answer too; an agent cannot be named after the ledger's own writers; a proposal
+    whose outcome is not a word is refused."""
+    from sutradhar_agent.client import ApiError
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper = Via(client, remote["helper"])
+    tid = "T-9884"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, title="Bound reply", status="open")})
+        store.enqueue_job(c, "owner", "talk", agent="helper", payload={"thread": "agent/helper", "bound": [{"id": tid, "seq": 1}]})
+    try:
+        helper.event(tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["superseded"]}})
+        raise AssertionError("an agent's closing dropped his bound reply")
+    except ApiError as e:
+        assert e.status == 409 and "would drop it unread" in str(e), e
+    for name in ("import", "console", "owner"):
+        r = signed(client, remote["boss"] if "boss" in remote else remote["helper"], "POST", "/api/agents/new",
+                   {"name": name, "title": "x", "brief": "y"})
+        assert r.status_code in (400, 403), (name, r.status_code)
+    try:
+        helper.event(tid, "ticket.changed", {"set": {"proposal": {"outcome": ["drop"], "reason": "x"}}})
+        raise AssertionError("a list was taken as an outcome")
+    except ApiError as e:
+        assert e.status == 400 and "an outcome" in str(e), e
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")

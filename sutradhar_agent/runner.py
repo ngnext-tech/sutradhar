@@ -800,7 +800,10 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
         asked = when(job.get("created_at"))
         # His words written after this work was asked are shown as his, and as not this job's to act on: a later
         # question or go-ahead of his has its own job (found by a review of 0.9.87; 0.9.88).
-        later = lambda ln: (ln.get("writer") == "owner" and asked is not None and (when(ln.get("at")) or asked) > asked)
+        # (a few seconds' grace: his Answer and the job it starts are written in one transaction, and his words are
+        # signed a moment after the job's own time; a review of 0.9.88)
+        later = lambda ln: (ln.get("writer") == "owner" and asked is not None
+                            and (when(ln.get("at")) or asked) > asked + dt.timedelta(seconds=5))
         lines = "\n".join((f"- {ln['at'][:16]} [{ln['writer']}] {ln['text']}" if ln["at"] else ln["text"])
                            + (" (the owner, after this work was asked: not for this job to act on)" if later(ln) else "")
                            for ln in t["log"])
