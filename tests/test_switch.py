@@ -221,10 +221,12 @@ class _Stop(BaseException):
     """Ends the runner's endless loop in a test."""
 
 
-def _run_the_loop(monkeypatch, tmp_path, jobs=(), sleeps=60, poll="3", on_sleep=None, parallel="2", late=None):
+def _run_the_loop(monkeypatch, tmp_path, jobs=(), sleeps=60, poll="3", on_sleep=None, parallel="2", late=None,
+                  on_claim=None):
     """The runner's own loop (runner.main), run for `sleeps` sleeps against a console that records what it is asked
     for and hands out `jobs` (each to a claim that may take its kind). The clock is made up and moves only when the
-    loop sleeps. `late`: a list the test adds jobs to while the loop runs (work that arrives later). Returns (the bodies
+    loop sleeps. `late`: a list the test adds jobs to while the loop runs (work that arrives later). `on_claim(n, now)`
+    is called while the runner's n-th request for work is on its way to the console. Returns (the bodies
     of its claims, how long each sleep was, the jobs it started, the clock at the end)."""
     import sys
     import threading
@@ -242,6 +244,8 @@ def _run_the_loop(monkeypatch, tmp_path, jobs=(), sleeps=60, poll="3", on_sleep=
             if path != "/api/jobs/claim":
                 return {}
             claims.append(dict(data or {}))
+            if on_claim:
+                on_claim(len(claims), clock[0])
             for j in left + (late if late is not None else []):
                 if (data or {}).get("only") in (None, j["kind"]):
                     (left if j in left else late).remove(j)
@@ -351,19 +355,66 @@ def test_a_full_runner_with_a_long_poll_takes_the_review_when_a_switch_asks(tmp_
     set its next look a whole poll ahead (an hour is allowed). The builder then asked for its review and a switch
     began: the runner said it was quiet and went on skipping the look until that old time, so the switch waited its
     whole wait on a builder that waited on a review. While a switch asks, the next look is never more than ten
-    seconds after the last one, whenever that was."""
-    quiet, late, asked = tmp_path / runner.QUIET_FILE, [], []
+    seconds after the last one, whenever that was.
 
-    def a_switch_asks(n, now):
-        if n == 5:                      # mid-poll: the builder wants its review, and a switch of the machine begins
-            late.append({"id": "r1", "kind": "codereview", "agent": "helper"})
+    How soon is measured, by the loop's own clock (a second fix-check: the test took a review claimed at any time in
+    its two minutes for "within ten seconds", and passed with the ten seconds made thirty). The second run is the one
+    that holds the interval: the review is asked for after the quiet runner has just looked and found none, so it
+    waits for the next look."""
+    soon = runner.RUNNING_EVERY + 2 * runner.LOOK_EVERY     # the interval, and the sleep in which the test sees the claim
+
+    def run(folder, switch_at, review_at):
+        folder.mkdir()
+        late, at = [], {}
+
+        def on_sleep(n, now):
+            if n == switch_at:              # a switch of the machine begins
+                (folder / runner.QUIET_FILE).write_text(json.dumps({"until": now + 7200}), encoding="utf-8")
+            if n == review_at:              # the builder wants its review
+                late.append({"id": "r1", "kind": "codereview", "agent": "helper"})
+                at["wanted"] = now
+            elif "wanted" in at and not late:
+                at.setdefault("taken", now)
+
+        claims, _, worked, end = _run_the_loop(monkeypatch, folder, jobs=[{"id": "j1", "kind": "call", "agent": "helper"}],
+                                               poll="3600", parallel="1", on_sleep=on_sleep, late=late)
+        assert worked == ["j1", "r1"], f"the review was not taken in {end - at['wanted']:.0f} s: {claims}"
+        assert "only" not in claims[0] and all(b.get("only") == "codereview" for b in claims[1:])
+        return at["taken"] - at["wanted"]
+
+    # mid-poll, both in one moment: the far-off time of the last look is not kept
+    took = run(tmp_path / "a", 5, 5)
+    assert took <= soon, f"the review waited {took:.0f} s for a runner that a switch had asked"
+    # the switch first; the runner looks at once and finds no review; then the builder asks for one
+    took = run(tmp_path / "b", 5, 8)
+    assert took <= soon, f"a quiet runner let a review wait {took:.0f} s, more than its ten seconds"
+
+
+def test_a_switch_that_begins_while_the_runner_asks_is_acted_on_at_once(tmp_path, monkeypatch):
+    """A second fix-check of 0.9.89: a full runner with a poll of an hour asked for a review; a switch wrote its
+    request while that question was on its way, and the answer was "none". The loop still held "no switch asks" and
+    went to rest for the hour; the rest took its own first look, which already saw the request, as where it started,
+    saw no change after it, and slept the hour: longer than the switch waits, with the builder's review untaken. The
+    rest is told what the loop last acted on, and ends at its first look when that is no longer so."""
+    quiet, late, at = tmp_path / runner.QUIET_FILE, [], {}
+
+    def on_claim(n, now):
+        if n == 2:                          # the full runner's look for a review is on its way: a switch begins
             quiet.write_text(json.dumps({"until": now + 7200}), encoding="utf-8")
-            asked.append(now)
+
+    def on_sleep(n, now):
+        if n == 3:                          # a little later the builder wants its review
+            late.append({"id": "r1", "kind": "codereview", "agent": "helper"})
+            at["wanted"] = now
+        elif "wanted" in at and not late:
+            at.setdefault("taken", now)
 
     claims, slept, worked, end = _run_the_loop(monkeypatch, tmp_path, jobs=[{"id": "j1", "kind": "call", "agent": "helper"}],
-                                               poll="3600", parallel="1", on_sleep=a_switch_asks, late=late)
-    assert asked and worked == ["j1", "r1"], f"the review was not taken in {end - asked[0]:.0f} s of a switch asking: {claims}"
-    assert "only" not in claims[0] and all(b.get("only") == "codereview" for b in claims[1:])
+                                               poll="3600", parallel="1", on_sleep=on_sleep, on_claim=on_claim, late=late)
+    assert "only" not in claims[0] and claims[1].get("only") == "codereview"
+    assert worked == ["j1", "r1"], f"the runner slept on through a switch's request: {len(claims)} claims in {sum(slept):.0f} s"
+    took = at["taken"] - at["wanted"]
+    assert took <= runner.RUNNING_EVERY + 2 * runner.LOOK_EVERY, f"the review waited {took:.0f} s"
 
 
 def _a_runner_beside(state, stop, saw, jobs=()):
@@ -540,29 +591,86 @@ def test_the_windows_wait_asks_again_when_its_request_ran_out(tmp_path, monkeypa
     for") before the request was ever written again: the working runner was restarted. Here the request is given two
     seconds to stand (-Wait -298: the wait's time plus five minutes), and the runner, made of the runner's own
     functions and holding another job, starts only after they are over. The wait must ask again, be answered, and
-    then find that job (with a wait of less than nothing, it stops there: nothing may be changed)."""
+    then find that job (with a wait of less than nothing, it stops there: nothing may be changed).
+
+    Three reads are all the wait is given (a second fix-check: with eight, the runner answered long before they were
+    used up, and the test passed with the dropping of the counted reads taken out). Reads are a second apart and the
+    request stands two seconds, so the third read is the one that finds it run out: if what was counted before is
+    kept, that read ends the wait. Both counts are run: the reads that found no word of the runner at all, and the
+    reads in which the runner said what it runs but not that it takes no new job."""
+    import threading
+    import time
+
+    def slept_past_its_request(folder, says_first):
+        folder.mkdir()
+        stop, saw = threading.Event(), []
+        monkeypatch.setattr(runner, "_RUNNING_SAID", {"what": None, "at": 0.0})
+        t = threading.Thread(target=_a_runner_beside, args=(folder, stop, saw, ["another-job"]), daemon=True)
+        if says_first:                      # the runner's word from before the request: it takes jobs as usual
+            _says(folder, ["another-job"], False)
+        p = _wait(folder, "-Every", "1", "-Reads", "3", "-Wait", "-298")
+        try:
+            for _ in range(300):
+                if (folder / "quiet.json").exists():
+                    break
+                time.sleep(0.1)
+            first = json.loads((folder / "quiet.json").read_text(encoding="utf-8-sig"))["until"]
+            # the machine "sleeps" until the request's time is over and the wait has made its third read
+            time.sleep(max(0.0, first - time.time()) + 2.0)
+            t.start()
+            out = p.communicate(timeout=60)[0]
+        finally:
+            stop.set()
+            if p.poll() is None:
+                p.kill()
+        assert "not waited for" not in out, f"a runner that was working was taken for one that does not answer: {out}"
+        assert p.returncode != 0 and "1 job(s) still running" in out, out
+        assert saw and saw[-1]["until"] > first, "the runner never read a request written again"
+
+    slept_past_its_request(tmp_path / "a", says_first=False)        # reads that found nothing ($mute)
+    slept_past_its_request(tmp_path / "b", says_first=True)         # reads that found it not quiet ($deaf)
+
+
+@pytest.mark.skipif(not PS, reason="runs the Windows wait itself: needs PowerShell")
+def test_the_windows_wait_writes_its_request_again_every_minute(tmp_path, monkeypatch):
+    """A second fix-check of 0.9.89: no test ran the ordinary branch, the request written again once a minute while
+    the wait is awake (the tests above run only the one that finds it already run out). The minute is the script's
+    own, so this test takes a little over a minute: a runner holding another job answers, the wait goes on, and the
+    request's time must move on by the minute that passed."""
     import threading
     import time
     stop, saw = threading.Event(), []
     monkeypatch.setattr(runner, "_RUNNING_SAID", {"what": None, "at": 0.0})
     t = threading.Thread(target=_a_runner_beside, args=(tmp_path, stop, saw, ["another-job"]), daemon=True)
-    p = _wait(tmp_path, "-Every", "1", "-Reads", "8", "-Wait", "-298")
+    p = _wait(tmp_path, "-Every", "1", "-Wait", "600")
+
+    def until():
+        try:
+            return json.loads((tmp_path / "quiet.json").read_text(encoding="utf-8-sig"))["until"]
+        except (OSError, ValueError):       # being replaced in this instant
+            return None
+
     try:
         for _ in range(300):
             if (tmp_path / "quiet.json").exists():
                 break
             time.sleep(0.1)
-        first = json.loads((tmp_path / "quiet.json").read_text(encoding="utf-8-sig"))["until"]
-        time.sleep(max(0.0, first - time.time()) + 0.5)      # the machine "sleeps" until the request's time is over
+        first = again = until()
+        assert first, "the wait wrote no request"
         t.start()
-        out = p.communicate(timeout=60)[0]
+        began = time.time()
+        while time.time() - began < 90 and p.poll() is None and again == first:
+            time.sleep(0.5)
+            again = until() or again
+        took, going = time.time() - began, p.poll() is None
     finally:
         stop.set()
         if p.poll() is None:
             p.kill()
-    assert "not waited for" not in out, f"a runner that was working was taken for one that does not answer: {out}"
-    assert p.returncode != 0 and "1 job(s) still running" in out, out
-    assert saw and saw[-1]["until"] > first, "the runner never read a request written again"
+        out = p.communicate(timeout=30)[0]
+    assert going, f"the wait ended while another job ran: {out}"
+    assert again >= first + 60, f"the request was not written again in {took:.0f} s of waiting: {out}"
+    assert took < 80, f"the request was written again only after {took:.0f} s"
 
 
 def test_the_windows_switch_waits_for_the_runner_before_it_changes_anything():

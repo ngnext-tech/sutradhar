@@ -174,6 +174,23 @@ fix-check of 0.9.89 the second try of an earlier job's outcome, a job his own An
 back a minute after work that job had called had ended.) A failed job's reason is put on the ticket at once all the
 same; only the ticket's return waits.
 
+Known limits of that second try, to be lifted in a later release. Both need an outcome that could not be written
+when its job ended (the database refused in that moment), which the sweep tries again within a minute:
+
+- <!-- limit:retry-after-return --> If another job brings the ticket back in that minute, its line neither names nor
+  counts the job whose outcome is still due, and that job's answer is not read for something outbound with the
+  others (`docs/PROOF.md`, Limits). The second try then adds its own note about the job to the ticket, which is
+  already in his hands. He sees the ticket on his list with a count that is one short, the agent's own note of its
+  answer, and the console's note about that job up to a minute later.
+- <!-- limit:retry-order --> If the second try comes only after the caller's time of a later job has run out (the
+  console was down, or could not write, for longer than `called_work_waits_minutes`), the earlier job is the one
+  that brings the ticket back, and its line says the later job "ended before it". Both jobs and both answers are
+  named and counted; the order of the two in that sentence is wrong. The times of the agents' own notes on the
+  ticket show the true order.
+
+A job of handed work taken by a runner older than 0.9.89 has only the first 1,500 characters of a long answer put on
+the ticket, with the word that it is cut (`docs/PROOF.md`, Limits).
+
 The line the console writes when it does bring a ticket back says what is true of the job: it "ended and left this
 ticket open, without saying where it stands". (Until 0.9.89 it said the job "ended without writing its outcome",
 beside the agent's own notes.)

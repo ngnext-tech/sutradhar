@@ -1968,14 +1968,19 @@ def say_running(name: str, jobs: list, quiet: bool, folder: Path | None = None, 
 LOOK_EVERY = 2.0            # seconds: the longest the runner sleeps without looking at a switch's request
 
 
-def rest(seconds: float, look) -> None:
+def rest(seconds: float, look, was: bool) -> None:
     """The runner's sleep between two looks for work: at most LOOK_EVERY at a time, with look() before each piece, so
     that what it runs is said and a switch's request is read every couple of seconds however long the poll is
     (poll_seconds may be an hour: until a review of 0.9.89 the runner slept the whole poll, its running.json went
     stale, and a switch took it for a runner that was not there). look() returns whether a switch asks for quiet; the
-    rest ends when that answer changes, so the loop acts on it at once."""
+    rest ends when that answer is no longer `was`, the answer the loop last acted on, so the loop acts on a change at
+    once. (`was` is the loop's, not read here: until a second fix-check of 0.9.89 the rest took its own first look as
+    the starting answer, so a request written while the loop's claim was on its way was "no change" from the first
+    piece on, and a full runner with a poll of an hour slept the hour without asking for the review a builder
+    waited for.)"""
     end = time.time() + max(0.0, seconds)
-    was = look()
+    if look() != was:
+        return
     while True:
         left = end - time.time()
         if left <= 0:
@@ -2072,7 +2077,7 @@ def main() -> int:
             every = min(poll(), RUNNING_EVERY) if quiet else poll()
             if len(active) > parallel() or time.time() < review_asked + every or any(
                     kind == "codereview" for _, _, kind in active.values()):
-                rest(1, look)
+                rest(1, look, quiet)
                 continue
             review_asked = time.time()
             body["only"] = "codereview"
@@ -2085,11 +2090,11 @@ def main() -> int:
             if not offline:
                 log(f"console unreachable ({e}); will keep trying")
                 offline = True
-            time.sleep(15) if a.once else rest(15, look)
+            time.sleep(15) if a.once else rest(15, look, quiet)
             continue
         except ApiError as e:
             log(f"console refused the claim: {e}")
-            time.sleep(30) if a.once else rest(30, look)
+            time.sleep(30) if a.once else rest(30, look, quiet)
             continue
         if job and a.once:
             work(job, Client(a.name), a.name, timeout())
@@ -2101,7 +2106,7 @@ def main() -> int:
         if a.once:
             return 0
         if not job:     # (a quiet runner asks again for a review within ten seconds, however long the poll)
-            rest(min(poll(), RUNNING_EVERY) if quiet else poll(), look)
+            rest(min(poll(), RUNNING_EVERY) if quiet else poll(), look, quiet)
 
 
 if __name__ == "__main__":

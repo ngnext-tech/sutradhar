@@ -8955,42 +8955,79 @@ def test_an_outcome_tried_again_keeps_the_callers_time_of_the_ticket(site, monke
     """A fix-check of 0.9.89: the caller's time was the ticket's in the sweep's release of waiting outcomes, and not
     in the sweep's second try of an outcome that could not be written. A job his Answer made called another and ended;
     its outcome could not be written then; the called job ended well and its caller's 30 minutes began; a minute later
-    the sweep tried the first outcome again and, that job being his own ask, brought the ticket back at once."""
+    the sweep tried the first outcome again and, that job being his own ask, brought the ticket back at once.
+
+    Each job ends through the runner's own report, and the outcome that "could not be written" is one write that
+    fails inside that report. (A second fix-check: this test wrote the retry mark itself, called outcome_back for a
+    job still claimed and marked it done afterwards, so it passed with the line that records the retry taken out.)
+    The only thing set by hand is how long ago each job ended: the clock."""
     import time
     client, console, remote, _ = site
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_CALLED_WORK_WAITS_MINUTES", "30")
+    real, fails = console.outcome_back, set()
+
+    def once_not_written(c, jid, *a, **k):
+        if str(jid) in fails:
+            fails.discard(str(jid))
+            raise RuntimeError("the ledger could not be written in this moment")
+        return real(c, jid, *a, **k)
+
+    monkeypatch.setattr(console, "outcome_back", once_not_written)
+    api = Via(client, remote["runner-t"])
+
+    def ends(jid, **result):                # the runner's report of a job's end
+        state = "failed" if "error" in result else "done"
+        assert api.call("POST", f"/api/jobs/{jid}/finish", {"state": state, "result": result})["ok"]
+
+    def due(c, jid):
+        return bool(c.execute("select 1 from jobs where id = %s and result ? 'outcome_due'", (jid,)).fetchone())
+
+    def ended_ago(c, jid, minutes):         # the clock, and nothing else
+        c.execute("update jobs set finished_at = now() - make_interval(mins => %s) where id = %s", (minutes, jid))
+
     _open_ticket(console, "T-9817", "His answer's job, tried again")
     try:
         with console.S.pool.connection() as c:
             his = _running(c, "owner", "T-9817")
             called = _running(c, "helper", "T-9817")
-            _ended(c, his, minutes=5)                   # it ended, and its outcome could not be put on the ticket then
-            c.execute("update jobs set result = '{\"said\": \"Called helper for the rest.\", \"outcome_due\": true}'::jsonb "
-                      "where id = %s", (his,))
-            assert console.outcome_back(c, called, "done", {"said": "The rest is done."}) == []
-            _ended(c, called, minutes=1)
+        fails.add(str(his))
+        ends(his, said="Called helper for the rest.")       # it ended, and its outcome could not be put on the ticket
+        with console.S.pool.connection() as c:
+            assert not fails and due(c, his), "an outcome that could not be written was not kept for another try"
+        ends(called, said="The rest is done.")              # the called job ends well: its caller's time begins
+        assert _status(console, "T-9817") == "open"
+        with console.S.pool.connection() as c:
+            ended_ago(c, his, 5)
+            ended_ago(c, called, 1)                         # a minute later, the sweep
             console.sweep(c, time.time())
-            assert not c.execute("select 1 from jobs where id = %s and result ? 'outcome_due'", (his,)).fetchone()
+            assert not due(c, his)
         assert _status(console, "T-9817") == "open", "the second try of an earlier outcome took the caller's time away"
         with console.S.pool.connection() as c:
-            _ended(c, his, minutes=45)                  # (half an hour on: both are that much older)
-            _ended(c, called, minutes=31)
+            ended_ago(c, his, 45)                           # (half an hour on: both are that much older)
+            ended_ago(c, called, 31)
             assert console.release_waits(c) == 1
         e = _last_change(console, "T-9817")
         assert e["note"].startswith(f"Job {str(called)[:8]} (helper) ended and left this ticket open"), e["note"]
         assert f"Job {str(his)[:8]} (helper) ended before it" in e["note"], e["note"]
         # a failed job tried again says why at once, whatever the ticket's time: only the ticket's return waits
         _open_ticket(console, "T-9818", "A failed job, tried again")
+        why = ("select 1 from events where ticket_id = 'T-9818' and writer = 'console' and kind = 'ticket.note' "
+               "and payload->>'text' like %s")
         with console.S.pool.connection() as c:
             failed = _running(c, "helper", "T-9818")
             called = _running(c, "helper", "T-9818")
-            c.execute("update jobs set state = 'failed', finished_at = now() - interval '5 minutes', "
-                      "result = '{\"error\": \"the disk was full\", \"outcome_due\": true}'::jsonb where id = %s", (failed,))
-            assert console.outcome_back(c, called, "done", {"said": "Done."}) == []
-            _ended(c, called, minutes=1)
+        fails.add(str(failed))
+        ends(failed, error="the disk was full")
+        with console.S.pool.connection() as c:
+            assert not fails and due(c, failed)
+            assert not c.execute(why, (f"Job {str(failed)[:8]} (helper) did not finish%",)).fetchone()     # not yet said
+        ends(called, said="Done.")
+        with console.S.pool.connection() as c:
+            ended_ago(c, failed, 5)
+            ended_ago(c, called, 1)
             console.sweep(c, time.time())
-            assert c.execute("select 1 from events where ticket_id = 'T-9818' and writer = 'console' and kind = 'ticket.note' "
-                             "and payload->>'text' like %s", (f"Job {str(failed)[:8]} (helper) did not finish: the disk was full%",)).fetchone()
+            assert not due(c, failed)
+            assert c.execute(why, (f"Job {str(failed)[:8]} (helper) did not finish: the disk was full%",)).fetchone()
         assert _status(console, "T-9818") == "open"
     finally:
         _clear_jobs(console)

@@ -1097,3 +1097,24 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the new sentence ("only when none of its jobs says it is alive either") was added in one section; the settings table and an older paragraph of the same document still said he is told whenever the runner has not asked for ten minutes while work waits.
 - Wrong model: "the section about the change is where the change is documented".
 - Rule: before a behaviour's words are changed, search every document for the old words (here: the setting's name and "asked for") and change each place, or make the others point to one.
+
+## 2026-12-13: three tests written the day their rule was written, each passing with its guarded line taken out
+
+- Expected: each new test of the fix-check before fails when the line it is for is removed; the rules above ("a job ends only through the route a runner uses", "every branch a fix adds is run by a test", "a test of behaviour in a mode enters the mode from each state") had been written in that same change.
+- Happened: the test of an outcome tried again wrote the retry mark itself and called outcome_back for a job still claimed, so it passed without the line that records the retry. The test of the ten seconds took a review claimed at any time in two minutes, so it passed with the ten made thirty. The Windows test gave the wait eight reads and started the runner after two, so it passed without the dropping of the counted reads, and no test ran the renewal once a minute. Each had been checked by removing a line, but a different line: the one the test was written around, not each line the fix added.
+- Wrong model: "I took a line out and the test failed, so the test proves the fix"; it proved that line.
+- Rule: for every line a fix adds, name the test that fails without it, and take that line out to see it fail before the fix is reported. A bound is asserted as a number measured by the test's own clock, never as "it happened before the test ended". A count that must not be reached is given no more room than the fault needs.
+
+## 2026-12-13: a starting state read again inside the wait, after the world had moved
+
+- Expected: the runner's rest between two looks ends as soon as a switch asks.
+- Happened: the rest compared each later look with its own first look. A request written while the loop's claim was on its way was already there at that first look, so nothing "changed", and a full runner with a poll of an hour slept the hour with a builder's review untaken. The test wrote the request during the sleep, never between the loop's look and the rest's.
+- Wrong model: "the state at the start of the wait is the state the caller acted on"; between the two lies whatever the caller did, here a request to the console.
+- Rule: a wait that ends on a change is told what its caller last acted on; it does not sample its own baseline. A test of it changes the state in each gap of the caller: before the action, during it, and during the wait.
+
+## 2026-12-13: a sentence corrected to a second false sentence
+
+- Expected: after the fix-check before, the documents say whom his Answer goes to and when a working runner asks for nothing.
+- Happened: the state file said the Answer goes to "whoever the ticket was last handed to" (it is the chief when the chief had the last turn), and two documents said a full or quiet runner "asks for nothing while it works" beside the paragraph that says it asks for a code review every ten seconds.
+- Wrong model: "a short form of the rule is good enough for the summary"; a summary that drops the exception states another rule.
+- Rule: a sentence that restates a rule elsewhere is checked against the code's own condition, exception included, or it points to the place that states it and says nothing itself.
