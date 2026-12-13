@@ -3,10 +3,19 @@
 {% set tab = "waiting" %}
 {% block title %}What {{ a.requested_by }} asks to do · Sutradhar{% endblock %}
 {% block main %}
-<p class="crumb"><a href="/waiting">Waiting on you</a></p>
+<p class="crumb"><a href="/waiting#approval-{{ a.id }}">Waiting on you</a></p>
 <h1 class="tt">A request of {{ a.requested_by }}</h1>
-<p class="meta">Its card as it stands now, and under it the whole record of what it asks to do.</p>
-{% include "_approval.html" %}
-<h2>The whole record</h2>
+<p class="meta">{{ a.requested_by }} {{ 'wants to' if a.state == 'pending' else 'asked to' }} {{ a.action_type | plain_action }} · asked <time datetime="{{ a.requested_at.isoformat() }}">{{ a.requested_at.strftime("%Y-%m-%d %H:%M") }}</time></p>
+{# what became of it, in words; it is answered on its card, not here #}
+{% if a.state == 'pending' %}
+<p>It waits for your answer{% if a.needed == 2 %} ({{ a.confirmations }} of 2 given){% endif %}. Answer it on its card, on <a href="/waiting#approval-{{ a.id }}">Waiting on you</a> or in the thread of {{ a.requested_by }}.</p>
+{% elif a.state in ('approved', 'used') %}
+<p><b>Approved</b>{% if a.decided_at %} <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}. {{ "The step has run or is running." if a.state == 'used' else "The step runs next." }}{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
+{% elif a.state == 'refused' %}
+<p><b>Refused</b>{% if a.decided_at %} <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}. It will not run.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
+{% else %}
+<p><b>Withdrawn</b>{% if a.decided_at %} <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}. Nothing to answer. {{ a.answer }}</p>
+{% endif %}
+<h2>The whole record of what it asks to do</h2>
 <pre class="file">{{ what | whole }}</pre>
 {% endblock %}

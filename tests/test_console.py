@@ -9263,8 +9263,8 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
         client.post(f"/approval/{alone}", data={"action": "approve", "text": "", "treat": "", "seen_n": n})
     again = client.post(f"/approval/{alone}", data={"action": "approve", "text": "", "treat": "", "seen_n": "1"}, follow_redirects=False)
     assert again.status_code == 303 and again.headers["location"] == f"/approval/{alone}/whole"
-    there = client.get(again.headers["location"]).text       # the request's own page: its card, with what became of it
-    assert f'id="approval-{alone}"' in there and "<b>Approved</b>" in there and "rm -rf site/plain-and-alone" in there
+    there = client.get(again.headers["location"]).text       # the request's own page: what became of it, and nothing to press
+    assert "<b>Approved</b>" in there and "rm -rf site/plain-and-alone" in there and "<form" not in there.split("<main>")[1]
     with console.S.pool.connection() as c:
         assert c.execute("select state, confirmations from approvals where id = %s", (alone,)).fetchone() == {"state": "approved", "confirmations": 2}
     _clear_jobs(console)                                 # the step that approval queued is not left for the tests after
