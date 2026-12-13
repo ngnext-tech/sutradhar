@@ -51,7 +51,13 @@ try {
     if (Get-ScheduledTask -TaskName `$t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName `$t; Start-ScheduledTask -TaskName `$t; "restarted `$t" }
   }
   "switched to `$((git rev-parse HEAD).Trim())"
-} catch { "STOPPED: `$_"; `$failed = `$true } finally {
+} catch {
+  "STOPPED: `$_"; `$failed = `$true
+  if ($(& $q $Ticket)) {     # the runner, at its next start, tells the ticket the switch did not happen
+    @{ ticket = $(& $q $Ticket); stopped = "`$_"; log = $(& $q $log) } | ConvertTo-Json -Compress |
+      Set-Content -Encoding utf8 (Join-Path $(& $q $state) 'switched.json')
+  }
+} finally {
   Unregister-ScheduledTask -TaskName 'Sutradhar switch $short' -Confirm:`$false -ErrorAction SilentlyContinue
   Stop-Transcript | Out-Null
 }

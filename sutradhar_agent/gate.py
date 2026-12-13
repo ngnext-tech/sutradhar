@@ -53,8 +53,9 @@ SHELL = [
                           r"|\b(vercel|netlify)\s+.*--prod\b|\bdocker[\s-]compose\s+(up|down|restart|pull|rm)\b"
                           r"|(^|[;&|\s])(sh|bash|pwsh|powershell)\s+\S*deploy\S*|(^|[;&|\s])\./\S*deploy\S*"
                           r"|(^|[;&|\s])\.\\\S*deploy\S*"
-                          # a switch script run, not named: at a command's start, after & or after an interpreter
-                          r"|(^|[;&|(]\s*|&\s+|\b(sh|bash|pwsh|powershell)(\s+-\S+)*\s+)['\"]?[^\s'\"]*switch(-laptop)?\.(sh|ps1)\b"),
+                          # a switch script run, not named: as a command, through a launcher or an interpreter
+                          r"|(^|[;&|(]\s*|&\s+)(sudo(\s+-\S+)*\s+)?((setsid|nohup|env|exec|time)(\s+-\S+)*\s+)*"
+                          r"((sh|bash|zsh|dash|ksh|pwsh|powershell|\.)(\s+-\S+)*\s+)?['\"]?[^\s'\"]*switch(-laptop)?\.(sh|ps1)\b"),
     ("production.service", r"\bsystemctl\s+(restart|stop|start|reload|enable|disable|mask|kill)\b"
                            r"|\bservice\s+\S+\s+(restart|stop|start)\b|(^|[;&|(]\s*)(sudo\s+)?(reboot|shutdown|poweroff)(\s|$)"
                            r"|\b(Restart|Stop|Start)-Service\b|\b(Restart|Stop)-Computer\b|\bpm2\s+(restart|stop|delete|reload)\b"
@@ -141,8 +142,8 @@ def relative_protected(texts: list[str], cmd: str, cwd: str) -> bool:
     for d in dirs:
         d = os.path.expanduser(d)
         places.append(d if os.path.isabs(d) or re.match(r"[A-Za-z]:", d) else os.path.join(base, d))
-    # words inside quotes in the command are text (a commit message), not paths
-    bare = set(WORD.findall(re.sub(r"\"[^\"]*\"|'[^']*'", " ", cmd)))
+    # a message given with -m or --message is text, not a path; any other word counts, quoted or not
+    bare = set(WORD.findall(re.sub(r"(-m|--message)(\s+|=)(\"[^\"]*\"|'[^']*'|\S+)", " ", cmd)))
     for t in texts:
         for w in WORD.findall(t):
             if w not in bare:

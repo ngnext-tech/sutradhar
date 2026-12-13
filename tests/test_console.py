@@ -7815,7 +7815,9 @@ def test_fixes_of_the_first_review_of_0988(site):
         raise AssertionError("an agent's closing dropped his bound reply")
     except ApiError as e:
         assert e.status == 409 and "would drop it unread" in str(e), e
-    assert {"import", "console", "owner"} <= console.RESERVED_WRITERS
+    for name in ("import", "console", "owner"):     # refused by the route itself, to anyone
+        r = signed(client, remote["helper"], "POST", "/api/agents/new", {"name": name, "title": "x", "brief": "y"})
+        assert r.status_code == 400 and "keeps for itself" in r.text, (name, r.status_code, r.text)
     try:
         helper.event(tid, "ticket.changed", {"set": {"proposal": {"outcome": ["drop"], "reason": "x"}}})
         raise AssertionError("a list was taken as an outcome")
@@ -8058,3 +8060,19 @@ def test_fixes_of_the_second_full_review_of_0988(site, tmp_path):
         j = c.execute("select agent, payload from jobs where ticket_id = %s and state = 'queued'", (t2,)).fetchone()
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert j and j["agent"] == "helper" and "Set reminders." in j["payload"]["instruction"]
+
+
+def test_fixes_of_the_third_full_review_of_0988(site):
+    """The approved step may close its own ticket; a hand-back runs on its agent's machine."""
+    client, console, remote, _ = site
+    helper = Via(client, remote["helper"])
+    tid = "T-7999"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, title="Push it", status="open")})
+        step = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, payload={"instruction": "x", "approval": str(uuid.uuid4())})
+        c.execute("update jobs set state = 'claimed', claimed_at = now(), claimed_by = 'runner-t' where id = %s", (step,))
+    assert helper.event(tid, "ticket.changed", {"set": {"status": "done", "evidence": ["Pushed: abc1234 on origin."]},
+                        "job": str(step)})["seq"]
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")

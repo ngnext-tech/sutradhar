@@ -97,9 +97,13 @@ stopped_note() {      # the restarted runner tells the ticket the switch did not
   mkdir -p "$STATE" 2> /dev/null || true
   printf '{"ticket": "%s", "stopped": "%s", "log": "%s"}\n' "$TICKET" "$(printf %s "$1" | tr -d '"\\')" "$LOGF" \
     > "$STATE/switched.json" 2> /dev/null || true
+  DONE=1
 }
 say() { echo "$(date '+%Y-%m-%d %H:%M:%S %Z') $*"; }
 sql() { (cd / && sudo -n -u postgres psql -At "$DB" -c "$1"); }
+# any stop not already explained leaves a note too, so the ticket always hears how the switch ended
+DONE=0
+trap 'rc=$?; if [ "$rc" -ne 0 ] && [ "$DONE" = 0 ]; then stopped_note "the switch stopped (exit $rc), see its log"; fi' EXIT
 say "switch to $COMMIT from $SOURCE ($REF), ticket ${TICKET:-none}, not counting job ${EXCEPT:-none}"
 cd "$APP"
 test -z "$(git status --porcelain)" || { say "STOPPED: the checkout $APP has changes; nothing done"; exit 4; }
@@ -138,6 +142,7 @@ git merge -q --ff-only "$COMMIT" || back "the fast-forward to $COMMIT failed" 5
 case "$(git rev-parse HEAD)" in "$COMMIT"*) ;; *) back "HEAD is $(git rev-parse HEAD), not $COMMIT" 5 ;; esac
 "$VENV/bin/python" -m sutradhar_db init || {
   # a migration may have applied before one failed: the old version is not started against a changed database
+  stopped_note "a migration failed; the runner stays stopped and the checkout stays at $COMMIT; see the log"
   say "STOPPED: a migration failed; the runner stays stopped and the checkout stays at $COMMIT. The console still runs"
   say "the version before. Fix the migration, or restore the database from $DUMP and move the checkout back to $BEFORE."
   exit 6; }
@@ -157,6 +162,7 @@ while [ $n -lt 60 ]; do
   n=$((n + 1)); sleep 0.5
 done
 if [ "$code" != "200" ]; then
+  stopped_note "the console does not answer after the restart; the runner stays stopped"
   say "STOPPED: the console does not answer 200 after the restart (last: ${code:-nothing}); the runner stays stopped"
   exit 7
 fi

@@ -523,6 +523,8 @@ def test_a_write_to_the_owners_files_by_a_relative_path_is_asked(monkeypatch):
     assert asked("cp -n work/a.md routines/a.md", data) == "protect.rules"
     assert asked("mv draft.md rules/team.md", data) == "protect.rules"
     assert asked("echo x > settings.json", data) == "protect.rules"
+    assert asked('cp work/x.md "routines/x.md"', data) == "protect.rules"       # quoted, still a path
+    assert asked('git commit -m "update routines"', data) is None              # a message, not a path
     assert asked("cd /home/someone/agent-data && cp x.md agents/", "/tmp") == "protect.rules"
     assert asked("cd ../agent-data; tee routines/r.md < x", "/home/someone/work") == "protect.rules"
     # reads, writes elsewhere, and the same names in another folder are not asked

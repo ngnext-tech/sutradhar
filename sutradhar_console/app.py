@@ -941,6 +941,9 @@ def apply_proposal(c: psycopg.Connection, tid: str, seq: int, outcome: str) -> s
     if prop.get("outcome") != outcome or proposal_refused(c, tid, prop):
         return f"{tid}: the proposal is not what your page showed"
     reason = " ".join(str(prop["reason"]).split())
+    agent = worker_of(c, tid) if outcome == "agent" else ""
+    if outcome == "agent" and not agent:
+        return f"{tid}: no agent has worked this ticket and there is no chief, so nobody could take it; answer it instead"
     if outcome != "answer":
         # spent before his decision is written (an answer spends it in its own event, below)
         store.append(c, S.console, tid, "ticket.changed", {"set": {"proposal": {}}, "note": f"Proposal {outcome} approved by him."})
@@ -952,13 +955,11 @@ def apply_proposal(c: psycopg.Connection, tid: str, seq: int, outcome: str) -> s
         store.append(c, S.owner, into, "ticket.note", {"text": f"Merged in from {tid} ({t['title']}), approved by the "
                                                                 f"owner: {reason}"})
     elif outcome == "agent":
-        agent = worker_of(c, tid)
-        if not agent:
-            return f"{tid}: no agent has worked this ticket and there is no chief, so nobody could take it; answer it instead"
         step = str(prop["next_step"])[:1000]
         store.append(c, S.owner, tid, "ticket.changed", {"set": {"status": "open", "waiting_on": "", "next_step": step},
                      "note": f"approved the proposal: hand back to an agent: {reason}"})
-        store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid, payload={
+        store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid,
+                          runner=getattr(profiles.all_profiles().get(agent), "runner", None) or None, payload={
             "instruction": f"The owner approved handing {tid} back to you, with this next step: {step}\nDo it, then "
                            "write the outcome on the ticket."})
     else:
@@ -1017,7 +1018,7 @@ def his_answer_comes_first(c: psycopg.Connection, tid: str, change: dict, p: dic
                         "(ticket_id = %s and payload ? 'answer') or (kind = 'talk' and payload->'bound' @> %s)) "
                         "order by created_at limit 1", (tid, Jsonb([{"id": tid}]))).fetchone()
     step = c.execute("select id from jobs where state in ('queued', 'claimed') and ticket_id = %s and payload ? 'approval' "
-                     "limit 1", (tid,)).fetchone() if status in ("done", "dropped") else None
+                     "and id::text <> %s limit 1", (tid, str(p.get("job") or ""))).fetchone() if status in ("done", "dropped") else None
     if step:
         return (f"{tid}: a step the owner approved waits to run (job {str(step['id'])[:8]}); closing now would leave it "
                 "unrun. Leave the ticket open: the step runs after this job ends.")
@@ -2794,8 +2795,10 @@ def api_agent_new(ctx=Depends(signed)):
     """The chief writes a new agent, on the owner's yes: its profile file and its signing key on this machine,
     registered for the agent's own writes. An agent whose runner is on another machine needs its key made there."""
     who, d = ctx
-    chief = chief_only(who)
     name = str(d.get("name") or "").strip().lower()
+    if name in RESERVED_WRITERS:            # said to anyone, before who may ask: the ledger's own names are never an agent's
+        raise HTTPException(400, f"{name} is a name the ledger keeps for itself")
+    chief = chief_only(who)
     if not profiles.NAME.match(name) or len(name) > 30 or name.startswith("runner-") or name in RESERVED_WRITERS:
         raise HTTPException(400, "a name of lower-case letters, digits and hyphens, at most 30, not runner-... and not "
                                  + ", ".join(sorted(RESERVED_WRITERS)))
@@ -4284,6 +4287,15 @@ def api_claim(ctx=Depends(signed)):
         # review must not hold the one place the review could run in.
         only = "codereview" if isinstance(ctx[1], dict) and ctx[1].get("only") == "codereview" else None
         j = c.execute("select * from claim_next(%s, %s, %s)", (who, max(1, settings.get("per_agent")), only)).fetchone()
+        if j and (j.get("payload") or {}).get("approval") and any(
+                c.execute("select 1 from jobs where id::text = %s and state in ('queued', 'claimed')", (ln[4:],)).fetchone()
+                for ln in (j.get("links") or []) if ln.startswith("job:")):
+            # a step he approved waits for the job it was stopped in to end, also when that job was put back after its
+            # runner restarted (a review of 0.9.88): it goes back, unclaimed, and runs after that job
+            # (held a little, so the job it waits for, older and put back, is the one taken next)
+            c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = attempts - 1, "
+                      "not_before = now() + interval '30 seconds' where id = %s", (j["id"],))
+            return {"job": None}
         if j and (j.get("result") or {}).get("stop_asked"):
             # He stopped it, and it was put back before its runner could end it: it is not started again.
             why = {"error": "stopped by the owner"}

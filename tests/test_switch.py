@@ -94,4 +94,9 @@ def test_starting_a_switch_is_asked_at_the_check():
                       ("PowerShell", r"& C:\work\app\deploy\switch-laptop.ps1 -Commit 0123abcd -Source origin"),
                       ("Bash", "powershell -File C:/work/app/deploy/switch-laptop.ps1 -Commit 0123abcd -Source x")):
         assert (classify(tool, {"command": cmd}) or [None])[0] == "production.deploy", cmd
-    assert classify("Bash", {"command": "cat deploy/switch.sh"}) is None
+    for cmd in ("cat deploy/switch.sh", "git add deploy/switch.sh deploy/switch-laptop.ps1", "cp deploy/switch.sh /tmp/switch.sh",
+                "diff a/switch.sh b/switch.sh", 'git commit -m "fix switch.sh waits"'):
+        assert classify("Bash", {"command": cmd}) is None, cmd                 # named, not run
+    for cmd in ("setsid deploy/switch.sh 0123abcd --source x", "zsh deploy/switch.sh 0123abcd", ". deploy/switch.sh 0123abcd",
+                "sudo -n deploy/switch.sh 0123abcd --source x"):
+        assert (classify("Bash", {"command": cmd}) or [None])[0] == "production.deploy", cmd
