@@ -167,7 +167,7 @@ def _made_up_installation(tmp_path, applies=""):
     stand_in(bins, "curl", "case \"$*\" in *http_code*) printf 200 ;; *) printf '{\"ok\": true}' ;; esac\n")
     stand_in(venv, "python", f'echo "{applies}" >> "{versions}"\n' if applies else "exit 0\n")
     env = {**os.environ, "PATH": f"{bins}{os.pathsep}{os.environ['PATH']}", "NG_NEXT_SUTRADHAR_HOME": str(home),
-           "NG_NEXT_SUTRADHAR_STATE": str(state), "NG_NEXT_SUTRADHAR_HOST": "127.0.0.1"}
+           "NG_NEXT_SUTRADHAR_STATE": str(state), "NG_NEXT_SUTRADHAR_HOST": "127.0.0.1", "NG_NEXT_SUTRADHAR_QUIET_WAIT": "2"}
     return git("rev-parse", "HEAD", cwd=src), src, app, env
 
 
@@ -186,3 +186,58 @@ def test_the_switch_says_which_migrations_this_run_applied(tmp_path):
     r = subprocess.run(["sh", str(SCRIPT), head, "--source", str(src)], capture_output=True, text=True, env=env)
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert "migrations applied by this run: 0003_new (the database is now at 0003_new)" in r.stdout, r.stdout
+
+
+def test_a_runner_takes_no_new_job_while_a_switch_asks_and_says_what_it_runs(tmp_path, monkeypatch):
+    """0.9.89: a switch waits for the jobs of the runner it restarts. The runner reads quiet.json at every poll and
+    takes nothing new while it stands; it says what it runs in running.json. A request whose time is over, or that
+    cannot be read, is removed: a switch that died must not keep a runner idle for ever."""
+    import time
+    quiet, running = tmp_path / runner.QUIET_FILE, tmp_path / runner.RUNNING_FILE
+    assert runner.asked_quiet(tmp_path) is False                                   # nothing asked
+    quiet.write_text(json.dumps({"until": time.time() + 600}), encoding="utf-8-sig")   # as PowerShell 5 writes it
+    assert runner.asked_quiet(tmp_path) is True and quiet.exists()
+    assert runner.asked_quiet(tmp_path, now=time.time() + 601) is False and not quiet.exists()     # its time is over
+    quiet.write_text("not json", encoding="utf-8")
+    assert runner.asked_quiet(tmp_path) is False and not quiet.exists()
+    monkeypatch.setattr(runner, "_RUNNING_SAID", {"what": None, "at": 0.0})
+    assert runner.say_running("runner-x", ["b", "a"], True, tmp_path, now=1000.0) is True
+    assert json.loads(running.read_text(encoding="utf-8")) == {"runner": "runner-x", "jobs": ["a", "b"], "quiet": True, "at": 1000}
+    assert runner.say_running("runner-x", ["a", "b"], True, tmp_path, now=1005.0) is False        # nothing changed, said lately
+    assert runner.say_running("runner-x", ["a", "b"], True, tmp_path, now=1011.0) is True         # said again: it is alive
+    assert runner.say_running("runner-x", ["a"], True, tmp_path, now=1012.0) is True              # a job ended: said at once
+    assert json.loads(running.read_text(encoding="utf-8"))["jobs"] == ["a"]
+
+
+@pytest.mark.skipif(not shutil.which("sh") or not shutil.which("git") or __import__("os").name == "nt",
+                    reason="runs the server's script from end to end: needs a POSIX system with git")
+def test_the_switch_asks_the_runner_to_take_no_new_job_and_takes_the_request_back(tmp_path):
+    """Until 0.9.89 a job claimed between the switch's idle check and the runner's stop was stopped and put back."""
+    import time
+    (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()
+    head, src, app, env = _made_up_installation(tmp_path / "a")
+    state = Path(env["NG_NEXT_SUTRADHAR_STATE"])
+    (state / "running.json").write_text(json.dumps({"runner": "runner-x", "jobs": [], "quiet": True, "at": int(time.time())}),
+                                        encoding="utf-8")
+    r = subprocess.run(["sh", str(SCRIPT), head, "--source", str(src)], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "the runner takes no new job while the switch waits" in r.stdout and not (state / "quiet.json").exists()
+    assert r.stdout.index("takes no new job") < r.stdout.index("idle after")
+    # a runner that says nothing (an older one): said in the log, and the switch goes on as before; a stop takes the request back too
+    head, src, app, env = _made_up_installation(tmp_path / "b")
+    state = Path(env["NG_NEXT_SUTRADHAR_STATE"])
+    r = subprocess.run(["sh", str(SCRIPT), head, "--source", str(src)], capture_output=True, text=True, env=env)
+    assert r.returncode == 0 and "did not answer the request to take no new job" in r.stdout, (r.stdout, r.stderr)
+    (app / "untracked.txt").write_text("x", encoding="utf-8")
+    r = subprocess.run(["sh", str(SCRIPT), head, "--source", str(src)], capture_output=True, text=True, env=env)
+    assert r.returncode == 4 and not (state / "quiet.json").exists()
+
+
+def test_the_windows_switch_waits_for_the_runner_before_it_changes_anything():
+    """The Windows script cannot be run by a test (it registers a scheduled task); its order is read from its text:
+    the request to the runner and the wait come before the fetch, and the request is taken back however it ends."""
+    text = (SCRIPT.parent / "switch-laptop.ps1").read_text(encoding="utf-8")
+    assert "[string]$Except" in text and "[int]$Wait = 1800" in text
+    assert text.index("'quiet.json'") < text.index("Start-Sleep -Seconds 5") < text.index("git fetch -q")
+    assert text.index("} finally {") < text.index("Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path", text.index("} finally {"))
+    assert "does not wait for the runner" not in text

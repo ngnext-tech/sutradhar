@@ -67,6 +67,7 @@ The state of a particular installation (what runs where, since when, what waits 
   - A ticket is not put on the owner's list while its card waits at the check, while work the chief handed on for it is going, or, for work an agent called that ended well, before that caller had `called_work_waits_minutes` to move it on; an approved step of handed work wakes the chief (`docs/INTAKE.md` section 5, `docs/CHIEF.md`).
   - The card is the only ask for every job on its ticket, not only the job that raised it (`docs/INTAKE.md`).
   - The server switch's log names the migrations a run applied, or says none (`docs/INSTALL.md`).
+  - A switch asks the runner of its machine to take no new job and waits for the jobs it runs (`quiet.json`, `running.json`): the Windows script now waits, and the server script no longer loses a job claimed just before the runner stops (`docs/INSTALL.md`, `docs/SURVIVE.md`).
   - A group approval carries out every ticked ticket (no ceiling of 200), an urgent proposed ticket counts as urgent, and a hand-back's next step is never cut (refused over 4,000 characters when proposed) (`docs/CONSOLE.md`).
 ## Known limits
 

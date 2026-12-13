@@ -74,3 +74,7 @@ What follows from running at once:
 - Two jobs at once on one machine share that machine's files. Two agents told to change the same file at the same time are not kept apart.
 - Two chat messages in one thread are treated as connected, so a second message waits for the first one's run to end, however long that is. A long task sent as a single message therefore still holds his next message back; asks split out of a message do not.
 - Unconnected jobs of one agent can work in that agent's own folder at the same time.
+
+## A switch waits for the runner's jobs (0.9.89)
+
+A runner says what it is working on in `running.json` in its state folder (the job ids, whether it has stopped taking new jobs, and when it last said so; written when it changes and every ten seconds). While `quiet.json` stands in that folder with a time still ahead (`{"until": seconds}`), the runner takes no new job; the jobs it runs go on. The two switch scripts write that file before they wait and remove it when they end (`docs/INSTALL.md`, section 10). A request whose time is over, or that cannot be read, is removed by the runner: a switch that died does not keep a runner idle.

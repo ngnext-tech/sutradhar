@@ -21,7 +21,9 @@
 #   NG_NEXT_SUTRADHAR_DB (default sutradhar): the database, checked, dumped and migrated, as the console reads it;
 #   NG_NEXT_SUTRADHAR_PORT (default 8747): where the console answers on this machine;
 #   NG_NEXT_SUTRADHAR_HOST (default: the --host of the console's service, else 127.0.0.1): the address it is asked at;
-#   NG_NEXT_SUTRADHAR_STATE (default ~/.local/state/sutradhar): where the note for the restarted runner is left.
+#   NG_NEXT_SUTRADHAR_STATE (default ~/.local/state/sutradhar): where the note for the restarted runner is left, and
+#     where the runner is asked to take no new job (quiet.json) and says what it runs (running.json);
+#   NG_NEXT_SUTRADHAR_QUIET_WAIT (default 20): seconds the runner is given to answer that request.
 # It needs sudo -n for systemctl (start, stop, restart of the two services) and for psql and pg_dump as postgres.
 set -eu
 COMMIT="${1:-}"
@@ -107,12 +109,28 @@ say() { echo "$(date '+%Y-%m-%d %H:%M:%S %Z') $*"; }
 sql() { (cd / && sudo -n -u postgres psql -At "$DB" -c "$1"); }
 # any stop not already explained leaves a note too, so the ticket always hears how the switch ended
 DONE=0
-trap 'rc=$?; if [ "$rc" -ne 0 ] && [ "$DONE" = 0 ]; then stopped_note "the switch stopped (exit $rc), see its log"; fi' EXIT
+# (and the request to the runner to take no new job, made below, goes with the switch, however it ends)
+trap 'rc=$?; rm -f "$STATE/quiet.json" 2> /dev/null; if [ "$rc" -ne 0 ] && [ "$DONE" = 0 ]; then stopped_note "the switch stopped (exit $rc), see its log"; fi' EXIT
 say "switch to $COMMIT from $SOURCE ($REF), ticket ${TICKET:-none}, not counting job ${EXCEPT:-none}"
 cd "$APP"
 test -z "$(git status --porcelain)" || { say "STOPPED: the checkout $APP has changes; nothing done"; exit 4; }
 BEFORE=$(git rev-parse HEAD)
 say "before: $BEFORE ($(cat VERSION))"
+# The runner on this machine is asked to take no new job while the switch waits and works (0.9.89): quiet.json in the
+# state folder, which a runner of 0.9.89 or later reads at every poll and answers in running.json. Until then a job
+# claimed in the moment between the idle check and the runner's stop was stopped with it and put back.
+mkdir -p "$STATE" 2> /dev/null || true
+printf '{"until": %s}\n' "$(( $(date +%s) + WAIT + 900 ))" > "$STATE/quiet.json" 2> /dev/null || true
+acked=0; n=0
+while [ "$n" -lt "${NG_NEXT_SUTRADHAR_QUIET_WAIT:-20}" ]; do
+  if grep -q '"quiet": true' "$STATE/running.json" 2> /dev/null; then
+    at=$(sed -n 's/.*"at": \([0-9][0-9]*\).*/\1/p' "$STATE/running.json" 2> /dev/null | head -n 1)
+    if [ -n "$at" ] && [ $(( $(date +%s) - at )) -le 30 ]; then acked=1; break; fi
+  fi
+  n=$((n + 2)); sleep 2
+done
+if [ "$acked" = 1 ]; then say "the runner takes no new job while the switch waits"
+else say "the runner did not answer the request to take no new job (older than 0.9.89, or not running): a job it claims just before it is stopped is put back to run again"; fi
 waited=0
 while :; do
   busy=$(sql "select count(*) from sutradhar.jobs where state = 'claimed' and id::text <> '${EXCEPT:-none}'")

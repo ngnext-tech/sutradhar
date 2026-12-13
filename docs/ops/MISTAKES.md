@@ -985,3 +985,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the test let the release clear the mark first (the job ended while the hold was still ahead), so the line at hand-out never mattered in it; a review found it by taking the line out.
 - Wrong model: "the test covers the feature, so it covers each line of it"; two lines did the same thing on different paths, and the test walked only one.
 - Rule: for each line a fix adds, name the path on which only that line acts, test that path, and check the test by taking the line out once.
+
+## 2026-12-13: "idle now" was checked by one program and acted on by another
+
+- Expected: a switch restarts a runner only when it runs nothing.
+- Happened: the server script asked the database whether any job was running and then stopped the runner; a job claimed between the two was stopped and put back. The Windows script had no way to ask at all and did not wait.
+- Wrong model: "check, then act" across two programs; the runner could change the answer after it was read.
+- Rule: when one program must wait for another to be idle, the one that does the work is asked to stop taking more and says so itself; the waiter acts on that answer, and the request carries a time after which it lapses, so a waiter that dies leaves nothing stuck.

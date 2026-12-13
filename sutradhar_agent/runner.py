@@ -1914,6 +1914,54 @@ def report_switch(api, name: str, folder: Path | None = None, only_stopped: bool
     return text
 
 
+QUIET_FILE, RUNNING_FILE = "quiet.json", "running.json"
+RUNNING_EVERY = 10          # seconds: how often the runner says again what it runs, so a reader can tell it is alive
+_RUNNING_SAID: dict = {"what": None, "at": 0.0}
+
+
+def asked_quiet(folder: Path | None = None, now: float | None = None) -> bool:
+    """Whether a switch of this machine has asked the runner to take no new job (0.9.89): the file quiet.json in the
+    state folder, {"until": seconds since 1970}. The jobs already running go on; the switch waits for them. A file whose
+    time is over, or that cannot be read, is removed and counts for nothing: a switch that died must not keep a runner
+    idle for ever."""
+    f = (folder or shipper.state_dir()) / QUIET_FILE
+    try:
+        until = float(json.loads(f.read_text(encoding="utf-8-sig")).get("until") or 0)     # PowerShell 5 writes a mark
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, AttributeError, TypeError):
+        until = 0.0
+    if until > (now if now is not None else time.time()):
+        return True
+    try:
+        f.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return False
+
+
+def say_running(name: str, jobs: list, quiet: bool, folder: Path | None = None, now: float | None = None) -> bool:
+    """What this runner is working on, for a switch of this machine to read (0.9.89): running.json in the state folder,
+    {"runner", "jobs": [ids], "quiet": whether it has stopped taking new jobs, "at": seconds since 1970}. Written when
+    it changes and every few seconds, so a file that is old means no runner is saying anything. Never stops a runner.
+    True when it was written."""
+    now = now if now is not None else time.time()
+    what = (sorted(str(j) for j in jobs), bool(quiet))
+    if _RUNNING_SAID["what"] == what and now - _RUNNING_SAID["at"] < RUNNING_EVERY:
+        return False
+    f = (folder or shipper.state_dir()) / RUNNING_FILE
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f".{RUNNING_FILE}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"runner": name, "jobs": what[0], "quiet": what[1], "at": int(now)}), encoding="utf-8")
+        os.replace(tmp, f)
+    except OSError as e:
+        log(f"what this runner runs could not be written for a switch to read: {e}")
+        return False
+    _RUNNING_SAID.update(what=what, at=now)
+    return True
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", default=os.environ.get("NG_NEXT_SUTRADHAR_RUNNER"), required=not os.environ.get("NG_NEXT_SUTRADHAR_RUNNER"))
@@ -1977,6 +2025,15 @@ def main() -> int:
             report_switch(api, a.name, only_stopped=True)
         for k in [k for k, (t, _, _) in active.items() if not t.is_alive()]:
             del active[k]
+        # A switch of this machine waits for the jobs running here to end: while it asks (quiet.json), no new job is
+        # taken, and what runs is said in running.json for it to read (0.9.89; before, a job claimed in the moment
+        # before the runner was stopped was stopped with it and put back).
+        quiet = not a.once and asked_quiet()
+        if not a.once:
+            say_running(a.name, list(active), quiet)
+        if quiet:
+            time.sleep(min(2.0, max(0.2, poll())))
+            continue
         body = claim_body(told_file)
         if len(active) >= parallel() and not a.once:
             # Every place is taken: one code review may still run beside them (a builder may be waiting for it,
