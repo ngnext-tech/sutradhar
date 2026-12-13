@@ -4288,9 +4288,10 @@ def api_claim(ctx=Depends(signed)):
         # review must not hold the one place the review could run in.
         only = "codereview" if isinstance(ctx[1], dict) and ctx[1].get("only") == "codereview" else None
         # a step held behind its job is let go as soon as that job has ended, however early (Try now, a probe)
-        c.execute("update jobs s set not_before = now() where s.state = 'queued' and s.payload ? 'approval' "
-                  "and s.not_before > now() and exists (select 1 from jobs o where 'job:' || o.id::text = any(s.links) "
-                  "and o.id <> s.id and o.state in ('done', 'failed', 'cancelled'))")
+        # (only a step held back for that reason, marked held_behind: one held for a limit or a window keeps its hold)
+        c.execute("update jobs s set not_before = now(), result = s.result - 'held_behind' where s.state = 'queued' "
+                  "and s.result ? 'held_behind' and s.not_before > now() and exists (select 1 from jobs o where "
+                  "o.id::text = s.result->>'held_behind' and o.state in ('done', 'failed', 'cancelled'))")
         j = c.execute("select * from claim_next(%s, %s, %s)", (who, max(1, settings.get("per_agent")), only)).fetchone()
         if j and (j.get("payload") or {}).get("approval") and any(
                 c.execute("select 1 from jobs where id::text = %s and state in ('queued', 'claimed')", (ln[4:],)).fetchone()
@@ -4301,7 +4302,8 @@ def api_claim(ctx=Depends(signed)):
             first = next(ln[4:] for ln in (j.get("links") or []) if ln.startswith("job:") and ln[4:] != str(j["id"]))
             c.execute("update jobs s set state = 'queued', claimed_by = null, claimed_at = null, attempts = s.attempts - 1, "
                       "not_before = greatest(now(), coalesce((select o.not_before from jobs o where o.id::text = %s), now())) "
-                      "+ interval '30 seconds' where s.id = %s", (first, j["id"]))
+                      "+ interval '30 seconds', result = coalesce(s.result, '{}'::jsonb) || jsonb_build_object('held_behind', %s::text) "
+                      "where s.id = %s", (first, first, j["id"]))
             j = None if only else c.execute("update jobs set state = 'claimed', claimed_by = %s, claimed_at = now(), heartbeat_at = now(), "
                           "attempts = attempts + 1 where id::text = %s and state = 'queued' and not_before <= now() "
                           "and (runner is null or runner = %s) returning *", (who, first, who)).fetchone()

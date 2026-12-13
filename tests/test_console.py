@@ -8137,3 +8137,29 @@ def test_an_approved_step_put_back_runs_again(site):
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert got and got["id"] == str(s1)
+
+
+def test_a_step_held_behind_its_job_is_freed_when_the_job_ends_and_a_limit_hold_is_kept(site):
+    """The release of a held-back step frees only a step held behind its job, as soon as that job ends; a step held for
+    a usage limit keeps its hold (a review of 0.9.88)."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        job = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "x"})
+        behind = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t",
+                                   payload={"instruction": "approved", "approval": str(uuid.uuid4())})
+        limited = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t",
+                                    payload={"instruction": "approved", "approval": str(uuid.uuid4())})
+        c.execute("update jobs set links = array_append(links, %s) where id = any(%s)", (f"job:{job}", [behind, limited]))
+        c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (job,))
+        c.execute("update jobs set not_before = now() + interval '4 hours', result = jsonb_build_object('held_behind', %s::text) "
+                  "where id = %s", (str(job), behind))
+        c.execute("update jobs set not_before = now() + interval '4 hours', result = '{\"held_cli\": \"claude\"}'::jsonb "
+                  "where id = %s", (limited,))
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    with console.S.pool.connection() as c:
+        st = c.execute("select not_before > now() as held from jobs where id = %s", (limited,)).fetchone()["held"]
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert got and got["id"] == str(behind) and st is True
+
