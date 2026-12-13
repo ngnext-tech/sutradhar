@@ -129,7 +129,11 @@ def test_no_answers_until_the_key_is_registered(site):
     r = fetch(client, "T-0007", "answer", "Launch on the tenth")
     assert r.status_code == 409 and "not registered" in r.json()["detail"]
     assert not (root / "state" / "outbox").exists()
-    assert "not registered on the server" in client.get("/waiting").text
+    page = client.get("/waiting").text
+    assert "not registered on the server" in page
+    # The standby draws the console's own row for a ticket (0.9.90: it opens where it stands), without the control to
+    # give a file: it keeps his words until the server is back, and has nowhere to keep a file.
+    assert 'class="card wrow' in page and 'data-ticket="T-0007"' in page and 'type="file"' not in page
 
 
 def test_answer_is_signed_and_queued(site):

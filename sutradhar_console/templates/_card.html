@@ -15,7 +15,7 @@
       <button name="action" value="done" type="submit" class="alt">Already done</button>
       <button name="action" value="drop" type="submit" class="alt">Drop</button>
       <button name="action" value="note" type="submit" class="quiet">Note only</button>
-      {% include "_give.html" %}
+      {% if not standby %}{% include "_give.html" %}{% endif %}{# the standby console keeps words until the server is back; it takes no files #}
     </div>
     <p class="result" role="status" hidden></p>
     <p class="open"><a href="/ticket/{{ r.id }}">Open {{ r.id }} in full</a></p>

@@ -299,6 +299,8 @@
   document.addEventListener("click", function (ev) { var f = givingForm(ev.target); if (f) { giverOf(f); } }, true);
   document.addEventListener("paste", function (ev) {
     var fl = filesOf(ev.clipboardData); if (!fl) { return; }
+    // Words copied from a spreadsheet or a document come with a picture of themselves: he pasted the words.
+    try { if ((ev.clipboardData.getData("text/plain") || "").trim()) { return; } } catch (e) { /* no text to ask for */ }
     var f = givingForm(ev.target) || nearestGiving(); if (!f) { return; }
     ev.preventDefault(); giverOf(f).add(fl);
     if (f.tagName === "FORM" && f.closest("details") && !f.closest("details").open) { f.closest("details").open = true; }
@@ -390,7 +392,8 @@
       return text.indexOf(q) >= 0;
     }
     function wapply() {
-      var q = filter.value.trim().toLowerCase(), rows = wlist ? Array.prototype.slice.call(wlist.querySelectorAll("details.wrow")) : [];
+      // every row of the page: the standby console draws the same rows under a heading per lane, with no bar
+      var q = filter.value.trim().toLowerCase(), rows = Array.prototype.slice.call(document.querySelectorAll("details.wrow"));
       var seen = 0, all = rows.length;
       rows.forEach(function (r) {
         var d = r.dataset, ok = matches(d.text || "", q) && (show === "all" || (show === "urgent" && d.urgent === "1")
@@ -399,7 +402,7 @@
       });
       if (wlist && wsort) {
         var k = keys[wsort.value] || keys.urgent, down = wsort.value === "new";
-        rows.map(function (r) { return { r: r, k: k(r.dataset) }; })
+        rows.filter(function (r) { return r.parentNode === wlist; }).map(function (r) { return { r: r, k: k(r.dataset) }; })
           .sort(function (a, b) { return down ? cmp(b.k, a.k) : cmp(a.k, b.k); })
           .forEach(function (x) { wlist.append(x.r); });
       }
@@ -410,6 +413,11 @@
       if (wappr) { wappr.hidden = !aseen; }
       if (wprop) { wprop.hidden = show !== "all" || !!q; }
       if (wlist) { wlist.hidden = !seen; }
+      document.querySelectorAll("details.lane").forEach(function (d) {
+        if (d.closest("#wproposed") || d.classList.contains("answered")) { return; }
+        var any = d.querySelector("details.wrow:not([hidden])");
+        d.hidden = !any; if (q && any) { d.open = true; }
+      });
       var narrowed = !!q || show !== "all";
       if (shown) { shown.hidden = !narrowed; shown.textContent = "Showing " + (seen + aseen) + " of " + (all + cards.length); }
       if (wnone) { wnone.hidden = !narrowed || seen + aseen > 0; }
