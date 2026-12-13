@@ -3418,6 +3418,7 @@ SETTING_ROWS = {
     "refuse_browser_name": ("Refuse a fetch that gives a browser's name as its own", "choice", ("yes", "no")),
     "questions_answer_first": ("A message of yours with a question mark is answered, not acted on", "choice", ("yes", "no")),
     "answer_starts_work": ("Your answer on a ticket is sent to an agent who acts on it", "choice", ("yes", "no")),
+    "handoff_wakes_chief": ("Work the chief handed on comes back to the chief when it ends", "choice", ("yes", "no")),
     "model_never": ("Models never to use", "text", ""),
     "fast_when": ("The faster, dearer speed", "choice", ("never", "live")),
     "model_catalog_every": ("Check the model catalog against the makers' own pages every", "number", "days"),
@@ -3438,7 +3439,7 @@ SETTING_SECTIONS = (
                               ("When something hangs", ("job_timeout_seconds", "long_job_minutes", "stale_job_minutes", "runner_quiet_seconds")),
                               ("Checking for work", ("poll_seconds",)))),
     ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),
-                        ("Your questions and answers", ("questions_answer_first", "answer_starts_work")),
+                        ("Your questions and answers", ("questions_answer_first", "answer_starts_work", "handoff_wakes_chief")),
                         ("Which model does the work", ("model_never", "fast_when", "model_catalog_every", "window_wait_at")),
                         ("Whether a tool can run now", ("probe_tools", "probe_minutes")))),
     ("permissions", "Permissions", (("What runners may reach", ("blocked_sites", "refuse_browser_name")),
@@ -4289,7 +4290,34 @@ def api_finish(jid: uuid.UUID, ctx=Depends(signed)):
                          "(select 1 from jobs where id = %s and kind = 'routine')", (jid, jid)).rowcount if n == 1 else 0
         if n == 1:      # its ticket hears how it ended, in this transaction; if that cannot be written, the sweep tries again
             bring_back(c, jid, state, d.get("result") or {})
+        if n == 1:
+            handed_back(c, jid, state, d.get("result") or {})
     return {"ok": n == 1, **({"withdrawn": gone} if gone else {})}
+
+
+def handed_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) -> uuid.UUID | None:
+    """Work the chief handed on (sut handoff) has ended: the chief is told in the thread it handed it from, and given a
+    turn there to move it on, so a stage does not wait for the owner or anyone else to notice (0.9.88). Only the first
+    turn of a handed thread, the one the handoff queued, reports back; the setting handoff_wakes_chief turns it off."""
+    if not settings.handoff_wakes_chief():
+        return None
+    j = c.execute("select agent, payload from jobs where id = %s", (jid,)).fetchone()
+    h = (j["payload"] or {}).get("handoff") if j else None
+    if not isinstance(h, dict) or not h.get("by") or not h.get("from"):
+        return None
+    chief, src = str(h["by"]), str(h["from"])
+    m = THREAD_NAME.fullmatch(src)
+    if not m or m.group(1) != chief or chief not in profiles.all_profiles():
+        return None
+    said = " ".join(str(result.get("said") or result.get("error") or "").split())
+    thread = str((j["payload"] or {}).get("thread") or "")
+    text = (f"{j['agent']} has {'finished' if state == 'done' else 'stopped, failed,'} the work you handed on"
+            + (f" ([its thread]({thread_page(thread)}))" if thread else "") + ": " + (said[:3000] or "nothing was said")
+            + "\nMove it on: start the next step, hand it to whoever does it, or tell the owner what waits on him.")
+    msg = store.say(c, S.console, chief, src, text)
+    return store.enqueue_job(c, "console", "talk", agent=chief, runner=profiles.all_profiles()[chief].runner or None,
+                             payload={"thread": src, "message": str(msg["id"]), "handed_back": str(jid)},
+                             job_id=uuid.UUID(str(msg["id"])))
 
 
 @app.get("/api/approvals")

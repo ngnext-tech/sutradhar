@@ -61,6 +61,7 @@ DEFAULTS: dict = {
     # Whether pressing Answer on a ticket also sends his words to an agent who acts on them (the agent that last worked
     # the ticket, else the chief), or only records them.
     "answer_starts_work": "yes",        # "yes" or "no"
+    "handoff_wakes_chief": "yes",       # "yes" or "no": handed work that ends is reported to the chief, who moves it on
     # Which model CLI does Sutradhar's own small jobs (splitting a long message into asks, choosing a
     # folder): "claude", "codex", or "ask", which means the owner has not chosen yet and those jobs are not
     # done: a message is handed to the agent whole. The tool that ran the installation is never assumed.
@@ -213,6 +214,10 @@ def answer_starts_work() -> bool:
     return str(get("answer_starts_work")).strip().lower() not in ("no", "false", "0", "off")
 
 
+def handoff_wakes_chief() -> bool:
+    return str(get("handoff_wakes_chief")).strip().lower() not in ("no", "false", "0", "off")
+
+
 def refuse_browser_name(runner: str = "") -> bool:
     return str(get("refuse_browser_name", runner)).strip().lower() not in ("no", "false", "0", "off")
 
@@ -307,7 +312,7 @@ def parse(key: str, text: str):
         if word not in COPY_ANSWERS + ("ask",):
             raise ValueError("all, none or ask")
         return word
-    if key in ("refuse_browser_name", "questions_answer_first", "answer_starts_work", "probe_tools"):
+    if key in ("refuse_browser_name", "questions_answer_first", "answer_starts_work", "probe_tools", "handoff_wakes_chief"):
         if word not in ("yes", "no"):
             raise ValueError("yes or no")
         return word

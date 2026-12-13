@@ -3320,6 +3320,14 @@ def test_the_chief_stands_first_hands_work_on_in_a_new_thread_and_writes_a_new_a
         assert "Write the release notes for 2.0." in ask and "Handed over by" not in ask
         with console.S.pool.connection() as c:
             assert c.execute("select notes from threads where name = %s", (thread,)).fetchone()["notes"] == "Notes for 2.0 drafted."
+            # The handed work has ended: the chief hears it in the thread it handed from, and gets a turn to move it on
+            # (0.9.88; before, a finished stage waited until someone noticed).
+            back = c.execute("select id, payload from jobs where agent = 'boss' and state = 'queued' "
+                             "and payload->>'handed_back' = %s", (str(job["id"]),)).fetchone()
+            assert back and back["payload"]["thread"] == "agent/boss"
+            line = c.execute("select body from messages where id = %s", (uuid.UUID(back["payload"]["message"]),)).fetchone()["body"]
+            assert "helper has finished the work you handed on" in line and "Drafted." in line and "Move it on" in line
+            c.execute("update jobs set state = 'cancelled' where id = %s", (back["id"],))
 
         # a handoff comes only from the chief, through its own route: a job that claims one is refused
         r = signed(client, remote["helper"], "POST", "/api/jobs", {"agent": "helper", "kind": "talk",

@@ -54,6 +54,8 @@ An agent like the others: a profile in `agents/`, with `chief: true` in its head
    - a turn is queued at once.
 
    A line in each thread links to the other. The agent's first turn starts from those notes, as any thread does that cannot continue a session.
+
+   When that first turn ends, the chief is told in the thread it handed from, with what the agent said, and given a turn there to move the work on: the next step, the next agent, or what waits on the owner (0.9.88; setting `handoff_wakes_chief`). A stage of a larger piece of work does not wait for anyone to notice that the one before it has ended.
 4. **A new agent**, when the owner asks for one:
    - The chief drafts the profile in its reply: name, title, tool, model, machine, folder, rules, and a brief of a few sentences. Then it asks.
    - On his yes it writes the agent:
