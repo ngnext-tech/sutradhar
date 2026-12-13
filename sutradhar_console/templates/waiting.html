@@ -7,11 +7,38 @@
   <h1>Waiting on me</h1>
   <p class="count"><b id="left">{{ total }}</b> to answer{% if urgent %}, {{ urgent|length }} urgent{% endif %}</p>
 </div>
+{% if applied %}<p class="notice" role="status">Done as you approved: {{ applied }}</p>{% endif %}
+{% if skipped %}<p class="notice warn" role="status">Not done: {{ skipped }}</p>{% endif %}
 {% if not total %}<p class="empty">Nothing is waiting on you.</p>{% else %}
 {% if approvals %}
 <section><h2>Approvals</h2>
 {% for a in approvals %}
 {% include "_approval.html" %}
+{% endfor %}
+</section>
+{% endif %}
+{% if groups %}
+<section class="proposed"><h2>Proposed for you</h2>
+<p class="hint">An agent read each ticket and proposes one outcome with its reason. Untick what you want to keep, then approve the group; each ticket is carried out in your name, with the reason in its log.</p>
+{% for key, label, rows in groups %}
+<details class="lane" open>
+  <summary><h2>{{ label }}</h2><b>{{ rows|length }}</b></summary>
+  <form method="post" action="/waiting/approve">
+    <input type="hidden" name="outcome" value="{{ key }}">
+    {% for r in rows %}
+    <article class="card proposal" data-ticket="{{ r.id }}">
+      <label><input type="checkbox" name="pick" value="{{ r.id }}:{{ r.seen }}" checked>
+        <span class="tid">{{ r.id }}</span> {{ r.title }}</label>
+      <p class="needs"><span>Why</span> {{ r.proposal.reason }}</p>
+      {% if r.proposal.merge_into %}<p class="needs"><span>Into</span> <a href="/ticket/{{ r.proposal.merge_into }}">{{ r.proposal.merge_into }}</a></p>{% endif %}
+      {% if r.proposal.next_step %}<p class="needs"><span>Next</span> {{ r.proposal.next_step }}</p>{% endif %}
+      {% if r.proposal.recommendation %}<p class="needs"><span>Recommended</span> {{ r.proposal.recommendation }}</p>{% endif %}
+      <p><a href="/ticket/{{ r.id }}">Open the ticket</a> to answer it yourself instead.</p>
+    </article>
+    {% endfor %}
+    <button type="submit">Approve the ticked ones: {{ label|lower }}</button>
+  </form>
+</details>
 {% endfor %}
 </section>
 {% endif %}

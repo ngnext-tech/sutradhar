@@ -10,6 +10,7 @@ import re
 import time
 import os
 os.environ["NG_NEXT_SUTRADHAR_OFFERED"] = "none"     # the picker reads the catalog, not this machine's CLIs
+import urllib.parse
 import uuid
 import pathlib
 import secrets
@@ -7588,3 +7589,58 @@ def test_a_releases_stages_go_in_order(site):
     assert "Stages" in page and "build: done, commit abc123" in page and "tests: waiting" in page
     put([done[0], {"name": "tests", "state": "done", "shows": "401 passed"}, {"name": "review", "state": "done", "shows": "ship"}],
         status="done", evidence=["Released."])
+
+
+def test_his_waiting_list_can_be_approved_in_groups_of_proposals(site):
+    """0.9.88: an agent proposes an outcome for each ticket waiting on him; the Waiting page shows them by outcome and
+    he approves a whole group at once, or unticks some. Before, the sort came to him as a page he had to copy from."""
+    from sutradhar_agent.client import ApiError
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper = Via(client, remote["helper"])
+    ids = [f"T-98{n}" for n in range(90, 96)]
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        for t in ids:
+            store.append(c, console.S.owner, t, "ticket.created", {"fields": dict(FIELDS, id=t, title=f"Old item {t}",
+                         status="waiting-owner", waiting_on="owner")})
+    props = {ids[0]: {"outcome": "done", "reason": "The tracker runs daily; checked today."},
+             ids[1]: {"outcome": "drop", "reason": "About a venture that is paused."},
+             ids[2]: {"outcome": "drop", "reason": "Overtaken by a newer ticket."},
+             ids[3]: {"outcome": "merge", "reason": "Same work.", "merge_into": ids[5]},
+             ids[4]: {"outcome": "agent", "reason": "Needs no decision.", "next_step": "Set a renewal reminder."}}
+    for t, p in props.items():
+        helper.event(t, "ticket.changed", {"set": {"proposal": p}})
+    for bad, words in (({"outcome": "close"}, "an outcome"), ({"outcome": "drop"}, "says why"),
+                       ({"outcome": "merge", "reason": "x", "merge_into": ids[5]}, "merge_into"),
+                       ({"outcome": "agent", "reason": "x"}, "next_step")):
+        try:
+            helper.event(ids[5], "ticket.changed", {"set": {"proposal": bad}})
+            raise AssertionError(f"accepted: {bad}")
+        except ApiError as e:
+            assert e.status == 400 and words in str(e), e
+    page = client.get("/waiting").text
+    assert "Proposed for you" in page and "Approve the ticked ones: drop" in page and "Same work." in page
+    def seen(t):
+        with console.S.pool.connection() as c:
+            return c.execute("select last_seq from tickets where id = %s", (t,)).fetchone()["last_seq"]
+    # The drop group, with one ticket unticked: only the ticked one is dropped.
+    r = client.post("/waiting/approve", data={"outcome": "drop", "pick": [f"{ids[1]}:{seen(ids[1])}"]})
+    assert r.status_code == 303 and ids[1] in urllib.parse.unquote_plus(r.headers["location"])
+    # A ticket changed after his page showed it is left for him; the others in the group still go.
+    old = seen(ids[0])
+    helper.event(ids[0], "ticket.note", {"text": "One more thing came up."})
+    r = client.post("/waiting/approve", data={"outcome": "done", "pick": [f"{ids[0]}:{old}"]})
+    assert "changed since your page showed it" in urllib.parse.unquote_plus(r.headers["location"])
+    client.post("/waiting/approve", data={"outcome": "merge", "pick": [f"{ids[3]}:{seen(ids[3])}"]})
+    client.post("/waiting/approve", data={"outcome": "agent", "pick": [f"{ids[4]}:{seen(ids[4])}"]})
+    with console.S.pool.connection() as c:
+        st = {r["id"]: (r["status"], r["fields"]) for r in c.execute(
+            "select id, status, fields from tickets where id = any(%s)", (ids,)).fetchall()}
+        into = c.execute("select payload->>'text' as t from events where ticket_id = %s and kind = 'ticket.note' "
+                         "order by seq desc limit 1", (ids[5],)).fetchone()["t"]
+    assert st[ids[1]][0] == "dropped" and "approved the proposal" in st[ids[1]][1]["evidence"][-1]
+    assert st[ids[2]][0] == "waiting-owner" and st[ids[0]][0] == "waiting-owner"
+    assert st[ids[3]][0] == "dropped" and f"merged into {ids[5]}" in st[ids[3]][1]["evidence"][-1]
+    assert f"Merged in from {ids[3]}" in into
+    assert st[ids[4]][0] == "open" and st[ids[4]][1]["next_step"] == "Set a renewal reminder."

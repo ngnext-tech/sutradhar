@@ -20,6 +20,7 @@ import os
 import re
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 
@@ -740,19 +741,50 @@ def waiting(request: Request, _: str = Depends(owner)):
     with S.pool.connection() as c:
         rows = c.execute(
             "select id, title, lane, priority, fields->>'next_step' as needs, last_seq as seen, "
-            "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked "
+            "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked, fields->'proposal' as proposal "
             "from tickets where status = 'waiting-owner' order by lane, id").fetchall()
+        # An agent's proposed outcome for a ticket, shown by outcome so he can approve a whole group (0.9.88)
+        proposed: dict[str, list] = {}
+        for r in rows:
+            p = r["proposal"]
+            if isinstance(p, dict) and p.get("outcome") in PROPOSALS and not proposal_refused(c, r["id"], p):
+                proposed.setdefault(p["outcome"], []).append(r)
+        mine = {r["id"] for g in proposed.values() for r in g}
+        rows_left = [r for r in rows if r["id"] not in mine]
         approvals = c.execute(APPROVAL_ROWS + "where a.state = 'pending' order by a.requested_at").fetchall()
         # What he answered in the last day, here or in a chat, with what became of it: no guessing.
         answered = c.execute(APPROVAL_ROWS + "where a.state in ('approved', 'used', 'refused') "
                              "and a.decided_at >= now() - interval '1 day' order by a.decided_at desc limit 30").fetchall()
-    urgent = [r for r in rows if r["priority"] == "urgent"]
+    urgent = [r for r in rows_left if r["priority"] == "urgent"]
     lanes: dict[str, list] = {}
-    for r in rows:
+    for r in rows_left:
         if r["priority"] != "urgent":
             lanes.setdefault(r["lane"], []).append(r)
+    groups = [(k, PROPOSALS[k], proposed[k]) for k in PROPOSALS if proposed.get(k)]
     return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) + len(approvals),
-                approvals=approvals, answered=answered, back="/waiting")
+                approvals=approvals, answered=answered, back="/waiting", groups=groups,
+                applied=request.query_params.get("applied", ""), skipped=request.query_params.get("skipped", ""))
+
+
+@app.post("/waiting/approve")
+def approve_proposals(outcome: str = Form(...), pick: list[str] = Form([]), _: str = Depends(owner)):
+    """He approved the ticked tickets of one group of proposals on the Waiting page: each is carried out in his name,
+    alone (one that cannot be is named, the others still are). Each tick carries the version of the ticket he saw."""
+    if outcome not in PROPOSALS:
+        raise HTTPException(400, "unknown outcome")
+    done, skipped = [], []
+    for v in pick[:200]:
+        tid, _sep, seq = v.partition(":")
+        if not re.fullmatch(r"T-\d{4,}", tid) or not seq.isdigit():
+            continue
+        with S.pool.connection() as c:
+            try:
+                why = apply_proposal(c, tid, int(seq), outcome)
+            except (HTTPException, psycopg.Error) as err:
+                why = f"{tid}: {getattr(err, 'detail', None) or err}"
+        (skipped if why else done).append(why or tid)
+    q = urllib.parse.urlencode({"applied": ", ".join(done), "skipped": " | ".join(skipped)[:1500]})
+    return RedirectResponse(f"/waiting?{q}", status_code=303)
 
 
 def lock_ticket(c: psycopg.Connection, tid: str) -> None:
@@ -836,6 +868,63 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
     if payload.get("set", {}).get("status") in ("done", "dropped"):
         closed_stops_answers(c, tid)
     return e
+
+
+PROPOSALS = {"done": "Close as done", "drop": "Drop", "merge": "Merge into another ticket",
+             "agent": "Hand back to an agent", "answer": "Take the recommendation"}
+
+
+def proposal_refused(c: psycopg.Connection, tid: str, prop) -> str:
+    """Why a proposed outcome for a ticket waiting on the owner is refused, or "" (0.9.88). An agent that sorts his list
+    proposes one outcome per ticket with its reason; the Waiting page shows them by outcome, and he approves a group or
+    single tickets there. {} takes a proposal back."""
+    if prop == {}:
+        return ""
+    if not isinstance(prop, dict) or prop.get("outcome") not in PROPOSALS:
+        return f"{tid}: a proposal is an object with an outcome: {', '.join(PROPOSALS)}"
+    if not 0 < len(str(prop.get("reason") or "").strip()) <= 1000:
+        return f"{tid}: a proposal says why, in at most 1000 characters (reason)"
+    o = prop["outcome"]
+    if o == "merge":
+        into = str(prop.get("merge_into") or "")
+        if into == tid or not re.fullmatch(r"T-\d{4,}", into) or not c.execute(
+                "select 1 from tickets where id = %s and status not in ('done', 'dropped')", (into,)).fetchone():
+            return f"{tid}: merge_into names another ticket that is not closed"
+    if o == "agent" and not str(prop.get("next_step") or "").strip():
+        return f"{tid}: a hand-back says the agent's next step (next_step)"
+    if o == "answer" and not str(prop.get("recommendation") or "").strip():
+        return f"{tid}: taking the recommendation needs one (recommendation)"
+    return ""
+
+
+def apply_proposal(c: psycopg.Connection, tid: str, seq: int, outcome: str) -> str:
+    """Carry out, in the owner's name, the proposal he approved on the Waiting page for one ticket; "" when done, else
+    why not. Only the proposal he saw: a ticket changed since his page showed it is left for him to read again."""
+    lock_ticket(c, tid)
+    t = c.execute("select title, status, last_seq, fields from tickets where id = %s", (tid,)).fetchone()
+    if not t or t["status"] != "waiting-owner":
+        return f"{tid}: no longer waiting on you"
+    if t["last_seq"] != seq:
+        return f"{tid}: changed since your page showed it; read it again"
+    prop = t["fields"].get("proposal") or {}
+    if prop.get("outcome") != outcome or proposal_refused(c, tid, prop):
+        return f"{tid}: the proposal is not what your page showed"
+    reason = " ".join(str(prop["reason"]).split())
+    if outcome in ("done", "drop"):
+        owner_decision(c, tid, outcome, f"approved the proposal: {reason}")
+    elif outcome == "merge":
+        into = prop["merge_into"]
+        owner_decision(c, tid, "drop", f"approved the proposal: merged into {into}: {reason}")
+        store.append(c, S.owner, into, "ticket.note", {"text": f"Merged in from {tid} ({t['title']}), approved by the "
+                                                                f"owner: {reason}"})
+    elif outcome == "agent":
+        store.append(c, S.owner, tid, "ticket.changed", {"set": {"status": "open", "waiting_on": "",
+                     "next_step": str(prop["next_step"])[:1000]}, "note": f"approved the proposal: hand back to an agent: {reason}"})
+    else:
+        text = f"Yes, as recommended: {prop['recommendation']}"
+        e = owner_decision(c, tid, "answer", text, seen=seq)
+        answer_starts_work(c, tid, e["seq"], text)
+    return ""
 
 
 STAGE_STATES = ("waiting", "done", "failed")
@@ -2126,6 +2215,10 @@ def api_event(ctx=Depends(signed)):
             blocked = review_blocks_closing(c, tid, list(change.get("evidence") or []) + had)
             if blocked:
                 raise HTTPException(400, f"{tid} is not closed: {blocked}")
+        if b.get("kind") == "ticket.changed" and "proposal" in change:
+            bad = proposal_refused(c, tid, change["proposal"])
+            if bad:
+                raise HTTPException(400, bad)
         if b.get("kind") == "ticket.changed" and ("stages" in change or change.get("status") == "done"):
             out_of_order = stages_refused(c, tid, change)
             if out_of_order:

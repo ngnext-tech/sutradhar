@@ -67,7 +67,7 @@ def parse_set(pairs: list[str]) -> dict:
         k, sep, v = p.partition("=")
         if not sep or not k:
             sys.exit(f"needs key=value, got {p!r}")
-        out[k] = json.loads(v) if v[:1] in ('"', "[") else v
+        out[k] = json.loads(v) if v[:1] in ('"', "[", "{") else v
     return out
 
 
