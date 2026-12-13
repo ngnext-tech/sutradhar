@@ -15,9 +15,10 @@
 # fast-forward the checkout to COMMIT from the source, apply the migrations, restart the console, wait for it to
 # answer, then restart the runner. Any failure stops the switch with the checkout and services as they were, except
 # that a failed restart leaves the new checkout in place (the log says so). Paths come from the environment:
-#   SUTRADHAR_HOME (default ~/sutradhar): app/, venv/ and backups/ under it, as docs/INSTALL.md lays them out;
-#   SUTRADHAR_DB (default sutradhar): the database, read and dumped as the postgres user through sudo -n;
-#   SUTRADHAR_PORT (default 8747): where the console answers on this machine.
+#   NG_NEXT_SUTRADHAR_HOME (default ~/sutradhar): app/, venv/ and backups/ under it, as docs/INSTALL.md lays them out;
+#   NG_NEXT_SUTRADHAR_DB (default sutradhar): the database, checked, dumped and migrated, as the console reads it;
+#   NG_NEXT_SUTRADHAR_PORT (default 8747): where the console answers on this machine.
+# It needs sudo -n for systemctl (start, stop, restart of the two services) and for psql and pg_dump as postgres.
 set -eu
 COMMIT="${1:-}"
 [ -n "$COMMIT" ] || { echo "usage: switch.sh COMMIT --source BUNDLE_OR_REMOTE [--ref REF] [--ticket T] [--except JOB] [--wait S] [--detach]" >&2; exit 2; }
@@ -36,9 +37,16 @@ while [ $# -gt 0 ]; do
 done
 case "$COMMIT" in *[!0-9a-f]*|"") echo "COMMIT must be a full or short commit in hex" >&2; exit 2 ;; esac
 [ -n "$SOURCE" ] || { echo "--source is needed (a git bundle or a remote)" >&2; exit 2; }
-case "$TICKET" in ""|T-[0-9]*) ;; *) echo "--ticket must look like T-0001" >&2; exit 2 ;; esac
-HOME_DIR="${SUTRADHAR_HOME:-$HOME/sutradhar}"
-APP="$HOME_DIR/app" VENV="$HOME_DIR/venv" BACKUPS="$HOME_DIR/backups" DB="${SUTRADHAR_DB:-sutradhar}" PORT="${SUTRADHAR_PORT:-8747}"
+case "$TICKET" in ""|T-[0-9][0-9][0-9][0-9]|T-[0-9][0-9][0-9][0-9][0-9]) ;; *) echo "--ticket must look like T-0001" >&2; exit 2 ;; esac
+# the job not counted is a job's id and nothing else: it is put into a query run as postgres
+case "$EXCEPT" in ""|[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+  *) echo "--except must be a job id (a UUID)" >&2; exit 2 ;; esac
+case "$WAIT" in ""|*[!0-9]*) echo "--wait must be a number of seconds" >&2; exit 2 ;; esac
+HOME_DIR="${NG_NEXT_SUTRADHAR_HOME:-$HOME/sutradhar}"
+APP="$HOME_DIR/app" VENV="$HOME_DIR/venv" BACKUPS="$HOME_DIR/backups"
+DB="${NG_NEXT_SUTRADHAR_DB:-sutradhar}" PORT="${NG_NEXT_SUTRADHAR_PORT:-8747}"
+export NG_NEXT_SUTRADHAR_DB="$DB"         # the migration reads the same database the check and the dump read
+umask 077                                  # the dump holds every ticket and message: for this user only
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/sutradhar"
 SHORT=$(printf %.12s "$COMMIT")
 LOGF="$STATE/switch-$SHORT.log"
@@ -83,17 +91,25 @@ while :; do
   sleep 10; waited=$((waited + 10))
 done
 say "idle after ${waited}s"
+# nothing new is claimed while the database is dumped and migrated: the runner stays stopped until the console answers
+sudo -n systemctl stop sutradhar-runner
+back() { say "STOPPED: $1; the checkout goes back to $BEFORE and the runner starts again on it"
+         git reset -q --keep "$BEFORE" 2> /dev/null || true      # --keep refuses to lose any change in the checkout
+         sudo -n systemctl start sutradhar-runner; exit "$2"; }
 mkdir -p "$BACKUPS"
 DUMP="$BACKUPS/before-$SHORT.dump"
 (cd / && sudo -n -u postgres pg_dump -Fc "$DB") > "$DUMP.tmp"
 pg_restore --list "$DUMP.tmp" > /dev/null
 mv "$DUMP.tmp" "$DUMP"
 say "dump: $DUMP, $(stat -c %s "$DUMP") bytes, readable"
-git fetch -q "$SOURCE" "$REF"
-git merge -q --ff-only "$COMMIT" 2> /dev/null || git merge -q --ff-only FETCH_HEAD
-case "$(git rev-parse HEAD)" in "$COMMIT"*) ;; *)
-  say "STOPPED: HEAD is $(git rev-parse HEAD), not $COMMIT; moving back to $BEFORE"; git reset -q --hard "$BEFORE"; exit 5 ;; esac
-"$VENV/bin/python" -m sutradhar_db init
+git fetch -q "$SOURCE" "$REF" || back "the fetch from $SOURCE failed" 5
+# only the exact commit, reached by fast-forward: never a reset, so nothing in the checkout can be lost
+git merge-base --is-ancestor HEAD "$COMMIT" 2> /dev/null || back "$COMMIT is not a fast-forward of $BEFORE" 5
+git merge -q --ff-only "$COMMIT" || back "the fast-forward to $COMMIT failed" 5
+case "$(git rev-parse HEAD)" in "$COMMIT"*) ;; *) back "HEAD is $(git rev-parse HEAD), not $COMMIT" 5 ;; esac
+"$VENV/bin/python" -m sutradhar_db init || {
+  say "STOPPED: the migration failed; the services keep running the version before, the checkout goes back"
+  git reset -q --keep "$BEFORE" 2> /dev/null; sudo -n systemctl start sutradhar-runner; exit 6; }
 say "migrations applied: $(sql 'select max(version) from sutradhar.schema_migrations')"
 if [ -n "$TICKET" ]; then
   # read by the runner when it starts again: it writes to the ticket what it came back on
@@ -101,8 +117,21 @@ if [ -n "$TICKET" ]; then
     "$TICKET" "$(git rev-parse HEAD)" "$BEFORE" "$LOGF" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STATE/switched.json"
 fi
 sudo -n systemctl restart sutradhar-console
-n=0; until curl -s -o /dev/null http://127.0.0.1:$PORT/api/health || [ $n -ge 60 ]; do n=$((n + 1)); sleep 0.5; done
-say "console: $(curl -s http://127.0.0.1:$PORT/api/health || echo 'NOT ANSWERING')"
-sudo -n systemctl restart sutradhar-runner
-say "switched: HEAD $(git rev-parse HEAD), VERSION $(cat VERSION); $(systemctl is-active sutradhar-console sutradhar-runner | tr '\n' ' ')"
+n=0; code=""
+while [ $n -lt 60 ]; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/health" || true)
+  [ "$code" = "200" ] && break
+  n=$((n + 1)); sleep 0.5
+done
+if [ "$code" != "200" ]; then
+  say "STOPPED: the console does not answer 200 after the restart (last: ${code:-nothing}); the runner stays stopped"
+  exit 7
+fi
+say "console: $(curl -s "http://127.0.0.1:$PORT/api/health")"
+sudo -n systemctl start sutradhar-runner
+for svc in sutradhar-console sutradhar-runner; do
+  st=$(systemctl is-active "$svc" || true)
+  [ "$st" = "active" ] || { say "STOPPED: $svc is $st after the switch"; exit 8; }
+done
+say "switched: HEAD $(git rev-parse HEAD), VERSION $(cat VERSION); both services active"
 rm -f .git/FETCH_HEAD

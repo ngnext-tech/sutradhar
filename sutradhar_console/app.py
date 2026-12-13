@@ -4142,10 +4142,10 @@ def api_reminder_cancel(jid: uuid.UUID, ctx=Depends(signed)):
 def api_model_runs_today(name: str, job: str = "", ctx=Depends(signed)):
     start = dt.datetime.now(routines.zone()).replace(hour=0, minute=0, second=0, microsecond=0)
     with S.pool.connection() as c:
-        # model runs started today, whatever day their job was queued (a held one that resumes today counts today)
+        # model runs started today, whatever day their job was queued (a held one that resumes today counts today),
+        # this job's own earlier attempts included: it asks before its next model starts, so none of its runs is new
         n = c.execute("select count(*) as n from runs r join jobs j on j.id = r.job_id where j.kind = 'routine' "
-                      "and j.payload->>'routine' = %s and r.started_at >= %s and j.id::text <> %s",
-                      (name, start, job)).fetchone()["n"]
+                      "and j.payload->>'routine' = %s and r.started_at >= %s", (name, start)).fetchone()["n"]
     return {"count": n}
 
 

@@ -48,13 +48,16 @@ def test_the_restarted_runner_writes_what_it_came_back_on_to_the_ticket(tmp_path
 def test_the_switch_script_parses_and_refuses_bad_arguments():
     assert subprocess.run(["sh", "-n", str(SCRIPT)]).returncode == 0
     for args in ([], ["not-hex", "--source", "x"], ["0123abcd"], ["0123abcd", "--source", "x", "--ticket", "../x"],
-                 ["0123abcd", "--source", "x", "--bogus"]):
+                 ["0123abcd", "--source", "x", "--bogus"], ["0123abcd", "--source", "x", "--except", "x' or '1'='1"],
+                 ["0123abcd", "--source", "x", "--wait", "1;rm"]):
         r = subprocess.run(["sh", str(SCRIPT), *args], capture_output=True, text=True)
         assert r.returncode == 2, (args, r.stdout, r.stderr)
     text = SCRIPT.read_text(encoding="utf-8")
     # it waits for every other job, dumps and checks the dump before it moves anything, and restarts the console first
-    assert text.index("pg_restore --list") < text.index("git fetch") < text.index("restart sutradhar-console") \
-        < text.index("restart sutradhar-runner")
+    assert text.index("stop sutradhar-runner") < text.index("pg_restore --list") < text.index("git fetch") \
+        < text.index("restart sutradhar-console") < text.index("start sutradhar-runner", text.index("restart sutradhar-console"))
+    # never a hard reset (a change in the checkout would be lost), and a dump only this user reads
+    assert "reset -q --hard" not in text and "umask 077" in text and 'http_code' in text
 
 
 def test_his_later_words_in_a_jobs_ticket_log_are_marked_not_its_own(monkeypatch):
@@ -75,3 +78,15 @@ def test_his_later_words_in_a_jobs_ticket_log_are_marked_not_its_own(monkeypatch
     line = lambda words: next(ln for ln in text.splitlines() if words in ln)
     assert "not for this job to act on" in line("delete the old one")
     assert "not for this job to act on" not in line("Fix the form.") and "not for this job" not in line("Noted.")
+
+
+def test_starting_a_switch_is_asked_at_the_check():
+    """A switch changes and restarts a machine: the check asks for it however it is started (a review of 0.9.88)."""
+    from sutradhar_agent.gate import classify
+    for tool, cmd in (("Bash", "sh deploy/switch.sh 0123abcd --source /tmp/b.bundle --detach"),
+                      ("Bash", "/home/someone/sutradhar/app/deploy/switch.sh 0123abcd --source origin"),
+                      ("PowerShell", r".\deploy\switch-laptop.ps1 -Commit 0123abcd -Source C:\b.bundle"),
+                      ("PowerShell", r"& C:\work\app\deploy\switch-laptop.ps1 -Commit 0123abcd -Source origin"),
+                      ("Bash", "powershell -File C:/work/app/deploy/switch-laptop.ps1 -Commit 0123abcd -Source x")):
+        assert (classify(tool, {"command": cmd}) or [None])[0] == "production.deploy", cmd
+    assert classify("Bash", {"command": "cat deploy/switch.sh"}) is None

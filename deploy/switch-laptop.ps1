@@ -10,6 +10,8 @@
 # The one-shot task: fast-forwards the checkout (it must be clean) to the commit, refusing anything else; leaves a note
 # for the runner, which writes to the ticket what it came back on; stops and starts the tasks "Sutradhar runner" and
 # "Sutradhar standby" (the standby only if it is registered); removes itself. Its log is in the state folder.
+# It does not wait for the runner's jobs to end: a job running at that minute is stopped with the runner and put back
+# to run again (known limit, to be lifted in a later release). Start it when nothing runs on this machine.
 param([Parameter(Mandatory)][string]$Commit, [Parameter(Mandatory)][string]$Source, [string]$Ref = "main",
       [string]$Ticket = "", [string]$Repo = (Split-Path -Parent $PSScriptRoot))
 $ErrorActionPreference = "Stop"
@@ -29,8 +31,12 @@ try {
   if (git status --porcelain) { throw 'the checkout has changes; nothing done' }
   `$before = (git rev-parse HEAD).Trim()
   git fetch -q $(& $q $Source) $(& $q $Ref)
+  if (`$LASTEXITCODE -ne 0) { throw 'the fetch from the source failed; nothing changed' }
+  git merge-base --is-ancestor HEAD $(& $q $Commit)
+  if (`$LASTEXITCODE -ne 0) { throw 'the commit is not a fast-forward of the checkout; nothing changed' }
   git merge -q --ff-only $(& $q $Commit)
-  if (-not (git rev-parse HEAD).Trim().StartsWith($(& $q $Commit))) { git reset -q --hard `$before; throw 'not at the commit; moved back' }
+  if (`$LASTEXITCODE -ne 0) { throw 'the fast-forward failed; nothing changed' }
+  if (-not (git rev-parse HEAD).Trim().StartsWith($(& $q $Commit))) { git reset -q --keep `$before; throw 'not at the commit; moved back' }
   if ($(& $q $Ticket)) {
     @{ ticket = $(& $q $Ticket); commit = (git rev-parse HEAD).Trim(); before = `$before; log = $(& $q $log);
        at = (Get-Date).ToUniversalTime().ToString('s') + 'Z' } | ConvertTo-Json -Compress |
