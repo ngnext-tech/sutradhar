@@ -3,7 +3,9 @@
 
 """Tests for the standby console. No database: it works from files, as on the laptop."""
 import base64
+import hashlib
 import json
+import re
 import os
 import time
 import uuid
@@ -250,11 +252,24 @@ def test_one_submission_sent_again_is_one_signed_write(site):
     files = sorted((root / "state" / "outbox").glob("*.json"))
     assert len(files) == 1
     body = json.loads(json.loads(files[0].read_text(encoding="utf-8"))["envelope"]["body"])
-    assert body["id"] == str(uuid.uuid5(standby.STANDBY_WRITES, "T-0007:" + "a" * 32)) and body["payload"]["sub"] == "a" * 32
+    made = lambda sub, action, text: f"{sub}-" + hashlib.sha256(f"{action}\n{text}".encode()).hexdigest()[:16]
+    sub_a = made("a" * 32, "answer", "Launch on the tenth")
+    assert body["id"] == str(uuid.uuid5(standby.STANDBY_WRITES, "T-0007:" + sub_a)) and body["payload"]["sub"] == sub_a
     files[0].unlink()                                       # sent, and gone from the outbox: pressed again still adds nothing
     assert press("a" * 32).status_code == 200 and not list((root / "state" / "outbox").glob("*.json"))
     assert press("b" * 32, "Another answer").status_code == 200                   # a new submission is a new write
     assert len(list((root / "state" / "outbox").glob("*.json"))) == 1
+    # 0.9.88: the page itself carries the submission id, so with the script off a form sent again is one write too;
+    # the same form sent with other words is a new write.
+    page = client.get("/ticket/T-0007").text
+    sub = re.search(r'name="sub" value="([0-9a-f-]{36})"', page).group(1)
+    for f in (root / "state" / "outbox").glob("*.json"):
+        f.unlink()
+    plain = lambda text: client.post("/ticket/T-0007/answer", data={"action": "answer", "text": text, "seen": "7", "sub": sub})
+    assert plain("Launch on the eleventh").status_code == 303 and plain("Launch on the eleventh").status_code == 303
+    assert len(list((root / "state" / "outbox").glob("*.json"))) == 1
+    assert plain("Launch on the twelfth").status_code == 303
+    assert len(list((root / "state" / "outbox").glob("*.json"))) == 2
 
 def test_a_submission_whose_write_failed_is_kept_when_sent_again(site, monkeypatch):
     """The standby wrote the submission's key before its write: with the disk nearly full the small key was kept and
@@ -285,7 +300,8 @@ def test_a_submission_whose_write_failed_is_kept_when_sent_again(site, monkeypat
     files = list(box.glob("*.json"))
     assert len(files) == 1
     body = json.loads(json.loads(files[0].read_text(encoding="utf-8"))["envelope"]["body"])
-    assert body["id"] == str(uuid.uuid5(standby.STANDBY_WRITES, "T-0007:" + "c" * 32))
+    sub_c = f"{'c' * 32}-" + hashlib.sha256("answer\nLaunch on the tenth".encode()).hexdigest()[:16]
+    assert body["id"] == str(uuid.uuid5(standby.STANDBY_WRITES, "T-0007:" + sub_c))
 
 
 def test_an_answer_names_the_queued_writes_its_page_showed(site):

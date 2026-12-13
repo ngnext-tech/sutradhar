@@ -68,6 +68,7 @@ SERVER = dict(host="127.0.0.1", log_config=None, access_log=False, proxy_headers
 
 templates = Jinja2Templates(directory=HERE / "templates")
 templates.env.globals["made"] = about.foot
+templates.env.globals["new_sub"] = lambda: str(uuid.uuid4())     # a submission id made with the page (0.9.88)
 templates.env.filters["machine_words"] = about.machine_words      # base.html names machines without "runner-"
 
 
@@ -331,7 +332,9 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
     t = tickets().get(tid)
     if not t:
         raise HTTPException(404, "that ticket is not in the working copy")
-    return page(request, "standby_ticket.html", t=t, tid=tid)
+    # The form carries its submission id from the page itself, so an Answer sent again after a lost response is one
+    # write even with the page's script off (0.9.88); the script, when it runs, sends its own.
+    return page(request, "standby_ticket.html", t=t, tid=tid, sub=str(uuid.uuid4()))
 
 
 def stale_code() -> str:
@@ -379,6 +382,9 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
             payload["seen_writes"] = ids        # the queued writes of others his page showed applied
     w = owner_key()
     if SUBMISSION.fullmatch(sub or ""):
+        # the same submission is the same action and words: a form sent again with other words is a new write
+        h = hashlib.sha256(f"{action}\n{text.strip()}".encode("utf-8")).hexdigest()[:16]
+        sub = f"{sub[:47]}-{h}"
         # One submission of the form, one signed write, whatever is retried: the page sends the same id again when
         # its response was lost, and a second write signed now (a new id, a new time) would start the work twice.
         # Its id is the submission's own, and the first one made is the one kept and sent.

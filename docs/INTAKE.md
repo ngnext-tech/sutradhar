@@ -96,10 +96,7 @@ and only for an agent's tool calls. It sees the data folder and a working copy w
 or a script that writes there without naming the path (`docs/GATE.md`, limits).
 
 The same submission sent again (its response lost, the button pressed twice) starts nothing, on either console, while
-the page's script runs; on the standby it is then one signed write, whatever is retried. <!-- limit:plain-forms --> With the script off (known
-limit, to be lifted in a later release) the forms carry no submission id, on either console: the same form sent again after a
-lost response is a second write, and can start a second job (on the main console, once the first job has ended with the
-ticket still open; on the standby at any time, since each send is a write of its own). Answers he gives before any of them started go in one job when they are of the same kind (0.9.87): go-aheads with
+the page's script runs; on the standby it is then one signed write, whatever is retried. Since 0.9.88 the forms carry a submission id made with the page, so the same holds with the script off; the same form sent with other words is a new answer. Answers he gives before any of them started go in one job when they are of the same kind (0.9.87): go-aheads with
 go-aheads, questions with questions, each in his own words. A go-ahead job stands only while nobody else has changed
 the ticket since the earliest of its answers, so an approval is never carried past a change he did not read; a
 waiting go-ahead that someone else's change has already made stale is set aside (with a note) when he answers again,

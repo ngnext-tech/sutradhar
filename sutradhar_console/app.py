@@ -49,6 +49,8 @@ COOKIE = "sutradhar_session"
 
 templates = Jinja2Templates(directory=HERE / "templates")
 templates.env.globals["made"] = about.foot      # the foot of every page: what this is, who makes it, where its source is
+# a submission id made with the page, so a form sent again with the page's script off is one write (0.9.88)
+templates.env.globals["new_sub"] = lambda: str(uuid.uuid4())
 
 
 class State:
@@ -1452,6 +1454,9 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
     sent = {}
     with S.pool.connection() as c:      # his answer and the work it starts are stored together, or neither is
         try:
+            if SUBMISSION.fullmatch(sub or ""):
+                # the same submission is the same action and words: the same form sent with other words is new
+                sub = f"{sub[:47]}-" + hashlib.sha256(f"{action}\n{text.strip()}".encode("utf-8")).hexdigest()[:16]
             # A form with a submission id says itself whether it was sent before; the words are compared only
             # for a form without one (a page from before 0.9.84): the same "Yes" to a new question is a new answer.
             again = (resubmitted(c, tid, sub) or (None if SUBMISSION.fullmatch(sub or "") else repeated_answer(c, tid, text))
