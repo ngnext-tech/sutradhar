@@ -153,6 +153,23 @@ Why: an answer used to set the ticket to open with "Act on the owner's answer" a
 his list and nobody worked it; and a job that did the work but said so only in a chat left its ticket waiting on him
 for days.
 
+## 6. His answer is never dropped or asked again (0.9.88)
+
+On 13 Dec 2026 a run closed a ticket while his "Keep both" waited, and the console cancelled that answer unread; a later
+run then put the closed ticket back in his hands with a question already overtaken, and he had to answer again. Since
+0.9.88 the ledger refuses an agent's change (`sut set`) when it would do either:
+
+- **Closing** (`done`, `dropped`) while an answer of his waits to be acted on: that job runs next instead. His own
+  Already done and Drop still set his waiting answer aside, as before: they are his later word.
+- **Asking him** (`waiting-owner`) while an answer of his waits: it is acted on next, so he is not asked again.
+- **Asking him on a closed ticket**: only on purpose, with `--reopen` and the reason in the note.
+- **Asking him when he answered after the job started**: the job reads that answer first; if he must still be asked,
+  it says why and repeats with `--read N`, the number of his latest answer. `sut set` sends the job's id so the
+  ledger can tell.
+
+An action he approves at the check before commands, asked by a job that is still running, waits for that job to end and
+is then carried out in its session (`docs/GATE.md`), so two runs never act on one ticket at once.
+
 ## Limits
 
 - An answer goes to the agent that last worked the ticket, which may not be the best one for what he now asks. He can

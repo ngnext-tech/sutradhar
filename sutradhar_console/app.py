@@ -838,6 +838,38 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
     return e
 
 
+def his_answer_comes_first(c: psycopg.Connection, tid: str, change: dict, p: dict) -> str:
+    """Why an agent's change to a ticket is refused, or "": his answers come before it (0.9.88; on 13 Dec 2026 a
+    closing cancelled his "Keep both" before any job read it, and a later run put the closed ticket back in his hands
+    with a question already overtaken, so he was asked again).
+    - Closing (done, dropped) while an answer of his waits to be acted on: that work would be cancelled unread.
+    - Asking him (waiting-owner) while an answer of his waits: it is about to be acted on; he is not asked again.
+    - Asking him on a ticket that is closed: only on purpose (reopen), never as a side effect of a stale run.
+    - Asking him when he answered after this job started, unless the job says it read that answer (read = its number)."""
+    status = change.get("status")
+    waiting = c.execute("select id from jobs where state = 'queued' and created_by = 'owner' and ticket_id = %s "
+                        "and payload ? 'answer' order by created_at limit 1", (tid,)).fetchone()
+    if waiting:
+        return (f"{tid}: an answer of the owner's waits to be acted on (job {str(waiting['id'])[:8]}); "
+                + ("closing now would drop it unread. Leave the ticket as it is: that job acts on his answer next."
+                   if status in ("done", "dropped") else "it is acted on next, so he is not asked again. Add a note instead."))
+    if status != "waiting-owner":
+        return ""
+    t = c.execute("select status from tickets where id = %s", (tid,)).fetchone()
+    if t and t["status"] in ("done", "dropped") and not p.get("reopen"):
+        return (f"{tid} is {t['status']}: it is not put back in the owner's hands as a side effect. Add a note; if he "
+                "must decide again, say why in the note and repeat with --reopen.")
+    job = str(p.get("job") or "")
+    started = c.execute("select claimed_at from jobs where id::text = %s", (job,)).fetchone() if job else None
+    if started and started["claimed_at"]:
+        last = c.execute("select max(seq) as n from events where ticket_id = %s and writer = %s and kind = 'ticket.changed' "
+                         "and payload->>'via' = 'answer' and at > %s", (tid, S.owner.name, started["claimed_at"])).fetchone()["n"]
+        if last and int(p.get("read") or 0) < last:
+            return (f"{tid}: the owner answered at #{last}, after this job started. Read it (sut ticket {tid}) and act on "
+                    f"it; if he must still be asked, say why in the note and repeat with --read {last}.")
+    return ""
+
+
 def closed_stops_answers(c: psycopg.Connection, tid: str | None = None) -> int:
     """A ticket closed (Already done, Drop, or anyone's signed closing) while the job his Answer started has not
     begun: that job is cancelled, and the ticket says so. It would otherwise start later, on a ticket he has closed,
@@ -2065,6 +2097,12 @@ def api_event(ctx=Depends(signed)):
             blocked = review_blocks_closing(c, tid, list(change.get("evidence") or []) + had)
             if blocked:
                 raise HTTPException(400, f"{tid} is not closed: {blocked}")
+        if b.get("kind") == "ticket.changed" and writer not in ("owner", "import", "console", "") and (
+                change.get("status") in ("done", "dropped", "waiting-owner")):
+            lock_ticket(c, tid)
+            refused = his_answer_comes_first(c, tid, change, p)
+            if refused:
+                raise HTTPException(409, refused)
         try:
             answered = writer == "owner" and b.get("kind") == "ticket.changed" and p.get("via") == "answer"
             replay = False
@@ -4665,8 +4703,8 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                 # goes to the front. It is carried out in the stopped job's own session, on the
                 # machine that holds it, so the agent has its context. If that job is still
                 # running, the step waits until it ends and is never run beside it: two runs on
-                # one ticket at once act on a stale view of each other's work (T-0179 and T-0066,
-                # 13 Dec 2026: five runs on one answer; an approved edit failed because the asking
+                # one ticket at once act on a stale view of each other's work (13 Dec 2026:
+                # five runs on one answer; an approved edit failed because the asking
                 # job was rewriting the same file). Only a stopped interactive session, which may
                 # stay open for hours, still has its step run beside it.
                 running = j["state"] == "claimed"
@@ -4683,7 +4721,9 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                                    "agent. This run has write access for this step. Carry out exactly that action now, "
                                    "unchanged (it will pass the check once), then report what happened. If what it "
                                    "acts on has changed since you were stopped (your session shows what you did after), "
-                                   "do not run it: say what changed, and ask again with the action as it now stands.",
+                                   "do not run it: say what changed, and ask again with the action as it now stands."
+                                   + ("" if j["ticket_id"] else " If this finishes work recorded on a ticket, write what "
+                                      "happened on that ticket (sut note), so he is never asked about work already done."),
                     "reply_thread": p.get("thread") or p.get("reply_thread") or f"agent/{j['agent']}",
                     "approval": str(aid), **how,
                     # the tool the stopped job ran on: its session is that tool's, and a choice beside Send or a

@@ -278,6 +278,8 @@ def main() -> int:
     p = sub.add_parser("note"); p.add_argument("id"); p.add_argument("text")
     p = sub.add_parser("set"); p.add_argument("id"); p.add_argument("pairs", nargs="+"); p.add_argument("--note", default="")
     p.add_argument("--looked", action="store_true", help="you read what the lookup showed and it does not answer the question")
+    p.add_argument("--read", type=int, default=0, help="the number of the owner's latest answer you have read and acted on")
+    p.add_argument("--reopen", action="store_true", help="put a closed ticket back in the owner's hands, on purpose")
     p = sub.add_parser("lookup"); p.add_argument("words")
     p = sub.add_parser("search"); p.add_argument("words", nargs="?", default=""); p.add_argument("--open", default="")
     p.add_argument("--in", dest="where", default="all"); p.add_argument("--since", default=""); p.add_argument("--until", default="")
@@ -428,6 +430,13 @@ def main() -> int:
                     else f"(Searched before asking: {terms}. Nothing on record.)" if terms else "")
             if a.note:
                 payload["note"] = a.note
+            # who changes it, so the ledger can tell whether his answers came after this job started (0.9.88)
+            if os.environ.get("NG_NEXT_SUTRADHAR_JOB"):
+                payload["job"] = os.environ["NG_NEXT_SUTRADHAR_JOB"]
+            if a.read:
+                payload["read"] = a.read
+            if a.reopen:
+                payload["reopen"] = True
             e = api.event(a.id, "ticket.changed", payload)
             print(queued() if e.get("queued") else f"{e['ticket']} #{e['seq']} changed by {e['writer']}")
         elif a.cmd == "new":

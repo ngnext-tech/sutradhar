@@ -833,7 +833,7 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
 
     # 3. Answered again on "Waiting on me" (a return address that is not a thread is not followed):
     #    both places say approved, and the step is queued at the front. It never runs beside the job it was
-    #    stopped in (T-0179, 13 Dec 2026: five runs on one answer acted on a stale view of each other's work):
+    #    stopped in (13 Dec 2026: five runs on one answer acted on a stale view of each other's work):
     #    it waits until that job ends and is then carried out in that job's own session.
     r = answer(one, "approve", "//elsewhere.example/talk/x", "yes, that folder")
     assert r.headers["location"] == "/waiting"
@@ -5808,10 +5808,18 @@ def test_closing_a_ticket_stops_the_job_his_answer_started(site):
         assert r.status_code == 200, r.text
         assert state(jid) == "cancelled" and f"will not: the ticket is {word}" in last_note()
         assert api.call("POST", "/api/jobs/claim")["job"] is None              # the runner back: nothing starts
-    # An agent's signed closing stops it too.
+    # An agent's signed closing does not: it is refused while his answer waits, which is acted on next (0.9.88:
+    # on 13 Dec a closing cancelled his "Keep both" unread, and he had to answer again).
+    from sutradhar_agent.client import ApiError
     jid = answer()
-    helper.event("T-0873", "ticket.changed", {"set": {"status": "dropped"}, "note": "superseded by T-0874"})
-    assert state(jid) == "cancelled"
+    try:
+        helper.event("T-0873", "ticket.changed", {"set": {"status": "dropped"}, "note": "superseded by T-0874"})
+        raise AssertionError("an agent's closing dropped his answer")
+    except ApiError as e:
+        assert e.status == 409 and "would drop it unread" in str(e), e
+    assert state(jid) == "queued"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = %s", (uuid.UUID(jid),))
     # A closing the console did not see as it happened: the claim hands nothing out, and the sweep stops it.
     jid = answer()
     with console.S.pool.connection() as c:
@@ -7464,3 +7472,71 @@ def test_work_held_under_its_model_for_an_account_wide_limit_starts_when_the_acc
             "select id, not_before <= now() + interval '1 second' as now_ from jobs where id = any(%s)", (jobs,)).fetchall()}
         c.execute("update jobs set state = 'cancelled' where id = any(%s)", (jobs,))
     assert due[str(jobs[0])] is True and due[str(jobs[1])] is False, due     # Opus's job starts; Fable's waits for Fable
+
+
+def test_his_answer_is_never_dropped_by_a_closing_or_asked_again(site):
+    """0.9.88. On 13 Dec 2026 a run closed the ticket while his "Keep both" waited, and
+    the console cancelled it unread; a later run then put the closed ticket back in his hands with an overtaken
+    question, and he had to answer again. An agent's closing or asking is now refused while his answer waits, a
+    closed ticket goes back to him only on purpose, and a job that started before his answer must have read it."""
+    from sutradhar_agent.client import ApiError
+    client, console, remote, _ = site
+    fetch = {"X-Requested-With": "fetch"}
+    client.post("/login", data={"password": "a long password"})
+    helper = Via(client, remote["helper"])
+    tid = "T-9881"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, title="Set a daily disk check")})
+        first = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, runner="runner-t", payload={"instruction": "look"})
+        c.execute("update jobs set state = 'claimed', claimed_at = now() - interval '5 minutes' where id = %s", (first,))
+        store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner"}})
+
+    def change(status, **extra):
+        return helper.event(tid, "ticket.changed", {
+            "set": {"status": status, **({"evidence": ["The check runs daily at 09:00; the file is in routines/."]}
+                                         if status == "done" else {"waiting_on": "owner"} if status == "waiting-owner"
+                                         else {})}, **extra})
+
+    # His answer, while the first job still runs: it waits (connected to that job) to be acted on.
+    r = client.post(f"/ticket/{tid}/answer", data={"action": "answer", "text": "Keep both", "seen": seen_now(console, tid)},
+                    headers=fetch)
+    assert r.status_code == 200, r.text
+    with console.S.pool.connection() as c:
+        waiting = c.execute("select id from jobs where state = 'queued' and ticket_id = %s and payload ? 'answer'", (tid,)).fetchone()
+        last = c.execute("select max(seq) as n from events where ticket_id = %s and writer = 'owner' "
+                         "and payload->>'via' = 'answer'", (tid,)).fetchone()["n"]
+    assert waiting
+    # 2. The first job closes the ticket: refused, his answer is not cancelled.
+    for status in ("done", "dropped"):
+        try:
+            change(status, job=str(first))
+            raise AssertionError("closed over his waiting answer")
+        except ApiError as e:
+            assert e.status == 409 and "would drop it unread" in str(e), e
+    # 3a. Nor is he asked again while it waits.
+    try:
+        change("waiting-owner", job=str(first))
+        raise AssertionError("asked again over his waiting answer")
+    except ApiError as e:
+        assert e.status == 409 and "acted on next" in str(e), e
+    with console.S.pool.connection() as c:
+        assert c.execute("select state from jobs where id = %s", (waiting["id"],)).fetchone()["state"] == "queued"
+        c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (waiting["id"],))
+    # 3b. His answer was acted on; the first job, which started before it, may ask only once it says it read it.
+    try:
+        change("waiting-owner", job=str(first))
+        raise AssertionError("asked without reading his answer")
+    except ApiError as e:
+        assert e.status == 409 and f"--read {last}" in str(e), e
+    assert change("waiting-owner", job=str(first), read=last)["seq"] > last
+    # 3c. Closed, then a stale run asks him: refused unless reopened on purpose.
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "done", "evidence": ["Both checks run."]}})
+        c.execute("update jobs set state = 'done', finished_at = now() where id = %s", (first,))
+    try:
+        change("waiting-owner")
+        raise AssertionError("a closed ticket was put back in his hands")
+    except ApiError as e:
+        assert e.status == 409 and "--reopen" in str(e), e
+    assert change("waiting-owner", reopen=True)["seq"]
