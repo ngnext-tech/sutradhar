@@ -93,6 +93,18 @@ def signed(client, w, method, path, data=None):
     return client.request(method, path, content=body, headers=signing.sign_request(w, method, path, body))
 
 
+def owner_signs_in(site) -> None:
+    """The owner signed in, whichever test of this file runs first. His password is set by the setup test near the top;
+    a test selected by itself met a console with no password yet, and its sign-in, never looked at, was answered with
+    the way to the setup page: the test then read that page, or the same 303 an Answer gives, as its own result (the
+    full review of 0.9.89). The password is set here when no test before has set it, and the sign-in must succeed."""
+    client, _, _, root = site
+    code = root / "conf" / "console-setup-code"
+    if code.exists():
+        assert client.post("/setup", data={"code": code.read_text().strip(), "password": "a long password"}).status_code == 303
+    assert client.post("/login", data={"password": "a long password"}).status_code == 303
+
+
 def seen_now(console, tid: str) -> int:
     """The ticket as a page opened now shows it: what an Answer form carries."""
     with console.S.pool.connection() as c:
@@ -7673,7 +7685,7 @@ def test_a_group_approval_has_no_ceiling_counts_urgent_ones_and_cuts_no_next_ste
     ticket marked urgent left the page's urgent number; a hand-back's next step was cut at 1,000 characters."""
     from sutradhar_agent.client import ApiError
     client, console, remote, _ = site
-    client.post("/login", data={"password": "a long password"})
+    owner_signs_in(site)
     helper = Via(client, remote["helper"])
     ids = [f"T-{9300 + n}" for n in range(203)]
     with console.S.pool.connection() as c:
@@ -8378,7 +8390,7 @@ def test_a_request_waiting_at_the_check_holds_its_ticket_off_his_list(site):
     without a step."""
     from sutradhar_agent.gate import classify, fingerprint
     client, console, remote, _ = site
-    client.post("/login", data={"password": "a long password"})
+    owner_signs_in(site)
     helper = Via(client, remote["helper"])
     _open_ticket(console, "T-9796", "Push the fix")
     with console.S.pool.connection() as c:
@@ -8406,7 +8418,7 @@ def test_the_card_is_the_only_ask_for_every_job_on_its_ticket(site):
     from sutradhar_agent.client import ApiError
     from sutradhar_agent.gate import classify, fingerprint
     client, console, remote, _ = site
-    client.post("/login", data={"password": "a long password"})
+    owner_signs_in(site)
     helper = Via(client, remote["helper"])
     _open_ticket(console, "T-9797", "Switch the server")
     with console.S.pool.connection() as c:
@@ -8454,7 +8466,7 @@ def test_work_the_chief_hands_on_for_a_ticket_keeps_the_ticket_off_his_list(site
     the step's end wakes the chief as the turn's end does."""
     from sutradhar_agent.gate import classify, fingerprint
     client, console, remote, root = site
-    client.post("/login", data={"password": "a long password"})
+    owner_signs_in(site)
     agents = root / "data" / "agents"
     (agents / "lead.md").write_text('---\nname: lead\ntitle: "The chief"\ncli: claude\nrunner: runner-t\nchief: true\n---\n'
                                     'You hand work on.\n', encoding="utf-8")
@@ -8817,10 +8829,7 @@ def test_his_answer_goes_to_whoever_the_ticket_was_last_handed_to(site, monkeypa
     to a console with no password yet, was sent on to the setup page with the same 303 an Answer gives, and failed
     for want of a job that was never asked for.)"""
     client, console, remote, root = site
-    code = root / "conf" / "console-setup-code"
-    if code.exists():
-        client.post("/setup", data={"code": code.read_text().strip(), "password": "a long password"})
-    assert client.post("/login", data={"password": "a long password"}).status_code == 303
+    owner_signs_in(site)
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_HANDOFF_WAKES_CHIEF", "no")
     ch = _Chain(site, "lead4", second="mender")
     try:
@@ -9045,7 +9054,7 @@ def test_the_approval_notice_counts_only_what_he_approved_and_reads_any_address(
     minutes", which an ordinary note of his on another ticket satisfied; and a count written with a superscript digit
     passed isdigit() and broke the page. The notice names and counts only tickets whose proposal he approved."""
     client, console, remote, _ = site
-    client.post("/login", data={"password": "a long password"})
+    owner_signs_in(site)
     ids = ["T-9821", "T-9822", "T-9823"]
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")

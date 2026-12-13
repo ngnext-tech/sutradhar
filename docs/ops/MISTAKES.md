@@ -1139,3 +1139,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the test of whom his Answer goes to logged in with a password that only an earlier test of the file sets. Selected alone, the console had no password, the Answer was sent on to the setup page, and the test took that 303 for the 303 an Answer gives; it then failed two lines later for want of a job, which read like a fault in the code. Other tests of that file log in the same way: one more was run alone (the test of the waiting list and his Answer) and fails alike; how many do was not counted. This one is corrected, the others are not.
 - Wrong model: "303 means it was accepted"; a redirect says only that the request was sent somewhere.
 - Rule: a test that takes a redirect for success asserts where it leads. A test sets up what it needs, or fails saying what was missing.
+
+## 2026-12-13: the fault corrected in one test and left in the tests written beside it
+
+- Expected: when a fault is found in one test and a rule is written for it, the other tests the same release adds hold to that rule.
+- Happened: the entry above corrected one test and said of the rest "the others are not". Five more tests added in 0.9.89 signed in the same way, without looking at the answer. The full review selected one of them alone (the group approval): it took the way to the setup page for the Waiting page. The six now share one helper (`owner_signs_in`), which sets the password when no test before has and fails when the sign-in does. Tests written before 0.9.89 that sign in with the same line are not changed: 62 lines of `tests/test_console.py`.
+- Wrong model: "the fault is in that test"; it was in a line copied from test to test, and the correction was made where the failure had shown, not where the line stood.
+- Rule: a fault found in a copied line is searched for by the line, in everything the release adds, in the same commit. What is left is counted and said.
+
+## 2026-12-13: a limit written in one document, the promise it breaks left standing in another
+
+- Expected: a known limit is stated wherever the behaviour it limits is promised.
+- Happened: the limits of work the chief hands on were written where handing on is described. The document on the waiting list still said his closing cancels an approved step; the documents on reviews, that a tool that worked on a ticket never reviews it; the document on routing, that a rule scoped to a ticket is applied. The settings table said the outbound reader reads before the owner is asked, where its own document says beside. And "at least every ten seconds" did not say from what the ten seconds run: from the answer to the last look, so a slow answer comes on top. The full review of 0.9.89 found each by reading the code against every document, not the one the feature lives in.
+- Wrong model: "the limit is documented"; it was, in the place its author had open. A reader of another document reads a promise there and has no reason to look further.
+- Rule: when a limit is written, the words of the promise it breaks are searched for in every document (by the behaviour: "cancels", "never", "is applied", not by the feature's name), and each place gets the exception or a pointer to it. A time in a promise says what it is counted from.

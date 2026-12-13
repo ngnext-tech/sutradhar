@@ -146,7 +146,12 @@ Waiting list that was not his to move):
 - **A request of the ticket's waits for his answer at the check.** The card is the ask. A ticket whose job ended with
   its request still waiting is held as it is while work on it is going; it comes back only when the card goes without
   a step (he refused it, it was withdrawn), within a minute. When he approves, the step is work on the ticket, and its
-  end is read as any job's.
+  end is read as any job's. Known limit, to be lifted in a later release: this last does not hold for a request raised
+  by a chat turn that acted on a reply of his the console bound to the ticket. Its card holds the ticket like any other,
+  but the step made on his approval carries neither the ticket nor the binding: while that step runs the ticket can be
+  put on his list, and what the step did is in the thread he answered in, and on the ticket only if the agent writes
+  it there (the step is told to). He sees a ticket on his list whose approved step is still running or has just ended;
+  the thread says which.
 - **The work was called by another writer** (an agent's `sut call`, the chief's handoff, a step of either that he
   approved), and it ended well. The ticket is its caller's to move on: the caller reads the answer on the ticket and
   closes it, asks him, or starts the next piece. The ticket waits `called_work_waits_minutes` (30) for that, and goes
@@ -223,13 +228,13 @@ run then put the closed ticket back in his hands with a question already overtak
   Already done and Drop still set his waiting answer aside, as before: they are his later word.
 - **Asking him** (`waiting-owner`) while an answer of his waits: it is acted on next, so he is not asked again.
 - **Asking him on a closed ticket**: only on purpose, with `--reopen` and the reason in the note.
-- **Closing while a step he approved waits**: an agent's closing is refused while another job's approved step on the ticket waits to run (the step itself may close it); his own closing cancels such a step.
+- **Closing while a step he approved waits**: an agent's closing is refused while another job's approved step on the ticket waits to run (the step itself may close it); his own closing cancels such a step. Both look for a step that carries the ticket. A step of work the chief handed on for the ticket, or of a chat reply of his bound to it, does not carry it: the closing is not refused for it, his own closing does not cancel it, and it runs on the closed ticket (known limit, to be lifted in a later release; `docs/CHIEF.md`).
 - **An interactive session** (`sut open`) counts as its writer's running job after its launching job is done, so it may still put a ticket in his hands.
 - **Asking him when he answered after the job started**: the job reads that answer first; if he must still be asked,
   it says why and repeats with `--read N`, the number of his latest answer. `sut set` sends the job's id so the
   ledger can tell.
 
-- **Asking him while a card of the ticket stands**: the card is the only ask. While a request at the check that a job on the ticket raised (a job that carries it, a reply of his bound to it, work the chief handed on for it) waits for him, or was approved and its step has not ended, every writer is refused when it puts the ticket in his hands, whatever its words: the job that raised the card (since 0.9.88) and any other job or agent (0.9.89). It adds a note instead; something else that must be asked goes in the note, and he reads it with the step's outcome. Only the step made for the card may still ask: it may find that what it acts on has changed. Once the step has ended, or the card was refused or withdrawn, the ticket may be put in his hands again. His tap changes nothing else on the ticket.
+- **Asking him while a card of the ticket stands**: the card is the only ask. While a request at the check that a job on the ticket raised (a job that carries it, a reply of his bound to it, work the chief handed on for it) waits for him, or was approved and its step has not ended, every writer is refused when it puts the ticket in his hands, whatever its words: the job that raised the card (since 0.9.88) and any other job or agent (0.9.89). It adds a note instead; something else that must be asked goes in the note, and he reads it with the step's outcome. Only the step made for the card may still ask: it may find that what it acts on has changed. Once the step has ended, or the card was refused or withdrawn, the ticket may be put in his hands again. His tap changes nothing else on the ticket. (This is about what a writer may do. The console's own return of a ticket is held by a card that still waits for his answer and by work that carries the ticket or was handed on for it; for the approved step of a reply bound to the ticket see the known limit in the list of three above.)
 
 - **Known limits, to be lifted in a later release:** a `waiting-owner` write that waited in a machine's outbox and arrives after its job ended is refused, and kept aside under `refused/` on that machine; these checks trust what the writer says about itself: a job that leaves out its id, or names another running job of its own agent, is not held to the later-answer check; an agent registered by the owner under the name `import` keeps that writer's exemptions; whether his words came after a job started is judged by the server's time in the console, but by signing time, with five seconds' grace, in the job's own view of its log.
 
