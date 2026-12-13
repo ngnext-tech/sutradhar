@@ -9230,7 +9230,7 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
     shown = shown[shown.index(f'id="approval-{sent}"'):]
     shown = shown[:shown.index("</article>")]
     assert "someone@example.test" not in summary3 and f'href="/approval/{sent}/whole"' in shown and len(shown) < 6000
-    assert "This is the first line of it" in shown
+    assert "The whole record of what it asks to do" in shown
     whole = client.get(f"/approval/{sent}/whole")
     assert whole.status_code == 200 and "someone@example.test" in whole.text and "x" * 40000 in whole.text
     # The page holds the whole record, whatever parts it has: nothing is chosen, so nothing is left out. A request
@@ -9240,7 +9240,8 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
                          ({"tool": "Bash", "command": "rm -rf site/whole-test", "input": {"also": "this-too"}}, ["this-too"]),
                          ({"tool": "Edit", "path": "/srv/" + "d/" * 120 + "rules.md"}, ["d/" * 120 + "rules.md"]),
                          (["/srv/first-of-a-list", "/srv/second-of-a-list"], ["/srv/second-of-a-list"]),      # not even a mapping
-                         ({"command": "echo ready", "tool": {"name": "send", "recipient": "other@example.test"}}, ["other@example.test"])):
+                         ({"command": "echo ready", "tool": {"name": "send", "recipient": "other@example.test"}}, ["other@example.test"]),
+                         ({"command": "echo ready", "tool": "send to other@example.test"}, ["send to other@example.test"])):
         odd = helper_api.call("POST", "/api/gate/check", {"type": "delete.files", "summary": json.dumps(detail)[:160], "detail": detail,
                                                            "fingerprint": secrets.token_hex(32)})["approval"]
         card_now = client.get("/waiting").text
@@ -9250,14 +9251,21 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
         page_now = client.get(f"/approval/{odd}/whole").text
         assert all(m in page_now for m in must), detail
         client.post(f"/approval/{odd}", data={"action": "refuse", "text": "", "treat": ""})
-    # a command alone is on its card whole: no page beside it
-    typ4, summary4, detail4 = classify("Bash", {"command": "rm -rf site/whole-and-alone"})
+    # Every card leads to that page, a plain command's too: no rule decides which records hold more than the card shows.
+    typ4, summary4, detail4 = classify("Bash", {"command": "rm -rf site/plain-and-alone"})
     alone = helper_api.call("POST", "/api/gate/check", {"type": typ4, "summary": summary4, "detail": detail4,
                                                          "fingerprint": fingerprint(typ4, detail4)})["approval"]
     lone = client.get("/waiting").text
     lone = lone[lone.index(f'id="approval-{alone}"'):]
-    assert f"/approval/{alone}/whole" not in lone[:lone.index("</article>")] and "rm -rf site/whole-and-alone" in lone[:lone.index("</article>")]
-    client.post(f"/approval/{alone}", data={"action": "refuse", "text": "", "treat": ""})
+    assert f'href="/approval/{alone}/whole"' in lone[:lone.index("</article>")] and "rm -rf site/plain-and-alone" in lone[:lone.index("</article>")]
+    # A press on a request already settled (the last press sent again) is no error page: he is brought to its card.
+    for n in ("0", "1"):
+        client.post(f"/approval/{alone}", data={"action": "approve", "text": "", "treat": "", "seen_n": n})
+    again = client.post(f"/approval/{alone}", data={"action": "approve", "text": "", "treat": "", "seen_n": "1"}, follow_redirects=False)
+    assert again.status_code == 303 and again.headers["location"] == f"/waiting#approval-{alone}"
+    with console.S.pool.connection() as c:
+        assert c.execute("select state, confirmations from approvals where id = %s", (alone,)).fetchone() == {"state": "approved", "confirmations": 2}
+    _clear_jobs(console)                                 # the step that approval queued is not left for the tests after
     # In a thread the press is answered in words, so a page from before this release frees its buttons and says why.
     old = client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""}, headers={"X-Requested-With": "fetch"})
     assert old.status_code == 409 and "Load the page again" in old.json()["detail"]

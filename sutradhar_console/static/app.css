@@ -543,5 +543,5 @@ details.wrow[open] > summary .needs { -webkit-line-clamp: unset; }
 .morerule > input:not(:checked) ~ .rulebox { display: none; }
 .morerule .rulebox { margin-top: 0.4rem; padding: 0.5rem 0.7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
 .morerule .treat { margin-top: 0.2rem; } .morerule select { font: inherit; font-size: 1rem; } .morerule .hint { margin: 0.4rem 0 0; }
-p.whole { margin: -0.2rem 0 0.6rem; font-size: 0.9rem; color: var(--warn); } p.whole a { font-weight: 600; }
-#wapprovals .card, details.wrow, .card.proposal { scroll-margin-top: calc(var(--barh, 0px) + 5rem); }     /* a card a link leads to stands clear of the bar and the marks */
+p.whole { margin: -0.2rem 0 0.6rem; font-size: 0.88rem; } p.whole a { color: var(--soft); }
+main .card { scroll-margin-top: calc(var(--barh, 0px) + 5rem); }     /* a card a link leads to stands clear of the bar and the marks */

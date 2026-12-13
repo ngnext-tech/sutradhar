@@ -516,14 +516,6 @@ templates.env.filters["plain_status"] = lambda s: PLAIN_STATUS.get(str(s), str(s
 templates.env.filters["plain_rule"] = lambda s: PLAIN_RULE.get(str(s), str(s))
 templates.env.filters["you"] = lambda name: "You" if str(name) == "owner" else str(name)
 templates.env.filters["whole"] = lambda v: v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, indent=1)
-def command_alone(detail) -> bool:
-    """The record of an action is a shell command and nothing else: its card shows it whole. Anything else the record
-    holds (an input, paths, a tool that is more than its name, a list) is shown on the page of the whole record."""
-    return (isinstance(detail, dict) and isinstance(detail.get("command"), str) and bool(detail["command"])
-            and set(detail) <= {"tool", "command"} and isinstance(detail.get("tool", ""), str))
-
-
-templates.env.tests["command_alone"] = command_alone
 templates.env.filters["plain_job"] = lambda s: {"queued": "waiting", "claimed": "running"}.get(str(s), str(s))
 
 
@@ -5379,6 +5371,11 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
             raise HTTPException(409, why[0].upper() + why[1:])
     with S.pool.connection() as c:
         a = c.execute("select * from approvals where id = %s for update", (aid,)).fetchone()
+        if a and a["state"] != "pending" and request.headers.get("x-requested-with") != "fetch":
+            # Settled already (the last press sent again after a lost answer, or answered in the other place): nothing
+            # changes, and he is brought to the card, which says what became of it. Not an error page.
+            return RedirectResponse((back if back.startswith("/talk/") or back == "/waiting" else "/waiting") + f"#approval-{aid}",
+                                    status_code=303)
         if not a or a["state"] != "pending":
             raise HTTPException(404, "this approval is no longer open")
         if action == "refuse":
