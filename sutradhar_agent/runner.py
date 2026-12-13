@@ -1454,6 +1454,17 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                         f"What the script found this time:\n{found[:20000]}")
         job = {**job, "payload": {**p, "instruction": f"{p['instruction']}\n\n## What the script found\n\n{found}"}}
         p = job["payload"]
+    elif job.get("kind") == "routine":
+        # A routine with no script starts a model each time: its day's limit holds for it too (until 0.9.88 only a
+        # routine with a script was counted; found by a review of 0.9.87).
+        most = int(p.get("max_model_runs_a_day") or 12)
+        try:
+            used = api.call("GET", f"/api/routines/{p.get('routine')}/model-runs-today?job={jid}")["count"]
+        except (ApiError, Offline) as e:
+            return fail(f"routine {p.get('routine')}: today's model runs could not be counted ({e}); no model was started")
+        if used >= most:
+            return fail(f"routine {p.get('routine')} has already started a model {used} times today (its limit is {most}); "
+                        "no model was started this time")
 
     pr = profiles.all_profiles().get(agent)
     if not pr:

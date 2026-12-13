@@ -7717,3 +7717,25 @@ def test_an_agents_session_trusts_a_new_folder_only_on_the_owners_word(site, mon
     assert len(opened) == 2
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+def test_a_routine_without_a_script_is_held_to_its_days_limit(site, monkeypatch):
+    """0.9.88 (a review of 0.9.87): only a routine with a script was counted against max_model_runs_a_day; one without a
+    script started a model each time it was due."""
+    client, console, remote, root = site
+    from sutradhar_agent import adapters, runner
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        done = store.enqueue_job(c, "console", "routine", agent="helper", payload={"routine": "plain-digest"})
+        c.execute("insert into runs (id, runner, cli, exit_code, job_id) values (%s, 'runner-t', 'claude', 0, %s)", (uuid.uuid4(), done))
+        c.execute("update jobs set state = 'done' where id = %s", (done,))
+    console.queue_routine(profiles_of(console, "helper"), uuid.uuid4(), {"routine": "plain-digest", "instruction": "Summarise.",
+                                                                          "max_model_runs_a_day": 1})
+    ran = []
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: ran.append(1) or adapters.Result(True, "x", 0))
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    runner.handle(job, api, "runner-t", 60)
+    with console.S.pool.connection() as c:
+        j = c.execute("select state, result->>'error' as error from jobs where id = %s", (job["id"],)).fetchone()
+    assert ran == [] and j["state"] == "failed" and "already started a model 1 times today" in j["error"]

@@ -30,7 +30,7 @@ A routine may name a script. The script runs first, on the agent's machine, with
 - **Where scripts live:** `routines/scripts/` in the data folder, which only the owner changes (the check before commands protects it). The `script:` line is a command; if its first word is a file in that folder it is run from there, a `.py` file with the runner's own Python. The script gets `NG_NEXT_SUTRADHAR_STATE_DIR`, a folder of its own to remember things in (for example the time of its last look).
 - **Face and writer:** a script's report is shown in the thread and on the phone under the face the routine belongs to, marked as a script, with the runner's name beside it. In the ledger the sender is the runner that ran the script. So you see the name you know, and the record says what really wrote it.
 - **A routine that would start a model more than four times a day with no script is refused,** and named with its reason in `sut routines`. This is the pattern that costs most and is abandoned first.
-- **Limits:** `max_turns` caps one model run (default 60 for a routine). `max_model_runs_a_day` caps the day (default 12); past it the run fails with what the script found, so nothing is lost silently.
+- **Limits:** `max_turns` caps one model run (default 60 for a routine). `max_model_runs_a_day` caps the models a routine starts in a day (default 12), counted by the runs started today, with a script or without one (since 0.9.88; before, a routine with no script was not counted); past it the run fails, with what the script found if it has one, so nothing is lost silently.
 - A failing script is reported in the thread like any failed job.
 
 ## Reminders
