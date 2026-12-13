@@ -1,0 +1,10 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "waiting" %}
+{% block title %}What {{ a.requested_by }} asks to do · Sutradhar{% endblock %}
+{% block main %}
+<p class="crumb"><a href="/waiting#approval-{{ a.id }}">Waiting on you</a></p>
+<h1 class="tt">All of what {{ a.requested_by }} asks to do</h1>
+<p class="meta">{{ a.action_type | plain_action }} · <span class="st st-{{ a.state }}">{{ a.state }}</span> · answered on its card, not here</p>
+<pre class="file">{{ what | whole }}</pre>
+{% endblock %}

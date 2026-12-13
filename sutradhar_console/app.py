@@ -515,16 +515,7 @@ templates.env.filters["plain_action"] = lambda t: PLAIN_ACTIONS.get(str(t), str(
 templates.env.filters["plain_status"] = lambda s: PLAIN_STATUS.get(str(s), str(s))
 templates.env.filters["plain_rule"] = lambda s: PLAIN_RULE.get(str(s), str(s))
 templates.env.filters["you"] = lambda name: "You" if str(name) == "owner" else str(name)
-def whole_words(v) -> str:
-    """All of what an action asks to do, for its card. A card is drawn again at every look of an open thread, so one
-    that carries a file's worth of input is shown by its start and its end, with what lies between counted."""
-    text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, indent=1)
-    if len(text) <= 16000:
-        return text
-    return f"{text[:12000]}\n… ({len(text) - 16000:,} characters between are not shown on this card) …\n{text[-4000:]}"
-
-
-templates.env.filters["whole"] = whole_words
+templates.env.filters["whole"] = lambda v: v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, indent=1)
 templates.env.filters["plain_job"] = lambda s: {"queued": "waiting", "claimed": "running"}.get(str(s), str(s))
 
 
@@ -5343,6 +5334,20 @@ def api_gate_check(ctx=Depends(signed)):
     return {"allow": False, "approval": str(aid), "reason":
             f"BLOCKED by Sutradhar: this is a '{typ}' action, which needs the owner's own word ({treatment}). "
             "The owner has been asked on the console." + link + " " + STOP}
+
+
+@app.get("/approval/{aid}/whole", response_class=HTMLResponse)
+def approval_whole(request: Request, aid: uuid.UUID, _: str = Depends(owner)):
+    """All of what a request asks to do, whole: the input of an action through a connector, every path of a change to
+    several files. The card shows the first line the check made of it and leads here (0.9.90: until then only that
+    line could be read, and a recipient or a file beyond it was approved unseen). A page of its own, because a card is
+    drawn again at every look of an open thread and must not carry a file's worth of input each time."""
+    with S.pool.connection() as c:
+        a = c.execute("select id, requested_by, action_type, summary, detail, state from approvals where id = %s", (aid,)).fetchone()
+    if not a:
+        raise HTTPException(404, "no such request")
+    d = a["detail"] if isinstance(a["detail"], dict) else {}
+    return page(request, "approval_whole.html", a=a, what=d.get("command") or d.get("input") or d.get("paths") or d or a["summary"])
 
 
 @app.post("/approval/{aid}")

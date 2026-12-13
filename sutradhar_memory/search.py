@@ -33,41 +33,8 @@ MASKS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
     re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}"),
-    # A value after a word like password or token, as it was read until 0.9.90. Kept as the measure of what the
-    # reading below must still hide (`tests/test_console.py` runs both over one table and over made-up lines).
     re.compile(r"(?i)\b(pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(\"?\s*[:=]\s*\"?|\s+)([^\s\"',;]{8,})"),
 ]
-NAMED = r"pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key"
-NAME_END = re.compile(r"(?i)(?<![A-Za-z0-9])(?:%s)[\"']?[:=]?[\"']?$" % NAMED)       # a run of characters that ends in such a word
-NAME_IN = re.compile(r"(?i)(?<![A-Za-z0-9])(?:%s)[\"']?[:=][\"']?" % NAMED)          # the word and its value in one run
-VALUE = re.compile(r"[^\"',;]{8,}")
-OPENS = re.compile(r"[\"':=]*")
-
-
-def mask_named(text: str) -> str:
-    """A value that stands after a name ending in a word like password or token (`access_token`, `DB_PASSWORD`,
-    `Authorization:`), masked. The text is read run by run (what stands between spaces): a run that ends in such a
-    word makes the next run a value, whatever that run looks like, and a value that itself ends in such a word makes
-    the run after it one too; `name=value` in one run is read the same. So nothing depends on which of two words is
-    taken for the name: `api_token` above `password VALUE` hides both what follows `api_token` and what follows
-    `password`. (0.9.90. One expression did this until then, for the word by itself only; four changes to it, each
-    made for the one case a review had named, each showed a value the expression before had hidden.)"""
-    out, last, armed = [], 0, False
-    for m in re.finditer(r"\S+", text):
-        run, at = m.group(0), m.start()
-        inner, v = NAME_IN.search(run), None
-        if armed:
-            lead = OPENS.match(run).end()
-            if lead == len(run):
-                continue                                  # a colon or an equals sign by itself: the value is still to come
-            v = VALUE.match(run, lead)
-        elif inner:
-            v = VALUE.match(run, OPENS.match(run, inner.end()).end())
-        if v:
-            out.append(text[last:at + v.start()] + "[masked]")
-            last = at + v.end()
-        armed = bool(NAME_END.search(run))
-    return "".join(out) + text[last:]
 
 
 def mask(text: str) -> str:
@@ -77,7 +44,7 @@ def mask(text: str) -> str:
     text = MASKS[0].sub("[private key masked]", text)
     text = MASKS[1].sub("[secret masked]", text)
     text = MASKS[2].sub("[token masked]", text)
-    return mask_named(text)
+    return MASKS[3].sub(lambda m: m.group(1) + m.group(2) + "[masked]", text)
 
 
 def words(s: str) -> list[str]:
@@ -192,13 +159,13 @@ def chats(c, parts, tq, limit, since=None, until=None, tool="", folder="", sessi
 def event_words(p) -> str:
     """What an event of a ticket says, as a person reads it: its words when it has words; for an event that only
     made or changed the ticket, each field with what it holds (until 0.9.90 the stored record itself was shown,
-    braces and quotes and all)."""
+    braces and quotes and all). A field's name stands as it is stored and its value right after a colon: that is the
+    shape `mask` reads (`api_key: ...`), the same it read in the stored record. `mask` itself is as it was."""
     if not isinstance(p, dict):
         return str(p)
     said = str(p.get("text") or p.get("note") or "").strip()
     held = p.get("fields") if isinstance(p.get("fields"), dict) else p.get("set") if isinstance(p.get("set"), dict) else None
     if held:
-        # the field's name as it is stored: the masking of what looks like a credential reads names such as api_key
         lines = [f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}"
                  for k, v in held.items() if v not in ("", [], {}, None)]
         return "\n".join(([said] if said else []) + lines)
