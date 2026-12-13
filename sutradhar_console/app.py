@@ -1623,10 +1623,11 @@ def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
                      "and state in ('queued', 'claimed') order by (state = 'claimed') desc, created_at", (agent,)).fetchall()
 
 
-APPROVAL_ROWS = ("select a.*, case when a.action_type = 'trust.folder' then 'always ask' else "   # asked every time (0.9.88)
-                 "coalesce((select treatment from risk_rules r where r.action_type = a.action_type), "
+APPROVAL_ROWS = ("select a.*, case when t.rule = 'never ask' and a.action_type = 'trust.folder' then 'always ask' "
+                 "else t.rule end as treatment from approvals a cross join lateral (select coalesce("   # a folder is asked
+                 "(select treatment from risk_rules r where r.action_type = a.action_type), "            # every time (0.9.88)
                  "(select treatment from risk_rules r where r.action_type = split_part(a.action_type, '.', 1)), "
-                 "'always ask') end as treatment from approvals a ")
+                 "'always ask') as rule) t ")
 
 
 def approvals_of(c: psycopg.Connection, agent: str, since: dt.datetime | None = None, thread: str = "") -> list[dict]:
@@ -2287,7 +2288,7 @@ def api_event(ctx=Depends(signed)):
             if bad:
                 raise HTTPException(400, bad)
         if "stages" in made:
-            bad = stages_refused(c, tid, {"stages": made["stages"]})
+            bad = stages_refused(c, tid, {"stages": made["stages"], **({"status": made["status"]} if "status" in made else {})})
             if bad:
                 raise HTTPException(400, bad)
         if b.get("kind") == "ticket.imported" and "stages" not in change:
@@ -4883,8 +4884,8 @@ def api_gate_check(ctx=Depends(signed)):
                 "exists (select 1 from jobs q where q.payload->>'approval' = %s and q.state in ('queued', 'claimed'))",
                 (str(a["id"]), str(a["id"]))).fetchone():
             # the step made for his yes ended without using it: the card is spent, and this request is asked afresh
-            c.execute("update approvals set state = 'withdrawn', decided_at = now(), answer = 'withdrawn: its step ended "
-                      "without carrying it out' where id = %s", (a["id"],))
+            c.execute("update approvals set state = 'withdrawn', decided_at = now(), answer = concat_ws(' | ', answer, "
+                      "'withdrawn: its step ended without carrying it out') where id = %s", (a["id"],))   # his words kept
             a = None
         if a and a["state"] == "approved":
             # his yes for a step of a job is used only by the step made for it: the job that asked (still running),
@@ -4977,6 +4978,10 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                           (a["job_id"],)).fetchone()
             if j and j["agent"]:
                 p, was = j["payload"] or {}, j["result"] or {}
+                if j["kind"] == "session" and not was.get("cwd"):
+                    # an interactive session works in the folder it was opened in: its step runs there, never in the
+                    # agent's own folder (a review of 0.9.88)
+                    was = {**was, "cwd": str(was.get("folder") or p.get("folder") or "")}
                 if j["state"] == "claimed":
                     # a job still running keeps what the runner learned of it (its session, tool, model, effort,
                     # folder) on its payload until it ends; read there as if it had ended

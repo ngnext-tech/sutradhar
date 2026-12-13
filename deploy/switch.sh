@@ -13,8 +13,9 @@
 #
 # Steps: wait until no other job runs (at most --wait seconds, default 1800), dump the database and check the dump,
 # fast-forward the checkout to COMMIT from the source, apply the migrations, restart the console, wait for it to
-# answer, then restart the runner. Any failure stops the switch with the checkout and services as they were, except
-# that a failed restart leaves the new checkout in place (the log says so). Paths come from the environment:
+# answer, then start the runner. A failure before the migrations moves the checkout back and starts the runner on the
+# old version; a failed migration, or a console that does not answer after the restart, leaves the runner stopped and
+# the checkout at COMMIT, for the owner to fix or restore from the dump (the log says which). Paths come from the environment:
 #   NG_NEXT_SUTRADHAR_HOME (default ~/sutradhar): app/, venv/ and backups/ under it, as docs/INSTALL.md lays them out;
 #   NG_NEXT_SUTRADHAR_DB (default sutradhar): the database, checked, dumped and migrated, as the console reads it;
 #   NG_NEXT_SUTRADHAR_PORT (default 8747): where the console answers on this machine.

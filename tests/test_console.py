@@ -7952,3 +7952,16 @@ def test_fixes_of_the_third_review_of_0988(site, monkeypatch):
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     p = e["payload"]
     assert p["via"] == "answer" and p["seen"] == seen and p["set"]["proposal"] == {} and "the cheaper one works" in p["note"]
+
+
+def test_a_new_ticket_cannot_be_born_done_with_a_stage_waiting(site):
+    """A review of 0.9.88: a ticket created closed as done, with a stage not done, was accepted."""
+    from sutradhar_agent.client import ApiError
+    client, console, remote, _ = site
+    helper = Via(client, remote["helper"])
+    try:
+        helper.event("T-9890", "ticket.created", {"fields": dict(FIELDS, id="T-9890", title="x", status="done",
+                     evidence=["shipped"], stages=[{"name": "build", "state": "waiting"}])})
+        raise AssertionError("born done with a stage waiting")
+    except ApiError as e:
+        assert e.status == 400 and "stage build is not done" in str(e), e
