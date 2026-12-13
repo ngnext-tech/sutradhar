@@ -66,6 +66,8 @@ The state of a particular installation (what runs where, since when, what waits 
 - **0.9.89 (in hand): the faults the live acceptance of 0.9.88 found, first; built and released by the chief and the agents.**
   - A ticket is not put on the owner's list while its card waits at the check, while work the chief handed on for it is going, or, for work an agent called that ended well, before that caller had `called_work_waits_minutes` to move it on; an approved step of handed work wakes the chief (`docs/INTAKE.md` section 5, `docs/CHIEF.md`).
   - The card is the only ask for every job on its ticket, not only the job that raised it (`docs/INTAKE.md`).
+  - The server switch's log names the migrations a run applied, or says none (`docs/INSTALL.md`).
+  - A group approval carries out every ticked ticket (no ceiling of 200), an urgent proposed ticket counts as urgent, and a hand-back's next step is never cut (refused over 4,000 characters when proposed) (`docs/CONSOLE.md`).
 ## Known limits
 
 Each part's document has its own "Limits" section. The ones a contributor should know first:

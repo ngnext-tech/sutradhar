@@ -7667,6 +7667,86 @@ def test_his_waiting_list_can_be_approved_in_groups_of_proposals(site):
     assert st[ids[4]][0] == "open" and st[ids[4]][1]["next_step"] == "Set a renewal reminder."
 
 
+def test_a_group_approval_has_no_ceiling_counts_urgent_ones_and_cuts_no_next_step(site):
+    """Three limits of 0.9.88, lifted in 0.9.89: one approval carried out the first 200 ticked tickets only; a proposed
+    ticket marked urgent left the page's urgent number; a hand-back's next step was cut at 1,000 characters."""
+    from sutradhar_agent.client import ApiError
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper = Via(client, remote["helper"])
+    ids = [f"T-{9300 + n}" for n in range(203)]
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        for n, t in enumerate(ids):
+            store.append(c, console.S.owner, t, "ticket.created", {"fields": dict(
+                FIELDS, id=t, title=f"Stale item {t}", status="waiting-owner", waiting_on="owner",
+                proposal={"outcome": "drop", "reason": "Overtaken."}, **({"priority": "urgent"} if n == 0 else {}))})
+        picks = [f"{r['id']}:{r['last_seq']}" for r in c.execute(
+            "select id, last_seq from tickets where id = any(%s) order by id", (ids,)).fetchall()]
+        before = c.execute("select count(*) as n from tickets where status = 'waiting-owner' and priority = 'urgent'").fetchone()["n"]
+    page = client.get("/waiting").text
+    assert f", {before} urgent</p>" in page and '<b class="urgent">urgent</b>' in page        # counted, and marked in its group
+    r = client.post("/waiting/approve", data={"outcome": "drop", "pick": picks})
+    where = urllib.parse.unquote_plus(r.headers["location"])
+    with console.S.pool.connection() as c:
+        left = c.execute("select count(*) as n from tickets where id = any(%s) and status <> 'dropped'", (ids,)).fetchone()["n"]
+    assert left == 0, f"{left} of 203 ticked tickets were left"             # 3 on 0.9.88
+    assert "more=53" in where and "and 53 more" in client.get(where).text    # the notice names 150 and counts the rest
+    # a hand-back's next step reaches the agent whole; one too long is refused where the agent can shorten it
+    t2, long_step = "T-9299", "Renew the licence. " + "Check each machine in turn. " * 60
+    assert 1000 < len(long_step.strip()) < 4000
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, t2, "ticket.created", {"fields": dict(FIELDS, id=t2, title="Hand back, long",
+                     status="waiting-owner", waiting_on="owner")})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket=t2, payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+    try:
+        helper.event(t2, "ticket.changed", {"set": {"proposal": {"outcome": "agent", "reason": "no decision", "next_step": "x" * 4001}}})
+        raise AssertionError("a next step of 4,001 characters was taken")
+    except ApiError as e:
+        assert e.status == 400 and "4,000 characters" in str(e), e
+    helper.event(t2, "ticket.changed", {"set": {"proposal": {"outcome": "agent", "reason": "no decision", "next_step": long_step}}})
+    client.post("/waiting/approve", data={"outcome": "agent", "pick": [f"{t2}:{seen_now(console, t2)}"]})
+    with console.S.pool.connection() as c:
+        t = c.execute("select status, fields->>'next_step' as n from tickets where id = %s", (t2,)).fetchone()
+        job = c.execute("select payload->>'instruction' as i from jobs where ticket_id = %s and state = 'queued'", (t2,)).fetchone()
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert t["status"] == "open" and t["n"] == long_step.strip() and long_step.strip() in job["i"]
+
+
+def test_a_step_handed_out_after_its_hold_ran_out_drops_the_mark_of_that_hold(site):
+    """The shipping review of 0.9.88: no test failed when the clearing of held_behind at hand-out was taken away. The
+    release clears the mark only while the hold is still ahead; a step whose hold ran out by itself is handed out with
+    the mark on, and a later hold of its own (a usage limit) would then be let go at every poll, as a hold behind a job
+    that has ended. Through the put-back and the claim, as the lesson of 13 Dec says."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, "T-7895", "ticket.created", {"fields": dict(FIELDS, id="T-7895", title="Hold ran out", status="open")})
+        job = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-7895", runner="runner-t", payload={"instruction": "x"})
+        step = store.enqueue_job(c, "owner", "call", agent="helper", ticket="T-7895", runner="runner-t", front=True,
+                                 payload={"instruction": "approved", "approval": str(uuid.uuid4())})
+        c.execute("update jobs set links = array_append(links, %s) where id = any(%s)", (f"job:{job}", [job, step]))
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    assert got and got["id"] == str(job)                    # the step went back, marked, and its job is taken
+    with console.S.pool.connection() as c:
+        assert c.execute("select result from jobs where id = %s", (step,)).fetchone()["result"].get("held_behind") == str(job)
+    api.call("POST", f"/api/jobs/{job}/finish", {"state": "done", "result": {"chars": 1}})
+    with console.S.pool.connection() as c:                  # no runner asked until the step's half minute had run out
+        c.execute("update jobs set not_before = now() - interval '1 second' where id = %s", (step,))
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    assert got and got["id"] == str(step)
+    with console.S.pool.connection() as c:
+        assert "held_behind" not in (c.execute("select result from jobs where id = %s", (step,)).fetchone()["result"] or {})
+        # the step meets a usage limit and is held for it: that hold is its own, and stays
+        c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, not_before = now() + interval '4 hours', "
+                  "result = coalesce(result, '{}'::jsonb) || '{\"held_cli\": \"claude\"}'::jsonb where id = %s", (step,))
+    assert api.call("POST", "/api/jobs/claim")["job"] is None
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
 def test_a_short_reply_to_the_agents_own_question_is_not_bound_to_a_ticket(site):
     """13 Dec 2026: the agent asked in its thread whether to log in to a router; his "Yes" was recorded as his answer on
     the one ticket pending there, whose question it did not answer. A short reply after the agent's own question, which

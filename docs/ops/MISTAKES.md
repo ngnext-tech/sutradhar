@@ -971,3 +971,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: after the migration step it printed "migrations applied:" and the highest version in the database. A switch to the commit already running, which applied nothing, logged the latest migration as applied.
 - Wrong model: "the state after the step is what the step did"; the state after is the sum of every run before it.
 - Rule: a line that reports an action is computed from before and after that action (what is there now that was not there before), and says "none" in words when the difference is empty.
+
+## 2026-12-13: limits that cut quietly at the moment of his approval
+
+- Expected: what the owner approves is what is carried out.
+- Happened: three limits acted after his tap. A group approval carried out the first 200 ticked tickets and left the rest; a hand-back's next step was cut at 1,000 characters as it was given to the agent; a proposed ticket marked urgent left the page's urgent number. Each was written down as a known limit, and each changed what his approval meant.
+- Wrong model: "a limit protects the system, so it may apply anywhere"; applied after an approval, a limit changes the thing approved.
+- Rule: a limit on something the owner approves is enforced before it is shown to him (refuse the proposal that is too long, where its writer can fix it), never between his approval and its effect; a count shown to him counts everything of that kind, wherever on the page it stands.
+
+## 2026-12-13: a test that still passed with the line it guarded taken out
+
+- Expected: the test of a step held behind its job fails if the mark of that hold is not cleared when the step is handed out.
+- Happened: the test let the release clear the mark first (the job ended while the hold was still ahead), so the line at hand-out never mattered in it; a review found it by taking the line out.
+- Wrong model: "the test covers the feature, so it covers each line of it"; two lines did the same thing on different paths, and the test walked only one.
+- Rule: for each line a fix adds, name the path on which only that line acts, test that path, and check the test by taking the line out once.

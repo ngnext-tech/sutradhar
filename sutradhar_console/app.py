@@ -764,6 +764,8 @@ def waiting(request: Request, _: str = Depends(owner)):
         answered = c.execute(APPROVAL_ROWS + "where a.state in ('approved', 'used', 'refused') "
                              "and a.decided_at >= now() - interval '1 day' order by a.decided_at desc limit 30").fetchall()
     urgent = [r for r in rows_left if r["priority"] == "urgent"]
+    # an urgent ticket with a proposal stands in its group, and still counts as urgent (0.9.89: it left the count)
+    urgent_proposed = sum(1 for g in proposed.values() for r in g if r["priority"] == "urgent")
     lanes: dict[str, list] = {}
     for r in rows_left:
         if r["priority"] != "urgent":
@@ -775,9 +777,11 @@ def waiting(request: Request, _: str = Depends(owner)):
         applied = [x for x in said if c.execute("select 1 from events where ticket_id = %s and writer = %s and "
                                                  "recorded_at > now() - interval '10 minutes' limit 1",
                                                  (x, S.owner.name)).fetchone()]
+    more = request.query_params.get("more", "")
     return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) + len(approvals),
-                approvals=approvals, answered=answered, back="/waiting", groups=groups,
-                applied=", ".join(applied), skipped=request.query_params.get("skipped", "")[:6000])
+                approvals=approvals, answered=answered, back="/waiting", groups=groups, urgent_count=len(urgent) + urgent_proposed,
+                applied=", ".join(applied) + (f" and {int(more)} more" if applied and more.isdigit() and 0 < len(more) < 7 else ""),
+                skipped=request.query_params.get("skipped", "")[:6000])
 
 
 @app.post("/waiting/approve")
@@ -787,9 +791,9 @@ def approve_proposals(outcome: str = Form(...), pick: list[str] = Form([]), _: s
     if outcome not in PROPOSALS:
         raise HTTPException(400, "unknown outcome")
     done, skipped = [], []
-    for v in pick[200:]:
-        skipped.append(f"{v.partition(':')[0]}: not done, more than 200 ticked at once; approve it again")
-    for v in pick[:200]:
+    # every ticked ticket, however many (until 0.9.89 the first 200; the rest were left, and named only as far as the
+    # page's message held): each in a transaction of its own, so a long list is slow, never half done
+    for v in pick:
         tid, _sep, seq = v.partition(":")
         if not re.fullmatch(r"T-\d{4,}", tid) or not seq.isdigit():
             continue
@@ -800,7 +804,17 @@ def approve_proposals(outcome: str = Form(...), pick: list[str] = Form([]), _: s
             except (HTTPException, psycopg.Error) as err:
                 why = f"{tid}: {getattr(err, 'detail', None) or err}"
         (skipped if why else done).append(why or tid)
-    q = urllib.parse.urlencode({"applied": ", ".join(done), "skipped": " | ".join(skipped)[:6000]})
+    # The notice names what an address can hold and counts the rest: an entry is never cut in the middle, and nothing
+    # left undone goes unsaid (the tickets not done are still on the page, under their group).
+    kept, used = [], 0
+    for why in skipped:
+        if used + len(why) > 4000:
+            break
+        kept.append(why); used += len(why) + 3
+    if len(kept) < len(skipped):
+        kept.append(f"and {len(skipped) - len(kept)} more, left as they were: they are still listed below")
+    q = urllib.parse.urlencode({"applied": ", ".join(done[:150]), "skipped": " | ".join(kept),
+                                **({"more": len(done) - 150} if len(done) > 150 else {})})
     return RedirectResponse(f"/waiting?{q}", status_code=303)
 
 
@@ -905,6 +919,9 @@ PROPOSALS = {"done": "Close as done", "drop": "Drop", "merge": "Merge into anoth
              "agent": "Hand back to an agent", "answer": "Take the recommendation"}
 
 
+NEXT_STEP_MOST = 4000         # a hand-back's next step, whole: what he approved is what the agent is given
+
+
 def proposal_refused(c: psycopg.Connection, tid: str, prop) -> str:
     """Why a proposed outcome for a ticket waiting on the owner is refused, or "" (0.9.88). An agent that sorts his list
     proposes one outcome per ticket with its reason; the Waiting page shows them by outcome, and he approves a group or
@@ -921,8 +938,10 @@ def proposal_refused(c: psycopg.Connection, tid: str, prop) -> str:
         if into == tid or not re.fullmatch(r"T-\d{4,}", into) or not c.execute(
                 "select 1 from tickets where id = %s and status not in ('done', 'dropped')", (into,)).fetchone():
             return f"{tid}: merge_into names another ticket that is not closed"
-    if o == "agent" and not str(prop.get("next_step") or "").strip():
-        return f"{tid}: a hand-back says the agent's next step (next_step)"
+    if o == "agent" and not 0 < len(str(prop.get("next_step") or "").strip()) <= NEXT_STEP_MOST:
+        # refused here, where the agent that proposes can shorten it; until 0.9.89 a longer one was cut when approved
+        return (f"{tid}: a hand-back says the agent's next step (next_step), in at most {NEXT_STEP_MOST:,} characters; "
+                "what is longer goes in a note on the ticket")
     if o == "answer" and not str(prop.get("recommendation") or "").strip():
         return f"{tid}: taking the recommendation needs one (recommendation)"
     return ""
@@ -955,7 +974,7 @@ def apply_proposal(c: psycopg.Connection, tid: str, seq: int, outcome: str) -> s
         store.append(c, S.owner, into, "ticket.note", {"text": f"Merged in from {tid} ({t['title']}), approved by the "
                                                                 f"owner: {reason}"})
     elif outcome == "agent":
-        step = str(prop["next_step"])[:1000]
+        step = str(prop["next_step"]).strip()
         store.append(c, S.owner, tid, "ticket.changed", {"set": {"status": "open", "waiting_on": "", "next_step": step},
                      "note": f"approved the proposal: hand back to an agent: {reason}"})
         store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid,
