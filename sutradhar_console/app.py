@@ -750,7 +750,8 @@ def waiting(request: Request, _: str = Depends(owner)):
         proposed: dict[str, list] = {}
         for r in rows:
             p = r["proposal"]
-            if isinstance(p, dict) and p.get("outcome") in PROPOSALS and not proposal_refused(c, r["id"], p):
+            if isinstance(p, dict) and isinstance(p.get("outcome"), str) and p.get("outcome") in PROPOSALS \
+                    and not proposal_refused(c, r["id"], p):
                 proposed.setdefault(p["outcome"], []).append(r)
         mine = {r["id"] for g in proposed.values() for r in g}
         rows_left = [r for r in rows if r["id"] not in mine]
@@ -776,6 +777,8 @@ def approve_proposals(outcome: str = Form(...), pick: list[str] = Form([]), _: s
     if outcome not in PROPOSALS:
         raise HTTPException(400, "unknown outcome")
     done, skipped = [], []
+    for v in pick[200:]:
+        skipped.append(f"{v.partition(':')[0]}: not done, more than 200 ticked at once; approve it again")
     for v in pick[:200]:
         tid, _sep, seq = v.partition(":")
         if not re.fullmatch(r"T-\d{4,}", tid) or not seq.isdigit():
@@ -787,7 +790,7 @@ def approve_proposals(outcome: str = Form(...), pick: list[str] = Form([]), _: s
             except (HTTPException, psycopg.Error) as err:
                 why = f"{tid}: {getattr(err, 'detail', None) or err}"
         (skipped if why else done).append(why or tid)
-    q = urllib.parse.urlencode({"applied": ", ".join(done), "skipped": " | ".join(skipped)[:1500]})
+    q = urllib.parse.urlencode({"applied": ", ".join(done), "skipped": " | ".join(skipped)[:6000]})
     return RedirectResponse(f"/waiting?{q}", status_code=303)
 
 
@@ -923,6 +926,8 @@ def apply_proposal(c: psycopg.Connection, tid: str, seq: int, outcome: str) -> s
     if prop.get("outcome") != outcome or proposal_refused(c, tid, prop):
         return f"{tid}: the proposal is not what your page showed"
     reason = " ".join(str(prop["reason"]).split())
+    # spent first, before his decision: the work a recommendation starts must find no later change after his answer
+    store.append(c, S.console, tid, "ticket.changed", {"set": {"proposal": {}}, "note": f"Proposal {outcome} approved by him."})
     if outcome in ("done", "drop"):
         owner_decision(c, tid, outcome, f"approved the proposal: {reason}")
     elif outcome == "merge":
@@ -935,11 +940,9 @@ def apply_proposal(c: psycopg.Connection, tid: str, seq: int, outcome: str) -> s
                      "next_step": str(prop["next_step"])[:1000]}, "note": f"approved the proposal: hand back to an agent: {reason}"})
     else:
         text = f"Yes, as recommended: {prop['recommendation']} (approved from the proposal: {reason})"
-        e = owner_decision(c, tid, "answer", text, seen=seq)
+        now = c.execute("select last_seq from tickets where id = %s", (tid,)).fetchone()["last_seq"]   # past the clearing
+        e = owner_decision(c, tid, "answer", text, seen=now)
         answer_starts_work(c, tid, e["seq"], text)
-    # carried out: the proposal is spent, and never shown ticked again if the ticket comes back with a new question
-    store.append(c, S.console, tid, "ticket.changed", {"set": {"proposal": {}}, "note": f"Proposal {outcome} applied."}) \
-        if outcome in ("agent", "answer") else None
     return ""
 
 
@@ -1003,9 +1006,8 @@ def his_answer_comes_first(c: psycopg.Connection, tid: str, change: dict, p: dic
     # The card is the ask: a job that asked him at the check does not put the ticket in his hands for that card too.
     # On 13 Dec 2026 a job wrote "tap approve" ten seconds after he had approved; the ticket stood on his list until
     # the step closed it, and his answer there was refused as stale.
-    said = " ".join([str(p.get("note") or ""), str(change.get("next_step") or "")])
-    if job and re.search(r"\bapprov|\btap\b", said, re.I):
-        card = c.execute("select id, state from approvals where job_id::text = %s and state <> 'refused' "
+    if job:
+        card = c.execute("select id, state from approvals where job_id::text = %s and state in ('pending', 'approved') "
                          "order by requested_at desc limit 1", (job,)).fetchone()
         if card:
             return (f"{tid}: this job's request {str(card['id'])[:8]} is {card['state']} at the check; the card asks him, "
@@ -2274,10 +2276,15 @@ def api_event(ctx=Depends(signed)):
             blocked = review_blocks_closing(c, tid, list(change.get("evidence") or []) + had)
             if blocked:
                 raise HTTPException(400, f"{tid} is not closed: {blocked}")
-        if b.get("kind") in ("ticket.changed", "ticket.imported") and "proposal" in change:
-            bad = proposal_refused(c, tid, change["proposal"])
+        made = p.get("fields") if b.get("kind") == "ticket.created" and isinstance(p.get("fields"), dict) else {}
+        if "proposal" in made or (b.get("kind") in ("ticket.changed", "ticket.imported") and "proposal" in change):
+            bad = proposal_refused(c, tid, made["proposal"] if "proposal" in made else change["proposal"])
             if bad:
                 raise HTTPException(400, bad)
+        if b.get("kind") == "ticket.imported" and "stages" not in change:
+            had = c.execute("select fields->'stages' as s from tickets where id = %s", (tid,)).fetchone()
+            if had and had["s"]:
+                raise HTTPException(400, f"{tid}: an import keeps the ticket's stages; this file has none")
         if b.get("kind") in ("ticket.changed", "ticket.imported") and ("stages" in change or change.get("status") == "done"):
             lock_ticket(c, tid)         # two writers never both pass the order check on the same stages
             out_of_order = stages_refused(c, tid, change)
@@ -4515,10 +4522,7 @@ def handed_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict)
     # the agent's whole answer, as it said it in its thread (the job's result keeps only the start of it)
     last = c.execute("select body from messages where thread = %s and sender = %s order by recorded_at desc limit 1",
                      (thread, j["agent"])).fetchone() if thread and state == "done" else None
-    try:
-        full = str(json.loads(last["body"]).get("text") or "") if last else ""
-    except (ValueError, TypeError, AttributeError):
-        full = ""
+    full = str(last["body"] or "") if last else ""          # a message's text is stored as it was said
     said = (full or str(result.get("said") or result.get("error") or "")).strip()
     text = (f"{j['agent']} has {'finished' if state == 'done' else 'stopped, failed,'} the work you handed on"
             + (f" ([its thread]({thread_page(thread)}))" if thread else "") + ":\n\n" + (said[:20000] or "nothing was said")
@@ -4834,7 +4838,8 @@ def rule_for(c: psycopg.Connection, typ: str) -> tuple[str, bool]:
     for t in (typ, typ.split(".")[0]):
         r = c.execute("select treatment from risk_rules where action_type = %s", (t,)).fetchone()
         if r:
-            return r["treatment"], False
+            # a folder a session would trust is asked every time, whatever rule was saved (0.9.88)
+            return ("always ask" if typ == "trust.folder" and r["treatment"] == "never ask" else r["treatment"]), False
     return "always ask", True
 
 
@@ -4863,11 +4868,11 @@ def api_gate_check(ctx=Depends(signed)):
         if treatment == "never ask" and not refused:     # a refusal of this exact action outranks the rule
             return {"allow": True, "treatment": treatment}
         if a and a["state"] == "approved":
-            # once his yes has a step of its own, only that step may use it: the job that asked, still running, may
-            # not run it first and leave the step a used card (a review of 0.9.88)
-            step = c.execute("select id from jobs where payload->>'approval' = %s and state in ('queued', 'claimed')",
-                             (str(a["id"]),)).fetchone()
-            if step and str(step["id"]) != str(job or ""):
+            # his yes for a step of a job is used only by the step made for it: the job that asked (still running),
+            # another job, or a later run of the same writer may not use it (a review of 0.9.88)
+            mine = c.execute("select payload->>'approval' as ap from jobs where id = %s and (agent = %s or claimed_by = %s) "
+                             "and state = 'claimed'", (job, who, who)).fetchone() if job else None
+            if a["job_id"] and not (mine and mine["ap"] == str(a["id"])):
                 return {"allow": False, "approval": str(a["id"]), "reason":
                         f"BLOCKED by Sutradhar: the owner approved this '{typ}' action; it runs as its own step after this "
                         "job ends, in this session. Do not run it here."}
@@ -4880,6 +4885,9 @@ def api_gate_check(ctx=Depends(signed)):
             said = f' The owner said: "{a["answer"]}".' if a["answer"] else ""
             return {"allow": False, "approval": str(a["id"]), "reason":
                     f"BLOCKED by Sutradhar: the owner refused this '{typ}' action.{said} Do not attempt it again."}
+        if job and not c.execute("select 1 from jobs where id = %s and (agent = %s or claimed_by = %s) and state = 'claimed'",
+                                 (job, who, who)).fetchone():
+            job = None          # a request is tied only to a running job of the writer's own (a review of 0.9.88)
         aid = uuid.uuid4()
         c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, "
                   "first_of_type, needed) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
@@ -4937,15 +4945,6 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
         said = f"{outcome}: {a['summary']}" + (f" | rule for {a['action_type']} from now on: {treat}" if treat in TREATMENTS else "") \
                + (f" | {text}" if text else "")
         store.say(c, S.owner, a["requested_by"], f"gate/{aid}", said)
-        if outcome == "approved" and a["job_id"]:
-            # his tap is the answer: a ticket that waited on him for it leaves his list at once, as the step runs next
-            tk = c.execute("select t.id from jobs j join tickets t on t.id = j.ticket_id where j.id = %s "
-                           "and t.status = 'waiting-owner'", (a["job_id"],)).fetchone()
-            if tk:
-                store.append(c, S.console, tk["id"], "ticket.changed", {"set": {
-                    "status": "open", "waiting_on": "", "next_step": f"Carry out the step he approved on the console "
-                    f"(request {str(aid)[:8]}); it runs next."}, "note": f"He approved {str(aid)[:8]} on the console: "
-                    f"{a['summary']}. The step runs next; nothing waits on him here."})
         if outcome == "approved" and a["job_id"] and a["action_type"] == "trust.folder":
             # a session that waited for his word on its folder is opened now, as it was asked for (0.9.88)
             j = c.execute("select agent, runner, payload, created_by, ticket_id from jobs where id = %s and kind = 'session'",

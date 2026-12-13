@@ -18,7 +18,7 @@ Each new piece of evidence is looked at by rule, with no model, before the closi
 
 - The console writes one note on the ticket saying what was confirmed and what was taken on the closer's word.
 - **If nothing could be confirmed by rule, a fresh reader is started:** one run of the reviewer with no context of the work, told to check the claim by its own means, read-only, and to reopen the ticket if it does not hold. Its note begins "Review by a fresh reader:".
-- The owner's own closing is never checked. His word closes a ticket.
+- The owner's own closing is not checked against evidence: his word closes a ticket. One check holds even for him: a ticket with stages is closed as done only when every stage is done (0.9.88); he can drop it instead.
 
 ## When an agent puts something outbound in the owner's hands
 

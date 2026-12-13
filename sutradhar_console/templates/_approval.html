@@ -13,7 +13,7 @@
         <option value="">keep the rule as it is</option>
         <option value="ask twice">ask twice</option>
         <option value="always ask">always ask</option>
-        <option value="never ask">never ask</option>
+        {% if a.action_type != "trust.folder" %}<option value="never ask">never ask</option>{% endif %}
       </select>
     </label>
     <div class="acts">

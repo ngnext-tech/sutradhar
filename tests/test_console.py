@@ -860,7 +860,11 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
 
     # 5. Stopped again, and the job ends before he answers: the session it ran in is kept on the
     #    job, and the approved step is carried out in that session, before the message that waits.
-    two = ask("rm -rf other-lab-in-the-chat/", jid)["approval"]
+    #    (a request is tied only to a running job of the writer's own, since 0.9.88: the waiting message is now that job)
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == later
+    api.call("POST", f"/api/jobs/{later}/heartbeat", {"session": session, "cli": "claude"})
+    two = ask("rm -rf other-lab-in-the-chat/", later)["approval"]
+    api.call("POST", f"/api/jobs/{later}/finish", {"state": "done", "result": {"chars": 12}})
     answer(two, "approve", "/talk/helper"); answer(two, "approve", "/talk/helper")
     (s,) = step(two)
     assert s["front"] and s["payload"]["resume_session"] == session and "beside" not in s["payload"] and s["runner"] == "runner-t"
@@ -7764,22 +7768,29 @@ def test_his_tap_on_a_card_takes_the_ticket_off_his_list_and_the_job_does_not_as
     typ, summary, detail = classify("Bash", {"command": "git push origin rel-9883"})
     aid = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
                                                    "fingerprint": fingerprint(typ, detail), "job": str(jid)})["approval"]
+    # whatever words it uses: the card asks him, while it waits and once he has approved it (a review of 0.9.88)
+    for words in ("Tap approve on the console for the push.", "Confirm the pending push."):
+        try:
+            helper.event(tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
+                         "next_step": words}, "job": str(jid)})
+            raise AssertionError("asked him twice for one card")
+        except ApiError as e:
+            assert e.status == 409 and "the card asks him" in str(e), e
+    for _ in range(2):
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
     try:
         helper.event(tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
-                     "next_step": "Tap approve on the console for the push."}, "job": str(jid)})
-        raise AssertionError("asked him twice for one card")
+                     "next_step": "Approve the push."}, "job": str(jid)})
+        raise AssertionError("asked him for a card he has approved")
     except ApiError as e:
-        assert e.status == 409 and "the card asks him" in str(e), e
-    # put in his hands for another reason, then he taps the card: the ticket leaves his list at once
+        assert e.status == 409 and "approved" in str(e), e
+    # a question of another kind on the ticket is not touched by his tap
     with console.S.pool.connection() as c:
         store.append(c, console.S.console, tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
                      "next_step": "Which branch?"}})
-    for _ in range(2):
-        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": ""})
-    with console.S.pool.connection() as c:
         t = c.execute("select status, fields->>'next_step' as n from tickets where id = %s", (tid,)).fetchone()
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
-    assert t["status"] == "open" and aid[:8] in t["n"]
+    assert t["status"] == "waiting-owner" and t["n"] == "Which branch?"
 
 
 def test_fixes_of_the_first_review_of_0988(site):
@@ -7849,3 +7860,45 @@ def test_more_fixes_of_the_first_review_of_0988(site):
         st = c.execute("select payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()["payload"]
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert st.get("resume_session") == "5e55-late"
+
+
+def test_fixes_of_the_second_review_of_0988(site):
+    """A new ticket's proposal is checked as a change's is; an import keeps the ticket's stages; a request is tied only to
+    a running job of the writer's own; a saved "never ask" does not cover a folder a session would trust."""
+    from sutradhar_agent.client import ApiError
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper = Via(client, remote["helper"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    try:
+        helper.event("T-9886", "ticket.created", {"fields": dict(FIELDS, id="T-9886", title="x", status="waiting-owner",
+                     waiting_on="owner", proposal={"outcome": ["drop"], "reason": "x"})})
+        raise AssertionError("a list was taken as an outcome on a new ticket")
+    except ApiError as e:
+        assert e.status == 400 and "an outcome" in str(e), e
+    assert client.get("/waiting").status_code == 200
+    helper.event("T-9887", "ticket.created", {"fields": dict(FIELDS, id="T-9887", title="Release 4", status="open",
+                 stages=[{"name": "build", "state": "done", "shows": "abc"}])})
+    try:
+        helper.event("T-9887", "ticket.imported", {"fields": dict(FIELDS, id="T-9887", title="Release 4", status="open"),
+                     "file": {"name": "T-9887.md"}})
+        raise AssertionError("an import erased the stages")
+    except ApiError as e:
+        assert e.status == 400 and "keeps the ticket's stages" in str(e), e
+    # a request naming another agent's job is not tied to it
+    with console.S.pool.connection() as c:
+        other = store.enqueue_job(c, "owner", "call", agent="boss" if "boss" in remote else "nobody", payload={"instruction": "x"})
+        c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t' where id = %s", (other,))
+    from sutradhar_agent.gate import fingerprint
+    det = {"folder": "/x/y", "agent": "helper"}
+    v = helper.call("POST", "/api/gate/check", {"type": "trust.folder", "summary": "trust /x/y", "detail": det,
+                                                 "fingerprint": fingerprint("trust.folder", det), "job": str(other)})
+    assert v["allow"] is False
+    with console.S.pool.connection() as c:
+        assert c.execute("select job_id from approvals where id = %s", (uuid.UUID(v["approval"]),)).fetchone()["job_id"] is None
+    # the card for a folder offers no "never ask", and a saved one is read as "always ask"
+    assert 'value="never ask"' not in client.get("/waiting").text.split(v["approval"])[1].split("</form>")[0]
+    assert console.rule_for.__doc__ and "trust.folder" in open(console.__file__, encoding="utf-8").read()
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")

@@ -52,6 +52,10 @@ def test_the_switch_script_parses_and_refuses_bad_arguments():
                  ["0123abcd", "--source", "x", "--wait", "1;rm"]):
         r = subprocess.run(["sh", str(SCRIPT), *args], capture_output=True, text=True)
         assert r.returncode == 2, (args, r.stdout, r.stderr)
+    # a ticket of more than four digits is a ticket too (a review of 0.9.88)
+    r = subprocess.run(["sh", str(SCRIPT), "0123abcd", "--source", "x", "--ticket", "T-100000"], capture_output=True, text=True,
+                       env={**__import__("os").environ, "NG_NEXT_SUTRADHAR_HOME": "/nonexistent"})
+    assert "--ticket must" not in r.stderr, r.stderr
     text = SCRIPT.read_text(encoding="utf-8")
     # it waits for every other job, dumps and checks the dump before it moves anything, and restarts the console first
     assert text.index("stop sutradhar-runner") < text.index("pg_restore --list") < text.index("git fetch") \

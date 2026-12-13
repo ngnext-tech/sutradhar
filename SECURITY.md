@@ -16,4 +16,4 @@ Only the newest version gets fixes. The version is in `VERSION` and in the statu
 
 ## Known gaps
 
-Stated where they are: in the limits of `docs/GATE.md`, and in `docs/SESSIONS.md`. Until 0.9.88 a session an agent opened (`sut open`) marked the folder it named as trusted in the CLI's own file at launch, and the owner was told after; since 0.9.88 a session queued by anyone but the owner, in a folder not trusted yet, waits for his approval of that folder at the check before it opens.
+Stated where they are: in the limits of `docs/GATE.md`, and in `docs/SESSIONS.md`. Until 0.9.88 a session an agent opened (`sut open`) marked the folder it named as trusted in the CLI's own file at launch, and the owner was told after; since 0.9.88 a session queued by anyone but the owner, in a folder not trusted yet, waits for his approval of that folder at the check before it opens, and that approval is asked every time (no "never ask" for it).

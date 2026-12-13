@@ -37,7 +37,11 @@ while [ $# -gt 0 ]; do
 done
 case "$COMMIT" in *[!0-9a-f]*|"") echo "COMMIT must be a full or short commit in hex" >&2; exit 2 ;; esac
 [ -n "$SOURCE" ] || { echo "--source is needed (a git bundle or a remote)" >&2; exit 2; }
-case "$TICKET" in ""|T-[0-9][0-9][0-9][0-9]|T-[0-9][0-9][0-9][0-9][0-9]) ;; *) echo "--ticket must look like T-0001" >&2; exit 2 ;; esac
+case "$TICKET" in
+  "") ;;
+  T-[0-9][0-9][0-9][0-9]*) case "${TICKET#T-}" in *[!0-9]*) echo "--ticket must look like T-0001" >&2; exit 2 ;; esac ;;
+  *) echo "--ticket must look like T-0001" >&2; exit 2 ;;
+esac
 # the job not counted is a job's id and nothing else: it is put into a query run as postgres
 case "$EXCEPT" in ""|[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
   *) echo "--except must be a job id (a UUID)" >&2; exit 2 ;; esac
@@ -60,12 +64,15 @@ if [ "$DETACH" = 1 ]; then
   [ -z "$TICKET" ] || set -- "$@" --ticket "$TICKET"
   [ -z "$EXCEPT" ] || set -- "$@" --except "$EXCEPT"
   run="exec /bin/sh \"\$0\" \"\$@\" >> \"$LOGF\" 2>&1 < /dev/null"
+  # the switch runs as a new process of its own: it is given the installation this one was pointed at
+  KEEP="--setenv NG_NEXT_SUTRADHAR_HOME=$HOME_DIR --setenv NG_NEXT_SUTRADHAR_DB=$DB --setenv NG_NEXT_SUTRADHAR_PORT=$PORT"
+  export NG_NEXT_SUTRADHAR_HOME="$HOME_DIR" NG_NEXT_SUTRADHAR_PORT="$PORT"
   : "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"; export XDG_RUNTIME_DIR
   if command -v systemd-run > /dev/null 2>&1 && \
-     systemd-run --user --quiet --collect --unit "sutradhar-switch-$SHORT" /bin/sh -c "$run" "$STATE/switch-$SHORT.sh" "$@" 2> /dev/null; then
+     systemd-run --user --quiet --collect --unit "sutradhar-switch-$SHORT" $KEEP /bin/sh -c "$run" "$STATE/switch-$SHORT.sh" "$@" 2> /dev/null; then
     how="a systemd unit of this user (sutradhar-switch-$SHORT)"
   elif command -v systemd-run > /dev/null 2>&1 && \
-     sudo -n systemd-run --quiet --collect --uid "$(id -u)" --gid "$(id -g)" --setenv HOME="$HOME" --unit "sutradhar-switch-$SHORT" \
+     sudo -n systemd-run --quiet --collect --uid "$(id -u)" --gid "$(id -g)" --setenv HOME="$HOME" $KEEP --unit "sutradhar-switch-$SHORT" \
        /bin/sh -c "$run" "$STATE/switch-$SHORT.sh" "$@" 2> /dev/null; then
     how="a systemd unit of the system (sutradhar-switch-$SHORT)"
   else
@@ -94,15 +101,19 @@ say "idle after ${waited}s"
 # nothing new is claimed while the database is dumped and migrated: the runner stays stopped until the console answers
 sudo -n systemctl stop sutradhar-runner
 back() { say "STOPPED: $1; the checkout goes back to $BEFORE and the runner starts again on it"
-         git reset -q --keep "$BEFORE" 2> /dev/null || true      # --keep refuses to lose any change in the checkout
+         # --keep refuses to lose any change in the checkout; if it cannot move back, the runner stays stopped
+         if [ "$(git rev-parse HEAD)" != "$BEFORE" ] && ! git reset -q --keep "$BEFORE"; then
+           say "STOPPED HARD: the checkout could not move back to $BEFORE; the runner stays stopped"; exit 9; fi
          sudo -n systemctl start sutradhar-runner; exit "$2"; }
-mkdir -p "$BACKUPS"
+mkdir -p "$BACKUPS" || back "the backups folder cannot be made" 4
 DUMP="$BACKUPS/before-$SHORT.dump"
-(cd / && sudo -n -u postgres pg_dump -Fc "$DB") > "$DUMP.tmp"
-pg_restore --list "$DUMP.tmp" > /dev/null
-mv "$DUMP.tmp" "$DUMP"
+(cd / && sudo -n -u postgres pg_dump -Fc "$DB") > "$DUMP.tmp" || back "the database dump failed" 4
+pg_restore --list "$DUMP.tmp" > /dev/null || back "the dump cannot be read back" 4
+mv "$DUMP.tmp" "$DUMP" || back "the dump cannot be kept" 4
 say "dump: $DUMP, $(stat -c %s "$DUMP") bytes, readable"
 git fetch -q "$SOURCE" "$REF" || back "the fetch from $SOURCE failed" 5
+# the commit must be what the source gave, not one that happens to be here already
+git merge-base --is-ancestor "$COMMIT" FETCH_HEAD 2> /dev/null || back "$COMMIT is not in $REF of $SOURCE" 5
 # only the exact commit, reached by fast-forward: never a reset, so nothing in the checkout can be lost
 git merge-base --is-ancestor HEAD "$COMMIT" 2> /dev/null || back "$COMMIT is not a fast-forward of $BEFORE" 5
 git merge -q --ff-only "$COMMIT" || back "the fast-forward to $COMMIT failed" 5

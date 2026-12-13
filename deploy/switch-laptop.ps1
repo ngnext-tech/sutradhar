@@ -25,6 +25,7 @@ $work = Join-Path $state "switch-$short.ps1"
 $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
 @"
 `$ErrorActionPreference = 'Stop'
+`$failed = `$false
 Start-Transcript -Path $(& $q $log) -Append | Out-Null
 try {
   Set-Location $(& $q $Repo)
@@ -32,6 +33,8 @@ try {
   `$before = (git rev-parse HEAD).Trim()
   git fetch -q $(& $q $Source) $(& $q $Ref)
   if (`$LASTEXITCODE -ne 0) { throw 'the fetch from the source failed; nothing changed' }
+  git merge-base --is-ancestor $(& $q $Commit) FETCH_HEAD
+  if (`$LASTEXITCODE -ne 0) { throw 'the commit is not in what the source gave; nothing changed' }
   git merge-base --is-ancestor HEAD $(& $q $Commit)
   if (`$LASTEXITCODE -ne 0) { throw 'the commit is not a fast-forward of the checkout; nothing changed' }
   git merge -q --ff-only $(& $q $Commit)
@@ -46,10 +49,11 @@ try {
     if (Get-ScheduledTask -TaskName `$t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName `$t; Start-ScheduledTask -TaskName `$t; "restarted `$t" }
   }
   "switched to `$((git rev-parse HEAD).Trim())"
-} catch { "STOPPED: `$_" } finally {
+} catch { "STOPPED: `$_"; `$failed = `$true } finally {
   Unregister-ScheduledTask -TaskName 'Sutradhar switch $short' -Confirm:`$false -ErrorAction SilentlyContinue
   Stop-Transcript | Out-Null
 }
+if (`$failed) { exit 1 }
 "@ | Set-Content -Encoding utf8 $work
 $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$work`""
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1)
