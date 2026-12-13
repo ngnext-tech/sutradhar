@@ -20,6 +20,8 @@ main { max-width: 46rem; width: 100%; margin: 0 auto; padding: 0 1.2rem 2rem; }
 h1, h2, .brand { font-family: var(--serif); font-weight: 600; letter-spacing: -0.01em; }
 h1 { font-size: 1.7rem; margin: 0.6rem 0 0.2rem; line-height: 1.2; }
 h2 { font-size: 1.1rem; margin: 1.6rem 0 0.5rem; text-transform: capitalize; }
+.proposed h2 { text-transform: none; }          /* sentence case: these are said, not lane names */
+.proposed .card label { display: flex; gap: 0.5rem; align-items: baseline; }
 code { font: 0.86em ui-monospace, Menlo, Consolas, monospace; background: var(--line); padding: 0.1em 0.3em; border-radius: 3px; }
 .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 
