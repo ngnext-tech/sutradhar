@@ -5337,12 +5337,13 @@ def api_gate_check(ctx=Depends(signed)):
 
 @app.post("/approval/{aid}")
 def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), text: str = Form(""),
-                    treat: str = Form(""), treat_on: str = Form(""), back: str = Form(""), _: str = Depends(owner)):
+                    treat: str = Form(""), treat_on: str = Form(""), seen_n: str = Form(""), back: str = Form(""),
+                    _: str = Depends(owner)):
     """The owner's answer to one request, from "Waiting on you" or from the card in the agent's
     thread: the same record, so the two places cannot disagree."""
     # "From now on" is his only when he ticked the box that shows the choice (0.9.90): the choice stands folded away
     # on the card, and a value left in it, unseen, must not become the rule.
-    if not treat_on:
+    if treat_on != "1":
         treat = ""
     text = text.strip()
     back = back if re.fullmatch(r"/talk/[A-Za-z0-9_.-]+(\?t=[0-9a-f]{8})?", back) else "/waiting"
@@ -5360,6 +5361,13 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
         if action == "refuse":
             c.execute("update approvals set state = 'refused', answer = %s, decided_at = now() where id = %s", (text, aid))
             outcome = "refused"
+        elif action == "approve" and re.fullmatch(r"[0-9]{1,3}", seen_n) and int(seen_n) != a["confirmations"]:
+            # The same press sent again (a lost answer, a double press): the card he pressed on showed another count
+            # than the record holds now, so this is not a second yes. Nothing changes; the page shows where it stands.
+            # (0.9.90: until then the same form sent twice was both approvals of a request that needs two.)
+            if request.headers.get("x-requested-with") == "fetch":
+                return JSONResponse({"approval": str(aid), "state": a["state"], "repeat": True})
+            return RedirectResponse(back if back.startswith("/talk/") or back == "/waiting" else "/waiting", status_code=303)
         elif action == "approve":
             n = a["confirmations"] + 1
             done = n >= a["needed"]

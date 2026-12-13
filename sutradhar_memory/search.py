@@ -33,8 +33,13 @@ MASKS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
     re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}"),
-    # the word may end a longer name (access_token, db_password): a name's underscore or hyphen is no letter before it
-    re.compile(r"(?i)(?<![A-Za-z0-9])(pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(\"?\s*[:=]\s*\"?|\s+)([^\s\"',;]{8,})"),
+    # A name and its value (`access_token: ...`, `db_password=...`): the word may end a longer name, so a name's
+    # underscore or hyphen before it does not hide it. Read before the next pattern, so that pattern finds no value left.
+    re.compile(r"(?i)(?<![A-Za-z0-9])(pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(\"?\s*[:=]\s*\"?)([^\s\"',;]{8,})"),
+    # The word and then a value after a space (`bearer ...`): only the word by itself, as before 0.9.90. With the longer
+    # names let in here too, "Rotate access_token" above a `password:` line took "password:" for the value and left
+    # the password itself to be shown (a review of 0.9.90).
+    re.compile(r"(?i)\b(pass(?:word|wd)?|secret|token|api[_-]?key|authorization|bearer|client[_-]?secret|private[_-]?key)(\s+)([^\s\"',;]{8,})"),
 ]
 
 
@@ -45,7 +50,8 @@ def mask(text: str) -> str:
     text = MASKS[0].sub("[private key masked]", text)
     text = MASKS[1].sub("[secret masked]", text)
     text = MASKS[2].sub("[token masked]", text)
-    return MASKS[3].sub(lambda m: m.group(1) + m.group(2) + "[masked]", text)
+    text = MASKS[3].sub(lambda m: m.group(1) + m.group(2) + "[masked]", text)
+    return MASKS[4].sub(lambda m: m.group(0) if m.group(3) == "[masked]" else m.group(1) + m.group(2) + "[masked]", text)
 
 
 def words(s: str) -> list[str]:

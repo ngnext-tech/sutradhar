@@ -5,7 +5,7 @@
 {% block page %}
 <div class="head">
   <h1>Waiting on you</h1>
-  <p class="count"><b id="left">{{ total }}</b> to answer{% if urgent %}, {{ urgent|length }} urgent{% endif %}</p>
+  <p class="count"><b id="left">{{ total }}</b> to answer<span id="wurgent">{% if urgent %}, {{ urgent|length }} urgent{% endif %}</span></p>
 </div>
 {% if not total %}<p class="empty">Nothing in the working copy is waiting on you.</p>{% else %}
 <input id="filter" type="search" placeholder="Filter by word, lane or ticket number" aria-label="Filter">
@@ -15,7 +15,7 @@
 {% endif %}
 {% for lane, rows in lanes.items() %}
 <details class="lane" {{ 'open' if lanes|length == 1 }}>
-  <summary><h2>{{ lane }}</h2><b>{{ rows|length }}</b></summary>
+  <summary><h2>{{ lane }}</h2><b class="lcount">{{ rows|length }}</b></summary>
   {% for r in rows %}{% include "_card.html" %}{% endfor %}
 </details>
 {% endfor %}

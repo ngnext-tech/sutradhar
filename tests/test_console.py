@@ -9183,6 +9183,9 @@ def test_plain_words_for_days_for_kinds_of_action_and_for_a_log_entry(site):
     for name in ("access_token", "db_password", "client-secret"):                     # the word at the end of a longer name
         assert "abcd1234efgh5678" not in mask(event_words({"set": {name: "abcd1234efgh5678"}})), name
     assert mask("the tokens were counted yesterday") == "the tokens were counted yesterday"
+    # a longer name above a line with a real secret must not take that line's name for its value
+    shown = mask(event_words({"note": "Rotate access_token", "set": {"password": "abcd1234efgh5678"}}))
+    assert "abcd1234efgh5678" not in shown and mask("bearer abcd1234efgh5678") == "bearer [masked]"
 
 
 def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
@@ -9208,11 +9211,23 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
     before = rule()
     # "From now on" is taken only with its box ticked, and only when the request is settled: a choice left in the folded
     # part, or given with the first of two presses, is not the rule (it was, at once, and the same action passed).
-    client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "never ask", "treat_on": "1"})
+    first = {"action": "approve", "text": "", "treat": "never ask", "treat_on": "1", "seen_n": "0"}
+    client.post(f"/approval/{aid}", data=first)
+    assert rule() == before
+    # The same press sent again (a lost answer, a double press) is not the second yes: the card he pressed on showed
+    # no approval yet, and the record now holds one.
+    client.post(f"/approval/{aid}", data=first)
+    with console.S.pool.connection() as c:
+        assert c.execute("select state, confirmations from approvals where id = %s", (aid,)).fetchone() == {"state": "pending", "confirmations": 1}
     assert rule() == before
     card = client.get("/waiting").text
     card = card[card.index(f'id="approval-{aid}"'):]
     card = card[:card.index("</article>")]
     assert "Approved once (1 of 2)" in card and "Approve again (2 of 2)" in card
-    client.post(f"/approval/{aid}", data={"action": "refuse", "text": "", "treat": "never ask"})        # the box not ticked
-    assert rule() == before
+    for unticked in ({}, {"treat_on": "0"}, {"treat_on": "false"}):                     # only the box's own value is a yes
+        if unticked:
+            typ2, summary2, detail2 = classify("Bash", {"command": f"rm -rf site/told-twice-{unticked['treat_on']}"})
+            aid = Via(client, remote["helper"]).call("POST", "/api/gate/check", {
+                "type": typ2, "summary": summary2, "detail": detail2, "fingerprint": fingerprint(typ2, detail2)})["approval"]
+        client.post(f"/approval/{aid}", data={"action": "refuse", "text": "", "treat": "never ask", **unticked})
+        assert rule() == before

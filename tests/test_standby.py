@@ -140,10 +140,12 @@ def test_a_ticket_whose_lane_is_not_words_does_not_take_the_waiting_page_away(si
     """The page sorted its rows by lane; a lane the working copy holds as a list beside one held as words could not be
     compared, and the page was gone, on the machine he turns to when the server is away (a review of 0.9.90)."""
     standby, client, root, _ = site
-    odd = TICKET.replace("id: T-0007", "id: T-0008").replace("lane: web", 'lane: ["a", "b"]')
+    odd = TICKET.replace("id: T-0007", "id: T-0008").replace("lane: web", 'lane: ["a", "b"]').replace(
+        'next_step: "Owner names the date"', 'next_step: ["Confirm the revised amount"]')
     (root / "wc" / "tickets" / "T-0008.md").write_text(odd, encoding="utf-8")
     page = client.get("/waiting")
     assert page.status_code == 200 and 'data-ticket="T-0008"' in page.text and 'data-ticket="T-0007"' in page.text
+    assert "Confirm the revised amount" in page.text        # what it asks is shown as stored, never hidden from him
 
 
 def test_answer_is_signed_and_queued(site):

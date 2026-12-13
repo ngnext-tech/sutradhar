@@ -12,6 +12,7 @@
   {% endif %}
   <form class="approval" method="post" action="/approval/{{ a.id }}">
     <input type="hidden" name="back" value="{{ back }}">
+    <input type="hidden" name="seen_n" value="{{ a.confirmations }}">
     <textarea name="text" rows="2" placeholder="Anything to add, in your words (optional)" aria-label="Words for this approval"></textarea>
     <div class="acts">
       <button name="action" value="approve" type="submit">{{ "Approve again (2 of 2)" if a.confirmations else "Approve" }}</button>
@@ -29,7 +30,7 @@
         {% if a.action_type != "trust.folder" %}<option value="never ask">never ask</option>{% endif %}
       </select>
     </label>
-    <p class="hint">Saved when this request is settled: with Refuse, or with the last Approve. Untick to leave the rule as it is.</p>
+    <p class="hint">{% if a.needed - a.confirmations > 1 %}Saved with Refuse. With this first Approve it is not saved yet: choose it again with the last Approve.{% else %}Saved with your answer. Untick to leave the rule as it is.{% endif %}</p>
     </div>
     </div>
     <p class="result" role="status" hidden></p>

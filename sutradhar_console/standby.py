@@ -316,10 +316,11 @@ def home(_: str = Depends(owner)):
 
 @app.get("/waiting", response_class=HTMLResponse)
 def waiting(request: Request, _: str = Depends(owner)):
-    # A field the working copy holds as something other than words (nothing, a list) is drawn as nothing: one such
-    # ticket must not take the page away, least of all while the server is away (found by a review of 0.9.90).
+    # A field the working copy holds as something other than words (a list, a number) is drawn as it is stored, and
+    # one it holds as nothing as nothing: such a ticket must not take the page away, least of all while the server is
+    # away, and what it asks must not be hidden from him while his answer still counts as given to it (reviews of 0.9.90).
     def word(v) -> str:
-        return v if isinstance(v, str) else ""
+        return v if isinstance(v, str) else "" if v is None else json.dumps(v, ensure_ascii=False)
     rows = [{"id": i, "title": word(t.get("title")), "lane": word(t.get("lane")), "priority": word(t.get("priority")),
              "needs": word(t.get("next_step")), "seen": t.get("_seen")}
             for i, t in tickets().items() if t.get("status") == "waiting-owner"]

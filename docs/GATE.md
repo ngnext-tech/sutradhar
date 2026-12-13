@@ -21,7 +21,7 @@ Seeded, all "ask twice", as agreed: `delete`, `pay`, `post`, `production`. Actio
 
 | Type | Examples the patterns catch |
 |---|---|
-| `delete.files` | `rm`, `Remove-Item`, `find -delete`, `docker rm`, `kubectl delete` |
+| `delete.files` | `rm`, `Remove-Item`, `find -delete`, `kubectl delete` (`docker rm` and `docker rmi` are `delete.container`, below) |
 | `delete.temp` | the same, when every path is in a temporary folder |
 | `delete.git` | `git reset --hard`, `git clean`, forced or deleting pushes |
 | `delete.data` | `DROP TABLE`, `TRUNCATE`, `DELETE FROM`, `dropdb` |
@@ -74,7 +74,8 @@ From a case on 5 Dec (`docs/ops/MISTAKES.md`): the owner was in an agent's chat,
 
 - **One record, two places.** The request is drawn as a card in the thread of the agent that asked and on "Waiting on you". While it waits, the card stands at the foot of the thread, below every message, however long ago it was asked (0.9.41: on the first real use it stood at the time it was asked, five messages up, and the owner did not find it); once answered it stands at the time it was asked. A thread page left open, as an installed app is, loads itself again when the console has a newer version, unless he is typing. Both are the same row of `approvals` drawn by the same template (`_approval.html`), with the same buttons and the same "from now on" question. Answered in either place, both read the same.
 - **His words on a card are kept with the approval** (shown on the card and in the record) **and are not given to the step it lets through:** the step carries out the action as it was asked, unchanged. A condition belongs in a message to the agent, with a Refuse. For the same reason the card has no control to give a file (0.9.90).
-- **"From now on" is his only when he ticks its box** (0.9.90): the choice of how the kind is asked from now on stands folded under the buttons, and is saved only with its box ticked, and only when the request is settled (with Refuse, or with the last Approve of two). Until then "never ask" given with the first of two presses was the rule at once.
+- **"From now on" is his only when he ticks its box** (0.9.90): the choice of how the kind is asked from now on stands folded under the buttons, and is saved only with its box ticked, and only when the request is settled (with Refuse, or with the last Approve of two; given with the first Approve it is not kept, and the card says to choose it again with the last). Until then "never ask" given with the first of two presses was the rule at once.
+- **A press sent twice is one press** (0.9.90): the card carries the count of approvals it showed; an Approve that arrives with another count than the record holds (the same form sent again after a lost answer, a double press) changes nothing. Until then the same form sent twice was both approvals of a request that needs two.
 - **Every state is readable:** asked; approved once (1 of 2); approved; let through (the check passed the step, with the time); refused, with his words; withdrawn. "Waiting on you" keeps a list of what he answered in the last day.
 - **The push opens the chat card** (`/talk/AGENT#approval-ID`) when the asker has a thread, else the waiting list.
 - **Only the buttons approve.** A typed "yes" in the chat is a message to the agent, never an approval. A message that only says approved ("approved", "it's approved", "yes, approved"), sent while a request of that agent waits, starts no work: the console answers it with a link to each waiting card (0.9.81; the owner's typed "It's approved" had become new work in the agent's first thread).
