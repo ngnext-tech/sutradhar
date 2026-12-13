@@ -4287,14 +4287,18 @@ def api_claim(ctx=Depends(signed)):
         # A runner with every place taken asks only for a code review (migration 0020): a builder waiting on its
         # review must not hold the one place the review could run in.
         only = "codereview" if isinstance(ctx[1], dict) and ctx[1].get("only") == "codereview" else None
+        # a step held behind its job is let go as soon as that job has ended, however early (Try now, a probe)
+        c.execute("update jobs s set not_before = now() where s.state = 'queued' and s.payload ? 'approval' "
+                  "and s.not_before > now() and exists (select 1 from jobs o where 'job:' || o.id::text = any(s.links) "
+                  "and o.id <> s.id and o.state in ('done', 'failed', 'cancelled'))")
         j = c.execute("select * from claim_next(%s, %s, %s)", (who, max(1, settings.get("per_agent")), only)).fetchone()
         if j and (j.get("payload") or {}).get("approval") and any(
                 c.execute("select 1 from jobs where id::text = %s and state in ('queued', 'claimed')", (ln[4:],)).fetchone()
-                for ln in (j.get("links") or []) if ln.startswith("job:")):
+                for ln in (j.get("links") or []) if ln.startswith("job:") and ln[4:] != str(j["id"])):
             # a step he approved waits for the job it was stopped in to end, also when that job was put back after its
             # runner restarted (a review of 0.9.88): it goes back, unclaimed, and runs after that job
             # held until the job it waits for can run, and that job, if this runner may take it, is taken now instead
-            first = next(ln[4:] for ln in (j.get("links") or []) if ln.startswith("job:"))
+            first = next(ln[4:] for ln in (j.get("links") or []) if ln.startswith("job:") and ln[4:] != str(j["id"]))
             c.execute("update jobs s set state = 'queued', claimed_by = null, claimed_at = null, attempts = s.attempts - 1, "
                       "not_before = greatest(now(), coalesce((select o.not_before from jobs o where o.id::text = %s), now())) "
                       "+ interval '30 seconds' where s.id = %s", (first, j["id"]))

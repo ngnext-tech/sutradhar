@@ -7,7 +7,8 @@
 #   switch.sh COMMIT --source BUNDLE_OR_REMOTE [--ref REF] [--ticket T-0001] [--except JOB] [--wait SECONDS] [--detach]
 #
 # --detach   start the real work as a process of its own (a transient systemd unit of this user, else of the system,
-#            else setsid) and return at once: the job that started it can end, and the restart cannot kill the switch.
+#            and nothing else: it refuses if neither can be made) and return at once: the job that started it can end,
+#            and the restart cannot kill the switch.
 # --except   the job that started the switch; it is not counted when the switch waits for the runners to be idle.
 # --ticket   the restarted runner writes the version and the commit it came back on to this ticket.
 #
@@ -76,17 +77,20 @@ if [ "$DETACH" = 1 ]; then
   if command -v systemd-run > /dev/null 2>&1 && \
      systemd-run --user --quiet --collect --unit "sutradhar-switch-$SHORT" --setenv "NG_NEXT_SUTRADHAR_HOME=$HOME_DIR" \
        --setenv "NG_NEXT_SUTRADHAR_DB=$DB" --setenv "NG_NEXT_SUTRADHAR_PORT=$PORT" --setenv "NG_NEXT_SUTRADHAR_STATE=$STATE" \
-       /bin/sh -c "$run" "$STATE/switch-$SHORT.sh" "$@" 2> /dev/null; then
+       --setenv "NG_NEXT_SUTRADHAR_HOST=${NG_NEXT_SUTRADHAR_HOST:-}" /bin/sh -c "$run" "$STATE/switch-$SHORT.sh" "$@" 2> /dev/null; then
     how="a systemd unit of this user (sutradhar-switch-$SHORT)"
   elif command -v systemd-run > /dev/null 2>&1 && \
      sudo -n systemd-run --quiet --collect --uid "$(id -u)" --gid "$(id -g)" --setenv HOME="$HOME" --unit "sutradhar-switch-$SHORT" \
        --setenv "NG_NEXT_SUTRADHAR_HOME=$HOME_DIR" --setenv "NG_NEXT_SUTRADHAR_DB=$DB" --setenv "NG_NEXT_SUTRADHAR_PORT=$PORT" \
-       --setenv "NG_NEXT_SUTRADHAR_STATE=$STATE" \
+       --setenv "NG_NEXT_SUTRADHAR_STATE=$STATE" --setenv "NG_NEXT_SUTRADHAR_HOST=${NG_NEXT_SUTRADHAR_HOST:-}" \
        /bin/sh -c "$run" "$STATE/switch-$SHORT.sh" "$@" 2> /dev/null; then
     how="a systemd unit of the system (sutradhar-switch-$SHORT)"
   else
-    setsid nohup /bin/sh -c "$run" "$STATE/switch-$SHORT.sh" "$@" > /dev/null 2>&1 &
-    how="setsid: it may be stopped with the runner's service if that service kills its whole group"
+    # without a transient unit the switch would be a child of the runner's service, and stopping the runner (which it
+    # must) would stop it too, half done: refused instead (a review of 0.9.88)
+    echo "STOPPED: no transient unit could be started (needs a lingering user manager, loginctl enable-linger, or" >&2
+    echo "sudo -n for systemd-run); run the switch from a shell outside the runner instead" >&2
+    exit 2
   fi
   echo "switch to $SHORT started on its own, as $how; log: $LOGF"
   exit 0

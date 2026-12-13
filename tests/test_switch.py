@@ -97,11 +97,12 @@ def test_starting_a_switch_is_asked_at_the_check():
     for cmd in ("cat deploy/switch.sh", "git add deploy/switch.sh deploy/switch-laptop.ps1", "cp deploy/switch.sh /tmp/switch.sh",
                 "diff a/switch.sh b/switch.sh", 'git commit -m "fix switch.sh waits"'):
         assert classify("Bash", {"command": cmd}) is None, cmd                 # named, not run
-    for cmd in ("sh -n deploy/switch.sh", "scripts/kill-switch.sh"):
+    for cmd in ("sh -n deploy/switch.sh", "scripts/kill-switch.sh", r"powershell Get-Content deploy\switch-laptop.ps1"):
         assert classify("Bash", {"command": cmd}) is None, cmd                 # a syntax check; another script
     for cmd in ("setsid deploy/switch.sh 0123abcd --source x", "zsh deploy/switch.sh 0123abcd", ". deploy/switch.sh 0123abcd",
                 "sudo -n deploy/switch.sh 0123abcd --source x", "source deploy/switch.sh 0123abcd",
-                "systemd-run --user deploy/switch.sh 0123abcd --source x",
+                "systemd-run --user deploy/switch.sh 0123abcd --source x", "systemd-run --user --unit sw deploy/switch.sh 0123abcd",
+                "systemd-run --user --collect /bin/sh deploy/switch.sh 0123abcd", "setsid /bin/sh deploy/switch.sh 0123abcd",
                 r"powershell -NoProfile -ExecutionPolicy Bypass -File C:\work\app\deploy\switch-laptop.ps1 -Commit 0123abcd"):
         assert (classify("Bash", {"command": cmd}) or [None])[0] == "production.deploy", cmd
 
@@ -116,3 +117,17 @@ def test_a_switch_that_stops_leaves_a_note_for_the_ticket(tmp_path):
     assert r.returncode != 0
     note = json.loads((tmp_path / "st" / "switched.json").read_text(encoding="utf-8"))
     assert note["ticket"] == "T-0001" and "stopped" in note["stopped"]
+
+
+
+def test_a_running_runner_reports_only_a_stopped_switch(tmp_path, monkeypatch):
+    """A note of a switch that went through waits for the runner's own restart; read by the old process mid-switch it
+    would report the old commit as a failed switch (a review of 0.9.88)."""
+    monkeypatch.setattr(about, "commit", lambda: "aaaaaaaaaaaa")
+    note = tmp_path / "switched.json"
+    note.write_text(json.dumps({"ticket": "T-9001", "commit": "bbbbbbbbbbbb"}), encoding="utf-8")
+    api = Api()
+    assert runner.report_switch(api, "runner-x", tmp_path, only_stopped=True) == "" and note.exists() and not api.sent
+    note.write_text(json.dumps({"ticket": "T-9001", "stopped": "the fetch failed"}), encoding="utf-8")
+    text = runner.report_switch(api, "runner-x", tmp_path, only_stopped=True)
+    assert "stopped: the fetch failed" in text and not note.exists()

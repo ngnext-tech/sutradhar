@@ -8096,5 +8096,44 @@ def test_a_held_back_step_lets_its_job_run_first_and_a_hand_back_keeps_its_runne
         st = c.execute("select state from jobs where id = %s", (step,)).fetchone()["state"]
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     assert st == "queued"
-    import inspect
-    assert "runner=getattr(profiles.all_profiles().get(agent)" in inspect.getsource(console.apply_proposal)
+    # an approved hand-back's job names its agent's runner (helper's is runner-t in these tests)
+    t2 = "T-7993"
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, t2, "ticket.created", {"fields": dict(FIELDS, id=t2, title="Hand back", status="waiting-owner",
+                     waiting_on="owner", proposal={"outcome": "agent", "reason": "no decision", "next_step": "Renew."})})
+        old = store.enqueue_job(c, "owner", "call", agent="helper", ticket=t2, payload={"instruction": "look"})
+        c.execute("update jobs set state = 'done', claimed_at = now() where id = %s", (old,))
+        seen = c.execute("select last_seq from tickets where id = %s", (t2,)).fetchone()["last_seq"]
+    client.post("/login", data={"password": "a long password"})
+    client.post("/waiting/approve", data={"outcome": "agent", "pick": [f"{t2}:{seen}"]})
+    from sutradhar_agent import profiles as _p
+    with console.S.pool.connection() as c:
+        j = c.execute("select runner from jobs where ticket_id = %s and state = 'queued'", (t2,)).fetchone()
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert j and j["runner"] == (_p.all_profiles()["helper"].runner or None)
+    # his Answer is marked as another job's only when answers start work
+    store_ = console
+    with console.S.pool.connection() as c:
+        console.owner_decision(c, t2, "note", "a note")
+    monkeypatch.setattr(console.settings, "answer_starts_work", lambda: False)
+    with console.S.pool.connection() as c:
+        e = console.owner_decision(c, "T-7994", "answer", "Use the copy", seen=c.execute(
+            "select last_seq from tickets where id = 'T-7994'").fetchone()["last_seq"])
+    log = Via(client, remote["helper"]).call("GET", "/api/tickets/T-7994?log=3")["log"]
+    assert not any(ln.get("answer") for ln in log if "Use the copy" in ln["text"])
+
+
+def test_an_approved_step_put_back_runs_again(site):
+    """A step that was itself the job a later step waited on carries its own id in its links; put back, it must still be
+    handed out, not held behind itself for ever (a review of 0.9.88)."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        s1 = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", front=True,
+                               payload={"instruction": "approved", "approval": str(uuid.uuid4())})
+        c.execute("update jobs set links = array_append(links, %s) where id = %s", (f"job:{s1}", s1))
+    got = api.call("POST", "/api/jobs/claim")["job"]
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert got and got["id"] == str(s1)

@@ -54,8 +54,11 @@ SHELL = [
                           r"|(^|[;&|\s])(sh|bash|pwsh|powershell)\s+\S*deploy\S*|(^|[;&|\s])\./\S*deploy\S*"
                           r"|(^|[;&|\s])\.\\\S*deploy\S*"
                           # a switch script run, not named: as a command, through a launcher or an interpreter
-                          r"|(^|[;&|(]\s*|&\s+)(sudo(\s+-\S+)*\s+)?((setsid|nohup|env|exec|time|systemd-run)(\s+-\S+)*\s+)*"
-                          r"((sh|bash|zsh|dash|ksh|pwsh|powershell|powershell\.exe|pwsh\.exe|\.|source)(?!\s+-n\b)(\s+\S+)*?\s+)?"
+                          # (options may take a value; an interpreter may be named by its path; a syntax check is not a run)
+                          r"|(^|[;&|(]\s*|&\s+)(sudo(\s+-\S+)*\s+)?"
+                          r"((setsid|nohup|env|exec|time|systemd-run)(\s+-\S+(\s+(?!\S*switch(-laptop)?\.(sh|ps1)\b)[^-\s]\S*)?)*\s+)*"
+                          r"(['\"]?(\S*[\\/])?(sh|bash|zsh|dash|ksh|pwsh|powershell|powershell\.exe|pwsh\.exe)['\"]?|\.|source)"
+                          r"?(?!\s+-n\b)(\s+-\S+(\s+(?!\S*switch(-laptop)?\.(sh|ps1)\b)[^-\s]\S*)?)*\s*"
                           r"['\"]?([^\s'\"]*[\\/])?switch(-laptop)?\.(sh|ps1)\b"),
     ("production.service", r"\bsystemctl\s+(restart|stop|start|reload|enable|disable|mask|kill)\b"
                            r"|\bservice\s+\S+\s+(restart|stop|start)\b|(^|[;&|(]\s*)(sudo\s+)?(reboot|shutdown|poweroff)(\s|$)"
