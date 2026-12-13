@@ -7548,3 +7548,43 @@ def test_his_answer_is_never_dropped_by_a_closing_or_asked_again(site):
     except ApiError as e:
         assert e.status == 409 and "--reopen" in str(e), e
     assert change("waiting-owner", reopen=True)["seq"]
+
+
+def test_a_releases_stages_go_in_order(site):
+    """0.9.88: a release is a ticket with stages (build, tests, review, ..., verify); a stage is done only after the
+    one before it, with what shows it, and the ticket closes only when every stage is done."""
+    from sutradhar_agent.client import ApiError
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    helper = Via(client, remote["helper"])
+    tid = "T-9882"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": dict(FIELDS, id=tid, title="Release 2.1")})
+    names = ["build", "tests", "review"]
+    stages = [{"name": n, "state": "waiting"} for n in names]
+
+    def put(st, **extra):
+        return helper.event(tid, "ticket.changed", {"set": {"stages": st, **extra}})
+
+    def refused(st, words, **extra):
+        try:
+            put(st, **extra)
+        except ApiError as e:
+            assert e.status == 400 and words in str(e), e
+            return
+        raise AssertionError(f"not refused: {words}")
+
+    put(stages)
+    refused([dict(stages[0]), {"name": "tests", "state": "done", "shows": "401 passed"}, dict(stages[2])],
+            "cannot be done before stage build is done")
+    refused([{"name": "build", "state": "done"}, *stages[1:]], "only with what shows it")
+    refused([{"name": "build", "state": "waiting"}], "set once")
+    done = [{"name": "build", "state": "done", "shows": "commit abc123"}, *stages[1:]]
+    put(done)
+    refused([{"name": "build", "state": "failed"}, *stages[1:]], "not undone")
+    refused(done, "stage tests is not done", status="done", evidence=["Released."])
+    page = client.get(f"/ticket/{tid}").text
+    assert "Stages" in page and "build: done, commit abc123" in page and "tests: waiting" in page
+    put([done[0], {"name": "tests", "state": "done", "shows": "401 passed"}, {"name": "review", "state": "done", "shows": "ship"}],
+        status="done", evidence=["Released."])

@@ -7,6 +7,8 @@
   sut tickets [--status S] [--lane L]    list tickets
   sut note T-0001 "text"                 add a log line under your name
   sut set T-0001 key=value ... [--note "why"]
+  sut stage T-0001 [--plan "build,tests,review,..."] [NAME done|failed "what shows it"]
+                                         a ticket's stages, in order: each is done only after the one before it
   sut new --title .. --ask .. --done-means .. --next-step .. --lane .. [--status S] [--waiting-on W]
   sut call AGENT "what to do" [--ticket T-0001] [--tool codex]   --tool: do it once with another model CLI than the agent's own
   sut open --on MACHINE --folder PATH ["first message"] [--as AGENT] [--name NAME] [--ask-each-time]
@@ -314,6 +316,9 @@ def main() -> int:
     sub.add_parser("agents")
     sub.add_parser("tools")
     sub.add_parser("now", help="what is in flight, from the ledger: the in-flight part of an installation's NOW.md")
+    p = sub.add_parser("stage", help="a ticket's stages, in order (a release: build, tests, review, ...)")
+    p.add_argument("id"); p.add_argument("stage", nargs="*", help="NAME done|failed \"what shows it\"")
+    p.add_argument("--plan", default="", help="the stages, comma-separated, set once")
     p = sub.add_parser("review"); p.add_argument("ticket"); p.add_argument("--repo", default=".")
     p.add_argument("--range", required=True, help="BASE..HEAD of the change")
     p.add_argument("--full", action="store_true", help="read the whole range, even after a fix first (a fix-check reads "
@@ -357,6 +362,30 @@ def main() -> int:
             print("\n## Log (last lines)")
             for ln in t["log"]:
                 print(f"- {ln['at'][:16]} [{ln['writer']}] {ln['text']}" if ln["at"] else ln["text"])
+        elif a.cmd == "stage":
+            t = api.call("GET", f"/api/tickets/{a.id}?log=0")
+            stages = list(t["fields"].get("stages") or [])
+            if a.plan:
+                if stages:
+                    sys.exit(f"{a.id} has its stages already; they are not set again")
+                stages = [{"name": " ".join(n.split()), "state": "waiting"} for n in a.plan.split(",") if n.strip()]
+            elif a.stage:
+                if len(a.stage) != 3 or a.stage[1] not in ("done", "failed"):
+                    sys.exit('needs NAME done|failed "what shows it"')
+                name, state, shows = a.stage
+                hit = [s for s in stages if s.get("name") == name]
+                if not hit:
+                    sys.exit(f"{a.id} has no stage {name!r}: " + ", ".join(s.get("name", "") for s in stages))
+                hit[0].update(state=state, shows=shows, by=api.w.name, at=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
+            if a.plan or a.stage:
+                payload = {"set": {"stages": stages}, "note": f"Stage {a.stage[0]}: {a.stage[1]}. {a.stage[2]}" if a.stage
+                           else "Stages: " + ", ".join(s["name"] for s in stages)}
+                if os.environ.get("NG_NEXT_SUTRADHAR_JOB"):
+                    payload["job"] = os.environ["NG_NEXT_SUTRADHAR_JOB"]
+                api.event(a.id, "ticket.changed", payload)
+            for s in stages:
+                print(f"{'x' if s.get('state') == 'done' else '!' if s.get('state') == 'failed' else ' '} {s.get('name')}"
+                      + (f": {s.get('shows')}" if s.get("shows") else ""))
         elif a.cmd == "tickets":
             q = "&".join(f"{k}={v}" for k, v in (("status", a.status), ("lane", a.lane)) if v)
             for t in api.call("GET", "/api/tickets" + (f"?{q}" if q else ""))["tickets"]:

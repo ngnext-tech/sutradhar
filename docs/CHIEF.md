@@ -68,6 +68,20 @@ An agent like the others: a profile in `agents/`, with `chief: true` in its head
    - The new agent is in the sidebar at once, and a line in the chief's thread links to it.
    - Values not given are the chief's own (tool, machine, folder, rules).
 
+## A release, stage by stage (0.9.88)
+
+A piece of work with fixed steps, such as a release, is one ticket with stages, set once:
+
+```
+sut stage T-0001 --plan "build,tests,review,fix-checks,check before ship,push,switch,verify"
+sut stage T-0001 tests done "401 passed on the test copy"
+sut stage T-0001
+```
+
+- The ledger keeps the order: a stage is done or failed only once every stage before it is done, a done stage says what shows it, a done stage is not undone, and the ticket closes done only when every stage is done.
+- The chief hands each stage on with `sut handoff`, and is woken in its own thread when that work ends (above), so it starts the next stage without anyone nudging it.
+- The switch itself is `deploy/switch.sh --detach` on the server and `deploy\switch-laptop.ps1` on a Windows machine (`docs/INSTALL.md`, section 10): each survives restarting the runner whose job started it, and the restarted runner writes on the ticket what it came back on.
+
 ## A profile for the chief
 
 The installation writes its own. A starting point:

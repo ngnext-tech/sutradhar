@@ -838,6 +838,35 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
     return e
 
 
+STAGE_STATES = ("waiting", "done", "failed")
+
+
+def stages_refused(c: psycopg.Connection, tid: str, change: dict) -> str:
+    """Why a change to a ticket's stages is refused, or "" (0.9.88). Stages are a release's steps in order (build, tests,
+    review, ... verify): a stage is done or failed only once every stage before it is done, a done one says what shows
+    it, a stage once done is not undone, and a ticket with stages is closed done only when every stage is done."""
+    cur = c.execute("select fields from tickets where id = %s", (tid,)).fetchone()
+    had = list(((cur or {}).get("fields") or {}).get("stages") or [])
+    new = change["stages"] if "stages" in change else had
+    if not isinstance(new, list) or len(new) > 30 or not all(
+            isinstance(s, dict) and 0 < len(str(s.get("name") or "").strip()) <= 60 and s.get("state") in STAGE_STATES
+            for s in new):
+        return f"{tid}: stages are a list of at most 30, each with a name and a state ({', '.join(STAGE_STATES)})"
+    if had and [s.get("name") for s in new] != [s.get("name") for s in had]:
+        return f"{tid}: the stages are set once; their names and order do not change"
+    for i, s in enumerate(new):
+        if s["state"] != "waiting" and any(x["state"] != "done" for x in new[:i]):
+            first = next(x["name"] for x in new[:i] if x["state"] != "done")
+            return f"{tid}: stage {s['name']} cannot be {s['state']} before stage {first} is done"
+        if s["state"] == "done" and not str(s.get("shows") or "").strip():
+            return f"{tid}: stage {s['name']} is done only with what shows it"
+        if i < len(had) and had[i].get("state") == "done" and s["state"] != "done":
+            return f"{tid}: stage {s['name']} is done already; it is not undone"
+    if change.get("status") == "done" and any(s["state"] != "done" for s in new):
+        return f"{tid} is not closed: stage {next(s['name'] for s in new if s['state'] != 'done')} is not done"
+    return ""
+
+
 def his_answer_comes_first(c: psycopg.Connection, tid: str, change: dict, p: dict) -> str:
     """Why an agent's change to a ticket is refused, or "": his answers come before it (0.9.88; on 13 Dec 2026 a
     closing cancelled his "Keep both" before any job read it, and a later run put the closed ticket back in his hands
@@ -2097,6 +2126,10 @@ def api_event(ctx=Depends(signed)):
             blocked = review_blocks_closing(c, tid, list(change.get("evidence") or []) + had)
             if blocked:
                 raise HTTPException(400, f"{tid} is not closed: {blocked}")
+        if b.get("kind") == "ticket.changed" and ("stages" in change or change.get("status") == "done"):
+            out_of_order = stages_refused(c, tid, change)
+            if out_of_order:
+                raise HTTPException(400, out_of_order)
         if b.get("kind") == "ticket.changed" and writer not in ("owner", "import", "console", "") and (
                 change.get("status") in ("done", "dropped", "waiting-owner")):
             lock_ticket(c, tid)
