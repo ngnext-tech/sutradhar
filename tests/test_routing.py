@@ -511,3 +511,21 @@ def test_none_in_the_settings_file_reads_as_none_and_a_catalogs_tiers_are_checke
     assert routing.catalog_problem({"models": [{"cli": "claude", "model": "sonnet", "tiers": [2]}], "tiers": []})
     assert "Medium" in routing.catalog_problem({"models": [], "tiers": {"2": {"effort": "Medium"}}})
     assert routing.catalog_problem({"models": [{"cli": "claude", "model": "x", "effort_by_work": {"code": "hgih"}}]})
+
+
+def test_a_write_to_the_owners_files_by_a_relative_path_is_asked(monkeypatch):
+    """13 Dec 2026: "cp -n work/x.md routines/x.md", run in the data folder, put a schedule in place without the check
+    asking; the rule knew the owner's files only by a path that names the data folder (0.9.88)."""
+    from sutradhar_agent.gate import classify
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", "/home/someone/agent-data")
+    asked = lambda cmd, cwd: (classify("Bash", {"command": cmd, "_cwd": cwd}) or [None])[0]
+    data = "/home/someone/agent-data"
+    assert asked("cp -n work/a.md routines/a.md", data) == "protect.rules"
+    assert asked("mv draft.md rules/team.md", data) == "protect.rules"
+    assert asked("echo x > settings.json", data) == "protect.rules"
+    assert asked("cd /home/someone/agent-data && cp x.md agents/", "/tmp") == "protect.rules"
+    assert asked("cd ../agent-data; tee routines/r.md < x", "/home/someone/work") == "protect.rules"
+    # reads, writes elsewhere, and the same names in another folder are not asked
+    assert asked("cat routines/a.md", data) is None
+    assert asked("cp a.md work/b.md", data) is None
+    assert asked("cp -n work/a.md routines/a.md", "/home/someone/project") is None

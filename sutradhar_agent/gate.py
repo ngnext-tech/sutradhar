@@ -121,6 +121,32 @@ def data_protected() -> re.Pattern | None:
     return re.compile("|".join(out), re.I) if out else None
 
 
+CD = re.compile(r"(?:^|[;&|(\n]\s*)(?:builtin\s+)?(?:cd|pushd)\s+(?:--\s+)?(['\"]?)([^\s;&|)'\"]+)\1")
+WORD = re.compile(r"[^\s;&|<>()'\"`=]+")
+
+
+def relative_protected(texts: list[str], cmd: str, cwd: str) -> bool:
+    """Whether a command that writes names the owner's files by a path relative to the folder it runs in: the
+    session's own folder, or one it changes to with cd. On 13 Dec 2026 "cp -n work/x.md routines/x.md", run in the
+    data folder, put a schedule in place without the check asking: the rule above knows those files only by a path
+    that names the data folder."""
+    dirs = [d for d in [cwd] + [m.group(2) for m in CD.finditer(cmd)] if d]
+    if not dirs:
+        return False
+    base = cwd or os.getcwd()
+    places = []
+    for d in dirs:
+        d = os.path.expanduser(d)
+        places.append(d if os.path.isabs(d) or re.match(r"[A-Za-z]:", d) else os.path.join(base, d))
+    for t in texts:
+        for w in WORD.findall(t):
+            if w.startswith(("-", "/", "~", "$")) or re.match(r"[A-Za-z]:", w):
+                continue
+            if any(protected(os.path.normpath(os.path.join(d, w))) for d in places):
+                return True
+    return False
+
+
 def protected(text: str) -> bool:
     """Whether a path or a command names what only the owner changes."""
     extra = data_protected()
@@ -499,7 +525,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
                 if paths and all(TEMP.search(" " + p) for p in paths):
                     typ = "delete.temp"
             return typ, " ".join(cmd.split())[:200], {"tool": tool, "command": cmd}
-        if any(protected(t) for t in texts):
+        if any(protected(t) for t in texts) or relative_protected(texts, cmd, tool_input.get("_cwd") or ""):
             return "protect.rules", " ".join(cmd.split())[:200], {"tool": tool, "command": cmd}
         return None
     if name in EDIT_TOOLS and isinstance(tool_input, dict):
