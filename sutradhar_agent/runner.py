@@ -1830,6 +1830,35 @@ def work(job: dict, api: Client, name: str, timeout: int) -> None:
 PROOF_LOCK = threading.Lock()            # two jobs starting together must not both run the proof
 
 
+def report_switch(api, name: str, folder: Path | None = None) -> str:
+    """A switch (deploy/switch.sh) that named a ticket left a note of what it moved to; started again, this runner
+    writes on that ticket the version and commit it came back on, and whether that is the commit the switch moved to.
+    The note goes only once: the file is removed when the ticket has it, and kept for the next start if it cannot be
+    written. Returns what was written, or "" (0.9.88)."""
+    f = (folder or shipper.state_dir()) / "switched.json"
+    try:
+        s = json.loads(f.read_text(encoding="utf-8-sig"))     # PowerShell 5 writes a byte-order mark
+    except (OSError, ValueError):
+        return ""
+    tid, want = str(s.get("ticket") or ""), str(s.get("commit") or "")
+    if not re.fullmatch(r"T-\d{4,}", tid):
+        f.unlink(missing_ok=True)
+        return ""
+    have = about.commit()
+    same = bool(want) and bool(have) and (have.startswith(want) or want.startswith(have))
+    text = (f"{name} started again after the switch: {about.line()}, commit {have or 'unknown'}; "
+            + ("the commit the switch moved to." if same else f"NOT the commit the switch moved to ({want or 'not named'}).")
+            + (f" Before: {s['before']}." if s.get("before") else "") + (f" Log on this machine: {s['log']}." if s.get("log") else ""))
+    try:
+        api.event(tid, "ticket.note", {"text": text})
+    except Exception as e:              # never stops a runner; the file stays for the next start
+        log(f"switch report for {tid} not written yet: {e}")
+        return ""
+    f.unlink(missing_ok=True)
+    log(f"switch report written to {tid}")
+    return text
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", default=os.environ.get("NG_NEXT_SUTRADHAR_RUNNER"), required=not os.environ.get("NG_NEXT_SUTRADHAR_RUNNER"))
@@ -1873,6 +1902,7 @@ def main() -> int:
         threading.Thread(target=local.run_forever, daemon=True,
                          args=(Client(a.name), Path(a.snapshots) if a.snapshots else None, log)).start()
     log(f"{a.name} started; console {api.url}; agents here: {', '.join(profiles.all_profiles()) or 'none'}")
+    report_switch(api, a.name)
     if a.no_archive:
         log("archive: no session transcript is copied from this machine (--no-archive)")
     elif not a.once:                     # what is copied, if anything, is the owner's answer: see shipper.py

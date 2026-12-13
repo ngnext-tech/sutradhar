@@ -1,0 +1,51 @@
+# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# deploy\switch-laptop.ps1: move a Windows machine's checkout to another commit and restart its runner and standby,
+# even when a job of that runner is the one that starts it (0.9.88). The work is handed to a one-shot scheduled task
+# that runs on its own a minute later, so stopping the runner's task cannot stop the switch; this script returns at
+# once and the job that started it can end.
+#
+#   switch-laptop.ps1 -Commit SHA -Source BUNDLE_OR_REMOTE [-Ref main] [-Ticket T-0001] [-Repo PATH]
+#
+# The one-shot task: fast-forwards the checkout (it must be clean) to the commit, refusing anything else; leaves a note
+# for the runner, which writes to the ticket what it came back on; stops and starts the tasks "Sutradhar runner" and
+# "Sutradhar standby" (the standby only if it is registered); removes itself. Its log is in the state folder.
+param([Parameter(Mandatory)][string]$Commit, [Parameter(Mandatory)][string]$Source, [string]$Ref = "main",
+      [string]$Ticket = "", [string]$Repo = (Split-Path -Parent $PSScriptRoot))
+$ErrorActionPreference = "Stop"
+if ($Commit -notmatch '^[0-9a-f]{7,40}$') { throw "Commit must be a commit in hex" }
+if ($Ticket -and $Ticket -notmatch '^T-\d{4,}$') { throw "Ticket must look like T-0001" }
+$state = Join-Path $env:LOCALAPPDATA "sutradhar"
+New-Item -ItemType Directory -Force $state | Out-Null
+$short = $Commit.Substring(0, [Math]::Min(12, $Commit.Length))
+$log = Join-Path $state "switch-$short.log"
+$work = Join-Path $state "switch-$short.ps1"
+$q = { param($s) "'" + ($s -replace "'", "''") + "'" }
+@"
+`$ErrorActionPreference = 'Stop'
+Start-Transcript -Path $(& $q $log) -Append | Out-Null
+try {
+  Set-Location $(& $q $Repo)
+  if (git status --porcelain) { throw 'the checkout has changes; nothing done' }
+  `$before = (git rev-parse HEAD).Trim()
+  git fetch -q $(& $q $Source) $(& $q $Ref)
+  git merge -q --ff-only $(& $q $Commit)
+  if (-not (git rev-parse HEAD).Trim().StartsWith($(& $q $Commit))) { git reset -q --hard `$before; throw 'not at the commit; moved back' }
+  if ($(& $q $Ticket)) {
+    @{ ticket = $(& $q $Ticket); commit = (git rev-parse HEAD).Trim(); before = `$before; log = $(& $q $log);
+       at = (Get-Date).ToUniversalTime().ToString('s') + 'Z' } | ConvertTo-Json -Compress |
+      Set-Content -Encoding utf8 (Join-Path $(& $q $state) 'switched.json')
+  }
+  foreach (`$t in 'Sutradhar runner', 'Sutradhar standby') {
+    if (Get-ScheduledTask -TaskName `$t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName `$t; Start-ScheduledTask -TaskName `$t; "restarted `$t" }
+  }
+  "switched to `$((git rev-parse HEAD).Trim())"
+} catch { "STOPPED: `$_" } finally {
+  Unregister-ScheduledTask -TaskName 'Sutradhar switch $short' -Confirm:`$false -ErrorAction SilentlyContinue
+  Stop-Transcript | Out-Null
+}
+"@ | Set-Content -Encoding utf8 $work
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$work`""
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1)
+Register-ScheduledTask -TaskName "Sutradhar switch $short" -Action $action -Trigger $trigger -Force | Out-Null
+"switch to $short registered as the one-shot task 'Sutradhar switch $short', running in about a minute; log: $log"

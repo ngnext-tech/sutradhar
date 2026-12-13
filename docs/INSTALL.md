@@ -446,6 +446,15 @@ Restart only when that is 0 and no routine is due in the next minute. The check 
 
 Commands: `sudo systemctl restart sutradhar-console`, `sudo systemctl restart sutradhar-runner`. Note that `install-console.sh` and `install-runner.sh` restart their service every time they run. On a Windows second machine: `Stop-ScheduledTask -TaskName 'Sutradhar runner'`, then `Start-ScheduledTask -TaskName 'Sutradhar runner'`.
 
+### Switching to another commit with the scripts (0.9.88)
+
+`deploy/switch.sh` and `deploy/switch-laptop.ps1` do the steps above for one machine, and can be started by a job of the runner they restart, so an agent can carry out a release:
+
+- **Server:** `deploy/switch.sh COMMIT --source BUNDLE_OR_REMOTE [--ticket T-0001] [--except JOB] --detach` hands the work to a transient systemd unit of the user (else of the system, else `setsid`, which the runner's service may stop with itself) and returns at once. That unit waits until no other job runs (the starting job is named with `--except`), dumps the database and checks the dump, fast-forwards the checkout, applies the migrations, restarts the console, waits for it to answer, then restarts the runner. Its log is `switch-<commit>.log` in the state folder.
+- **Windows machine:** `deploy\switch-laptop.ps1 -Commit SHA -Source BUNDLE_OR_REMOTE [-Ticket T-0001]` registers a one-shot scheduled task that runs a minute later: it fast-forwards the checkout, then stops and starts the tasks "Sutradhar runner" and "Sutradhar standby", and removes itself.
+- With a ticket, each leaves a note for the runner, which, started again, writes on that ticket the version and commit it came back on, and says plainly if that is not the commit the switch moved to.
+- Update the server first, as always: a runner that meets an older console is refused what it does not know.
+
 ## 11. Environment variables
 
 Every variable the tool reads or sets carries the prefix `NG_NEXT_`, so that none can collide with a variable of another program. The variables for the Cloudflare setup script (`CLOUDFLARE_API_TOKEN`, or `CLOUDFLARE_EMAIL` and `CLOUDFLARE_API_KEY`) are that provider's own names and have no prefix.
