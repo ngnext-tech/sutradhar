@@ -211,6 +211,51 @@ def test_secrets_are_masked_in_what_is_shown():
     assert "the key is on the server" in shown and "password" in shown
 
 
+def test_a_secret_after_a_longer_name_is_masked():
+    """0.9.96. The released pattern wants its word to stand by itself, so a value after access_token, GITHUB_TOKEN or
+    clientSecret was shown in search results, in every release until then."""
+    value = "abcd1234efgh5678"
+    for text in (f"access_token={value}", f"GITHUB_TOKEN={value}", f"export NPM_TOKEN={value}", f"DB_PASSWORD='{value}'",
+                 f'{{"access_token":"{value}","refresh_token":"{value}"}}', f"db.password: {value}", f"accessToken={value}",
+                 f"clientSecret: {value}", f"X-Api-Key: {value}", f"AWS_SECRET_ACCESS_KEY={value}", f"token_value={value}",
+                 f"password='{value}'", f"GITHUB_TOKEN {value}", f"access_token {value}", f"user_credentials = {value}"):
+        shown = search.mask(text)
+        assert value not in shown and "[masked]" in shown, text
+    # the name stays readable, and names that only hold such a word are not names of a secret
+    assert search.mask(f"GITHUB_TOKEN={value}") == "GITHUB_TOKEN=[masked]"
+    for text in ("max_tokens=128000000", "input_tokens: 123456789", "tokenizer=sentencepiece", "passed=everything",
+                 "bypass=something8", "the access_token rotation happened"):
+        assert search.mask(text) == text, text
+
+
+def test_the_masking_hides_everything_the_released_masking_hid():
+    """Four attempts at the change above each showed something the released pattern hid, because each rewrote that
+    pattern. The released masking now runs first, unchanged, and the new reading only on what it left. Held here: for
+    a table of the cases found in review and for made-up input, a value the released masking hides is never shown."""
+    values = ("abcd1234efgh5678", "Password@2026x", "secret_abcd1234efgh", "hunter2hunter2", "password", "client_secret")
+    names = ("password", "token", "api_key", "access_token", "GITHUB_TOKEN", "DB_PASSWORD", "authorization", "Bearer",
+             "client_secret", "private_key", "accessToken", "Rotate the api_token")
+    joins = (" ", "=", ": ", '":"', "='", ' = "', "\n", " password ", ": Bearer ", "=password ")
+    table = [f"Rotate the api_token\npassword {values[0]}", f"GITHUB_TOKEN password {values[0]}", f"access_token password {values[0]}",
+             f"DB_PASSWORD=password {values[0]}", f"password {values[1]}", f"Authorization: Bearer {values[2]}",
+             f'{{"password":"{values[0]}","token":"{values[3]}"}}', f'Rotate access_token\npassword="{values[0]}"',
+             f"note: Rotate access_token; password: {values[0]}", f"access_token {values[0]}"]
+    made = [f"{a}{j}{v}" for a in names for j in joins for v in values]
+    made += [f"{one} {two}" for one in made[::7] for two in made[3::11]]             # two credentials side by side
+    made += [f'{{"{a}":"{v}","{b}":"{w}"}}' for a in names[:6] for b in names[2:8] for v in values[:2] for w in values[2:4]]
+    assert len(made) > 2000
+    for text in table + made:
+        before, now = search.mask_as_released(text), search.mask(text)
+        for v in values[:4]:
+            if v in text and v not in before:
+                assert v not in now, (text, before, now)
+        # the new reading works on the released one's result: it never leaves more of the text than that left
+        assert len(now.replace("[masked]", "")) <= len(before.replace("[masked]", "")), (text, before, now)
+    for text in table:
+        assert values[0] not in search.mask(text) or values[0] not in text, text
+        assert values[1] not in search.mask(text) and values[2] not in search.mask(text) and values[3] not in search.mask(text), text
+
+
 def test_the_exact_things_in_a_message_are_found_without_a_model():
     got = intake.exact_things('look at T-0043 and `host_memory_watch.py` in /home/x/data/routines, also "started a session on" for sutra.example.tech from 192.0.2.31')
     assert got == ["T-0043", "host_memory_watch.py", "/home/x/data/routines", '"started a session on"', "sutra.example.tech", "192.0.2.31"]

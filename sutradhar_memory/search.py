@@ -36,14 +36,46 @@ MASKS = [
 ]
 
 
-def mask(text: str) -> str:
-    """The text with anything that looks like a secret value replaced."""
+# A credential under a longer name. The fourth pattern above wants its word to stand by itself ("token", "password"),
+# so a value after access_token, GITHUB_TOKEN, db.password or clientSecret was shown (every release until 0.9.96).
+# These are read after the patterns above, on the text those left: whatever they hide stays hidden, and these only hide
+# more. The word must end the name or be followed by a separator, so max_tokens and tokenizer are not names of a secret.
+WORDS = r"(?:pass(?:word|wd)?|secret|token|api[_-]?key|private[_-]?key|credentials?)"
+VALUE = r"[^\s\"',;]{8,}"
+MORE = [
+    # written with separators, a value after : or =  (access_token=..., "db.password": "...", X-Api-Key: ...)
+    re.compile(r"(?i)(?<![A-Za-z0-9_.-])((?:[A-Za-z0-9]+[_.-])*" + WORDS + r"(?![A-Za-z])(?:[_-]?[A-Za-z0-9_-]{0,40})?)"
+               r"([\"']?\s*[:=]\s*[\"']?)(" + VALUE + ")"),
+    # written in one word with capitals, a value after : or =  (accessToken: ..., clientSecret=...)
+    re.compile(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*[a-z0-9](?:Password|Passwd|Secret|Token|ApiKey|PrivateKey|Credentials?)"
+               r"(?![a-z])[A-Za-z0-9_-]{0,40})([\"']?\s*[:=]\s*[\"']?)(" + VALUE + ")"),
+    # a name with a separator in it, then a space, then a value that has both a letter and a digit
+    # (GITHUB_TOKEN abcd1234efgh5678); a plain word after such a name is prose and is left
+    re.compile(r"(?i)(?<![A-Za-z0-9_.-])((?:[A-Za-z0-9]+[_.-])+" + WORDS + r"(?![A-Za-z])(?:[_-][A-Za-z0-9_-]{0,40})?)"
+               r"([ \t]+)((?=[^\s\"',;]*[0-9])(?=[^\s\"',;]*[A-Za-z])" + VALUE + ")"),
+]
+
+
+def mask_as_released(text: str) -> str:
+    """The masking of every release until 0.9.95, unchanged: the first reading of `mask`, and what a test holds the
+    present masking against."""
     if not text:
         return text
     text = MASKS[0].sub("[private key masked]", text)
     text = MASKS[1].sub("[secret masked]", text)
     text = MASKS[2].sub("[token masked]", text)
     return MASKS[3].sub(lambda m: m.group(1) + m.group(2) + "[masked]", text)
+
+
+def mask(text: str) -> str:
+    """The text with anything that looks like a secret value replaced: first as every release has masked it, then a
+    value after a longer name, read on what the first reading left (so nothing it hid can come back into view)."""
+    text = mask_as_released(text)
+    if not text:
+        return text
+    for more in MORE:
+        text = more.sub(lambda m: m.group(1) + m.group(2) + "[masked]", text)
+    return text
 
 
 def words(s: str) -> list[str]:
