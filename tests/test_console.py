@@ -2529,6 +2529,10 @@ def test_the_owner_opens_a_file_an_agent_named_or_attached(site, monkeypatch, tm
     # A file that can carry a script is never shown in the page: an SVG opened in place would run with his sign-in.
     svg = helper.call_raw("POST", "/api/files?name=chart.svg", b'<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>')
     got = client.get("/file", params={"path": svg["path"]})
+    # its own page, with its size and a Download to press (0.9.95): never the file itself at a press on its name
+    assert "content-disposition" not in got.headers and "This kind of file is not shown in the page" in got.text
+    assert "Download it (" in got.text and "<script>1</script>" not in got.text
+    got = client.get("/file", params={"path": svg["path"], "raw": 1})
     assert "attachment" in got.headers["content-disposition"] and got.headers["x-content-type-options"] == "nosniff"
     png = helper.call_raw("POST", "/api/files?name=shot.png", b"\x89PNG\r\n\x1a\n....")
     assert "inline" in client.get("/file", params={"path": png["path"]}).headers["content-disposition"]
@@ -9359,6 +9363,7 @@ def test_an_answer_read_on_a_phone(site):
         # 0.9.94: the order of an answer, and exact values written exactly (the console makes their plain form)
         assert 'Last, under "Details, for the record", the evidence' in brief and "Write an exact value exactly, once, as code" in brief
         assert "Never write a plain name of your own in place of the value" in brief
+        assert "Do not write the version beside a commit" in brief
     css = (pathlib.Path(console.__file__).parent / "static" / "app.css").read_text(encoding="utf-8")
     assert ".pill .pillname { display: none; }" in css and ".md code.long, .md a.filelink code.long { word-break: break-all; }" in css
 

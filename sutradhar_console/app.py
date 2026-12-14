@@ -2960,6 +2960,14 @@ def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(o
         # the browser is told not to guess another kind from the content.
         kind = files.media_type(f)
         inline = kind in SHOWN_IN_PLACE
+        if not raw and not inline:
+            # Not a kind the page shows: its own page, with its name, its size and a Download to press. A press on a
+            # file's name in an answer started the download at once, whatever its size (0.9.95: a database dump of
+            # half a gigabyte was one press away).
+            st = f.stat()
+            return page(request, "file.html", fname=f.name, path=str(f), problem="", markdown=False, text="", unshown=True,
+                        size=files.human(st.st_size),
+                        changed=dt.datetime.fromtimestamp(st.st_mtime, routines.zone()).strftime("%d %b %Y %H:%M"))
         return FileResponse(f, media_type=kind, filename=f.name, headers={"X-Content-Type-Options": "nosniff"},
                             content_disposition_type="inline" if inline and not raw else "attachment")
     st = f.stat()

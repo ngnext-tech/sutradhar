@@ -568,3 +568,6 @@ time.exacttime { color: inherit; font-size: inherit; margin: 0; text-decoration:
   .pill .pillname { display: none; }      /* the round sign beside it already says whose thread it is: the title has the room */
 }
 .md code.long, .md a.filelink code.long { word-break: break-all; }
+/* 0.9.95: the line of what was searched before an answer holds whole paths: it breaks at the edge like any other */
+.searched, .searched a { overflow-wrap: anywhere; word-break: break-word; }
+a.dl { font-weight: 600; }

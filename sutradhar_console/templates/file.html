@@ -10,6 +10,7 @@
 <p>This file cannot be shown: {{ problem }}.</p>
 {% else %}
 <p class="meta">{{ path }} · {{ size }} · changed {{ changed }} · <a href="/file?path={{ path | urlencode }}&amp;raw=1" download="{{ fname }}">Download</a></p>
-{% if markdown %}<div class="pre md file">{{ text }}</div>{% else %}<pre class="file">{{ text }}</pre>{% endif %}
+{% if unshown %}<p>This kind of file is not shown in the page. <a class="dl" href="/file?path={{ path | urlencode }}&amp;raw=1" download="{{ fname }}">Download it ({{ size }})</a></p>
+{% elif markdown %}<div class="pre md file">{{ text }}</div>{% else %}<pre class="file">{{ text }}</pre>{% endif %}
 {% endif %}
 {% endblock %}

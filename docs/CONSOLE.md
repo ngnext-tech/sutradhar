@@ -146,3 +146,11 @@ A state is said in plain words ("it is set up and has not run yet"), not a tool'
 What an approval is given, and what a switch moves to, is always the id itself.
 
 Not in this release: opening a file that lives on another machine than the server from the console (work for the runner, with the new abilities); tests that drive this script in a browser.
+
+## Three small things seen on a real answer (0.9.95)
+
+0.9.94 was looked at on the owner's own console, on a real answer of the chief, the day it went out:
+
+- **The version was read twice.** The chief wrote "version 0.9.94 at commit" and the id; the console shows that id as "0.9.94 · 14 Dec, 8:59 AM · running now". The brief now says not to write the version beside a commit.
+- **The owner's own message made a phone's page wider than its screen.** Under it stands the line of what was searched before answering, and one of the things searched was the whole path of the file he had given. That line now breaks at the edge. The made-up data the release had been checked against held no such line.
+- **A file's name in an answer was a download at one press, whatever its size.** The answer named two database dumps of over half a gigabyte each, as links. A file of a kind the page does not show (anything but text, the pictures, sound and video it draws, and PDF) now opens a page of its own with its name, its size, when it changed, and a Download to press.
