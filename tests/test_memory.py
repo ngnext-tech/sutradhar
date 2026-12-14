@@ -298,6 +298,38 @@ def test_a_line_is_masked_before_it_is_cut_and_a_title_is_masked_too():
     assert search.open_chat(Session(), "k1")["title"] == "Rotate access_token=[masked]"
 
 
+def test_a_secret_cut_by_the_edge_of_a_piece_of_a_file_is_not_shown():
+    """0.9.96, from its fix-check. A file is kept for search in pieces, each masked by itself. A long value whose name
+    ends one piece was shown from the start of the next, and a private key cut by the edge was shown on both sides."""
+    value = "Zq7Kx9" * 30
+    first, second = "config of the service\n" + "x" * 50 + f" access_token={value[:60]}", value[60:] + " orchard and the rest"
+    assert value[60:120] in search.mask(second)                              # by itself: nothing says it is a secret
+    got = search.piece_masked(first, second, "")
+    assert value[60:120] not in got and got.startswith("[masked] ") and "orchard and the rest" in got
+    assert value[:60] not in search.mask(search.piece_masked("", first, second))
+    key = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "QUFB" * 40 + "\n-----END OPENSSH PRIVATE KEY-----"
+    head, tail = "the key of the host:\n" + key[:100], key[100:] + "\nkept on the server"
+    assert "QUFBQUFB" not in search.piece_masked("", head, tail) and "the key of the host" in search.piece_masked("", head, tail)
+    assert "QUFBQUFB" not in search.piece_masked(head, tail, "") and "kept on the server" in search.piece_masked(head, tail, "")
+    assert search.piece_masked("before", "plain words only", "after") == "plain words only"
+
+    class Pieces:                                                           # the hits, then the pieces beside each
+        def __init__(self):
+            self.n = 0
+
+        def execute(self, sql, args=()):
+            self.n += 1
+            if self.n == 1:
+                return self
+            return [{"part": 0, "body": first}]
+
+        def fetchall(self):
+            return [{"path": "/work/notes.md", "part": 1, "changed": None, "body": second, "r": 1.0}]
+
+    hit = search.docs(Pieces(), search.read_query("orchard"), "orchard", 5)[0]
+    assert "orchard" in hit["line"] and value[60:120] not in hit["line"], hit
+
+
 def test_the_exact_things_in_a_message_are_found_without_a_model():
     got = intake.exact_things('look at T-0043 and `host_memory_watch.py` in /home/x/data/routines, also "started a session on" for sutra.example.tech from 192.0.2.31')
     assert got == ["T-0043", "host_memory_watch.py", "/home/x/data/routines", '"started a session on"', "sutra.example.tech", "192.0.2.31"]

@@ -8692,17 +8692,10 @@ def test_a_step_of_handed_work_is_a_step_of_the_ticket_it_was_handed_on_for(site
         # 4. a rule he gave for a ticket is read for work handed on for it
         assert runner.ticket_of({"ticket_id": None, "payload": {"for_ticket": "T-9621"}}) == "T-9621"
         assert runner.ticket_of({"ticket_id": "T-0001", "payload": {"for_ticket": "T-9621"}}) == "T-0001"
-        assert runner.ticket_of({"payload": {"for_tickets": ["T-9623"], "approval": "a1"}}) == "T-9623"
-        assert runner.ticket_of({"payload": {"for_tickets": ["T-9623", "T-9624"], "approval": "a1"}}) == "" and runner.ticket_of({}) == ""
-        # the key is the console's word only on a step he approved: on any other job it is read by nobody (a caller
-        # of the version before could write it, and can while that version's console still runs during an upgrade)
+        assert runner.ticket_of({"payload": {"instruction": "x"}}) == "" and runner.ticket_of({}) == ""
+        # a key of that kind which a caller wrote under another name is read by nobody
         assert runner.ticket_of({"payload": {"for_tickets": ["T-9623"]}}) == ""
         assert console.tickets_of({"kind": "call", "created_by": "helper", "ticket_id": None, "payload": {"for_tickets": ["T-9623"]}}) == []
-        with console.S.pool.connection() as c:
-            _open_ticket(console, "T-9623", "Not this job's")
-            planted = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t", payload={"instruction": "x"})
-            c.execute("update jobs set payload = payload || '{\"for_tickets\": [\"T-9623\"]}'::jsonb where id = %s", (planted,))
-            assert not console.work_waiting(c, "T-9623", running=True)
     finally:
         (agents / "chief96a.md").unlink(missing_ok=True)
         _clear_jobs(console)
@@ -8736,7 +8729,7 @@ def test_a_step_of_a_reply_bound_to_a_ticket_is_work_on_that_ticket(site):
             client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
         with console.S.pool.connection() as c:
             step = c.execute("select id, ticket_id, payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()
-            assert step["ticket_id"] is None and step["payload"]["for_tickets"] == ["T-9625"]
+            assert step["ticket_id"] is None and step["payload"]["for_ticket"] == "T-9625"
             assert console.work_waiting(c, "T-9625", running=True)["id"] == step["id"]      # the step is work on the ticket
             assert console.release_waits(c) == 0
         assert _status(console, "T-9625") == "open"
@@ -8751,10 +8744,6 @@ def test_a_step_of_a_reply_bound_to_a_ticket_is_work_on_that_ticket(site):
         api.call("POST", f"/api/jobs/{step['id']}/finish", {"state": "done", "result": {"said": "Pushed."}})
         assert _status(console, "T-9625") == "waiting-owner"
         assert f"Job {str(step['id'])[:8]}" in _last_change(console, "T-9625")["note"]
-        # a caller cannot mark its own job as work on tickets: only the console does
-        r = signed(client, remote["helper"], "POST", "/api/jobs", {"agent": "helper", "kind": "call",
-                   "payload": {"instruction": "x", "for_tickets": ["T-9625"]}})
-        assert r.status_code == 400 and "for_tickets" in r.json()["detail"]
         # work the chief hands on from a turn that acts on his reply bound to one ticket is for that ticket
         _open_ticket(console, "T-9626", "Rename the page")
         with console.S.pool.connection() as c:
@@ -8889,18 +8878,29 @@ def test_an_approval_takes_the_tickets_lock_before_its_own_row_and_a_waiting_car
         assert str(aid) in [str(r["id"]) for r in cards], "a request still waiting for its second press left the thread"
         assert len([r for r in cards if r["state"] != "pending"]) == 30
         assert [r["requested_at"] for r in cards] == sorted(r["requested_at"] for r in cards)
+        # and however many newer requests still wait (the fix-check: with a bound on the waiting ones too, enough of
+        # them pushed the oldest out, and the answered ones with it)
+        with console.S.pool.connection() as c:
+            c.execute("insert into approvals (id, requested_by, action_type, summary, detail, fingerprint, state, needed, confirmations) "
+                      "select gen_random_uuid(), 'helper', 'delete.files', 'rm -rf site/many-' || n, '{}'::jsonb, 'many-' || n, "
+                      "'pending', 1, 0 from generate_series(1, 240) n")
+            cards = console.approvals_of(c, "helper")
+        assert str(aid) in [str(r["id"]) for r in cards] and len([r for r in cards if r["state"] == "pending"]) >= 241
+        assert len([r for r in cards if r["state"] != "pending"]) == 30
     finally:
         with console.S.pool.connection() as c:
             c.execute("update approvals set state = 'withdrawn', decided_at = now() - interval '2 days' where state = 'pending'")
         _clear_jobs(console)
 
 
-def test_a_step_of_a_reply_about_two_tickets_follows_each_of_them(site, monkeypatch):
-    """0.9.96, from its review of the step made for a reply bound to tickets. A ticket closed before he approves is not
-    worked again by the step; closing one of two takes that one off the step, and it is set aside only when none is
-    left, with its card saying so; the step is connected to its tickets, so other work on one of them waits for it; and
-    the runner puts the step's whole answer on them, so a draft far down is on the ticket the fresh reader reads."""
+def test_a_step_of_a_reply_bound_to_one_ticket_is_connected_to_it_and_a_closing_sets_a_shared_step_aside(site, monkeypatch):
+    """0.9.96, from its reviews. The step he approves for a reply bound to one ticket is connected to that ticket, so
+    other work on it waits for the step, and the runner puts the step's whole answer on it, so a draft far down is on
+    the ticket the fresh reader reads. A reply bound to several tickets is left as it was (its step is marked for none:
+    one action cannot be said to be for each of them), but one approval is still one action: his closing of any ticket
+    the request was raised for sets the step aside whole, and its card says so."""
     from sutradhar_agent import adapters, runner
+    from sutradhar_agent.client import ApiError
     from sutradhar_agent.gate import classify, fingerprint
     client, console, remote, _ = site
     owner_signs_in(site)
@@ -8912,7 +8912,7 @@ def test_a_step_of_a_reply_about_two_tickets_follows_each_of_them(site, monkeypa
             _open_ticket(console, tid, f"Part {tid}")
         with console.S.pool.connection() as c:
             turn = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={
-                "thread": console.thread_of("helper"), "text": "yes to both", "bound": [{"id": t, "title": f"Part {t}"} for t in tids]})
+                "thread": console.thread_of("helper"), "text": "yes", "bound": [{"id": t, "title": f"Part {t}"} for t in tids]})
             c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (turn,))
         typ, summary, detail = classify("Bash", {"command": f"git push origin {branch}"})
         aid = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
@@ -8926,42 +8926,36 @@ def test_a_step_of_a_reply_about_two_tickets_follows_each_of_them(site, monkeypa
         with console.S.pool.connection() as c:
             return c.execute("select id, state, payload, links from jobs where payload->>'approval' = %s", (aid,)).fetchone()
 
-    def drop(tid):
-        r = client.post(f"/ticket/{tid}/answer", data={"action": "drop", "text": "not needed any more"}, headers=fetch)
-        assert r.status_code == 200, r.text
-
     try:
-        # one of the two closed before he approves: the request stands for the other, and the step is for that one only
-        aid = reply_asks(["T-9633", "T-9634"], "rel-9633")
-        drop("T-9633")
-        with console.S.pool.connection() as c:
-            assert c.execute("select state from approvals where id = %s", (aid,)).fetchone()["state"] == "pending"
+        # one ticket: the step is connected to it, and other work on the ticket waits for the step
+        aid = reply_asks(["T-9634"], "rel-9634")
         step = approve(aid)
-        assert step["payload"]["for_tickets"] == ["T-9634"]
-        assert "ticket:T-9634" in step["links"] and "ticket:T-9633" not in step["links"]
-        # other work on that ticket waits for the step, as it waited for the reply
+        assert step["payload"]["for_ticket"] == "T-9634" and "ticket:T-9634" in step["links"]
         with console.S.pool.connection() as c:
-            other = store.enqueue_job(c, "owner", "call", agent="reviewer", ticket="T-9634", runner="runner-t", payload={"instruction": "x"})
+            store.enqueue_job(c, "owner", "call", agent="reviewer", ticket="T-9634", runner="runner-t", payload={"instruction": "x"})
         assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(step["id"])
         assert api.call("POST", "/api/jobs/claim")["job"] is None
         _clear_jobs(console)
-        # both open when he approves; then one is closed, then the other
+        # several tickets: the step is marked for none of them, as before this version
         aid = reply_asks(["T-9635", "T-9636"], "rel-9635")
         step = approve(aid)
-        assert step["payload"]["for_tickets"] == ["T-9635", "T-9636"] and {"ticket:T-9635", "ticket:T-9636"} <= set(step["links"])
-        drop("T-9635")
-        # one approval is one action: it is not cut down to the ticket that is left. The step is set aside whole, its
-        # card says so, and the other ticket is put in his hands with what happened (from the fix-check of 0.9.96: the
-        # step went on for the other ticket with the instruction he had approved for both)
+        assert "for_ticket" not in step["payload"] and not any(str(link).startswith("ticket:") for link in step["links"])
+        # ... but it is a step of each ticket where a closing looks for one: an agent's closing is refused, and his own
+        # closing of one of them sets the whole step aside (its one action was approved for both)
+        try:
+            helper.event("T-9636", "ticket.changed", {"set": {"status": "done", "evidence": ["Pushed by hand."]}})
+            raise AssertionError("an agent closed a ticket over the step he approved for a reply about it")
+        except ApiError as e:
+            assert e.status == 409 and "approved waits to run" in str(e), e
+        r = client.post("/ticket/T-9635/answer", data={"action": "drop", "text": "not needed any more"}, headers=fetch)
+        assert r.status_code == 200, r.text
         with console.S.pool.connection() as c:
             assert c.execute("select state from jobs where id = %s", (step["id"],)).fetchone()["state"] == "cancelled"
             a = c.execute("select state, answer from approvals where id = %s", (aid,)).fetchone()
             assert a["state"] == "withdrawn" and "approved, then set aside: T-9635 was closed" in a["answer"], a
-        assert _status(console, "T-9636") == "waiting-owner"
-        e = _last_change(console, "T-9636")
-        assert "was set aside when T-9635 was closed" in e["note"] and "T-9635" in e["set"]["next_step"], e
+        assert _status(console, "T-9636") != "done"          # the other ticket is not touched by that closing
         _clear_jobs(console)
-        # the runner puts the step's whole answer on the ticket it was made for
+        # the runner puts the step's whole answer on the ticket it is for
         draft = "Email this draft to the customer: Dear team, the figures are attached."
         long_answer = ("Background of the quarter, line by line. " * 40).strip() + " " + draft
         monkeypatch.setitem(adapters.ADAPTERS, "claude",
@@ -8969,12 +8963,12 @@ def test_a_step_of_a_reply_about_two_tickets_follows_each_of_them(site, monkeypa
         aid = reply_asks(["T-9637"], "rel-9637")
         step = approve(aid)
         job = api.call("POST", "/api/jobs/claim")["job"]
-        assert job["id"] == str(step["id"]) and job["payload"]["for_tickets"] == ["T-9637"]
+        assert job["id"] == str(step["id"]) and job["payload"]["for_ticket"] == "T-9637"
         runner.handle(job, api, "runner-t", 60)
         with console.S.pool.connection() as c:
             noted = c.execute("select payload->>'text' as text from events where ticket_id = 'T-9637' and writer = 'helper' "
                               "and kind = 'ticket.note' and payload->>'job' = %s", (str(step["id"]),)).fetchone()
-        assert noted and draft in noted["text"], "the step's whole answer is not on the ticket it was made for"
+        assert noted and draft in noted["text"], "the step's whole answer is not on the ticket it is for"
     finally:
         _clear_jobs(console)
 
@@ -9839,6 +9833,16 @@ def test_an_answer_read_on_a_phone(site):
     client.post(f"/talk/helper?t={typed}", data={"text": "Attached: `/etc/hosts`"})
     page = client.get(f"/talk/helper?t={typed}").text
     assert '<span id="ttitle">A file you gave</span>' not in page and '<span id="ttitle">Attached: ' in page
+    # ... and so is one with words in the brackets where the console writes a size
+    worded = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
+    client.post(f"/talk/helper?t={worded}", data={"text": "Attached: `/etc/hosts` (example)"})
+    assert '<span id="ttitle">A file you gave</span>' not in client.get(f"/talk/helper?t={worded}").text
+    # three files with long names and no words: the stored start of the message ends inside the third line, and the
+    # thread is still named as files he gave, not by a piece of that line
+    long3 = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
+    client.post(f"/talk/helper?t={long3}", data={"text": "\n".join(
+        f"Attached: `/home/x/files/ab{n}/{'a-long-name-of-a-screenshot-' * 5}{n}.png` (12.5 KB)" for n in (17, 18, 19))})
+    assert '<span id="ttitle">A file you gave</span>' in client.get(f"/talk/helper?t={long3}").text
     # his own sentence that begins with the word is his sentence; a long one with a file after it is cut clean
     for said, title in (("Attached: `false` is the wrong default", "Attached: `false` is the wrong default"),
                         ("Attached: `/etc/hosts` is the example in the manual", "Attached: `/etc/hosts` is the example in the manual"),

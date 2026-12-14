@@ -138,6 +138,21 @@ def shown(texts: list, parts: list[dict]) -> str:
     return mask(excerpt([mask(t or "") for t in texts], parts))
 
 
+def piece_masked(before: str, text: str, after: str) -> str:
+    """One piece of a file, with what of it belongs to a secret that begins in the piece before or ends in the piece
+    after taken out. A file is kept in pieces, each read by itself: a key or a long value cut by the edge of a piece
+    was shown, from the edge on, with nothing in that piece to say what it was (0.9.96)."""
+    whole, a, b = before + text + after, len(before), len(before) + len(text)
+    lo, hi = a, b
+    for rx in MASKS + MORE:
+        for m in rx.finditer(whole):
+            if m.start() < a < m.end():
+                lo = max(lo, min(m.end(), b))
+            if m.start() < b < m.end():
+                hi = min(hi, max(m.start(), a))
+    return ("[masked] " if lo > a else "") + (whole[lo:hi] if lo < hi else "") + (" [masked]" if hi < b else "")
+
+
 def when(at) -> str:
     return at.astimezone().strftime("%Y-%m-%d %H:%M") if isinstance(at, dt.datetime) else (str(at)[:16] if at else "")
 
@@ -223,8 +238,11 @@ def docs(c, parts, tq, limit) -> list[dict]:
         if per.get(r["path"], 0) >= 2:
             continue
         per[r["path"]] = per.get(r["path"], 0) + 1
+        beside = {b["part"]: b["body"] or "" for b in c.execute(
+            "select part, body from mem_docs where path = %s and part in (%s, %s)", (r["path"], r["part"] - 1, r["part"] + 1))}
+        body = piece_masked(beside.get(r["part"] - 1, ""), r["body"] or "", beside.get(r["part"] + 1, ""))
         out.append({"kind": "file", "ref": r["path"], "at": when(r["changed"]), "who": "", "title": r["path"].rsplit("/", 1)[-1],
-                    "line": shown([r["body"]], parts)})
+                    "line": shown([body], parts)})
         if len(out) >= limit:
             break
     return out

@@ -1266,12 +1266,12 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: "I checked just before"; between two transactions anything the check read can change. And "the caller says which job it is"; what a caller says about itself is a claim until the record agrees.
 - Rule: a check and the act it guards share one transaction and one lock, the lock every other writer of that thing takes. An exemption granted on what the caller says is granted only after the record has confirmed it.
 
-## 2026-12-14: a new key was read by one side and not by the others
+## 2026-12-14: a new key for a case that an existing key already covered
 
-- Expected: a step marked as work on tickets (a new key on the job) behaves as a job on those tickets everywhere.
-- Happened: the key was read where a ticket's work is counted and where its end is told. It was not read where jobs are connected (the database makes those links from other fields, so the step could run beside other work on the ticket), nor by the runner that puts a job's whole answer on its tickets (so a draft far down a long answer was not on the ticket), nor at upgrade (a job queued before the version could carry the key from any caller). And it copied every ticket of the reply, closed ones included.
-- Wrong model: "the key means the same as the two it stands beside"; each of those two had been taught to five readers over several releases, and the new one to two.
-- Rule: a new field that stands for an existing notion is added by listing every reader of the existing fields (the queries, the database's own functions, the other program that reads the same record) and deciding each one; and a field that becomes the program's own word is cleared from records made before it was.
+- Expected: a step he approves for a reply bound to a ticket counts as work on that ticket.
+- Happened: the step was given a new key, a list of tickets, to cover a reply bound to several. The key was read where a ticket's work is counted and not where jobs are connected, nor by the runner that puts an answer on its tickets, nor at upgrade, when any caller of the version before could still write it. Closing one of several tickets then needed rules of its own (cut the step down, or set it aside and hand the others back), and each rule opened a new case: work done for a closed ticket, a ticket handed back past its reader, two closings waiting on each other. Three rounds of review found one after another.
+- Wrong model: "the general case contains the simple one, so build the general one". The simple case, one ticket, was already a notion the code had: the mark work handed on for a ticket carries, read by every reader and reserved in every version. The general case was a new notion with no agreed meaning: one action cannot be said to be for each of several tickets.
+- Rule: before adding a field, ask whether an existing one already says it for the case at hand, and use that. A case with no clear meaning is left as a stated limit, not given machinery; when a fix needs its own fixes round after round, the design is the finding.
 
 ## 2026-12-14: two locks taken in two orders, and a test that passed without its fix
 

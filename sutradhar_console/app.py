@@ -306,8 +306,7 @@ def stale_approvals(c, aid: uuid.UUID | None = None) -> int:
     # The tickets a job is on: the one it carries, the one it was handed on for, the ones a reply of his was bound to
     # (0.9.96: only the first was read, so a request of handed work outlived its ticket). With more than one, every
     # one of them must be closed.
-    mine = ("(t.id = j.ticket_id or t.id = j.payload->>'for_ticket' or (j.payload ? 'approval' and "
-            "j.payload->'for_tickets' ? t.id) or (j.kind = 'talk' "
+    mine = ("(t.id = j.ticket_id or t.id = j.payload->>'for_ticket' or (j.kind = 'talk' "
             "and j.created_by = 'owner' and j.payload->'bound' @> jsonb_build_array(jsonb_build_object('id', t.id))))")
     return c.execute(
         "update approvals a set state = 'withdrawn', decided_at = now(), answer = replace(%s, '{tid}', x.tid) "
@@ -1236,18 +1235,6 @@ def closed_stops_answers(c: psycopg.Connection, tid: str | None = None, his: boo
                       "for update of j", on_ticket(tid)).fetchall() if his and tid else []
     steps = []
     for r in found:
-        # One approval is one action. A step he approved for a reply about several tickets is set aside whole when one
-        # of them is closed: what it would do was approved for all of them, and it cannot be cut down to the rest. The
-        # tickets still open are put in his hands with what happened, so that their part is asked for again, alone.
-        rest = [t for t in tickets_of(r) if t != tid and c.execute(
-            "select 1 from tickets where id = %s and status = 'open'", (t,)).fetchone()]
-        for other in rest:
-            store.append(c, S.console, other, "ticket.changed", {
-                "set": {"status": "waiting-owner", "waiting_on": "owner",
-                        "next_step": f"Say whether this ticket's part should still be done, now that {tid} is {r['status']}"},
-                "note": f"Step {str(r['id'])[:8]}, which he approved for a reply about this ticket and {tid}, was set aside "
-                        f"when {tid} was closed ({r['status']}): the one action it would have carried out was approved for "
-                        "both. Nothing was done for this ticket by it."})
         c.execute("update jobs set state = 'cancelled', finished_at = now() where id = %s", (r["id"],))
         # its card says what became of it: approved, then set aside (it said "the step runs next" for a step that will not)
         c.execute("update approvals set state = 'withdrawn', answer = concat_ws(' | ', nullif(answer, ''), %s::text) "
@@ -1356,13 +1343,10 @@ def work_waiting(c: psycopg.Connection, tid: str, but: uuid.UUID | None = None, 
 
 
 # The jobs a ticket's cards come from, and the jobs that are work on it: one that carries it, a chat reply of his the
-# console bound to it, work the chief handed on for it (for_ticket), or a step he approved for a reply of his bound to
-# it (for_tickets, 0.9.96: such a step carried neither the ticket nor the binding). Only the console sets the last two.
-# for_tickets is read only on a job that carries an approval, which no caller could write in any version: a job queued
-# with that key by a caller before this version, or while the console of the version before still ran during the
-# upgrade, is not taken for the console's word.
+# console bound to it, or work marked as for it (for_ticket, which only the console sets, in every version that reads
+# it: work the chief handed on for the ticket, the chief's turn after it, a step of either, and since 0.9.96 a step he
+# approved for a reply of his bound to that one ticket, which until then carried neither the ticket nor the binding).
 ON_TICKET = ("(j.ticket_id = %(tid)s or j.payload->>'for_ticket' = %(tid)s "
-             "or (j.payload ? 'approval' and j.payload->'for_tickets' ? %(tid)s) "
              "or (j.kind = 'talk' and j.created_by = 'owner' and j.payload->'bound' @> %(bound)s))")
 # A step he approved that belongs to this ticket: it is a job on the ticket in one of the ways above, or the request it
 # runs for was raised by one (a step queued by a release before 0.9.96 says nothing of the ticket itself). Until 0.9.96
@@ -1380,16 +1364,14 @@ def on_ticket(tid: str, **more) -> dict:
 
 def tickets_of(j: dict | None) -> list[str]:
     """The tickets a job is on, in the order every reader takes them: the one it carries, those a reply of the owner's
-    was bound to (only on his own chat reply, where the console made the binding), the one it was handed on for, and
-    those a step was made for."""
+    was bound to (only on his own chat reply, where the console made the binding), and the one it is marked as for."""
     p = (j or {}).get("payload") or {}
     if not j:
         return []
     own = j.get("kind") == "talk" and j.get("created_by") == "owner"
     out = ([j["ticket_id"]] if j.get("ticket_id") else []) \
         + [str(b.get("id")) for b in ((p.get("bound") if own else None) or []) if isinstance(b, dict) and b.get("id")] \
-        + ([p["for_ticket"]] if isinstance(p.get("for_ticket"), str) and p["for_ticket"] else []) \
-        + [str(t) for t in (p.get("for_tickets") if p.get("approval") and isinstance(p.get("for_tickets"), list) else []) if t]
+        + ([p["for_ticket"]] if isinstance(p.get("for_ticket"), str) and p["for_ticket"] else [])
     return list(dict.fromkeys(out))
 
 
@@ -1627,8 +1609,6 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
     # handoff, the chief's turn after it, a step of either). Until this was read here, a ticket named with --ticket
     # from a turn that did not carry it was held by no job: the chain could stop and nobody was told (a review of 0.9.89).
     handed_for = [p["for_ticket"]] if isinstance(p.get("for_ticket"), str) and p["for_ticket"] else []
-    # ... and so do the tickets a reply of his was bound to, when this is a step he approved for that reply (0.9.96)
-    handed_for += [str(t) for t in (p.get("for_tickets") if p.get("approval") and isinstance(p.get("for_tickets"), list) else []) if t]
     tids = ([j["ticket_id"]] if j["ticket_id"] else []) + bound + handed_for
     # From when the job started, by the server's clock (a writer's own clock may run fast). A job given up has lost its
     # claimed_at, so it counts from its creation; the change made in that same transaction (his Answer that made the
@@ -2040,9 +2020,13 @@ def agent_threads(c: psycopg.Connection, agent: str) -> list[dict]:
         # sentence of his is his sentence. (0.9.93 kept these words in a variable named as the one above, which holds
         # the agent's first thread: every thread after the first in the list then led to the wrong thread, or to none.)
         words = r["first_said"] or ""
-        given_line = r"(?m)^Attached: `[~/][^`\n]*` \([^()\n]*\)[ \t]*$"         # as the page writes it, size and all
+        # as the page writes it: the path, and the size as the console says a size ("12 bytes", "3.4 KB")
+        given_line = r"(?m)^Attached: `[~/][^`\n]*` \(\d+(?:\.\d)? (?:bytes|KB|MB|GB)\)[ \t]*$"
         gave = re.search(given_line, words)
-        said = " ".join(re.sub(given_line, " ", words).split()) or ("A file you gave" if gave else "")
+        said = re.sub(given_line, " ", words)
+        if gave and len(words) >= 380:          # the stored start of a long message may end inside such a line
+            said = re.sub(r"\n?Attached: `[^\n]*\Z", " ", said)
+        said = " ".join(said.split()) or ("A file you gave" if gave else "")
         out.append({**r, "t": t, "title": r["given"] or (said[:60] + ("…" if len(said) > 60 else "")) or
                     ("First thread" if not t else "Nothing said yet")})
     return out
@@ -2085,15 +2069,17 @@ def approvals_of(c: psycopg.Connection, agent: str, since: dt.datetime | None = 
     since = since or dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)
     only = ("and exists (select 1 from jobs j where j.id = a.job_id and coalesce(j.payload->>'thread', "
             "j.payload->>'reply_thread') = %s) " if thread else "")
-    rows = c.execute(
-        APPROVAL_ROWS + "where a.requested_by = %s " + only + "and (a.state = 'pending' or a.requested_at >= %s "
+    # Every request that still waits (one pressed once of two is still waiting), however many there are, and the
+    # thirty newest of the others. Until 0.9.96 the thirty newest of all: a request pressed once went out of the thread
+    # when thirty newer were made.
+    args = (agent, *([thread] if thread else []))
+    waiting = c.execute(APPROVAL_ROWS + "where a.requested_by = %s " + only + "and a.state = 'pending'", args).fetchall()
+    others = c.execute(
+        APPROVAL_ROWS + "where a.requested_by = %s " + only + "and a.state <> 'pending' and (a.requested_at >= %s "
         "or a.decided_at >= now() - interval '1 hour' or a.used_at >= now() - interval '1 hour') "
         "and not (a.state = 'withdrawn' and a.decided_at < now() - interval '1 day') "
-        "order by (a.state = 'pending') desc, a.requested_at desc limit 230", (agent, *([thread] if thread else []), since)).fetchall()
-    # Every request that still waits (one pressed once of two is still waiting), and the thirty newest of the others.
-    # Until 0.9.96 the thirty newest of all: a request pressed once went out of the thread when thirty newer were made.
-    rows = [r for r in rows if r["state"] == "pending"] + [r for r in rows if r["state"] != "pending"][:30]
-    return sorted(rows, key=lambda r: r["requested_at"])
+        "order by a.requested_at desc limit 30", (*args, since)).fetchall()
+    return sorted(waiting + others, key=lambda r: r["requested_at"])
 
 
 def card_page(c: psycopg.Connection, who: str, job: str | None) -> str:
@@ -3227,12 +3213,12 @@ def api_handoff(ctx=Depends(signed)):
             mp = (mine or {}).get("payload") or {}
             tid = (mine["ticket_id"] or str(mp.get("for_ticket") or "")) if mine else ""
             if mine and not tid:
-                # The chief's turn acts on a reply of his that the console bound to one ticket, or is a step he
-                # approved for such a reply: the work is for that ticket (0.9.96; it was handed on for none, and the
-                # ticket could come back to him while the work went on). Bound to more than one, it is named: --ticket.
+                # The chief's turn acts on a reply of his that the console bound to one ticket: the work is for that
+                # ticket (0.9.96; it was handed on for none, and the ticket could come back to him while the work went
+                # on). A step he approved for such a reply is marked for the ticket already. Bound to more than one,
+                # the ticket is named: --ticket.
                 on = [str(b.get("id")) for b in (mp.get("bound") or []) if isinstance(b, dict) and b.get("id")] \
-                    if mine["kind"] == "talk" and mine["created_by"] == "owner" else \
-                    [str(t) for t in (mp.get("for_tickets") if mp.get("approval") and isinstance(mp.get("for_tickets"), list) else []) if t]
+                    if mine["kind"] == "talk" and mine["created_by"] == "owner" else []
                 tid = on[0] if len(on) == 1 else ""
         c.execute("insert into threads (name, agent, title, notes, notes_at) values (%s, %s, %s, %s, %s)",
                   (thread, target.name, title, notes, dt.datetime.now(dt.timezone.utc) if notes else None))
@@ -4643,7 +4629,7 @@ def api_enqueue(ctx=Depends(signed)):
         except HTTPException:
             raise HTTPException(400, "route_as is set only by a runner, for an ask split from the owner's message")
     reserved = sorted({"approval", "resume_session", "beside", "keep_model", "script", "routine", "found", "handed_back",
-                       "for_ticket", "for_tickets"} & set(payload))
+                       "for_ticket"} & set(payload))
     if reserved:            # only the console queues these, for a step the owner approved (docs/GATE.md)
         raise HTTPException(400, f"{', '.join(reserved)} is set only by the console or a runner, not by a caller")
     if "answer" in payload:  # the job made for his Answer on a ticket, and only that one, carries it (docs/INTAKE.md)
@@ -5601,9 +5587,14 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                 beside = running and j["kind"] == "session"
                 session = "" if j["kind"] == "session" else str(was.get("session") or was.get("session_id") or "")
                 how = {"beside": True} if beside else {"resume_session": session} if session else {}
-                was_for = [t for t in tickets_of(j) if t != j["ticket_id"] and t != p.get("for_ticket")]
-                still = [t for t in was_for if c.execute("select 1 from tickets where id = %s and status not in "
-                                                         "('done', 'dropped')", (t,)).fetchone()]
+                # A step of a reply of his that the console bound to one ticket, still open, is work on that ticket
+                # (0.9.96: it carried neither the ticket nor the binding, and the ticket could be put on his list while
+                # the step ran). A reply bound to several tickets is left as it was: one action cannot be said to be
+                # for each of them, or for those of them still open (a known limit, docs/INTAKE.md).
+                replied = [str(b["id"]) for b in (p.get("bound") or []) if isinstance(b, dict) and b.get("id")] \
+                    if j["kind"] == "talk" and j["created_by"] == "owner" and isinstance(p.get("bound"), list) else []
+                one = replied[0] if len(replied) == 1 and not j["ticket_id"] and not p.get("for_ticket") and c.execute(
+                    "select 1 from tickets where id = %s and status not in ('done', 'dropped')", (replied[0],)).fetchone() else ""
                 step = store.enqueue_job(c, "owner", "call", agent=j["agent"], ticket=j["ticket_id"], front=True,
                                   runner=(j["claimed_by"] if session or (running and not beside) else None) or j["runner"],
                                   payload={
@@ -5634,19 +5625,15 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                     # and its end wakes the chief as the turn's own end does (0.9.89)
                     **({"handoff": p["handoff"]} if isinstance(p.get("handoff"), dict) else {}),
                     **({"for_ticket": str(p["for_ticket"])} if p.get("for_ticket") else {}),
-                    # a step of a reply of his that the console bound to tickets is work on those tickets (0.9.96:
-                    # it carried neither the ticket nor the binding, and the ticket could be put on his list while
-                    # the step ran); so is a step of such a step
-                    # (those of them that are open now: one closed since the reply is not worked again)
-                    **({"for_tickets": still} if still else {}),
+                    **({"for_ticket": one} if one else {}),
                     # the same folder as the job it was stopped in: its session lives under that folder
                     **({"cwd": str(was["cwd"]), "cwd_why": "the folder of the job this step was stopped in"} if was.get("cwd") else {})})
-                if still:
-                    # connected to those tickets, as the reply it comes from was: other work on one of them and this
-                    # step wait for each other (the database makes links from the ticket a job carries and from a
-                    # reply's binding, and this step has neither)
-                    c.execute("update jobs set links = (select array(select distinct unnest(links || %s::text[]))) where id = %s",
-                              ([f"ticket:{t}" for t in still], step))
+                if one:
+                    # connected to that ticket, as the reply it comes from was: other work on the ticket and this step
+                    # wait for each other (the database makes links from the ticket a job carries and from a reply's
+                    # binding, and this step has neither)
+                    c.execute("update jobs set links = array_append(links, %s) where id = %s and not (%s = any(links))",
+                              (f"ticket:{one}", step, f"ticket:{one}"))
                 if running and not beside:
                     # connected to the job it was stopped in, so claim_next starts it only when that job has ended
                     c.execute("update jobs set links = array_append(links, %s) where id = any(%s) and not (%s = any(links))",
