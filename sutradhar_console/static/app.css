@@ -545,3 +545,6 @@ details.wrow[open] > summary .needs { -webkit-line-clamp: unset; }
 .morerule .treat { margin-top: 0.2rem; } .morerule select { font: inherit; font-size: 1rem; } .morerule .hint { margin: 0.4rem 0 0; }
 p.whole { margin: -0.2rem 0 0.6rem; font-size: 0.88rem; } p.whole a { color: var(--soft); }
 main .card { scroll-margin-top: calc(var(--barh, 0px) + 5rem); }     /* a card a link leads to stands clear of the bar and the marks */
+/* 0.9.92: two controls to give with, pictures and any file. */
+.gives { display: inline-flex; gap: 0.35rem; flex: 0 0 auto; } .acts .gives { margin-left: auto; } .acts .gives .give { margin-left: 0; }
+.say .gives { gap: 0; } .say .gives .give { width: 2.4rem; height: 2.6rem; flex: 0 0 2.4rem; }

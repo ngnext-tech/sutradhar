@@ -1188,3 +1188,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the form was given the count of approvals its card showed, and the server refused a press whose count did not match. A press with no count at all (a page from before the field, or anything that left it out) was still counted, so the same request sent twice still gave both approvals. A review found it.
 - Wrong model: "old pages send no field, so no field means an old, honest press". What the check guards is exactly the case where the sender's view is not known.
 - Rule: when a request must prove what its sender saw, a request without the proof is refused like one with the wrong proof, and what the refusal says to an old page is tried on an old page.
+
+## 2026-12-14: "on a phone it offers the photo library", written from one kind of phone and checked on none
+
+- Expected: the owner picks a photo from his phone's gallery.
+- Happened: the control to give a file asked the device for any file. The document said that on a phone this offers the photo library, the camera and files. That is what one maker's phones do. On the owner's phone, of the other maker, the same ask offered the camera, the camcorder and the file manager, and no gallery. He found it on the first try after the release. The release had been looked at in a desktop browser narrowed to a phone's width, which shows the page's layout and nothing of what a phone does when a control is pressed.
+- Wrong model: "a phone" is one thing, and a narrow window is a phone.
+- Rule: what a device does when a control is pressed (a picker, a keyboard, a share sheet) is not checked by a narrow window. Either it is tried on the kind of device the owner uses, or the release note says it was not, by name. An input that is meant for pictures says so to the device (`accept`), and one meant for anything stands beside it.

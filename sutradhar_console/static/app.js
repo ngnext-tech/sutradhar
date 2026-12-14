@@ -209,7 +209,8 @@
   // Giving a file: a photo, a video, any file, from the phone or the PC. It is sent in
   // pieces as soon as it is chosen, and its path on the server goes into the message.
   function giver(form) {
-    var input = form.querySelector(".give input"), list = form.querySelector(".given");
+    // every control of the form that gives a file: the one for pictures (a phone opens its gallery) and the one for any file
+    var inputs = Array.prototype.slice.call(form.querySelectorAll(".give input")), input = inputs[0], list = form.querySelector(".given");
     if (!input || !list) { return { busy: function () { return false; }, failed: function () { return false; }, lines: function () { return ""; }, clear: function () {} }; }
     var items = [], PIECE = 16 * 1024 * 1024;
     function uid() {
@@ -263,7 +264,7 @@
         .finally(function () { it.busy = false; li.classList.remove("busy"); });
     }
     function addAll(fl) { for (var i = 0; i < fl.length; i++) { add(fl[i]); } }
-    input.addEventListener("change", function () { addAll(input.files); input.value = ""; });
+    inputs.forEach(function (inp) { inp.addEventListener("change", function () { addAll(inp.files); inp.value = ""; }); });
     return {
       real: true, form: form, add: addAll,
       busy: function () { return items.some(function (it) { return it.busy; }); },

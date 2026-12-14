@@ -9146,6 +9146,11 @@ def test_the_waiting_list_is_one_list_that_can_be_sorted_narrowed_and_answered_w
     one = page[page.index('data-ticket="T-7601"'):]
     one = one[:one.index("</details>")]
     assert 'type="file"' in one and 'class="given"' in one and 'href="/ticket/T-7601"' in one and "asked " in one
+    # Two controls: one asks the device for pictures and video (a phone opens its gallery), one for any file (0.9.92:
+    # with one control that asked for any file, an Android phone offered its camera and its file manager, no gallery).
+    assert one.count('type="file"') == 2 and 'accept="image/*,video/*" multiple' in one and '<input type="file" multiple hidden>' in one
+    for where in (client.get("/talk/helper").text, client.get("/ticket/T-7601").text):
+        assert where.count('type="file"') == 2 and 'accept="image/*,video/*" multiple' in where
     # A day said in other words is shown as written; a ticket whose lane the ledger holds as nothing does not break the page.
     with console.S.pool.connection() as c:
         store.append(c, console.S.owner, "T-7604", "ticket.created", {"fields": {

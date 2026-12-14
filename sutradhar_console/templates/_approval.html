@@ -38,11 +38,11 @@
     <p class="result" role="status" hidden></p>
   </form>
   {% elif a.state == 'approved' %}
-  <p class="needs outcome"><b>Approved</b> <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% if a.needed == 2 %} (2 of 2){% endif %}. The step runs next; {{ a.requested_by }} reports the result in its thread.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
+  <p class="needs outcome"><b>Approved</b> {% if a.decided_at %}<time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if a.needed == 2 %} (2 of 2){% endif %}. The step runs next; {{ a.requested_by }} reports the result in its thread.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
   {% elif a.state == 'used' %}
-  <p class="needs outcome"><b>Approved</b> <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% if a.needed == 2 %} (2 of 2){% endif %}. <b>Let through</b> <time datetime="{{ a.used_at.isoformat() }}">{{ a.used_at.strftime("%Y-%m-%d %H:%M") }}</time>: the step has run or is running; {{ a.requested_by }} reports the result in its thread.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
+  <p class="needs outcome"><b>Approved</b> {% if a.decided_at %}<time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if a.needed == 2 %} (2 of 2){% endif %}. <b>Let through</b> {% if a.used_at %}<time datetime="{{ a.used_at.isoformat() }}">{{ a.used_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}: the step has run or is running; {{ a.requested_by }} reports the result in its thread.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
   {% elif a.state == 'refused' %}
-  <p class="needs outcome"><b>Refused</b> <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>. It will not run.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
+  <p class="needs outcome"><b>Refused</b> {% if a.decided_at %}<time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}. It will not run.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
   {% else %}
   <p class="needs outcome"><b>Withdrawn</b>{% if a.decided_at %} <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}. Nothing to answer. {{ a.answer }}</p>
   {% endif %}
