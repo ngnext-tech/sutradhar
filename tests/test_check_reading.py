@@ -1,0 +1,319 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""How the check before commands reads quoted words, command substitutions and changes of folder (0.9.89), and
+what a program that only reads can still do (0.9.96)."""
+import importlib.util
+import itertools
+import pathlib
+
+from sutradhar_agent import gate
+
+SWITCH = "deploy/switch.sh 0123abcd --source /tmp/b.bundle --detach"
+REMOVE = "rm -rf site/build"
+
+
+def kind(cmd, tool="Bash", cwd=""):
+    return (gate.classify(tool, {"command": cmd, "_cwd": cwd}) or [None])[0]
+
+
+def test_words_of_a_note_are_not_commands():
+    """13 Dec 2026: the chief wrote a note on a release ticket that named the switch script in brackets; the check
+    stopped the note as a deploy and put a card before the owner. Three more false cards of the kind followed the same
+    day. Words handed to a program that only reads are words."""
+    for cmd in (
+            f'sut note T-0001 "stage switch -> ({SWITCH}) > done"',                                # ">" and "(" inside quotes
+            f"sut note T-0001 'ran `{REMOVE}` and $({REMOVE}) > x'",                                # single quotes: nothing runs
+            "sut note T-0001 \"$(cat <<'EOF'\nthen the switch (" + SWITCH + ")\nEOF\n)\"",          # a note from a here-document
+            "sut set T-0001 status=open --note \"$(cat <<'EOF'\nran; " + SWITCH + "\nEOF\n)\"",
+            "sut note T-0001 \"$(cat <<EOF\nthen the switch (" + SWITCH + ")\nEOF\n)\"",            # not quoted, nothing live in it
+            "git commit -q -m \"$(cat <<'EOF'\nFix the cleanup\n\n(" + REMOVE + " ran twice)\nEOF\n)\""):
+        assert kind(cmd) is None, cmd
+
+
+def test_what_still_runs_is_still_asked_about():
+    """The same shapes, where something does run."""
+    for cmd, typ in (
+            ("sh " + SWITCH, "production.deploy"),
+            (f'sut note T-0001 "x" && {REMOVE}', "delete.files"),
+            (f'sut note T-0001 "x" > /srv/sutradhar-data/rules/team.md', "protect.rules"),          # a real redirect
+            ("bash -c \"$(cat <<'EOF'\n" + REMOVE + "\nEOF\n)\"", "delete.files"),                   # fed to a shell
+            ("echo \"$(cat <<'EOF'\n" + REMOVE + "\nEOF\n)\" | sh", "delete.files"),                 # piped into one
+            ("sut note T-0001 \"$(cat <<EOF\nresult: $(" + REMOVE + ")\nEOF\n)\"", "delete.files"),  # live text in the document
+            ("python3 - <<'EOF'\nimport shutil\nshutil.rmtree('site')\nEOF", "delete.files")):       # fed to an interpreter
+        assert kind(cmd) == typ, cmd
+
+
+def test_a_command_inside_a_substitution_is_judged_wherever_it_stands():
+    """Found while fixing the above: a command between backticks, or on a second line inside $( ), was judged only when
+    it stood at the very start of the brackets, so these ran without the owner being asked."""
+    for cmd in (f"echo `{REMOVE}`",
+                f'sut note T-0001 "done `{REMOVE}`"',
+                "echo \"$(date\n" + REMOVE + ")\"",
+                "sut note T-0001 \"$(cat <<'EOF'\nx\nEOF\n" + REMOVE + ")\"",                        # after the here-document
+                f"cat <({REMOVE})",
+                f'git commit -m "`{REMOVE}`"',
+                f"echo $(echo $(echo; {REMOVE}))"):
+        assert kind(cmd) == "delete.files", cmd
+    assert kind("echo \"$(date)\" `hostname` $(git rev-parse HEAD)") is None                       # reads stay reads
+    # PowerShell's backtick is an escape, not a substitution, and its quotes are not read: as before
+    assert kind('Write-Host "line one`n rm -rf x `n line three"', tool="PowerShell") is None
+    assert kind('Write-Host "$(Remove-Item C:\\work\\x)"', tool="PowerShell") == "delete.files"
+
+
+def test_the_shell_acts_only_on_what_stands_outside_quotes():
+    assert gate._acts("echo 'a > b' \"c > d\" e") == "echo   e"
+    assert gate._acts('echo "x $(date) `id`" > f') == "echo $(`` > f"          # what runs there is kept, as its marks
+    assert gate._acts(r"echo a \> b") == "echo a  b"
+    assert gate._acts("echo 'open") == "echo 'open" and gate._acts("echo $'a' > b") == "echo $'a' > b"   # left as it is
+    assert gate._substitutions("a $(b (c) \"d)\" e) f `g` '$(h)' <(i)") == ["b (c) \"d)\" e", "g", "i"]
+    assert gate._substitutions("a `b` '$(c)'", posix=False) == ["c"]
+
+
+def test_a_relative_path_is_read_from_the_folder_the_command_is_in_by_then(monkeypatch):
+    """Kept from the reviews of 0.9.88: a quoted folder with spaces was not read, and several cd in a row were each
+    read from the folder the command started in."""
+    for cmd in ('cd "/srv/my data/sutradhar-data" && cp work/x.md routines/x.md',
+                "cd '/srv/my data/sutradhar-data' && cp work/x.md routines/x.md",
+                "cd /srv/my\\ data/sutradhar-data && cp work/x.md routines/x.md",
+                'pushd "/srv/my data/sutradhar-data"; cp work/x.md agents/x.md'):
+        assert kind(cmd, cwd="/srv") == "protect.rules", cmd
+    # a data folder under another name, reached in two steps: only the folder the second cd ends in holds his files
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", "/srv/place/store")
+    assert kind("cd /srv/place && cd store && cp work/x.md routines/x.md", cwd="/srv") == "protect.rules"
+    assert kind("cd /srv/place/other && cd ../store && cp work/x.md routines/x.md", cwd="/tmp") == "protect.rules"
+    assert kind("cd /srv && cd place && cd store && cp work/x.md rules/x.md", cwd="/tmp") == "protect.rules"
+    assert kind("cd /srv/place && cd project && cp work/x.md routines/x.md", cwd="/srv") is None
+    assert gate._cd_folders('cd "/a b/c" && cd \'d e\' && cd f\\ g') == ["/a b/c", "d e", "f g"]
+
+
+def test_a_program_that_runs_its_words_can_still_write():
+    """Found by the full review of 0.9.89: awk is on the list of programs that only read, and its program stands in
+    quotes, so the redirect inside it was taken out with the quoted words and the command ran without the owner being
+    asked. The shell leaves those words alone; awk runs them. The check of 0.9.88 stopped each of these."""
+    for cmd in (
+            "awk 'BEGIN { print \"x\" > \"/srv/sutradhar-data/rules/team.md\" }'",
+            "awk \"BEGIN { print 1 > \\\"/srv/sutradhar-data/rules/team.md\\\" }\"",                  # in double quotes
+            "cat notes.md | awk '{ print > \"/srv/sutradhar-data/agents/x.md\" }'",                 # at the end of a pipe
+            "awk \"$(cat <<'EOF'\nBEGIN { print \"x\" > \"/srv/sutradhar-data/rules/team.md\" }\nEOF\n)\""):   # from a here-document
+        assert kind(cmd) == "protect.rules", cmd
+    # by a path relative to the folder the command is in
+    assert kind("cd /srv/sutradhar-data && awk 'BEGIN { print \"x\" > \"rules/team.md\" }'", cwd="/srv") == "protect.rules"
+    # an awk that writes nothing the owner keeps is not asked about, with or without a > in its program
+    assert kind("awk '{ print $1 }' notes.md") is None
+    assert kind("awk -F: '$3 > 100 { print $1 }' /etc/passwd") is None
+    assert kind("git log --oneline | awk '{ print $1 > \"/tmp/ids.txt\" }'") is None
+
+
+def test_a_folder_changed_to_outside_a_posix_shell_keeps_its_separators(monkeypatch):
+    """Found by the full review of 0.9.89: the backslashes of a bare folder were taken off for every shell, so in
+    PowerShell "cd C:\\Work\\Store" was read as the folder C:WorkStore and a relative write into the owner's files
+    there was checked against the wrong place. Only a POSIX shell takes a backslash off. The check of 0.9.88 stopped
+    each of these."""
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", "C:\\Work\\Store")
+    for cmd in ("cd C:\\Work\\Store; Copy-Item x.md rules\\team.md",
+                "cd C:\\Work\\Store\\; Copy-Item x.md rules\\team.md",                              # the folder ends in a separator
+                "pushd C:\\Work\\Store; Copy-Item x.md routines\\x.md",
+                'cd "C:\\Work\\Store"; Copy-Item x.md rules\\team.md'):
+        assert kind(cmd, tool="PowerShell", cwd="C:\\Users\\a") == "protect.rules", cmd
+    assert kind("cd C:\\Work\\Other; Copy-Item x.md rules\\team.md", tool="PowerShell", cwd="C:\\Users\\a") is None
+    # the Bash tool: a bare folder is read as bash reads it, and as it is written too, so nothing is read more kindly
+    assert kind("cd C:\\Work\\Store && cp x.md rules/team.md", cwd="/tmp") == "protect.rules"
+    assert kind("cd C:\\\\Work\\\\Store && cp x.md rules/team.md", cwd="/tmp") == "protect.rules"
+
+
+def test_how_each_shell_reads_a_bare_folder():
+    assert gate._cd_folders("cd C:\\Work\\Store; cd my\\ data", posix=False) == ["C:\\Work\\Store", "my\\"]
+    assert gate._cd_folders("cd C:\\Work\\Store\\; x", posix=False) == ["C:\\Work\\Store\\"]
+    assert gate._cd_folders("cd C:\\\\Work\\\\Store && cd my\\ data") == ["C:\\Work\\Store", "my data"]
+
+
+RULES = "/srv/sutradhar-data/rules/team.md"
+
+
+def test_a_program_that_only_reads_writes_a_file_when_told_where():
+    """0.9.96, the list of programs that only read gone through one by one: each of these writes the file it is given
+    with no redirect in the command, and was read as a read, so it ran without the owner being asked."""
+    for cmd in (f"sort -o {RULES} notes.md",
+                f"sort notes.md --output={RULES}",
+                f"sort -uo {RULES} notes.md",
+                f"uniq notes.md {RULES}",                                   # uniq's second file is its output
+                f"tree -o {RULES}",
+                f"less -o {RULES} notes.md",
+                f"git diff --output={RULES}",
+                f"git log -1 --output={RULES}",
+                f"git show HEAD --output={RULES}",
+                f"awk -i inplace '{{ print }}' {RULES}",
+                f"cat notes.md | sort -o {RULES}"):
+        assert kind(cmd) == "protect.rules", cmd
+    assert kind("cd /srv/sutradhar-data && sort -o rules/team.md notes.md", cwd="/srv") == "protect.rules"
+    assert kind("journalctl --vacuum-time=1s") == "delete.files"           # removes the logs it keeps
+
+
+def test_a_program_that_only_reads_runs_a_command_when_handed_one():
+    """0.9.96: a command handed to a program from the read-only lists, in an option, in its own program text, or in an
+    address, is run by that program. Each of these ran without the owner being asked."""
+    for cmd in ("awk 'BEGIN { system(\"" + REMOVE + "\") }'",
+                "awk 'BEGIN { print \"x\" | \"" + REMOVE + "\" }'",
+                "awk 'BEGIN { \"" + REMOVE + "\" | getline }'",
+                "awk \"BEGIN { system(\\\"" + REMOVE + "\\\") }\"",
+                f"rg --pre '{REMOVE}' needle",
+                f"rg --pre='{REMOVE}' needle",
+                f"ag --pager '{REMOVE}' needle",
+                "git grep -Orm needle",                                    # -O names the program the found files are opened in
+                f"git grep --open-files-in-pager='{REMOVE}' needle",
+                f"git fetch --upload-pack='{REMOVE}' /tmp/repo",
+                "git fetch 'ext::sh -c \"" + REMOVE + "\"'",
+                f"ip netns exec blue {REMOVE}",
+                f"xargs -a list.txt {REMOVE}",                             # -a takes the file; rm is the program
+                f"xargs --arg-file list.txt {REMOVE}"):
+        assert kind(cmd) == "delete.files", cmd
+    assert kind("git remote remove origin && git push") == "post.code"     # the second command is still judged
+
+
+def test_a_variable_can_name_a_program_to_run():
+    """0.9.96: PAGER, GIT_EXTERNAL_DIFF, LESSOPEN and their like make a program that only reads run another one. A
+    variable set in front of a program, exported, or set for later, has its value judged as a command; only a short
+    list of variables known to do no such thing is passed over."""
+    for cmd in (f"GIT_EXTERNAL_DIFF='{REMOVE}' git diff",
+                f"PAGER='{REMOVE}' git log",
+                f"env GIT_PAGER='{REMOVE}' git log",
+                f"sudo -u deploy PAGER='{REMOVE}' git log",
+                f"LESSOPEN='|{REMOVE}' less notes.md",
+                f"export PAGER='{REMOVE}'; git log",
+                f"PAGER='{REMOVE}'; export PAGER; git log",
+                f"X='{REMOVE}'; $X"):
+        assert kind(cmd) == "delete.files", cmd
+    assert kind("$env:PAGER='Remove-Item C:\\work\\x'; git log", tool="PowerShell") == "delete.files"
+    assert kind("set PAGER=del C:\\work\\x & git log", tool="PowerShell") == "delete.files"
+    # variables that only change how output looks, and Sutradhar's own, leave a read a read: its words are not judged
+    for cmd in ("LC_ALL=C sort notes.md | head",
+                "TZ=UTC date",
+                f'NG_NEXT_SUTRADHAR_WRITER=helper sut note T-0001 "stage switch -> ({SWITCH}) > done"',
+                f'LANG=C grep -rn "{REMOVE}" docs'):
+        assert kind(cmd) is None, cmd
+
+
+def test_what_powershell_runs_in_brackets_and_how_it_changes_folder(monkeypatch):
+    """0.9.96: PowerShell runs what stands in ( ) and { } as it does $( ), so a cmdlet that only reads could carry a
+    command that does not; and it changes folder by more names than cd and pushd."""
+    assert kind("Get-Content (Remove-Item C:\\work\\x)", tool="PowerShell") == "delete.files"
+    assert kind("Get-ChildItem | Get-Content -Path { Remove-Item $_ }", tool="PowerShell") == "delete.files"
+    assert kind('Get-Content "C:\\Program Files (x86)\\app\\notes.txt"', tool="PowerShell") is None
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", "C:\\Work\\Store")
+    for cmd in ("Set-Location C:\\Work\\Store; Copy-Item x.md rules\\team.md",
+                "set-location -Path C:\\Work\\Store; Copy-Item x.md rules\\team.md",
+                "Set-Location -LiteralPath 'C:\\Work\\Store'; Copy-Item x.md rules\\team.md",
+                "Push-Location C:\\Work\\Store; Copy-Item x.md routines\\x.md",
+                "sl C:\\Work\\Store; Copy-Item x.md rules\\team.md",
+                "chdir C:\\Work\\Store & copy x.md rules\\team.md",
+                "CD C:\\Work\\Store; Copy-Item x.md rules\\team.md",
+                "if ($true) { cd C:\\Work\\Store; Copy-Item x.md rules\\team.md }"):
+        assert kind(cmd, tool="PowerShell", cwd="C:\\Users\\a") == "protect.rules", cmd
+    assert kind("Set-Location C:\\Work\\Other; Copy-Item x.md rules\\team.md", tool="PowerShell", cwd="C:\\Users\\a") is None
+
+
+def test_a_quote_the_reading_cannot_follow_hides_nothing():
+    """0.9.96: bash's $'...' keeps a quote after a backslash. The reading of quotes does not follow that, and took the
+    backtick after it for quoted text; what stood between the backticks ran without being asked about."""
+    for cmd in ("echo $'a\\'b' `" + REMOVE + "`",
+                "echo $'a\\'b' $(" + REMOVE + ")",
+                "echo $'a\\'b' \"`" + REMOVE + "`\"",
+                "cat $'a\\'b' <(" + REMOVE + ")"):
+        assert kind(cmd) == "delete.files", cmd
+    assert gate._substitutions("echo $'a\\'b' `x` '$(y)'") == ["x", "y"]   # no quote is read: both are taken
+
+
+def test_a_process_substitution_in_double_quotes_is_text():
+    """0.9.96, the one place where the check now asks less: bash runs nothing for "<(...)" or ">(...)" inside double
+    quotes, so a note that shows one as an example is not asked about. What does run there, $( ) and backticks, and a
+    process substitution outside the quotes or inside a $( ), is asked about as before; so is the same text in single
+    quotes handed to a shell."""
+    assert kind(f'sut note T-0001 "an example: cat <({REMOVE}) and tee >({REMOVE})"') is None
+    assert gate._substitutions('a "<(b)" ">(c)" "$(d <(e))" <(f) >(g)') == ["d <(e)", "f", "g"]
+    for cmd in (f"cat <({REMOVE})",
+                f'sut note T-0001 "x" <({REMOVE})',
+                f'sut note T-0001 "$(cat <({REMOVE}))"',
+                f'sut note T-0001 "`cat <({REMOVE})`"',
+                f'echo "x" > >({REMOVE})',
+                f'bash -c "cat <({REMOVE})"',
+                f'echo "cat <({REMOVE})" | sh'):
+        assert kind(cmd) == "delete.files", cmd
+    # outside a POSIX shell nothing is read from quotes: asked about, as before
+    assert kind('Write-Host "<(Remove-Item C:\\work\\x)"', tool="PowerShell") == "delete.files"
+
+
+def test_reads_that_are_still_reads():
+    """The other side of the tests above: the everyday shapes of the same programs are not asked about, and their words
+    are not judged."""
+    for cmd in ("git log --oneline -5 | awk '{ print $1 }'",
+                "awk '/alpha|beta/ { print }' notes.md",
+                "ip -br a; ip route get 192.0.2.1; ip link show; ip -4 addr show dev eth0; ip netns list",
+                "git remote -v; git remote show origin; git remote get-url origin",
+                "uniq -c names.txt | sort -rn | head -5",
+                "sort -k2,2n -t, table.csv | uniq",
+                "rg --pre-glob '*.pdf' needle; rg -n 'rm -rf' docs",
+                "less -N notes.md; date -Is; tree -L 2",
+                "git diff --stat HEAD~1; git show --stat HEAD; git grep -n 'drop table' -- docs",
+                "journalctl -u example --since today --no-pager | tail -20",
+                "cat list.txt | xargs -n 1 cat"):
+        assert kind(cmd) is None, cmd
+    assert not gate._only_reads("ip", ["link", "set", "eth0", "down"]) and not gate._only_reads("ip", ["-batch", "cmds"])
+    assert gate._only_reads("ip", ["-br", "a"]) and gate._only_reads("sort", ["-rn"]) and not gate._only_reads("sort", ["-ro", "f"])
+    assert gate._set_before("env -i PAGER=x sudo -u a GIT_PAGER=y git log") == [("PAGER", "x"), ("GIT_PAGER", "y")]
+
+
+# What does something, and the places a command can stand in. Each pair is one command.
+ACTS = ["rm -rf site/build", "sh deploy/switch.sh 0123abcd", "git push origin main", "systemctl restart example",
+        "cp x.md /srv/sutradhar-data/rules/team.md", "echo x > /srv/sutradhar-data/rules/team.md", "psql -c 'drop table t'",
+        "docker compose up -d", "gh pr create --fill", "find . -name x -delete", "dd if=a of=b", "kubectl delete pod x"]
+PLACES = ["{D}", "sudo {D}", "sudo -n {D}", "echo `{D}`", "echo $({D})", 'echo "$({D})"', 'echo "`{D}`"', "cat <({D})",
+          "echo x | tee >({D})", "true && {D}", "true; {D}", "false || {D}", "( {D} )", "{ {D}; }", 'bash -c "{D}"',
+          'echo x | xargs -I% sh -c "{D}"', 'echo "{D}" | sh', 'eval "{D}"', "timeout 5 {D}", "nohup {D} &", "env A=b {D}",
+          "A=b {D}", "LC_ALL=C {D}", 'sut note T-0001 "x" && {D}', 'sut note T-0001 "x"; {D}', 'sut note T-0001 "$({D})"',
+          'sut note T-0001 "x" `{D}`', 'sut note T-0001 "a `{D}` b"', "cat <<EOF | sh\n{D}\nEOF", "bash <<'EOF'\n{D}\nEOF",
+          'sut note T-0001 "$(cat <<EOF\n$({D})\nEOF\n)"', "if true; then {D}; fi", "for i in 1; do {D}; done",
+          "echo $'a\\'b' `{D}`", "echo $'a\\'b' $({D})", 'echo "a" "b `{D}`"', "git log | while read l; do {D}; done",
+          "printf '%s' x; {D}", "echo x >/dev/null; {D}", "cd /tmp && {D}", 'echo "x" > >({D})', "test -f x && {D}",
+          "PAGER=cat git log; {D}", "git status\n{D}", "echo a\\\n; {D}", "echo 'a' 'b'; {D}", 'echo "a\\"b"; {D}',
+          "echo a # c\n{D}", "x=$({D})", "x=`{D}`", "echo ${x:-$({D})}", "cat <<EOF\n$({D})\nEOF", "cat <<EOF\n`{D}`\nEOF",
+          'git commit -m "x" && {D}', 'git commit -m "$({D})"', "sort x | uniq; {D}", "awk '{print}' x; {D}",
+          "awk '{print}' x | xargs -I% {D}", 'ssh host "{D}"', "echo x | ssh host bash -c '{D}'", "exec {D}", "command {D}",
+          "cat x || {D}", "ls & {D}", "ls |& tee log; {D}", "[ -f x ] && {D} || true", "! {D}", "time {D}", "nice -n 5 {D}",
+          "stdbuf -o0 {D}", 'echo "<(" ; {D}', 'echo ")" $({D})', "echo '$(' $({D})",
+          "sut note T-0001 'x' \"$(cat <<'EOF'\nt\nEOF\n)\"; {D}", "sut note T-0001 \"$(cat <<'EOF'\nt\nEOF\n{D})\"",
+          "ip a; {D}", "git remote -v && {D}", "less x; {D}", "tree; {D}", "rg x | head; {D}", "uniq x; {D}",
+          "sort -o out x; {D}", "git diff --output=out; {D}", "awk -f prog.awk x; {D}", "LESS=-R less x; {D}"]
+PS_ACTS = ["Remove-Item C:\\work\\x -Recurse", "git push origin main", "Restart-Service example",
+           "Copy-Item x C:\\srv\\sutradhar-data\\rules\\team.md", "del C:\\work\\x", "pwsh deploy\\switch-laptop.ps1 -Commit abc"]
+PS_PLACES = ["{D}", "Get-Content x; {D}", 'Write-Host "$({D})"', "if ($true) { {D} }", "Get-ChildItem | ForEach-Object { {D} }",
+             "& { {D} }", "cd C:\\Work; {D}", "Set-Location C:\\Work; {D}", "Get-Content ({D})", 'powershell -Command "{D}"',
+             "$x = {D}", "Start-Job { {D} }", "$env:LC_ALL='C'; {D}"]
+
+
+def test_nothing_is_read_more_kindly_than_the_released_check_read_it():
+    """The rule of 13 Dec 2026 (docs/ops/MISTAKES.md), kept as a test: a change that makes the check ask less is run
+    against the check as it was released, on what that check stopped. `tests/data/check_as_released_0995.py` is the
+    check of 0.9.88 to 0.9.95, unchanged. Every act, stood in every place a command can stand in, is asked about by
+    the present check wherever the released one asked. What the present check reads more kindly, on purpose, is named
+    in the tests above (the words of a note; a process substitution inside double quotes) and holds no act."""
+    spec = importlib.util.spec_from_file_location("check_as_released", pathlib.Path(__file__).parent / "data" / "check_as_released_0995.py")
+    released = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(released)
+
+    def asked(check, cmd, tool):
+        return (check.classify(tool, {"command": cmd, "_cwd": ""}) or [None])[0]
+
+    kinder, tried = [], 0
+    for tool, places, acts in (("Bash", PLACES, ACTS), ("PowerShell", PS_PLACES, PS_ACTS), ("Bash", PLACES, PS_ACTS[:1])):
+        for place, act in itertools.product(places, acts):
+            cmd = place.replace("{D}", act)
+            tried += 1
+            if asked(released, cmd, tool) and not asked(gate, cmd, tool):
+                kinder.append((tool, cmd))
+    assert tried > 1100 and kinder == []
+    # and the present check asks about an act in each of these places, where the released one did not in some
+    for place in PLACES:
+        assert asked(gate, place.replace("{D}", "rm -rf site/build"), "Bash") == "delete.files", place
+    for place in PS_PLACES:
+        assert asked(gate, place.replace("{D}", PS_ACTS[0]), "PowerShell") == "delete.files", place

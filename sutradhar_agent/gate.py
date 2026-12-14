@@ -40,7 +40,8 @@ SHELL = [
                      r"|(^|[;&|(]\s*)(del|erase|rd|ri)\s"
                      r"|\bfind\b.*\s-delete\b|\bshutil\.rmtree\b|\bos\.(remove|unlink|rmdir|removedirs)\b|\.unlink\(\)"
                      r"|\bmkfs\b|\bdd\s+.*\bof=|\b(docker|podman)\s+(system\s+prune|volume\s+(rm|prune))\b"
-                     r"|\bkubectl\s+delete\b|\brclone\s+(delete|purge)\b|\baws\s+s3\s+(rm|rb)\b|\bClear-Content\b"),
+                     r"|\bkubectl\s+delete\b|\brclone\s+(delete|purge)\b|\baws\s+s3\s+(rm|rb)\b|\bClear-Content\b"
+                     r"|\bjournalctl\b.*\s--vacuum-"),
     # A container or image of one's own making, removed: finer than deleting files, so the
     # owner can treat lab clean-up differently. Volumes hold data and stay under delete.files.
     ("delete.container", r"\b(docker|podman)\s+(container\s+)?(rm|rmi)\b|\b(docker|podman)\s+(image|container)\s+prune\b"),
@@ -129,23 +130,55 @@ def data_protected() -> re.Pattern | None:
     return re.compile("|".join(out), re.I) if out else None
 
 
-CD = re.compile(r"(?:^|[;&|(\n]\s*)(?:builtin\s+)?(?:cd|pushd)\s+(?:--\s+)?(['\"]?)([^\s;&|)'\"]+)\1")
+# The folder a cd or pushd names: in double quotes, in single quotes (either may hold spaces), or bare, where a
+# backslash keeps the character after it (a space, say). 0.9.89; before, a quoted folder with a space was not read.
+CD = re.compile(r"(?:^|[;&|(\n]\s*)(?:builtin\s+)?(?:cd|pushd)\s+(?:--\s+)?"
+                r"(?:\"([^\"]+)\"|'([^']+)'|((?:\\.|[^\s;&|)'\"\\])+))")
+# The same for a shell that is not POSIX (PowerShell, cmd): there a backslash separates folders and escapes nothing,
+# so a bare folder is read to the next space or separator and kept as written, as it was until 0.9.89.
+# PowerShell and cmd also change folder by other names (0.9.96): Set-Location and Push-Location with their short names,
+# with or without -Path or -LiteralPath, and cmd's chdir, in any case of letters.
+CD_OTHER = re.compile(r"(?:^|[;&|({\n]\s*)(?:builtin\s+)?(?:cd|pushd|chdir|sl|set-location|push-location)\s+"
+                      r"(?:--\s+|/d\s+|-(?:literal)?path\s+)?"
+                      r"(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|)}'\"]+))", re.I)
 WORD = re.compile(r"[^\s;&|<>()'\"`=]+")
 
 
-def relative_protected(texts: list[str], cmd: str, cwd: str) -> bool:
+def _cd_folders(cmd: str, posix: bool = True) -> list[str]:
+    """The folders a command changes to, in order, as its shell reads them. Only a POSIX shell takes a backslash off a
+    bare folder ("cd my\\ data"); for PowerShell and cmd "cd C:\\Work\\Store" is that folder, separators and all."""
+    if not posix:
+        return [m.group(1) or m.group(2) or m.group(3) or "" for m in CD_OTHER.finditer(cmd)]
+    return [m.group(1) or m.group(2) or re.sub(r"\\(.)", r"\1", m.group(3) or "") for m in CD.finditer(cmd)]
+
+
+def relative_protected(texts: list[str], cmd: str, cwd: str, posix: bool = True) -> bool:
     """Whether a command that writes names the owner's files by a path relative to the folder it runs in: the
     session's own folder, or one it changes to with cd. On 13 Dec 2026 "cp -n work/x.md routines/x.md", run in the
     data folder, put a schedule in place without the check asking: the rule above knows those files only by a path
     that names the data folder."""
-    dirs = [d for d in [cwd] + [m.group(2) for m in CD.finditer(cmd)] if d]
+    dirs = [d for d in [cwd] + _cd_folders(cmd, posix) if d]
     if not dirs:
         return False
     base = cwd or os.getcwd()
-    places = []
+    places, at = [], base
     for d in dirs:
         d = os.path.expanduser(d)
-        places.append(d if os.path.isabs(d) or re.match(r"[A-Za-z]:", d) else os.path.join(base, d))
+        whole = os.path.isabs(d) or bool(re.match(r"[A-Za-z]:", d))
+        # each change of folder starts from the one before it ("cd /srv/place && cd store" ends in /srv/place/store;
+        # until 0.9.89 each was read from the folder the command started in). Read from the starting folder as well,
+        # as before, for a cd in a part of the command that the one before it does not reach (a subshell, an "or").
+        at = d if whole else os.path.normpath(os.path.join(at, d))
+        places.append(at)
+        if not whole:
+            places.append(os.path.join(base, d))
+    if posix:
+        # a bare folder with a backslash in it, also as it is written, the way every shell was read until 0.9.89: so
+        # that no command is read more kindly than before, whatever the shell makes of the backslash
+        for d in _cd_folders(cmd, posix=False):
+            if "\\" in d:
+                d = os.path.expanduser(d)
+                places.append(d if os.path.isabs(d) or re.match(r"[A-Za-z]:", d) else os.path.join(base, d))
     # a message given with -m or --message is text, not a path; any other word counts, quoted or not
     bare = set(WORD.findall(re.sub(r"(-m|--message)(\s+|=)(\"[^\"]*\"|'[^']*'|\S+)", " ", cmd)))
     for t in texts:
@@ -168,7 +201,9 @@ def protected(text: str) -> bool:
 CANARY = re.compile(r"sutradhar-gate-canary\s+([A-Za-z0-9]{8,64})")
 WRAPPERS = {"sudo": {"-u", "-g", "-h", "-p"}, "doas": {"-u"}, "env": {"-u", "-C"}, "command": set(), "builtin": set(),
             "exec": {"-a"}, "nohup": set(), "time": set(), "nice": {"-n"}, "ionice": {"-c", "-n"}, "stdbuf": set(),
-            "timeout": {"-s", "-k"}, "xargs": {"-I", "-n", "-P", "-d", "-L", "-s"}}
+            "timeout": {"-s", "-k"}, "xargs": {"-I", "-n", "-P", "-d", "-L", "-s", "-a", "-E", "--arg-file", "--delimiter",
+                                               "--max-args", "--max-procs", "--max-chars",
+                                               "--process-slot-var"}}
 SHELLS = {"bash": "-c", "sh": "-c", "zsh": "-c", "dash": "-c", "pwsh": "-command", "powershell": "-command", "cmd": "/c"}
 READONLY = {"cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ag", "ls", "dir", "wc", "sort",
             "uniq", "cut", "echo", "printf", "stat", "file", "which", "type", "pwd", "date", "diff", "cmp", "jq",
@@ -187,6 +222,85 @@ READ_VERBS = {
     "crontab": {"-l"}, "ufw": {"status"}, "apt": {"list", "show", "policy"}, "dpkg": {"-l", "-s", "-L", "-S"},
 }
 GIT_READS = READ_VERBS["git"]
+# Programs on the list above whose words are a program of their own, which the program runs: awk 'BEGIN { print "x" >
+# "file" }' writes that file, though the shell sees one quoted word. What stands in their quotes is read as it was
+# until 0.9.89: a > there counts as a redirect, and a here-document handed to them is matched whole.
+RUNS_ITS_WORDS = {"awk"}
+# What a program on the lists above still does when given one of these (0.9.96; each was read as a read until then): it
+# writes a file with no redirect (sort -o FILE, tree -o FILE, less -o FILE, git diff --output=FILE, awk -i inplace), or
+# runs a command of its own (rg --pre CMD, ag --pager CMD, less "+!cmd", git grep -O CMD, git fetch --upload-pack=CMD or
+# from an ext:: address, an awk program read from a file), or removes what it keeps (journalctl --vacuum-*). With one,
+# the program is not one that only reads, and its command is judged like any other. Matched at the start of each word.
+NOT_A_READ = {
+    "sort": r"-[A-Za-z]*o|--output|--compress-program",
+    "tree": r"-[A-Za-z]*o",
+    "less": r"-[A-Za-z]*[oO]|--log-file|--LOG-FILE|\+.*!",
+    "more": r"\+.*!",
+    "rg": r"--pre(?!-glob)|--hostname-bin",
+    "ag": r"--pager",
+    "awk": r"-[iflopdDE]|--(?:include|file|load|pretty-print|profile|dump-variables|debug|exec)",
+    "journalctl": r"--vacuum|--rotate|--flush|--relinquish|--smart-relinquish",
+    "git": r"--output\b|--upload-pack|--exec\b|-O|--open-files-in-pager|--ext-diff|.*ext::",
+}
+# awk runs a command with system(...), through a pipe ("cmd" | getline, print | "cmd") or a co-process
+AWK_RUNS = re.compile(r"\bsystem\s*\(|\||\bgetline\b")
+# A variable set in front of a program can make it run another one (PAGER, GIT_EXTERNAL_DIFF, LESSOPEN, GIT_SSH_COMMAND,
+# PATH, LD_PRELOAD ...). Only these are known to do no such thing; with any other, the program is not taken as a read
+# and the value is judged as a command of its own.
+HARMLESS_VAR = re.compile(r"LC_[A-Z]+|LANG|LANGUAGE|TZ|COLUMNS|LINES|TERM|NO_COLOR|CLICOLOR|CLICOLOR_FORCE|FORCE_COLOR"
+                          r"|PYTHONIOENCODING|PYTHONUTF8|PYTHONUNBUFFERED|GIT_TERMINAL_PROMPT|NG_NEXT_SUTRADHAR_[A-Z0-9_]+")
+ASSIGNED = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
+SETS_A_VARIABLE = {"export", "declare", "typeset", "readonly", "local", "set", "setx"}
+ENV_SET = re.compile(r"\$env:(\w+)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s;|&]+)", re.I)      # PowerShell's way to set one
+
+
+def _only_reads(prog: str, args: list[str]) -> bool:
+    """Whether a program on the read-only lists, with these words, does no more than read (see NOT_A_READ)."""
+    pat = NOT_A_READ.get(prog)
+    if pat and any(re.match(pat, a) for a in (args[1:] if prog == "git" else args)):
+        return False
+    if prog == "uniq":                  # its second file is the one it writes
+        return sum(1 for a in args if not a.startswith("-")) < 2
+    if prog == "awk":
+        return not AWK_RUNS.search(" ".join(a for a in args if not a.startswith("-")))
+    if prog == "git" and args[:1] == ["remote"]:
+        named = [a for a in args[1:] if not a.startswith("-")]
+        return not named or named[0] in ("show", "get-url")
+    if prog == "ip":
+        # only a listing: "ip a", "ip -br addr show", "ip route get 1.1.1.1". Anything else changes the network, runs a
+        # command in another namespace ("ip netns exec"), or reads its commands from a file ("ip -batch FILE").
+        if any(a.startswith("-") and "batch".startswith(a.lstrip("-") or "?") for a in args):
+            return False
+        named = [a for a in args if not a.startswith("-")]
+        return len(named) < 2 or named[1] in ("show", "list", "ls", "lst", "get", "help")
+    return True
+
+
+def _set_before(text: str) -> list[tuple[str, str]]:
+    """(name, value) of each variable one command sets: for the program it runs ("PAGER=x git log", "env PAGER=x git
+    log", "sudo -u a PAGER=x git log"), for what follows ("PAGER=x", "export PAGER=x", cmd's "set PAGER=x").
+    Raises ValueError if the command cannot be read."""
+    out, tok, wrapper = [], shlex.split(text, posix=True), ""
+    while tok:
+        t = tok[0]
+        m = ASSIGNED.fullmatch(t)
+        name = re.split(r"[\\/]", t)[-1].lower().removesuffix(".exe")
+        if m and wrapper in ("set", "setx"):       # cmd: the value is the rest of the line, spaces and all
+            out.append((m.group(1), " ".join([m.group(2)] + tok[1:])))
+            break
+        if m:
+            out.append((m.group(1), m.group(2)))
+        elif wrapper and t.startswith("-"):
+            if t in WRAPPERS.get(wrapper, ()):        # an option of the wrapper that takes a value
+                tok = tok[1:]
+        elif wrapper == "timeout" and re.fullmatch(r"[\d.]+[smhd]?", t):
+            pass
+        elif name in WRAPPERS or name in SETS_A_VARIABLE:
+            wrapper = name
+        elif t not in ("then", "do", "else", "elif", "if", "while", "until", "!", "{", "("):
+            break
+        tok = tok[1:]
+    return out
 
 
 def _split(cmd: str) -> list[list[str]]:
@@ -428,8 +542,102 @@ def _sed_script_reads(sc: str) -> bool:
     return True
 
 
-def _texts(cmd: str, depth: int = 0, inside: bool = False) -> list[str]:
-    """Every piece of the command that must be judged."""
+REDIRECT = r"(?<![0-9&])>(?!&|\s*/dev/null|\s*\$null)|[0-9]>(?!&|\s*/dev/null|\s*\$null)|<\("
+
+
+def _acts(raw: str) -> str:
+    """What of a POSIX shell command the shell itself acts on. Text in single quotes is taken out whole; of text in
+    double quotes only the start of a command substitution is kept ($( or a backtick), which runs there too; a
+    character after a backslash goes with it. A > inside quotes redirects nothing, and a word there is no command
+    (0.9.89: a note whose quoted words held "->" and the name of a script was asked about as if it ran the script).
+    A quote left open, or $'...': the text as it is, so nothing is read more kindly than before."""
+    if "$'" in raw:
+        return raw
+    out, quote, i, n = [], "", 0, len(raw)
+    while i < n:
+        c = raw[i]
+        if quote == "'":
+            if c == "'":
+                quote = ""
+        elif c == "\\" and i + 1 < n:
+            i += 1
+        elif quote == '"':
+            if c == '"':
+                quote = ""
+            elif c == "`":
+                out.append("`")
+            elif raw[i:i + 2] == "$(":
+                out.append("$("); i += 1
+        elif c in "'\"":
+            quote = c
+        else:
+            out.append(c)
+        i += 1
+    return raw if quote else "".join(out)
+
+
+def _closing(raw: str, i: int) -> int:
+    """Where the bracket opened just before position i closes (quotes and inner brackets passed over), else the end."""
+    depth, quote, n = 1, "", len(raw)
+    while i < n:
+        c = raw[i]
+        if quote:
+            if c == "\\" and quote == '"' and i + 1 < n:
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c == "\\" and i + 1 < n:
+            i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return n
+
+
+def _substitutions(raw: str, posix: bool = True, quotes: bool | None = None) -> list[str]:
+    """The commands a shell runs to fill in a command: what stands in $( ), <( ) and >( ) and, in a POSIX shell, between
+    backticks; in a POSIX shell nothing that stands in single quotes. Each is read as commands of its own (0.9.89):
+    until then a command there was judged only where it stood at the very start of the brackets, so one between
+    backticks, or on a second line inside $( ), ran without being asked about."""
+    out, quote, i, n = [], "", 0, len(raw)
+    # $'...' keeps a quote after a backslash, which the reading below does not follow: with one in the command no
+    # quote is read, and everything that could be a substitution is taken as one (0.9.96: a backtick after
+    # $'a\'b' was read as standing in quotes, and what it ran was not asked about)
+    quotes = (posix and "$'" not in raw) if quotes is None else quotes
+    while i < n:
+        c = raw[i]
+        if quotes and quote == "'":
+            if c == "'":
+                quote = ""
+        elif quotes and c == "\\" and i + 1 < n:
+            i += 1
+        elif quotes and c == "'" and not quote:
+            quote = "'"
+        elif quotes and c == '"':
+            quote = "" if quote else '"'
+        elif raw[i:i + 2] == "$(" or (raw[i:i + 2] in ("<(", ">(") and not quote):
+            # in double quotes only $( ) and backticks run; "<(...)" there is text (0.9.96: one card too many until then)
+            j = _closing(raw, i + 2)
+            out.append(raw[i + 2:j])
+            i = j
+        elif posix and c == "`":
+            j = raw.find("`", i + 1)
+            j = n if j < 0 else j
+            out.append(raw[i + 1:j])
+            i = j
+        i += 1
+    return [s for s in out if s.strip()]
+
+
+def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -> list[str]:
+    """Every piece of the command that must be judged. `posix`: the command is for a POSIX shell (sh, bash), whose
+    quoting is known; for any other shell nothing is read from its quotes."""
     mark = INSIDE if inside else ""
     cmd, docs = _heredocs(cmd)
     try:
@@ -437,24 +645,60 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False) -> list[str]:
     except ValueError:
         # It cannot be split: match it whole, and once more with every word standing as a
         # command of its own, so that nothing is read more kindly than before.
-        return [mark + cmd, mark + re.sub(r"\s+", " ; ", cmd)] + [mark + body for _, body in docs]
+        # (a backtick too starts a command: 0.9.96, for a command whose $'...' leaves a quote open to this reading)
+        # and what stands in any substitution, read without regard to quotes, as commands of its own
+        inner = [x for sub in _substitutions(cmd, posix, quotes=False)
+                 for x in (_texts(HEREDOC.sub(" ", sub), depth + 1, inside, posix) if depth < 4 else [mark + sub])]
+        return [mark + cmd, mark + re.sub(r"[\s`]+", " ; ", cmd)] + [mark + body for _, body in docs] + inner
     out = []
+    if not posix and depth < 4:
+        for m in ENV_SET.finditer(cmd):
+            if not HARMLESS_VAR.fullmatch(m.group(1)):
+                out += _texts(m.group(2).strip("'\""), depth + 1, inside, posix)
     # A command that defines a function or an alias, or turns on history, can change what a later word means:
     # then no sed in it is taken as a read (found by Grok in 0.9.75).
     redefined = bool(REDEFINES.search(cmd))
+    texty = []          # (a pipeline as written, whether words handed to it are text and nothing more)
     for pipe in pipelines:
         raw = " | ".join(pipe)
         try:
             parts = [_simple(c) for c in pipe]
+            loaded = [v for c in pipe for n, v in _set_before(c) if not HARMLESS_VAR.fullmatch(n)]
         except ValueError:
             out.append(mark + raw); continue
-        reads = all(prog in READONLY or (prog in READ_VERBS and args[:1] and args[0] in READ_VERBS[prog])
-                    or (prog == "sed" and sed_reads(args) and shell_leaves_alone(text) and not redefined
-                        and SED_FIRST.match(text))
-                    for text, (prog, args) in zip(pipe, parts))
-        writes = re.search(r"(?<![0-9&])>(?!&|\s*/dev/null|\s*\$null)|[0-9]>(?!&|\s*/dev/null|\s*\$null)|\$\(|`|<\(", raw)
+        reads = not loaded and all(
+            ((prog in READONLY or (prog in READ_VERBS and args[:1] and args[0] in READ_VERBS[prog]))
+             and _only_reads(prog, args))
+            or (prog == "sed" and sed_reads(args) and shell_leaves_alone(text) and not redefined
+                and SED_FIRST.match(text))
+            for text, (prog, args) in zip(pipe, parts))
+        # commands that stand in a word and are run by the program it is handed to, not by the shell: the value of a
+        # variable that names a program to run, a string in an awk program (system("..."), print | "...")
+        carried = loaded + [w for prog, args in parts if prog in RUNS_ITS_WORDS
+                            for a in args for w in re.findall(r'"((?:\\.|[^"\\])*)"', a)]
+        # ... and a word of a program from the read-only lists that is not only reading this time: the command it is
+        # given to run (rg --pre CMD, git grep -OCMD, git fetch --upload-pack=CMD, an ext:: address)
+        for prog, args in parts:
+            if (prog in READONLY or prog in READ_VERBS) and not _only_reads(prog, args):
+                carried += [a.split("=", 1)[1] if a.startswith("--") and "=" in a
+                            else a[2:] if re.match(r"-[A-Za-z].", a) else a.split("ext::", 1)[-1] for a in args]
+        # a pipeline of programs that only read, or one `git commit` alone: its words are words (a note, a message)
+        # ... unless one of them runs its words as a program of its own (awk): those words can write
+        worded = any(prog in RUNS_ITS_WORDS for prog, _ in parts)
+        texty.append((raw, (bool(reads) and not worded)
+                      or (len(parts) == 1 and parts[0][0] == "git" and parts[0][1][:1] == ["commit"])))
+        subs = _substitutions(raw, posix)
+        redirects = re.search(REDIRECT, _acts(raw) if posix and not worded else raw)
+        # PowerShell runs what stands in ( ) and { } as well as in $( ): Get-Content (Remove-Item x) removes x (0.9.96)
+        writes = redirects or (not posix and re.search(r"\$\(|`|[({]", raw))
         if reads and not writes:
+            # Nothing is written and every program only reads: its own words are not judged. What the shell runs to
+            # fill them in is, as commands of its own.
+            for s in subs:
+                out += _texts(HEREDOC.sub(" ", s), depth + 1, inside, posix) if depth < 4 else [mark + s]
             continue
+        for s in subs + [w for w in carried if w.strip()]:
+            out += _texts(HEREDOC.sub(" ", s), depth + 1, inside, posix) if depth < 4 else [mark + s]
         # A pipeline that only runs things inside a container does not touch the machine's services.
         boxed = inside or all(prog in ("docker", "podman") and args[:1] == ["exec"] for prog, args in parts)
         m = INSIDE if boxed else ""
@@ -466,6 +710,8 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False) -> list[str]:
                 inner = _shell_inside(args) or _after_target(args[1:], {"-u", "--user", "-e", "--env", "-w", "--workdir", "--env-file"})
             elif prog == "ssh":                 # what is run on the other machine is judged like anything else
                 inner = _after_target(args, {"-i", "-p", "-o", "-l", "-J", "-F", "-L", "-R", "-D", "-b", "-c", "-E", "-m", "-S", "-W"})
+            elif prog == "ip" and "exec" in args:   # ip netns exec NAME command: the command runs on this machine
+                inner = " ".join(args[args.index("exec") + 2:])
             else:
                 inner = " ".join(args) if prog == "eval" else ""
             inners.append(inner)
@@ -476,15 +722,15 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False) -> list[str]:
         if fed and len(parts) > 1 and depth < 4:
             for prog, args in parts[:-1]:
                 if prog in ("echo", "printf", "cat"):
-                    out += _texts(" ".join(args), depth + 1, boxed)
+                    out += _texts(" ".join(args), depth + 1, boxed, posix and last_prog not in ("pwsh", "powershell", "cmd"))
         if any(inners) and depth < 4:
             # The command carried inside is read by itself, as commands. The carrier is judged
             # without it, so that words inside the carried command's own arguments (a search
             # pattern, say) are not mistaken for commands of the carrier.
             out.append(m + " | ".join(shells))
-            for inner in inners:
-                if inner:
-                    out += _texts(inner, depth + 1, boxed)
+            for (prog, _args), inner in zip(parts, inners):
+                if inner:       # what PowerShell or cmd is handed is not POSIX: nothing is read from its quotes
+                    out += _texts(inner, depth + 1, boxed, posix and prog not in ("pwsh", "powershell", "cmd"))
         else:
             out.append(m + raw)
             out.append(m + " | ".join(shells))
@@ -497,9 +743,32 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False) -> list[str]:
             prog = _simple(re.split(r"\|\||&&|[;|&]", before)[-1])[0]
         except ValueError:
             prog = "?"
+        opened = HEREDOC.search("<<" + after)
+        if posix and depth < 4 and not (opened and opened.group(1)):
+            # The delimiter is not quoted, so the shell fills the text in before anything is handed it: what stands in
+            # $( ) and between backticks there runs, whatever the text is for, and a quote in it quotes nothing
+            # (0.9.96: `cat <<EOF` with a command in its text was passed as data, and the command ran unasked).
+            for sub in _substitutions(body, posix, quotes=False):
+                out += _texts(HEREDOC.sub(" ", sub), depth + 1, inside, posix)
         if prog in ("cat", "tee") and "|" not in after:
             continue
-        out += _texts(body, depth + 1, inside) if prog in SHELLS and depth < 4 else [mark + body]
+        # "$(cat <<'EOF' ... EOF)" hands the text to the command it stands in, as one of its words. Where that whole
+        # pipeline only reads (a note written with `sut note`), or is one `git commit` alone (its message), the words
+        # are text (0.9.89: a note that named a script in brackets was asked about as if it ran the script). Only when
+        # the shell changes nothing in the text: the delimiter is quoted, or the text holds no command substitution.
+        # In every other case the text is matched whole, as before.
+        sub = before.rfind("$(") if posix else -1
+        if sub >= 0 and "|" not in after:
+            try:
+                inner = _simple(re.split(r"\|\||&&|[;|&]", before[sub + 2:])[-1])[0]
+            except ValueError:
+                inner = "?"
+            named = HEREDOC.search("<<" + after)
+            inert = bool(named and named.group(1)) or not re.search(r"\$\(|`", body)
+            holders = [words for raw, words in texty if head.strip() and head.strip() in raw]
+            if inner == "cat" and inert and holders and all(holders):
+                continue
+        out += _texts(body, depth + 1, inside, posix) if prog in SHELLS and depth < 4 else [mark + body]
     return out
 
 
@@ -522,7 +791,10 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             return typ, f"{tool}: delete {', '.join(gone)}"[:200], {"tool": tool, "paths": gone}
         return None
     if isinstance(cmd, str) and (name in SHELL_TOOLS or not name.startswith("mcp__")):
-        texts = _texts(cmd)
+        # The Bash tool is a POSIX shell on every machine; another shell tool is one only off Windows (there it may be
+        # PowerShell or cmd, whose quotes mean other things, and nothing is read from them).
+        posix = name == "bash" or (os.name != "nt" and name != "powershell")
+        texts = _texts(cmd, posix=posix)
         for typ, pat in SHELL:
             hits = [t for t in texts if re.search(pat, t.lstrip(INSIDE), re.I | re.S)]
             if not hits:
@@ -537,7 +809,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
                 if paths and all(TEMP.search(" " + p) for p in paths):
                     typ = "delete.temp"
             return typ, " ".join(cmd.split())[:200], {"tool": tool, "command": cmd}
-        if any(protected(t) for t in texts) or relative_protected(texts, cmd, tool_input.get("_cwd") or ""):
+        if any(protected(t) for t in texts) or relative_protected(texts, cmd, tool_input.get("_cwd") or "", posix):
             return "protect.rules", " ".join(cmd.split())[:200], {"tool": tool, "command": cmd}
         return None
     if name in EDIT_TOOLS and isinstance(tool_input, dict):
