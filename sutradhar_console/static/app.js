@@ -39,7 +39,7 @@
     var now = new Date();
     (root || document).querySelectorAll("time[datetime]").forEach(function (t) {
       var d = new Date(t.getAttribute("datetime"));
-      if (!isNaN(d)) { t.textContent = said(d, now); t.title = fmtFull.format(d); }
+      if (!isNaN(d)) { t.textContent = said(d, now); if (!t.classList.contains("exacttime")) { t.title = fmtFull.format(d); } }
     });
   }
   localTimes();
@@ -98,26 +98,83 @@
     }
     a.append(label); return a;
   }
-  // A whole commit id, or any other id of 40 such characters written as code (a file's checksum), is shown by its
-  // first 12, and a press copies all of it: in a phone's column the whole of it ran to the edge and left a piece on
-  // the next line, and he needs the whole only to paste it somewhere.
-  var SHA = /^[0-9a-f]{40}$/;
-  function shaChip(full) {
-    var b = document.createElement("button"); b.type = "button"; b.className = "sha"; b.dataset.full = full;
-    b.title = full + " (press to copy all of it)"; b.setAttribute("aria-label", "Id " + full.slice(0, 12) + " of 40 characters, press to copy the whole of it");
-    var c = document.createElement("code"); c.textContent = full.slice(0, 12); b.append(c); return b;
+  // An exact value an agent wrote as code (a commit's id, a path, a time) is shown in a plain form made from the value
+  // itself, and a press copies the value whole. The agent writes the value and nothing else: what is said of it here
+  // comes from the value (a path's own parts, a time's own instant) or from the console (a commit's version and place,
+  // asked of the repository it runs from), never from the agent's words, so it cannot say more than is so.
+  var HEXID = /^[0-9a-f]{10,40}$/, WINPATH = /^[A-Za-z]:[\\/][^\n]+$/, ABSPATH = /^(?:~|\/)[^\s`"'<>|]*\/[^\s`"'<>|]+$/;
+  var ISOTIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/;
+  function small(text) { var x = document.createElement("small"); x.textContent = text; return x; }
+  function exactChip(full, kind, label) {
+    // a span that acts as a button: a real button is one unbroken box, and the words after it dropped to a new line
+    var b = document.createElement("span"); b.setAttribute("role", "button"); b.tabIndex = 0; b.className = "exact " + kind; b.dataset.full = full;
+    b.title = full + " (press to copy all of it)"; b.setAttribute("aria-label", label + ", press to copy the exact value");
+    return b;
   }
+  function hexChip(id) {
+    var b = exactChip(id, "hex", "Id " + id.slice(0, 12)), c = document.createElement("code");
+    c.textContent = id.slice(0, 12); b.append(c); return b;
+  }
+  // A path, said by its own parts: the name, then where it lives ("switch.log in sutradhar, app data").
+  function placeWords(path) {
+    var win = /^([A-Za-z]):[\\/](.*)$/.exec(path), segs, base = "";
+    if (win) {
+      segs = win[2].split(/[\\/]+/).filter(Boolean); base = win[1].toUpperCase() + " drive";
+      if (/^users$/i.test(segs[0] || "") && segs.length > 2) {
+        segs = segs.slice(2); base = "your user folder";
+        if (/^appdata$/i.test(segs[0] || "")) { segs = segs.slice(/^(local|roaming|locallow)$/i.test(segs[1] || "") ? 2 : 1); base = "app data"; }
+      }
+    } else {
+      segs = path.split("/").filter(Boolean);
+      if (segs[0] === "~") { segs = segs.slice(1); base = "home folder"; }
+      else if (segs[0] === "home" && segs.length > 2) { segs = segs.slice(2); base = "home folder"; }
+    }
+    var name = segs.pop() || path, near = segs.slice(-1).join("");
+    return { name: name, where: near && base ? near + ", " + base : near || base };
+  }
+  function placeNodes(path) {
+    var w = placeWords(path), f = document.createDocumentFragment(), c = document.createElement("code");
+    c.textContent = w.name; f.append(c); if (w.where) { f.append(small(" in " + w.where)); } return f;
+  }
+  function placeChip(path) { var b = exactChip(path, "place", "A path, " + placeWords(path).name); b.append(placeNodes(path)); return b; }
+  document.addEventListener("keydown", function (ev) {
+    if ((ev.key === "Enter" || ev.key === " ") && ev.target.matches && ev.target.matches(".exact[role=button]")) { ev.preventDefault(); ev.target.click(); }
+  });
   document.addEventListener("click", function (ev) {
-    var b = ev.target.closest ? ev.target.closest("button.sha") : null; if (!b) { return; }
+    var b = ev.target.closest ? ev.target.closest(".exact[role=button]") : null; if (!b) { return; }
     ev.preventDefault();
     var done = function (ok) {
-      var c = b.querySelector("code"), was = b.dataset.full.slice(0, 12);
-      c.textContent = ok ? "copied" : b.dataset.full; b.classList.toggle("whole", !ok);       // it cannot be copied here: show it whole to select
-      if (ok) { setTimeout(function () { c.textContent = was; }, 1200); }
+      if (ok) {
+        var said = small(" copied"); said.className = "said"; b.append(said); setTimeout(function () { said.remove(); }, 1200);
+      } else {                                           // it cannot be copied here: show it whole, to be selected
+        b.textContent = ""; var c = document.createElement("code"); c.className = "long"; c.textContent = b.dataset.full; b.append(c); b.classList.add("whole");
+      }
     };
     if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(b.dataset.full).then(function () { done(true); }, function () { done(false); }); }
     else { done(false); }
   });
+  // The commits written on the page, named by the console: asked once for all of them, and only those it holds are named.
+  var dayOnly = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
+  function nameCommits(root) {
+    var chips = Array.prototype.slice.call((root || document).querySelectorAll(".exact.hex:not([data-asked])"));
+    if (!chips.length || document.body.classList.contains("standby")) { return; }
+    var ids = [];
+    chips.forEach(function (c) { c.dataset.asked = "1"; if (ids.indexOf(c.dataset.full) < 0 && ids.length < 30) { ids.push(c.dataset.full); } });
+    fetch("/commits?ids=" + ids.join(","), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+      if (!j || !j.commits) { return; }
+      chips.forEach(function (c) {
+        var k = j.commits[c.dataset.full]; if (!k || c.classList.contains("whole")) { return; }
+        var words = k.state === "runs" ? "running now" : k.state === "apart" ? "not in what runs here" : "";
+        var d = new Date(k.day), code = document.createElement("code");
+        c.textContent = ""; code.textContent = k.version || k.id.slice(0, 12); c.append(code);
+        // never the version alone: two commits can carry one version, and their day and time tell them apart
+        c.append(small((isNaN(d) ? "" : " · " + dayOnly.format(d) + ", " + fmtHour.format(d)) + (words ? " · " + words : "")));
+        c.dataset.full = k.id; c.classList.add("commit");
+        c.title = "Commit " + k.id + " (press to copy all of it)";
+        c.setAttribute("aria-label", "Commit of version " + (k.version || "unknown") + (words ? ", " + words : "") + ", press to copy its id");
+      });
+    }).catch(function () {});
+  }
   function inline(parent, text) {
     var re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^()\s]+\)|\bT-\d{4,}\b)/g, last = 0, m, el;
     while ((m = re.exec(text))) {
@@ -126,11 +183,17 @@
       else if (m[0].charAt(0) === "[") {
         var lk = LINK.exec(m[0]); el = linked(lk[1], lk[2]);
       } else if (m[0].charAt(0) === "`") {
-        el = document.createElement("code"); el.textContent = m[0].slice(1, -1);
-        // a long path or address goes on from where the words before it stop, instead of dropping whole to a line of its own
-        if (el.textContent.length > 22 && !/\s/.test(el.textContent)) { el.className = "long"; }
-        if (FILE.test(el.textContent)) { el = fileLink(el.textContent, el); }       // a file he can open
-        else if (SHA.test(el.textContent)) { el = shaChip(el.textContent); }        // a whole commit id: short to read, whole to copy
+        var val = m[0].slice(1, -1), when = ISOTIME.test(val) ? new Date(val.replace(" ", "T")) : null;
+        el = document.createElement("code"); el.textContent = val;
+        // a long address goes on from where the words before it stop, instead of dropping whole to a line of its own
+        if (val.length > 22 && !/\s/.test(val)) { el.className = "long"; }
+        if (FILE.test(val)) { el = fileLink(val, val.length > 22 ? placeNodes(val) : el); el.title = val; }   // a file he can open
+        else if ((WINPATH.test(val) || ABSPATH.test(val)) && val.length > 22) { el = placeChip(val); }        // a path elsewhere
+        else if (HEXID.test(val)) { el = hexChip(val); }                             // a commit, perhaps: named once asked
+        else if (when && !isNaN(when)) {                                             // an exact time, as a clock reads it
+          el = document.createElement("time"); el.setAttribute("datetime", val.replace(" ", "T"));
+          el.textContent = said(when, new Date()); el.title = val; el.className = "exacttime";
+        }
       }
       else { el = document.createElement("strong"); inline(el, m[0].slice(2, -2)); }
       parent.append(el); last = re.lastIndex;
@@ -201,6 +264,7 @@
     el.textContent = ""; el.append(out); el.classList.add("done");
   }
   document.querySelectorAll(".md").forEach(formatted);
+  nameCommits(document);
   document.querySelectorAll(".needs, .hits .pre, .fields dd, .waitcard, .changes li").forEach(linkTickets);
 
   // A picture in a message opens over the page, large; Escape, the cross or a click beside it closes it.
@@ -551,7 +615,7 @@
         var sb = document.createElement("span"); sb.className = "pre md"; sb.textContent = m.body; formatted(sb);
         li.append(st, " ", sb);
         var o = thread.querySelector("li.ask article.urgent");
-        thread.insertBefore(li, o ? o.closest("li") : null); localTimes(li); li.scrollIntoView({ block: "end" });
+        thread.insertBefore(li, o ? o.closest("li") : null); localTimes(li); nameCommits(li); li.scrollIntoView({ block: "end" });
         return;
       }
       li.className = m.sender === "owner" ? "me" : "them";
@@ -570,7 +634,7 @@
         li.append(sp);
       }
       var open = thread.querySelector("li.ask article.urgent");
-      thread.insertBefore(li, open ? open.closest("li") : null); localTimes(li);
+      thread.insertBefore(li, open ? open.closest("li") : null); localTimes(li); nameCommits(li);
       li.scrollIntoView({ block: "end" });
     }
     function poll() {

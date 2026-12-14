@@ -40,7 +40,7 @@ from sutradhar_db import export, signing, store
 
 from sutradhar_agent import about, intake, limits, settings
 from sutradhar_memory import load as memload, search as memsearch
-from . import access, archive, auth, availability, decisions, files, proof, push, routines
+from . import access, archive, auth, availability, commits, decisions, files, proof, push, routines
 from sutradhar_agent import gittree, review
 
 HERE = Path(__file__).resolve().parent
@@ -2929,6 +2929,14 @@ def search_open_page(request: Request, ref: str, around: int = 10, session: str 
     if not got:
         raise HTTPException(404, "no such message in the store")
     return page(request, "search_open.html", s=got, ref=ref, around=around)
+
+
+@app.get("/commits")
+def commits_named(ids: str = "", _: str = Depends(owner)):
+    """What the page says of the commits written in what it shows: each one's version, its place in that version and
+    its day, from the repository this console runs from (`commits.py`). An id it does not hold is not in the answer,
+    and the page goes on showing the id. Read-only; ids are 10 to 40 hexadecimal characters and nothing else."""
+    return {"commits": commits.named([x for x in ids.split(",") if x][:commits.UP_TO])}
 
 
 SHOWN_IN_PLACE = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "application/pdf"}

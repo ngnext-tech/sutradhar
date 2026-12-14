@@ -553,10 +553,14 @@ main .card { scroll-margin-top: calc(var(--barh, 0px) + 5rem); }     /* a card a
    so a label, its chip and the words after it read as one flowing line; a whole commit id is short until pressed. */
 .md code, .md a.filelink, .md a.filelink code { overflow-wrap: anywhere; word-break: break-word; }
 .md code { -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-button.sha { display: inline; min-height: 0; padding: 0; margin: 0; border: 0; background: none; color: inherit; font: inherit; cursor: copy; border-radius: 4px; }
-button.sha code { text-decoration: underline dotted; text-underline-offset: 2px; }
-button.sha.whole code { text-decoration: none; }
-button.sha:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.exact[role=button] { cursor: copy; border-radius: 4px; }
+.exact code { text-decoration: underline dotted; text-underline-offset: 2px; }
+.exact small, a.filelink small { color: var(--soft); font-size: 0.86em; }
+.thread li.me .exact small, .thread li.me a.filelink small { color: var(--line); }
+.exact small.said { color: var(--ok); font-weight: 600; }
+.exact.whole code { text-decoration: none; }
+.exact[role=button]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+time.exacttime { color: inherit; font-size: inherit; margin: 0; text-decoration: underline dotted; text-underline-offset: 2px; }
 /* the bar of a thread: what scrolls under it fades out instead of being cut mid-letter */
 .bar::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 0.7rem; pointer-events: none;
               background: linear-gradient(var(--paper), transparent); }

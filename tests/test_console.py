@@ -9335,7 +9335,44 @@ def test_an_answer_read_on_a_phone(site):
         assert f'<span id="ttitle">{title}</span>' in client.get(f"/talk/helper?t={tt}").text.replace("&#96;", "`").replace("&#x60;", "`"), said
     _clear_jobs(console)
     from sutradhar_agent import runner, sessions
-    for brief in (runner.HOW, sessions.HOW if hasattr(sessions, "HOW") else open(sessions.__file__, encoding="utf-8").read()):
-        assert "He reads your answer on a phone as often as on a PC" in brief and "first 12 characters" in brief
+    for brief in (runner.HOW, sessions.HOW):
+        assert "He reads your answer on a phone as often as on a PC" in brief
+        # 0.9.94: the order of an answer, and exact values written exactly (the console makes their plain form)
+        assert 'Last, under "Details, for the record", the evidence' in brief and "Write an exact value exactly, once, as code" in brief
+        assert "Never write a plain name of your own in place of the value" in brief
     css = (pathlib.Path(console.__file__).parent / "static" / "app.css").read_text(encoding="utf-8")
     assert ".pill .pillname { display: none; }" in css and ".md code.long, .md a.filelink code.long { word-break: break-all; }" in css
+
+
+def test_the_console_names_a_commit_from_its_own_repository(site):
+    """An agent writes a commit as its id; the page says which version it carries, its day and time and whether it is
+    what runs, asked of the repository the console runs from (0.9.94). Nothing is said of an
+    id that repository does not hold, and nothing but an id is taken."""
+    import subprocess
+    from sutradhar_agent import about
+    from sutradhar_console import commits
+    client, _, _, _ = site
+    runs = about.commit()
+    if not runs:
+        pytest.skip("the tests do not run from a checkout")
+    owner_signs_in(site)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(commits.REPO), *args], capture_output=True, text=True).stdout.strip()
+    older = git("rev-parse", f"{runs}~1")
+    # a commit this repository holds that is not on the way to what runs: made here, on no branch
+    apart = git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit-tree", f"{older}^{{tree}}", "-p", older, "-m", "apart")
+    asked = [runs[:12], older, apart, "f" * 40, "0123456789", "zz", "abc", runs[:12] + ";rm"]
+    got = client.get("/commits", params={"ids": ",".join(asked)}).json()["commits"]
+    assert set(got) == {runs[:12], older, apart}                      # an id it does not hold, or no id at all, is not named
+    here = got[runs[:12]]
+    assert here["id"] == runs and here["state"] == "runs" and here["version"] == git("show", f"{runs}:VERSION")
+    before = got[older]
+    assert before["id"] == older and before["state"] == "in" and before["version"] == git("show", f"{older}:VERSION")
+    assert got[apart]["state"] == "apart" and got[apart]["id"] == apart
+    assert set(here) == {"id", "version", "day", "state"}             # no place "in its version": it cannot be said truly
+    assert all(re.fullmatch(r"\d{4}-\d{2}-\d{2}T.*", x["day"]) for x in got.values())
+    assert client.get("/commits", params={"ids": ",".join(["a" * 12] * 80)}).json() == {"commits": {}}
+    client.post("/logout")
+    assert client.get("/commits", params={"ids": runs}, follow_redirects=False).status_code in (303, 401, 403)     # the owner only
+    client.post("/login", data={"password": "a long password"})

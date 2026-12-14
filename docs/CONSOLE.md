@@ -124,3 +124,25 @@ The owner sent the chief a screenshot of one of its own answers on his phone and
 - **A label, its chip and the sentence after it stood on three lines.** A piece of code longer than a short word (a path, an address) dropped whole to a line of its own because it did not fit after the label. It now goes on from where the words before it stop and breaks where the line ends. A short piece (`review_baselines`) is kept whole.
 - **The header cut the thread's title, and text scrolled under it cut mid-letter.** On a narrow screen the agent's name is left out of the header (the round sign beside it says whose thread it is) and the title has the room; what scrolls under the header fades out. A thread is named by the first words he said in it, without the line of a file he gave with them ("A file you gave" when he gave only a file). Two agents whose names begin alike have the same sign: on a narrow screen their threads are told apart by the title and by the sidebar.
 - **The same commit written short and whole in one answer; an address only the machine can open; a setting's internal name.** These are in how an answer is written. Every agent's brief now says that the answer is read on a phone as often as on a PC: a commit as its first 12 characters and once, the whole id only where he must copy it; no address or name that only the machine can use; a setting named as its row on the Settings page names it (`sutradhar_agent/runner.py`, `sessions.py`). A thread already going keeps the brief its session began with; it gets the new one when its session is next begun anew.
+
+## An answer anyone can read; exact values in a plain form (0.9.94)
+
+The owner showed an agent's answer on the screen: correct, and upside down. Three lines of a folder, a scheduled task and a log's path came first; "nothing is needed from you" came last; a box drawn with symbols held two facts nobody needed. He asked for the same answer as a person would say it, and then for both forms at once: the plain one in front, the exact one for whoever wants it, machines included.
+
+**How an answer is written** (every agent's brief, `sutradhar_agent/runner.py` and `sessions.py`):
+1. First, in a sentence or two: what happened or what was found, and whether he must do anything.
+2. Then what he will see next, and when.
+3. Then, each under its own plain label, what was not checked and anything said earlier that was wrong.
+4. Last, under "Details, for the record", the evidence, a line each. A reader who stops before the details has lost nothing he has to act on.
+
+A state is said in plain words ("it is set up and has not run yet"), not a tool's. No boxes or rules drawn with symbols.
+
+**One value, two views.** The agent writes an exact value exactly, once, as code, and never a plain name of its own in its place: a name can be wrong, the value cannot, and the record that other agents and the search read stays exact. The console shows the value in a plain form made from the value itself, and a press on it copies the value whole (where the device does not let the page copy, the press shows it whole):
+
+- **A commit** (10 to 40 characters of an id) is asked of the repository the console runs from (`sutradhar_console/commits.py`, `GET /commits?ids=`): the version it carries, its day and time, "running now" for the commit that runs here, and "not in what runs here" for one that is not part of it. Two commits can carry one version, so the version is never shown alone: the day and time tell them apart, and one that was left out says so. Its place among "the changes of its version" is not said: tried, it called the commit a release had shipped "change 11 of 23", because the next version's first work still carried the old number. A commit the console's checkout does not hold (one made on another machine and not yet sent) is not named: its first 12 characters go on being shown. An installation that is not a checkout names none.
+- **A path** longer than a short word is shown as its name and where it lives, from its own parts: `switch.log in sutradhar, app data` for a file under a Windows user's application data, `app in sutradhar, home folder` under a home folder, `sutradhar in work, D drive` on a drive. A path on the server is a link that opens the file, as before; another is pressed to be copied.
+- **An exact time**, written with its date and offset (`2026-12-13T17:20:15+05:30`), is shown as a clock reads it on his device (the hour for today, "Yesterday", the day), the written form in its title. When two times are seconds apart and that is the point, the agent says the difference in words.
+
+What an approval is given, and what a switch moves to, is always the id itself.
+
+Not in this release: opening a file that lives on another machine than the server from the console (work for the runner, with the new abilities); tests that drive this script in a browser.

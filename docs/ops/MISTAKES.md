@@ -1209,3 +1209,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the console showed a file in the page when its kind began with image, video or audio, or was a PDF, and handed anything else over as a download. An SVG's kind begins with image, and an SVG is a document that can carry a script: opened in place, it would have run in the console's own address with his session, whoever made the file. A review found it by reading; nothing shows it was ever used. It had been so since files could be opened from the console.
 - Wrong model: "images are passive", decided by the family of the kind and not by the kind.
 - Rule: what is shown in place under the console's address is a short list of exact kinds known to carry no script (and the browser is told not to guess another); every other kind is a download. A new kind is added to the list by name, with the reason it is safe.
+
+## 2026-12-14: an answer with its evidence first and its point last
+
+- Expected: the owner reads the first lines of an agent's answer and knows what happened and whether he must act.
+- Happened: the brief told agents to say what they did and found "with evidence", and they did, in the order they had worked: the folder, the task, the log, an aside in a box, a correction, what was not checked, and in the last line that nothing was needed from him. Every line was true. A reader who was not the one who had done the work had to read all of it to learn the one thing meant for him.
+- Wrong model: "an honest report is a complete one, in the order of the work". The order of the work is the writer's; the reader's order is what it means for him, then how sure that is, then the proof.
+- Rule: a report for a person leads with the outcome and what he must do, then what was not verified, and puts the proof last under a label he can stop at. The exact values stay exact; their plain form is made by the program from the value, not by the writer.
