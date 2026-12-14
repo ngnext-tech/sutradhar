@@ -7562,8 +7562,8 @@ def test_jobs_made_in_one_instant_are_handed_out_in_the_order_they_were_made(sit
     assert got == [str(j) for j in reversed(made)]
     # two connected jobs of one instant (one ticket): the one made first runs, the other waits for it
     with console.S.pool.connection() as c:
-        store.append(c, console.S.owner, "T-9961", "ticket.created", {"fields": dict(FIELDS, id="T-9961", title="Two asks at once")})
-        pair = [store.enqueue_job(c, "owner", "call", agent=a, ticket="T-9961", runner="runner-t", payload={"instruction": "x"})
+        store.append(c, console.S.owner, "T-9629", "ticket.created", {"fields": dict(FIELDS, id="T-9629", title="Two asks at once")})
+        pair = [store.enqueue_job(c, "owner", "call", agent=a, ticket="T-9629", runner="runner-t", payload={"instruction": "x"})
                 for a in ("helper", "reviewer")]
     assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(pair[0])
     assert api.call("POST", "/api/jobs/claim")["job"] is None
@@ -8618,6 +8618,152 @@ def test_work_the_chief_hands_on_for_a_ticket_keeps_the_ticket_off_his_list(site
             c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 
 
+def test_a_step_of_handed_work_is_a_step_of_the_ticket_it_was_handed_on_for(site):
+    """0.9.96. Closing a ticket looked only for a step that carried the ticket. A step of work the chief handed on for
+    it does not carry it: an agent could close the ticket over the step, his own closing left the step standing, and it
+    ran on the closed ticket; a request of handed work that had ended outlived the ticket. And the tools that worked
+    the ticket, read to pick a reviewer from another maker, left out the tool the handed work ran on."""
+    from sutradhar_agent.client import ApiError
+    from sutradhar_agent.gate import classify, fingerprint
+    from sutradhar_agent import runner
+    client, console, remote, root = site
+    owner_signs_in(site)
+    fetch = {"X-Requested-With": "fetch"}
+    agents = root / "data" / "agents"
+    (agents / "chief96a.md").write_text('---\nname: chief96a\ntitle: "The chief"\ncli: claude\nrunner: runner-t\nchief: true\n---\n'
+                                    'You hand work on.\n', encoding="utf-8")
+    w = signing.create_writer("chief96a", with_login=False)
+    store.register_writer(store.default_db(), w.name, w.key_id, w.public_bytes, "agent")
+    lead, helper, api = Via(client, w), Via(client, remote["helper"]), Via(client, remote["runner-t"])
+
+    def handed_step(tid, branch):
+        """The chief hands work on for the ticket; the handed job asks at the check and ends; he approves."""
+        _open_ticket(console, tid, "Release 3.0")
+        with console.S.pool.connection() as c:
+            turn = _running(c, "owner", tid, agent="chief96a")
+        t = secrets.token_hex(4)
+        env = lead._envelope(lead.w, signing.make_message("chief96a", "helper", f"agent/helper/{t}", "Build 3.0."))
+        handed = uuid.UUID(lead.call("POST", "/api/threads/handoff", {"agent": "helper", "t": t, "title": "Build 3.0", "notes": "",
+                                                                       "from": "agent/chief96a", "message": env, "job": str(turn)})["job"])
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = any(%s)", ([handed],))
+        typ, summary, detail = classify("Bash", {"command": f"git push origin {branch}"})
+        aid = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                       "fingerprint": fingerprint(typ, detail), "job": str(handed)})["approval"]
+        return turn, handed, aid
+
+    try:
+        # 1. his approval made a step of the handed work: an agent's closing of the ticket is refused while it waits
+        turn, handed, aid = handed_step("T-9621", "rel-9621")
+        rid = str(uuid.uuid4())                                  # the handed work ran on codex; its run names no ticket
+        api.call("POST", "/api/runs", {"id": rid, "cli": "codex", "agent": "helper", "job_id": str(handed)})
+        api.call("POST", f"/api/runs/{rid}/end", {"exit_code": 0, "model": "gpt-9-example"})
+        for jid in (handed, turn):
+            api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {"said": "The push waits for him."}})
+        for _ in range(2):
+            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
+        with console.S.pool.connection() as c:
+            step = c.execute("select id, ticket_id, payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()
+            assert step["ticket_id"] is None and step["payload"]["for_ticket"] == "T-9621"
+            assert "codex" in console.ticket_work(c, "T-9621")[0]          # the tool the handed work ran on
+        try:
+            helper.event("T-9621", "ticket.changed", {"set": {"status": "done", "evidence": ["Pushed by hand."]}})
+            raise AssertionError("an agent closed the ticket over a step he approved for work handed on for it")
+        except ApiError as e:
+            assert e.status == 409 and "approved waits to run" in str(e), e
+        # 2. his own closing sets the step aside, and says so on the ticket
+        r = client.post("/ticket/T-9621/answer", data={"action": "drop", "text": "not needed any more"}, headers=fetch)
+        assert r.status_code == 200, r.text
+        with console.S.pool.connection() as c:
+            assert c.execute("select state from jobs where id = %s", (step["id"],)).fetchone()["state"] == "cancelled"
+            said = c.execute("select payload->>'text' as t from events where ticket_id = 'T-9621' and kind = 'ticket.note' "
+                             "and writer = 'console' order by seq desc limit 1").fetchone()["t"]
+            assert said.startswith(f"Step {str(step['id'])[:8]}, which he approved, was waiting to run and will not"), said
+        # 3. a request of handed work that has ended, still waiting when he closes the ticket, goes with the closing
+        turn, handed, aid = handed_step("T-9622", "rel-9622")
+        for jid in (handed, turn):
+            api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {"said": "The push waits for him."}})
+        _clear_jobs(console)                                     # the chief's turn after it is not part of this
+        r = client.post("/ticket/T-9622/answer", data={"action": "drop", "text": "not needed any more"}, headers=fetch)
+        assert r.status_code == 200, r.text
+        with console.S.pool.connection() as c:
+            a = c.execute("select state, answer from approvals where id = %s", (aid,)).fetchone()
+            assert a["state"] == "withdrawn" and "T-9622 was closed" in a["answer"], a
+        # 4. a rule he gave for a ticket is read for work handed on for it
+        assert runner.ticket_of({"ticket_id": None, "payload": {"for_ticket": "T-9621"}}) == "T-9621"
+        assert runner.ticket_of({"ticket_id": "T-0001", "payload": {"for_ticket": "T-9621"}}) == "T-0001"
+        assert runner.ticket_of({"payload": {"for_tickets": ["T-9623"]}}) == "T-9623"
+        assert runner.ticket_of({"payload": {"for_tickets": ["T-9623", "T-9624"]}}) == "" and runner.ticket_of({}) == ""
+    finally:
+        (agents / "chief96a.md").unlink(missing_ok=True)
+        _clear_jobs(console)
+
+
+def test_a_step_of_a_reply_bound_to_a_ticket_is_work_on_that_ticket(site):
+    """0.9.96. He answers "yes" in a chat and the console binds the reply to a ticket; the turn asks at the check and
+    he approves. The step carried neither the ticket nor the binding: while it ran the ticket could be put on his list,
+    an agent could close the ticket over it, and work the chief handed on from such a turn was for no ticket."""
+    from sutradhar_agent.client import ApiError
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, root = site
+    owner_signs_in(site)
+    agents = root / "data" / "agents"
+    (agents / "chief96b.md").write_text('---\nname: chief96b\ntitle: "The chief"\ncli: claude\nrunner: runner-t\nchief: true\n---\n'
+                                    'You hand work on.\n', encoding="utf-8")
+    w = signing.create_writer("chief96b", with_login=False)
+    store.register_writer(store.default_db(), w.name, w.key_id, w.public_bytes, "agent")
+    lead, helper, api = Via(client, w), Via(client, remote["helper"]), Via(client, remote["runner-t"])
+    try:
+        _open_ticket(console, "T-9625", "Publish the notes")
+        with console.S.pool.connection() as c:
+            turn = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={
+                "thread": console.thread_of("helper"), "text": "yes", "bound": [{"id": "T-9625", "title": "Publish the notes"}]})
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (turn,))
+        typ, summary, detail = classify("Bash", {"command": "git push origin notes-9625"})
+        aid = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                       "fingerprint": fingerprint(typ, detail), "job": str(turn)})["approval"]
+        api.call("POST", f"/api/jobs/{turn}/finish", {"state": "done", "result": {"said": "The push waits for him."}})
+        for _ in range(2):
+            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
+        with console.S.pool.connection() as c:
+            step = c.execute("select id, ticket_id, payload from jobs where payload->>'approval' = %s", (aid,)).fetchone()
+            assert step["ticket_id"] is None and step["payload"]["for_tickets"] == ["T-9625"]
+            assert console.work_waiting(c, "T-9625", running=True)["id"] == step["id"]      # the step is work on the ticket
+            assert console.release_waits(c) == 0
+        assert _status(console, "T-9625") == "open"
+        try:
+            helper.event("T-9625", "ticket.changed", {"set": {"status": "done", "evidence": ["Published by hand."]}})
+            raise AssertionError("an agent closed the ticket over a step he approved for his own reply on it")
+        except ApiError as e:
+            assert e.status == 409 and "approved waits to run" in str(e), e
+        # the step runs and ends with nothing else moving: its end reaches the ticket, which is his now
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (step["id"],))
+        api.call("POST", f"/api/jobs/{step['id']}/finish", {"state": "done", "result": {"said": "Pushed."}})
+        assert _status(console, "T-9625") == "waiting-owner"
+        assert f"Job {str(step['id'])[:8]}" in _last_change(console, "T-9625")["note"]
+        # a caller cannot mark its own job as work on tickets: only the console does
+        r = signed(client, remote["helper"], "POST", "/api/jobs", {"agent": "helper", "kind": "call",
+                   "payload": {"instruction": "x", "for_tickets": ["T-9625"]}})
+        assert r.status_code == 400 and "for_tickets" in r.json()["detail"]
+        # work the chief hands on from a turn that acts on his reply bound to one ticket is for that ticket
+        _open_ticket(console, "T-9626", "Rename the page")
+        with console.S.pool.connection() as c:
+            turn = store.enqueue_job(c, "owner", "talk", agent="chief96b", runner="runner-t", payload={
+                "thread": console.thread_of("chief96b"), "text": "yes", "bound": [{"id": "T-9626", "title": "Rename the page"}]})
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (turn,))
+        t = secrets.token_hex(4)
+        env = lead._envelope(lead.w, signing.make_message("chief96b", "helper", f"agent/helper/{t}", "Rename it."))
+        made = lead.call("POST", "/api/threads/handoff", {"agent": "helper", "t": t, "title": "Rename", "notes": "",
+                                                           "from": "agent/chief96b", "message": env, "job": str(turn)})
+        assert made["ticket"] == "T-9626"
+        with console.S.pool.connection() as c:
+            assert c.execute("select payload->>'for_ticket' as t from jobs where id = %s", (made["job"],)).fetchone()["t"] == "T-9626"
+    finally:
+        (agents / "chief96b.md").unlink(missing_ok=True)
+        _clear_jobs(console)
+
+
 def _last_change(console, tid):
     with console.S.pool.connection() as c:
         return c.execute("select payload from events where ticket_id = %s and writer = 'console' and kind = 'ticket.changed' "
@@ -9027,6 +9173,67 @@ def test_the_line_he_reads_names_a_job_that_failed_before_the_last_one(site):
             assert not c.execute("select 1 from jobs where result ? 'outcome_waits'").fetchone()
     finally:
         ch.close()
+
+
+def test_a_ticket_is_not_brought_back_over_an_outcome_still_to_be_written(site, monkeypatch):
+    """0.9.96, a limit of 0.9.89 lifted. A job ended and its outcome could not be put on the ticket in that moment; the
+    sweep tries again within the minute. Another job on the ticket ended in that minute and brought the ticket back by
+    itself: the line he read neither named nor counted the first job, and its answer, a draft for someone outside, was
+    not read by the fresh reader with the others. The second job's outcome now waits for the first one's second try,
+    which brings the ticket back with both named. An outcome that is never written holds the ticket for ten minutes."""
+    import time
+    client, console, remote, _ = site
+    real, fails = console.outcome_back, set()
+
+    def not_written(c, jid, *a, **k):
+        if str(jid) in fails:
+            raise RuntimeError("the ledger could not be written in this moment")
+        return real(c, jid, *a, **k)
+
+    monkeypatch.setattr(console, "outcome_back", not_written)
+    api = Via(client, remote["runner-t"])
+
+    def ends(jid, said):                    # the runner's report of a job's end
+        assert api.call("POST", f"/api/jobs/{jid}/finish", {"state": "done", "result": {"said": said}})["ok"]
+
+    try:
+        _open_ticket(console, "T-9627", "Write to the supplier")
+        with console.S.pool.connection() as c:
+            first = _running(c, "owner", "T-9627")
+            second = _running(c, "owner", "T-9627")
+        fails.add(str(first))
+        ends(first, "Draft for the supplier: Dear Sir, we accept the offer of 12 units.")
+        with console.S.pool.connection() as c:
+            assert c.execute("select 1 from jobs where id = %s and result->>'outcome_due' = 'true'", (first,)).fetchone()
+            assert console.outcome_due(c, "T-9627")["id"] == first and not console.outcome_due(c, "T-9627", but=first)
+        ends(second, "Nothing to add from me.")
+        assert _status(console, "T-9627") == "open", "brought back by the second job, over the first one's unwritten outcome"
+        fails.clear()                                           # the ledger can be written again; a minute later, the sweep
+        with console.S.pool.connection() as c:
+            console.sweep(c, time.time())
+            assert not c.execute("select 1 from jobs where id = any(%s) and (result ? 'outcome_due' or result ? 'outcome_waits')",
+                                 ([first, second],)).fetchone()
+        assert _status(console, "T-9627") == "waiting-owner"
+        note = _last_change(console, "T-9627")["note"]
+        assert f"Job {str(first)[:8]} (helper)" in note and f"Job {str(second)[:8]} (helper)" in note, note
+        assert "Dear Sir, we accept the offer" in note and "Nothing to add from me." in note, note
+        # an outcome that still cannot be written ten minutes on no longer keeps the ticket from him
+        _open_ticket(console, "T-9628", "Write to the printer")
+        with console.S.pool.connection() as c:
+            first = _running(c, "owner", "T-9628")
+            second = _running(c, "owner", "T-9628")
+        fails.add(str(first))
+        ends(first, "Draft for the printer.")
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set finished_at = now() - interval '11 minutes' where id = %s", (first,))
+            assert not console.outcome_due(c, "T-9628")
+        ends(second, "Nothing to add from me.")
+        assert _status(console, "T-9628") == "waiting-owner"
+    finally:
+        fails.clear()
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set result = result - 'outcome_due' where result ? 'outcome_due'")
+        _clear_jobs(console)
 
 
 def test_an_outcome_tried_again_keeps_the_callers_time_of_the_ticket(site, monkeypatch):

@@ -146,12 +146,10 @@ Waiting list that was not his to move):
 - **A request of the ticket's waits for his answer at the check.** The card is the ask. A ticket whose job ended with
   its request still waiting is held as it is while work on it is going; it comes back only when the card goes without
   a step (he refused it, it was withdrawn), within a minute. When he approves, the step is work on the ticket, and its
-  end is read as any job's. Known limit, to be lifted in a later release: this last does not hold for a request raised
-  by a chat turn that acted on a reply of his the console bound to the ticket. Its card holds the ticket like any other,
-  but the step made on his approval carries neither the ticket nor the binding: while that step runs the ticket can be
-  put on his list, and what the step did is in the thread he answered in, and on the ticket only if the agent writes
-  it there (the step is told to). He sees a ticket on his list whose approved step is still running or has just ended;
-  the thread says which.
+  end is read as any job's. So it is for a request raised by a chat turn that acted on a reply of his the console bound
+  to the ticket (0.9.96): the step made on his approval is marked as work on the tickets that reply was bound to
+  (`for_tickets`, which only the console sets), so the ticket is not put on his list while the step runs, and the
+  step's end reaches the ticket as any job's does. Until then that step carried neither the ticket nor the binding.
 - **The work was called by another writer** (an agent's `sut call`, the chief's handoff, a step of either that he
   approved), and it ended well. The ticket is its caller's to move on: the caller reads the answer on the ticket and
   closes it, asks him, or starts the next piece. The ticket waits `called_work_waits_minutes` (30) for that, and goes
@@ -179,19 +177,18 @@ fix-check of 0.9.89 the second try of an earlier job's outcome, a job his own An
 back a minute after work that job had called had ended.) A failed job's reason is put on the ticket at once all the
 same; only the ticket's return waits.
 
-Known limits of that second try, to be lifted in a later release. Both need an outcome that could not be written
-when its job ended (the database refused in that moment), which the sweep tries again within a minute:
+While an ended job's outcome is still to be written (the database refused in that moment; the sweep tries again within a
+minute), no other job brings its ticket back (0.9.96): that job's outcome waits like any outcome behind work that is
+going, and the second try brings the ticket back with both named and both answers read (`docs/PROOF.md`, Limits). This
+holds for ten minutes from the first job's end. Until 0.9.96 a job that ended in that minute brought the ticket back by
+itself, with a line one job short.
 
-- <!-- limit:retry-after-return --> If another job brings the ticket back in that minute, its line neither names nor
-  counts the job whose outcome is still due, and that job's answer is not read for something outbound with the
-  others (`docs/PROOF.md`, Limits). The second try then adds its own note about the job to the ticket, which is
-  already in his hands. He sees the ticket on his list with a count that is one short, the agent's own note of its
-  answer, and the console's note about that job up to a minute later.
-- <!-- limit:retry-order --> If the second try comes only after the caller's time of a later job has run out (the
-  console was down, or could not write, for longer than `called_work_waits_minutes`), the earlier job is the one
-  that brings the ticket back, and its line says the later job "ended before it". Both jobs and both answers are
-  named and counted; the order of the two in that sentence is wrong. The times of the agents' own notes on the
-  ticket show the true order.
+Known limit of that second try, to be lifted in a later release:
+
+- <!-- limit:retry-order --> The job whose outcome was written at the second try is the one that brings the ticket
+  back, and its line says of a job that ended after it (in that minute, or while the console could not write) that
+  it "ended before it". Both jobs and both answers are named and counted; the order of the two in that sentence is
+  wrong. The times of the agents' own notes on the ticket show the true order. To be lifted in a later release.
 
 A job of handed work taken by a runner older than 0.9.89 has only the first 1,500 characters of a long answer put on
 the ticket, with the word that it is cut (`docs/PROOF.md`, Limits).
@@ -228,7 +225,7 @@ run then put the closed ticket back in his hands with a question already overtak
   Already done and Drop still set his waiting answer aside, as before: they are his later word.
 - **Asking him** (`waiting-owner`) while an answer of his waits: it is acted on next, so he is not asked again.
 - **Asking him on a closed ticket**: only on purpose, with `--reopen` and the reason in the note.
-- **Closing while a step he approved waits**: an agent's closing is refused while another job's approved step on the ticket waits to run (the step itself may close it); his own closing cancels such a step. Both look for a step that carries the ticket. A step of work the chief handed on for the ticket, or of a chat reply of his bound to it, does not carry it: the closing is not refused for it, his own closing does not cancel it, and it runs on the closed ticket (known limit, to be lifted in a later release; `docs/CHIEF.md`).
+- **Closing while a step he approved waits**: an agent's closing is refused while another job's approved step on the ticket waits to run (the step itself may close it); his own closing cancels such a step. Both look for any step of the ticket (0.9.96): one that carries it, one of work the chief handed on for it, one of a chat reply of his bound to it, and one whose request was raised by any of those. His own closing also withdraws, in the same moment, a request still waiting at the check from work on the ticket that has ended, whichever of those ways the work was on it; a reply bound to several tickets keeps its request until every one of them is closed. Until 0.9.96 both looked only for a step that carried the ticket.
 - **An interactive session** (`sut open`) counts as its writer's running job after its launching job is done, so it may still put a ticket in his hands.
 - **Asking him when he answered after the job started**: the job reads that answer first; if he must still be asked,
   it says why and repeats with `--read N`, the number of his latest answer. `sut set` sends the job's id so the

@@ -1100,6 +1100,15 @@ def kept_for_window(api: Client, job: dict, p: dict, pr, name: str) -> bool:
     return bool(ok)
 
 
+def ticket_of(job: dict) -> str:
+    """The ticket a job's work is on: the one it carries, else the one the chief handed it on for, else the one ticket a
+    reply of the owner's was bound to when this is a step he approved for that reply (both set by the console alone).
+    0.9.96: a rule he gave for a ticket was read only for a job that carried it, not for work handed on for it."""
+    pl = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    many = pl.get("for_tickets") if isinstance(pl.get("for_tickets"), list) else []
+    return str(job.get("ticket_id") or pl.get("for_ticket") or (many[0] if len(many) == 1 else "") or "")
+
+
 def route_job(job: dict, pr, p: dict):
     """The profile to run a job with, and why. Each piece (tool, model, effort) comes from the first that gives it:
     the owner's explicit choice in the message; a routing rule written from his words; the agent's profile; the
@@ -1120,7 +1129,7 @@ def route_job(job: dict, pr, p: dict):
     work = routing.work_for(as_kind, tier, answer_only=bool(p.get("answer_only") or (split and p.get("was_question"))),
                             chief=bool(getattr(pr, "chief", False)))
     asked_by = "you" if his else str(job.get("created_by") or "the caller")
-    rule = routing.owner_rule(str(job.get("agent") or ""), as_kind, str(job.get("ticket_id") or ""))
+    rule = routing.owner_rule(str(job.get("agent") or ""), as_kind, ticket_of(job))
     use = routing.apply_rule(rule) if rule else {"cli": "", "model": "", "effort": "", "why": ""}
     whys = []
     # the tool: the message's (already set on pr by the caller), else the rule's, else the profile's
