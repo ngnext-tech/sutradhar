@@ -1940,7 +1940,7 @@ def agent_threads(c: psycopg.Connection, agent: str) -> list[dict]:
     first = thread_of(agent)
     rows = c.execute(
         "select n.name, coalesce(th.title, '') as given, th.notes, th.notes_at, th.session_cli, th.session_runner, "
-        "  (select left(m.body, 70) from messages m where m.thread = n.name and m.sender = 'owner' "
+        "  (select left(m.body, 400) from messages m where m.thread = n.name and m.sender = 'owner' "
         "   order by m.recorded_at limit 1) as first_said, "
         "  (select max(m.recorded_at) from messages m where m.thread = n.name) as last_at, "
         "  coalesce(th.created_at, 'epoch'::timestamptz) as created "
@@ -1952,7 +1952,10 @@ def agent_threads(c: psycopg.Connection, agent: str) -> list[dict]:
     for r in rows:
         t = r["name"][len(first) + 1:] if r["name"] != first else ""
         # a thread named by its first message is named by his words, not by the line of a file he gave with them
-        said = " ".join((r["first_said"] or "").split("Attached: `")[0].split()) or ("A file you gave" if r["first_said"] else "")
+        # the line of a file is "Attached: `PATH` (size)" with a path on the server; the same word before anything else is his
+        first = r["first_said"] or ""
+        gave = re.search(r"(?m)^Attached: `[~/]", first)
+        said = " ".join((first[:gave.start()] if gave else first).split()) or ("A file you gave" if gave else "")
         out.append({**r, "t": t, "title": r["given"] or (said[:60] + ("…" if len(said) > 60 else "")) or
                     ("First thread" if not t else "Nothing said yet")})
     return out
@@ -2928,6 +2931,9 @@ def search_open_page(request: Request, ref: str, around: int = 10, session: str 
     return page(request, "search_open.html", s=got, ref=ref, around=around)
 
 
+SHOWN_IN_PLACE = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "application/pdf"}
+
+
 @app.get("/file")
 def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(owner)):
     """A file named in an agent's answer, opened by the owner from wherever he is."""
@@ -2936,8 +2942,13 @@ def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(o
     except ValueError as e:
         return page(request, "file.html", fname=path.replace(chr(92), "/").rsplit("/", 1)[-1] or "file", path=path, problem=str(e))
     if raw or not files.is_text(f):
-        inline = files.media_type(f).split("/")[0] in ("image", "video", "audio") or f.suffix.lower() == ".pdf"
-        return FileResponse(f, media_type=files.media_type(f), filename=f.name,
+        # Shown in the page only when it is a kind that cannot carry a script: a picture of one of these kinds, sound,
+        # video, a PDF. An SVG is a document that can; shown in place it would run with his sign-in, whoever made
+        # the file (a review of 0.9.93; so before it too). It, and anything else, is handed over as a download, and
+        # the browser is told not to guess another kind from the content.
+        kind = files.media_type(f)
+        inline = kind in SHOWN_IN_PLACE or kind.split("/")[0] in ("video", "audio")
+        return FileResponse(f, media_type=kind, filename=f.name, headers={"X-Content-Type-Options": "nosniff"},
                             content_disposition_type="inline" if inline and not raw else "attachment")
     st = f.stat()
     return page(request, "file.html", fname=f.name, path=str(f), problem="", markdown=f.suffix.lower() == ".md",

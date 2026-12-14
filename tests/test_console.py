@@ -2526,6 +2526,12 @@ def test_the_owner_opens_a_file_an_agent_named_or_attached(site, monkeypatch, tm
     got = client.get("/file", params={"path": up["path"]})
     assert got.content == b"%PDF-1.4 a draft" and got.headers["content-type"] == "application/pdf" and "inline" in got.headers["content-disposition"]
     assert client.post("/api/files?name=x.txt", content=b"unsigned").status_code == 401
+    # A file that can carry a script is never shown in the page: an SVG opened in place would run with his sign-in.
+    svg = helper.call_raw("POST", "/api/files?name=chart.svg", b'<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>')
+    got = client.get("/file", params={"path": svg["path"]})
+    assert "attachment" in got.headers["content-disposition"] and got.headers["x-content-type-options"] == "nosniff"
+    png = helper.call_raw("POST", "/api/files?name=shot.png", b"\x89PNG\r\n\x1a\n....")
+    assert "inline" in client.get("/file", params={"path": png["path"]}).headers["content-disposition"]
 
 
 def test_the_owner_gives_a_file_and_an_agent_elsewhere_fetches_it(site, monkeypatch, tmp_path):
@@ -9320,6 +9326,13 @@ def test_an_answer_read_on_a_phone(site):
     only = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
     client.post(f"/talk/helper?t={only}", data={"text": "Attached: `/home/x/files/ab13/shot.png` (12 KB)"})
     assert '<span id="ttitle">A file you gave</span>' in client.get(f"/talk/helper?t={only}").text
+    # his own sentence that begins with the word is his sentence; a long one with a file after it is cut clean
+    for said, title in (("Attached: `false` is the wrong default", "Attached: `false` is the wrong default"),
+                        ("The quarterly figures for the northern region look wrong to me\n\nAttached: `/home/x/files/ab14/q.png` (9 KB)",
+                         "The quarterly figures for the northern region look wrong to me"[:60] + "…")):
+        tt = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
+        client.post(f"/talk/helper?t={tt}", data={"text": said})
+        assert f'<span id="ttitle">{title}</span>' in client.get(f"/talk/helper?t={tt}").text.replace("&#96;", "`").replace("&#x60;", "`"), said
     _clear_jobs(console)
     from sutradhar_agent import runner, sessions
     for brief in (runner.HOW, sessions.HOW if hasattr(sessions, "HOW") else open(sessions.__file__, encoding="utf-8").read()):

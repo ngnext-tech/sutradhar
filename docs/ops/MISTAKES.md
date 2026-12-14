@@ -1202,3 +1202,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: a release about how the console looks was checked at a phone's width against made-up tickets and two-line messages. The first real answer he read there held a 40-character commit id, a path and a local address: the id ran to the edge and left a piece on the next line, and each long piece dropped to a line of its own. He sent a screenshot of it to the chief, which named the faults in a minute.
 - Wrong model: "made-up content shows the layout". It shows the layout of made-up content. What agents actually write is long unbroken things.
 - Rule: a screen is checked with the content it really carries: for a thread, a real answer of an agent with ids, paths, addresses, a table and a list, at a phone's width. The made-up data of a test console holds one such answer.
+
+## 2026-12-14: a file shown in the page because it is "an image", and an SVG is an image that runs scripts
+
+- Expected: opening a file an agent named, or one the owner gave, never runs anything with the owner's sign-in.
+- Happened: the console showed a file in the page when its kind began with image, video or audio, or was a PDF, and handed anything else over as a download. An SVG's kind begins with image, and an SVG is a document that can carry a script: opened in place, it would have run in the console's own address with his session, whoever made the file. A review found it by reading; nothing shows it was ever used. It had been so since files could be opened from the console.
+- Wrong model: "images are passive", decided by the family of the kind and not by the kind.
+- Rule: what is shown in place under the console's address is a short list of exact kinds known to carry no script (and the browser is told not to guess another); every other kind is a download. A new kind is added to the list by name, with the reason it is safe.

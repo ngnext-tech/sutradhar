@@ -98,12 +98,13 @@
     }
     a.append(label); return a;
   }
-  // A whole commit id (40 characters) is shown by its first 12, and a press copies all of it: in a phone's column the
-  // whole of it ran to the edge and left a piece on the next line, and he needs the whole only to paste it somewhere.
+  // A whole commit id, or any other id of 40 such characters written as code (a file's checksum), is shown by its
+  // first 12, and a press copies all of it: in a phone's column the whole of it ran to the edge and left a piece on
+  // the next line, and he needs the whole only to paste it somewhere.
   var SHA = /^[0-9a-f]{40}$/;
   function shaChip(full) {
     var b = document.createElement("button"); b.type = "button"; b.className = "sha"; b.dataset.full = full;
-    b.title = full + " (press to copy all of it)"; b.setAttribute("aria-label", "Commit " + full.slice(0, 12) + ", press to copy the whole id");
+    b.title = full + " (press to copy all of it)"; b.setAttribute("aria-label", "Id " + full.slice(0, 12) + " of 40 characters, press to copy the whole of it");
     var c = document.createElement("code"); c.textContent = full.slice(0, 12); b.append(c); return b;
   }
   document.addEventListener("click", function (ev) {
