@@ -300,21 +300,24 @@ STALE_WHY = "withdrawn: its ticket {tid} was closed before it was answered, so t
 
 
 def stale_approvals(c, aid: uuid.UUID | None = None) -> int:
-    """Open requests whose job has ended and belongs to a ticket that is done or dropped: the work they were part of is
-    over, so each is withdrawn with the reason, and a tap on its card starts nothing. A job still running (one that
-    closed its ticket and then asked) keeps its request open. One request (`aid`), or every one."""
-    # The tickets a job is on: the one it carries, the one it was handed on for, the ones a reply of his was bound to
-    # (0.9.96: only the first was read, so a request of handed work outlived its ticket). With more than one, every
-    # one of them must be closed.
+    """Open requests of work on a ticket that is done or dropped: the work they were part of is over, so each is
+    withdrawn with the reason, and a tap on its card starts nothing. One request (`aid`), or every one.
+    - A request whose job has ended goes when a ticket the job was on is closed, whoever closed it.
+    - A request whose job is still running goes too, unless that job's own agent made the closing: a job may close its
+      ticket and then ask for its last action, and keeps that request. (Until 0.9.96 every running job kept its
+      request: a ticket he dropped while the job ran left a card whose approval made a step for the dropped ticket.)
+    - The tickets a job is on: the one it carries, the one it is marked as for, those a reply of his was bound to
+      (until 0.9.96 only the first, so a request of handed work outlived its ticket). One action cannot be cut down
+      to the tickets that are left: with several, the closing of any one of them withdraws the request."""
     mine = ("(t.id = j.ticket_id or t.id = j.payload->>'for_ticket' or (j.kind = 'talk' "
             "and j.created_by = 'owner' and j.payload->'bound' @> jsonb_build_array(jsonb_build_object('id', t.id))))")
     return c.execute(
         "update approvals a set state = 'withdrawn', decided_at = now(), answer = replace(%s, '{tid}', x.tid) "
         "from jobs j join lateral (select t.id as tid from tickets t where t.status in ('done', 'dropped') and " + mine + " "
-        "order by t.id limit 1) x on true "
-        "where a.state = 'pending' and a.job_id = j.id and j.state not in ('queued', 'claimed') "
-        "and not exists (select 1 from tickets t where t.status not in ('done', 'dropped') and " + mine + ") "
-        "and (%s::uuid is null or a.id = %s::uuid)",
+        "and (j.state not in ('queued', 'claimed') or (select e.writer from events e where e.ticket_id = t.id "
+        "and e.kind = 'ticket.changed' and e.payload->'set'->>'status' in ('done', 'dropped') order by e.seq desc limit 1) "
+        "is distinct from j.agent) order by t.id limit 1) x on true "
+        "where a.state = 'pending' and a.job_id = j.id and (%s::uuid is null or a.id = %s::uuid)",
         (STALE_WHY, aid, aid)).rowcount
 
 
@@ -1230,11 +1233,25 @@ def closed_stops_answers(c: psycopg.Connection, tid: str | None = None, his: boo
     # a step he approved for work on a ticket that is closed since does not run either (a review of 0.9.88)
     # (only on his own closing: an agent's closing is refused while his approved step waits)
     # (0.9.96: a step of work handed on for the ticket, or of a reply of his bound to it, is one of its steps too)
-    found = c.execute("select j.id, j.kind, j.created_by, j.ticket_id, j.payload, t.status from jobs j, tickets t "
-                      "where j.state = 'queued' and t.id = %(tid)s and t.status in ('done', 'dropped') and " + STEP_ON_TICKET + " "
-                      "for update of j", on_ticket(tid)).fetchall() if his and tid else []
+    found = c.execute("select j.id, j.state, j.kind, j.created_by, j.ticket_id, j.payload, t.status from jobs j, tickets t "
+                      "where j.state in ('queued', 'claimed') and t.id = %(tid)s and t.status in ('done', 'dropped') and "
+                      + STEP_ON_TICKET + " for update of j", on_ticket(tid)).fetchall() if his and tid else []
     steps = []
     for r in found:
+        if r["state"] == "claimed":
+            # A runner has taken the step: the job cannot be taken back, but his yes can. The step's action passes the
+            # check only on an approval that still stands; withdrawn, the action is stopped there, whether this runner
+            # goes on or is lost and the step is handed out again (0.9.96: a step already taken ran on the closed
+            # ticket). A yes already used is an action already carried out.
+            gone = c.execute("update approvals set state = 'withdrawn', answer = concat_ws(' | ', nullif(answer, ''), %s::text) "
+                             "where id::text = %s and state = 'approved' returning id",
+                             (f"approved, then withdrawn: {tid} was closed before its step carried it out",
+                              str((r["payload"] or {}).get("approval") or ""))).fetchone()
+            store.append(c, S.console, tid, "ticket.note", {"job": str(r["id"]), "text": (
+                f"Step {str(r['id'])[:8]}, which he approved, had been taken by a runner when the ticket was closed "
+                f"({r['status']}). " + ("His approval is withdrawn: the action it was approved for is stopped at the check."
+                                        if gone else "Its action had already been carried out."))})
+            continue
         c.execute("update jobs set state = 'cancelled', finished_at = now() where id = %s", (r["id"],))
         # its card says what became of it: approved, then set aside (it said "the step runs next" for a step that will not)
         c.execute("update approvals set state = 'withdrawn', answer = concat_ws(' | ', nullif(answer, ''), %s::text) "
@@ -2024,8 +2041,8 @@ def agent_threads(c: psycopg.Connection, agent: str) -> list[dict]:
         given_line = r"(?m)^Attached: `[~/][^`\n]*` \(\d+(?:\.\d)? (?:bytes|KB|MB|GB)\)[ \t]*$"
         gave = re.search(given_line, words)
         said = re.sub(given_line, " ", words)
-        if gave and len(words) >= 380:          # the stored start of a long message may end inside such a line
-            said = re.sub(r"\n?Attached: `[^\n]*\Z", " ", said)
+        if gave and len(words) >= 400:          # the stored start of a long message (400 characters) may end inside
+            said = re.sub(r"\n?Attached: `[~/][^`\n]*(?:`[^\n]*)?\Z", " ", said)    # such a line: a path, as the page writes
         said = " ".join(said.split()) or ("A file you gave" if gave else "")
         out.append({**r, "t": t, "title": r["given"] or (said[:60] + ("…" if len(said) > 60 else "")) or
                     ("First thread" if not t else "Nothing said yet")})

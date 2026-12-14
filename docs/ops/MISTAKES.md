@@ -1279,3 +1279,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the approval locked its own request and then the ticket, while a closing locks the ticket and then updates the request: pressed together, each held what the other needed, and the database had to end one. And the test of "the late job's answer is still read" used one agent for both jobs, a case the old code already handled, so it passed with the fix removed.
 - Wrong model: "I added the lock every closing takes"; a lock is safe only in the order the others take it. And "the test passes, so it tests the fix".
 - Rule: when a transaction takes a second lock, write down the order every other holder of both takes them in, and take them in that order; hold it in a test that asks, when the second is taken, whether the first is still free. A test for a fix is run once with the fix taken out before it is trusted.
+
+## 2026-12-14: the same finding four times, each time answered where it was reported
+
+- Expected: nothing he approved is carried out for a ticket he has closed.
+- Happened: four reviews in a row found it open in another shape: a closing between the approval's question and its step; a job still running when he dropped the ticket; a step a runner had already taken; a reply bound to two tickets with one of them closed. Each answer closed the shape reported: a lock, a wider query, a sentence in a document that called the next shape a limit. None asked where the one place is that every shape must pass.
+- Wrong model: "fix the path the reviewer walked". The paths were many; the action passes one gate, the check, and passes it only on an approval that still stands.
+- Rule: when a finding returns in a new shape, stop fixing shapes and find the narrowest point all of them cross; enforce there. Here: closing a ticket withdraws the requests and the approvals of its work, whatever state the job is in, and the check does the rest.

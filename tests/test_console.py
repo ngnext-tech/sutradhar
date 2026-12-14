@@ -7355,20 +7355,32 @@ def test_a_heartbeat_says_the_runners_version_two_stops_are_not_a_failing_tool_a
     assert tool_row(console, "codex")["state"] == "usable"
 
 
-def test_a_request_of_a_job_still_running_stays_open_after_its_ticket_closes(site):
+def test_a_request_of_a_job_still_running_stays_open_after_that_job_closes_its_ticket(site):
+    """A job may close its ticket and then ask for its last action: that request stays while the job runs, and goes
+    once the job has ended. A ticket closed by anyone else while the job runs takes the request with it (0.9.96: until
+    then every running job kept its request, and one approved after he had dropped the ticket made a step for it)."""
     client, console, remote, _ = site
-    tid = "T-9865"
+
+    def asked(tid, closed_by):
+        with console.S.pool.connection() as c:
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
+            job = store.enqueue_job(c, "runner-t", "call", agent="helper", ticket=tid, payload={"instruction": "x"})
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t' where id = %s", (job,))
+            aid = uuid.uuid4()
+            c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, first_of_type, "
+                      "needed) values (%s, 'post.code', %s, 'push', '{}', 'helper', %s, false, 1)", (aid, secrets.token_hex(32), job))
+            store.append(c, closed_by, tid, "ticket.changed", {"set": {"status": "done", "evidence": ["x"]}})
+        return job, aid
+
+    job, aid = asked("T-9865", remote["helper"])               # closed by the job's own agent
     with console.S.pool.connection() as c:
-        store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "status": "open"}})
-        job = store.enqueue_job(c, "runner-t", "call", agent="helper", ticket=tid, payload={"instruction": "x"})
-        c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t' where id = %s", (job,))
-        aid = uuid.uuid4()
-        c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, first_of_type, "
-                  "needed) values (%s, 'post.code', %s, 'push', '{}', 'helper', %s, false, 1)", (aid, "f" * 64, job))
-        store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "done", "evidence": ["x"]}})
-        assert console.stale_approvals(c) == 0
+        assert console.stale_approvals(c, aid) == 0
         c.execute("update jobs set state = 'done' where id = %s", (job,))
-        assert console.stale_approvals(c) == 1                 # once its job has ended
+        assert console.stale_approvals(c, aid) == 1            # once its job has ended
+    job, aid = asked("T-9866", console.S.owner)                # closed by him while the job runs
+    with console.S.pool.connection() as c:
+        assert console.stale_approvals(c, aid) == 1
+        c.execute("update jobs set state = 'cancelled' where id = %s", (job,))
 
 
 def test_a_limit_of_the_accounts_window_keeps_every_model_of_the_tool_from_a_review(site):
@@ -8827,6 +8839,97 @@ def test_a_closing_and_an_approval_do_not_cross_and_a_step_is_not_named_away(sit
         _clear_jobs(console)
 
 
+def test_nothing_he_approved_is_carried_out_for_a_ticket_he_has_closed(site):
+    """0.9.96, raised by each of its four reviews in another shape. (1) He drops a ticket while the job that asked is
+    still running: the request stayed, and approving it made a step for the dropped ticket. (2) A step a runner had
+    already taken when he closed the ticket went on and carried out the action, and was handed out again if that runner
+    was lost. (3) A reply bound to two tickets, one of them dropped before he approves: the one action was carried out
+    all the same. What stays: a job that closes its own ticket and then asks for its last action keeps its request."""
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    fetch = {"X-Requested-With": "fetch"}
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+
+    def check(command, job):
+        typ, summary, detail = classify("Bash", {"command": command})
+        return helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                        "fingerprint": fingerprint(typ, detail), "job": str(job)})
+
+    def state(aid):
+        with console.S.pool.connection() as c:
+            return c.execute("select state, answer from approvals where id = %s", (aid,)).fetchone()
+
+    def drop(tid):
+        r = client.post(f"/ticket/{tid}/answer", data={"action": "drop", "text": "not needed any more"}, headers=fetch)
+        assert r.status_code == 200, r.text
+
+    try:
+        # (1) the asking job still runs when he drops the ticket: its request goes with the closing
+        _open_ticket(console, "T-9641", "Publish the build")
+        with console.S.pool.connection() as c:
+            job = _running(c, "owner", "T-9641")
+        aid = check("git push origin rel-9641", job)["approval"]
+        drop("T-9641")
+        a = state(aid)
+        assert a["state"] == "withdrawn" and "T-9641 was closed" in a["answer"], a
+        r = client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": "0"}, headers=fetch)
+        assert r.status_code in (404, 409)
+        with console.S.pool.connection() as c:
+            assert not c.execute("select 1 from jobs where payload->>'approval' = %s", (aid,)).fetchone()
+        _clear_jobs(console)
+        # ... but a job that closes its own ticket and then asks for its last action keeps its request
+        _open_ticket(console, "T-9642", "Tag the release")
+        with console.S.pool.connection() as c:
+            job = _running(c, "owner", "T-9642")
+        helper.event("T-9642", "ticket.changed", {"set": {"status": "done", "evidence": ["Tagged v9.6.42 locally."]}, "job": str(job)})
+        aid = check("git push origin v9.6.42", job)["approval"]
+        with console.S.pool.connection() as c:
+            assert console.stale_approvals(c) == 0
+        assert state(aid)["state"] == "pending"
+        _clear_jobs(console)
+        # (2) a step a runner has taken when he closes the ticket: his yes is withdrawn, and the check stops the action
+        _open_ticket(console, "T-9643", "Publish the notes")
+        with console.S.pool.connection() as c:
+            job = _running(c, "owner", "T-9643")
+        aid = check("git push origin notes-9643", job)["approval"]
+        api.call("POST", f"/api/jobs/{job}/finish", {"state": "done", "result": {"said": "The push waits for him."}})
+        for _ in range(2):
+            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
+        step = api.call("POST", "/api/jobs/claim")["job"]
+        assert step["payload"]["approval"] == str(aid)
+        drop("T-9643")
+        a = state(aid)
+        assert a["state"] == "withdrawn" and "approved, then withdrawn: T-9643 was closed" in a["answer"], a
+        with console.S.pool.connection() as c:
+            said = c.execute("select payload->>'text' as t from events where ticket_id = 'T-9643' and kind = 'ticket.note' "
+                             "and writer = 'console' order by seq desc limit 1").fetchone()["t"]
+        assert "had been taken by a runner" in said and "stopped at the check" in said, said
+        again = check("git push origin notes-9643", step["id"])              # the step comes to its action
+        assert again["allow"] is False, again
+        with console.S.pool.connection() as c:                               # and what it asked anew goes at the next look
+            console.stale_approvals(c)
+        assert state(again["approval"])["state"] == "withdrawn"
+        _clear_jobs(console)
+        # (3) a reply bound to two tickets, one dropped before he approves: one action is not cut down to the other
+        for tid in ("T-9644", "T-9645"):
+            _open_ticket(console, tid, f"Part {tid}")
+        with console.S.pool.connection() as c:
+            turn = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={
+                "thread": console.thread_of("helper"), "text": "yes to both",
+                "bound": [{"id": t, "title": f"Part {t}"} for t in ("T-9644", "T-9645")]})
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (turn,))
+        aid = check("git push origin rel-9644", turn)["approval"]
+        api.call("POST", f"/api/jobs/{turn}/finish", {"state": "done", "result": {"said": "The push waits for him."}})
+        drop("T-9644")
+        a = state(aid)
+        assert a["state"] == "withdrawn" and "T-9644 was closed" in a["answer"], a
+    finally:
+        with console.S.pool.connection() as c:
+            c.execute("update approvals set state = 'withdrawn', decided_at = now() - interval '2 days' where state = 'pending'")
+        _clear_jobs(console)
+
+
 def test_an_approval_takes_the_tickets_lock_before_its_own_row_and_a_waiting_card_stays(site, monkeypatch):
     """0.9.96, from its fix-check. (1) An approval locked its own row and then the ticket; a closing locks the ticket
     and then updates the request: pressed in the same moment, each held what the other needed. The approval takes the
@@ -9843,6 +9946,13 @@ def test_an_answer_read_on_a_phone(site):
     client.post(f"/talk/helper?t={long3}", data={"text": "\n".join(
         f"Attached: `/home/x/files/ab{n}/{'a-long-name-of-a-screenshot-' * 5}{n}.png` (12.5 KB)" for n in (17, 18, 19))})
     assert '<span id="ttitle">A file you gave</span>' in client.get(f"/talk/helper?t={long3}").text
+    # a long message: a file's line, then a sentence of his own that begins with the same word and is cut by the
+    # stored start. It is his words, and names the thread (the fix-check: it was dropped with the cut-off lines)
+    own = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
+    client.post(f"/talk/helper?t={own}", data={"text": "Attached: `/home/x/files/ab20/shot.png` (12.5 KB)\n"
+                                                       "Attached: `the contract addendum I meant " + "to send you last week, " * 20})
+    page = client.get(f"/talk/helper?t={own}").text
+    assert '<span id="ttitle">A file you gave</span>' not in page and '<span id="ttitle">Attached: `the contract addendum' in page
     # his own sentence that begins with the word is his sentence; a long one with a file after it is cut clean
     for said, title in (("Attached: `false` is the wrong default", "Attached: `false` is the wrong default"),
                         ("Attached: `/etc/hosts` is the example in the manual", "Attached: `/etc/hosts` is the example in the manual"),

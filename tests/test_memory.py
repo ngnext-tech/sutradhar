@@ -329,6 +329,32 @@ def test_a_secret_cut_by_the_edge_of_a_piece_of_a_file_is_not_shown():
     hit = search.docs(Pieces(), search.read_query("orchard"), "orchard", 5)[0]
     assert "orchard" in hit["line"] and value[60:120] not in hit["line"], hit
 
+    # through more than one edge (the second fix-check): a key whose first line is in one piece and its last two pieces
+    # on, and a value of 8,400 characters whose name is in the first piece
+    long_key = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "QUFB" * 2500 + "\n-----END OPENSSH PRIVATE KEY-----"
+    long_value = "Zq7Kx9" * 1400
+    for whole, word in (("the key of the gateway host:\n" + long_key + "\nkept on the gateway", "gateway"),
+                        ("settings of the orchard service access_token=" + long_value + " orchard closes at six", "orchard")):
+        cut = [whole[i:i + 3600] for i in range(0, len(whole), 3600)]
+        assert len(cut) >= 3
+
+        class Long:
+            def __init__(self, part):
+                self.part, self.n = part, 0
+
+            def execute(self, sql, args=()):
+                self.n += 1
+                if self.n == 1:
+                    return self
+                return [{"part": n, "body": cut[n]} for n in range(len(cut)) if args[1] <= n <= args[2] and n != args[3]]
+
+            def fetchall(self):
+                return [{"path": "/work/notes.md", "part": self.part, "changed": None, "body": cut[self.part], "r": 1.0}]
+
+        for part in (0, len(cut) - 1):
+            line = search.docs(Long(part), search.read_query(word), word, 5)[0]["line"]
+            assert word in line and "QUFBQUFB" not in line and "Zq7Kx9Zq7" not in line, (part, line)
+
 
 def test_the_exact_things_in_a_message_are_found_without_a_model():
     got = intake.exact_things('look at T-0043 and `host_memory_watch.py` in /home/x/data/routines, also "started a session on" for sutra.example.tech from 192.0.2.31')
