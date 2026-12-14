@@ -13,7 +13,7 @@
     <span class="help">Other words you use for it, with commas between them. A message that says the name or one of these finds this card.</span></label>
   <label>Client<select name="client"><option value="">None, or this is a client</option>
     {% for c in clients if new or c.name != s.name %}<option value="{{ c.name }}"{{ " selected" if s.client == c.name }}>{{ c.title }}</option>{% endfor %}</select>
-    <span class="help">For a project: whose it is. That client's rules then hold for the project too.</span></label>
+    <span class="help">For a project: whose it is. That client's rules then hold for the project too. A client whose card is not in use is not offered.</span></label>
   <label>Folder the work is in<input name="folder" value="{{ s.folder }}" maxlength="500" placeholder="The full path of the folder the work is in" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
   <label>That folder is on<select name="runner"><option value="">Not said</option>
     {% for r, word in machines %}<option value="{{ r }}"{{ " selected" if s.runner == r }}>{{ word }}</option>{% endfor %}</select>

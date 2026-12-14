@@ -885,13 +885,15 @@ def subjects_part(api: Client, job: dict) -> str:
     lives, who usually does it and his standing rules for it, as the console tells it for this job. "" for work that
     names no card. A card's rules are his word: when the console cannot be asked, the agent is told to read the card
     itself before it starts, never left to start without a word."""
-    if not (job.get("payload") or {}).get("subjects"):
+    marked = job.get("payload") or {}
+    if not marked.get("subjects") and not marked.get("subjects_out"):
         return ""
     try:
         return str(api.call("GET", f"/api/subjects/told?job={job['id']}").get("text") or "")
     except (ApiError, Offline, KeyError, TypeError, AttributeError) as e:
         log(f"job {str(job.get('id'))[:8]}: the cards its request names could not be read from the console ({e})")
-        names = ", ".join(str(x.get("name")) for x in job["payload"]["subjects"] if isinstance(x, dict))[:300]
+        names = ", ".join([str(x.get("name")) for x in marked.get("subjects") or [] if isinstance(x, dict)]
+                          + [str(x) for x in marked.get("subjects_out") or []])[:300]
         return ("## Who and what this names, from the owner's cards\n\nThis request names what the owner keeps a card for "
                 f"({names}), and the console could not be asked for it as you were started. Before anything else, read "
                 "each one yourself (`sut subject NAME`): a card's rules hold for this work. If it cannot be read, say so "

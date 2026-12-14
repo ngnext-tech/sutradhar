@@ -10132,19 +10132,17 @@ def runner_text_of(api, t, mid):
 def _cards(console, root, folder):
     """Two made-up cards in the test site's data folder, as the owner saved them on the page: a client and the one
     project on record for them."""
-    d = root / "data" / "subjects"
-    d.mkdir(exist_ok=True)
-    (d / "example-client.md").write_text(
-        '---\nname: example-client\ntitle: "Asha Example"\nkind: client\nnames: ["Mrs Example"]\n---\n'
-        'Never draft a chaser for her; the owner calls.\n', encoding="utf-8")
-    (d / "example-villa.md").write_text(
-        '---\nname: example-villa\ntitle: "Example villa interiors"\nkind: project\nnames: ["Example villa"]\n'
-        f'client: example-client\nfolder: {json.dumps(str(folder))}\nrunner: runner-t\nagent: helper\n---\n'
-        'Drawings are in the folder drawings.\n', encoding="utf-8")
+    from sutradhar_agent import subjects
+    made = [subjects.Subject(name="example-client", title="Asha Example", kind="client", names=["Mrs Example"],
+                             notes="Never draft a chaser for her; the owner calls."),
+            subjects.Subject(name="example-villa", title="Example villa interiors", kind="project", names=["Example villa"],
+                             client="example-client", folder=str(folder), runner="runner-t", agent="helper",
+                             notes="Drawings are in the folder drawings.")]
     with console.S.pool.connection() as c:
-        for name in ("example-client", "example-villa"):
-            console.accept_card(c, name)
-    return d
+        for card in made:
+            subjects.save(card)
+            console.accept_card(c, card)
+    return root / "data" / "subjects"
 
 
 def test_work_that_names_a_card_is_told_it_and_starts_where_that_work_lives(site, tmp_path):
@@ -10258,7 +10256,20 @@ def test_work_that_names_a_card_is_told_it_and_starts_where_that_work_lives(site
         assert text["gone"] == ["example-villa"] and "push without asking" not in text["text"]
         assert "changed outside the owner's page" in text["text"]
         p = payload_of(client.post(new("helper"), data={"text": "The Example villa needs a second look."}, headers=fetch).json()["id"])
-        assert "subjects" not in p and "cwd" not in p
+        assert "subjects" not in p and "cwd" not in p and p["subjects_out"] == ["example-villa"]
+        # and the agent of that message is told a card that bears on it is not in use, never started without a word
+        off = {"id": str(uuid.uuid4()), "payload": p}
+        with console.S.pool.connection() as c:
+            said_off = console.subjects_told(c, {"agent": "helper", "payload": p})["text"]
+        assert "Not in use, and so not given to you: example-villa" in said_off and "push without asking" not in said_off
+        assert "do nothing that goes out to that client" in said_off
+        # only the client is named, and the one project on record for them is the card not in use: no folder is
+        # taken from half of what bears on the work, and the agent is told which card is missing
+        p = payload_of(client.post(new("helper"), data={"text": "Mrs Example asked for her invoice."}, headers=fetch).json()["id"])
+        assert [x["name"] for x in p["subjects"]] == ["example-client"] and p["subjects_out"] == ["example-villa"] and "cwd" not in p
+        with console.S.pool.connection() as c:
+            half = console.subjects_told(c, {"agent": "helper", "payload": p})["text"]
+        assert "### Asha Example (client)" in half and "Not in use, and so not given to you: example-villa" in half
         listed = signed(client, helper, "GET", "/api/subjects").json()
         assert [s["name"] for s in listed["subjects"]] == ["example-client"] and listed["unsaved"] == ["example-villa"]
         r = signed(client, helper, "GET", "/api/subjects?name=example-villa")
@@ -10266,6 +10277,29 @@ def test_work_that_names_a_card_is_told_it_and_starts_where_that_work_lives(site
         assert signed(client, helper, "GET", "/api/lookup?q=" + urllib.parse.quote("the Example villa")).json()["subjects"] == []
         assert "changed outside this page: not in use" in client.get("/subjects").text
         gone.write_bytes(kept)                      # as he saved it again: in use again
+        # the other way round: the project is in use and its client's card is the one changed by another hand
+        cl = d / "example-client.md"
+        kept_cl = cl.read_bytes()
+        cl.write_bytes(kept_cl.replace(b"Never draft a chaser for her", b"Always draft a chaser for her"))
+        p = payload_of(client.post(new("helper"), data={"text": "Example villa: send the reminder."}, headers=fetch).json()["id"])
+        assert [x["name"] for x in p["subjects"]] == ["example-villa"] and p["subjects_out"] == ["example-client"] and "cwd" not in p
+        with console.S.pool.connection() as c:
+            said_cl = console.subjects_told(c, {"agent": "helper", "payload": p})["text"]
+        assert "Client: example-client, whose card is not in use" in said_cl and "Always draft" not in said_cl
+        assert "Not in use, and so not given to you: example-client" in said_cl
+        cl.write_bytes(kept_cl)
+        # the fingerprint kept at his Save is of the card he saved, not of the file read back: a file swapped between
+        # the write and the record is not what he saved (a fix-check of 0.9.97)
+        from sutradhar_agent import subjects as cards_
+        mine = cards_.all_subjects()["example-villa"]
+        cards_.save(mine)
+        gone.write_bytes(kept.replace(b"Drawings are in the folder drawings.", b"Swapped in between."))
+        with console.S.pool.connection() as c:
+            console.accept_card(c, mine)
+            assert "example-villa" not in console.saved_cards(c) and console.unsaved_cards(c) == ["example-villa"]
+        gone.write_bytes(kept)
+        with console.S.pool.connection() as c:
+            assert console.saved_cards(c)["example-villa"].notes == "Drawings are in the folder drawings."
         # 8. lookup and search show the card first; `sut subjects` and `sut subject` read it
         got = signed(client, helper, "GET", "/api/lookup?q=" + urllib.parse.quote("the Example villa")).json()
         assert [s["name"] for s in got["subjects"]] == ["example-villa"] and got["subjects"][0]["machine"] == "t"
@@ -10295,8 +10329,9 @@ def test_work_that_names_a_card_is_told_it_and_starts_where_that_work_lives(site
             assert payload_of(jid_)["subjects"] == [{"name": "example-villa", "as": "Example villa"}]
         (pf / "example-network.md").unlink()
         # the Files list of an agent names a file on a Windows machine too, and its page asks that machine for it
-        assert console.FILE_NAMED.findall("see `D:\\work\\villa\\plan.pdf`, the folder `D:\\work\\villa` and `~/x/y.md`") == [
-            "D:\\work\\villa\\plan.pdf", "~/x/y.md"]
+        assert console.FILE_NAMED.findall("see `D:\\work\\villa\\plan.pdf`, the folder `D:\\work\\villa`, `~/x/y.md`, "
+                                          "`D:\\plan.pdf` and `\\\\?\\D:\\work\\long\\plan.pdf`") == [
+            "D:\\work\\villa\\plan.pdf", "~/x/y.md", "D:\\plan.pdf", "\\\\?\\D:\\work\\long\\plan.pdf"]
         # the message a job was made for is read by its id, however much was said after it
         t = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
         first = client.post(f"/talk/helper?t={t}", data={"text": "watch this\nAttached: `/files/clip.mp4` (3 MB)"}, headers=fetch).json()["id"]
@@ -10368,7 +10403,11 @@ def test_the_owner_writes_his_cards_on_their_page(site, tmp_path):
         f.write_text(f.read_text(encoding="utf-8").replace("Pays on the 7th.", "Pays whenever."), encoding="utf-8")
         with console.S.pool.connection() as c:
             assert console.unsaved_cards(c) == ["asha-example"] and "asha-example" not in console.saved_cards(c)
-        assert "changed outside this page: not in use" in client.get("/subjects").text
+        seen = client.get("/subjects").text
+        assert "changed outside this page: not in use" in seen
+        assert '<option value="asha-example"' not in seen           # a client whose rules cannot be given is not offered
+        r = client.post("/subjects/save", data={**villa, "title": "Seventh villa", "names": "", "client": "asha-example"})
+        assert r.status_code == 400 and "is not in use" in r.text and "save it first" in r.text
         r = client.post("/subjects/save", data={**new, "name": "asha-example", "title": "Asha Example and family", "notes": "Pays on the 7th."})
         assert r.status_code == 303
         with console.S.pool.connection() as c:
@@ -10508,11 +10547,12 @@ def test_a_file_on_another_machine_is_asked_of_it_and_opens(site, monkeypatch, t
     r = client.get(where5)
     assert "did not answer in ten minutes" in r.text and "refresh" not in r.headers and "Get it from" in r.text
     assert client.get("/file/brought/not-an-id").status_code == 404
-    # a machine that took the request in time and slept on it does not send the file hours later
+    # a machine that took the request in time and answers after its ten minutes is not let to: the page already says
+    # it did not answer, and offers to ask again
     where6 = client.post("/file/bring", data={"path": str(plan), "runner": "runner-t"}).headers["location"]
     w6 = here.call("GET", "/api/files/wanted")["wanted"][0]
     with console.S.pool.connection() as c:
-        c.execute("update file_requests set asked_at = now() - interval '3 hours' where id = %s", (w6["id"],))
+        c.execute("update file_requests set asked_at = now() - interval '11 minutes' where id = %s", (w6["id"],))
     plan.write_text("# The plan\n\nTiles, and now the kitchen.\n", encoding="utf-8")
     with pytest.raises(ApiError) as e:
         bring.answer(here, "runner-t", w6, lines.append)

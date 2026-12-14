@@ -40,6 +40,11 @@ def test_a_card_is_kept_as_a_file_and_read_back_as_it_was_written(data):
     assert (v.folder, v.runner, v.machine(), v.agent, v.client) == ("D:\\work\\example-villa", "runner-laptop", "laptop",
                                                                     "builder", "example-client")
     assert v.names == ["Example villa", "villa job"] and v.notes == "Drawings are in the folder drawings."
+    # what is written is bytes whose fingerprint is known before any read of the file, and only a file that still
+    # carries it is read as the saved card
+    assert subjects.read_saved("example-villa", subjects.sha_of(v)).notes == v.notes
+    assert subjects.read_saved("example-villa", "0" * 64) is None and subjects.read_saved("example-villa", "") is None
+    assert subjects.read_saved("no-such-card", subjects.sha_of(v)) is None
     # a changed card keeps the copy it replaces, and a card set aside is moved, never destroyed
     v.notes = "Drawings are in the folder plans."
     subjects.save(v)
@@ -254,9 +259,12 @@ def test_the_rule_for_what_is_never_served_is_written_once():
     assert served.refused(["work", "api-token.txt"]) == served.NAMED_SECRET
     # a kind of file that holds a key is refused with anything after its extension too (a review of 0.9.97: a copy of
     # a private key, `server.pem.bak`, was served because the extension had to end the name)
+    # (and the first fix let a letter, a digit or a space after it through: `server.pem1`, `KEYS.md.bak`)
     for name in ("server.pem", "server.pem.bak", "site.key.old", "wg0.conf", "wg0.conf~", "wg0.conf.bak", "shadow", "shadow.bak",
-                 "shadow-", "store.p12_old", "vault.kdbx.1", "home.ovpn.txt", "prod.env.local", "x.env", "id_ecdsa", "KEYS.md"):
+                 "shadow-", "store.p12_old", "vault.kdbx.1", "home.ovpn.txt", "prod.env.local", "x.env", "id_ecdsa", "KEYS.md",
+                 "server.pem1", "server.pemold", "server.pem - Copy", "wg0.conf1", "shadow1", "KEYS.md.bak", "x.env1",
+                 "report.keynote", "shadows.png", "tokenizer.py"):
         assert served.refused(["work", name]) == served.NAMED_SECRET, name
     # and what merely looks near is not: refusing costs a rename, but a rule that refuses everything is switched off
-    for name in ("plan.pdf", "keyboard.md", "environment.md", "monkey.txt", "shadows.png", "report.keynote", "site.conf", "pemberton.txt"):
+    for name in ("plan.pdf", "keyboard.md", "environment.md", "monkey.txt", "site.conf", "pemberton.txt", "keys-of-the-city.md"):
         assert served.refused(["work", name]) == "", name

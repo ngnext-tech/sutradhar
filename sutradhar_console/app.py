@@ -458,7 +458,8 @@ ASLEEP_FOR = 3 * 3600          # after that and up to this it is asleep (a lapto
 COLOURS = ("#8a5a2b", "#3d5a80", "#6b4c7a", "#2f6b3d", "#7a6a2b", "#80423d", "#3f6b6b", "#5a5f2b")
 # as app.js links a path in a message: a path on the server, or a file on a Windows machine (its name ends in an
 # extension; a folder is not a file to open), whose page asks that machine for it (0.9.97)
-FILE_NAMED = re.compile(r"`((?:~|/home/[a-z0-9_-]+)/[^\s`\"'<>|]+|[A-Za-z]:[\\/][^`\n]*[\\/][^`\n\\/]+\.[A-Za-z0-9]{1,8})`", re.I)
+FILE_NAMED = re.compile(r"`((?:~|/home/[a-z0-9_-]+)/[^\s`\"'<>|]+"
+                        r"|(?:\\\\\?\\)?[A-Za-z]:[\\/](?:[^`\n]*[\\/])?[^`\n\\/]+\.[A-Za-z0-9]{1,8})`", re.I)
 
 
 def pins_file() -> Path:
@@ -3095,8 +3096,7 @@ def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(o
 # docs/CONSOLE.md, "A file on another machine". He asks a machine for a file from the file's page; its runner sends it
 # to the console's files folder (sutradhar_agent/bring.py), where it opens like any other. One row per request
 # (migration 0030).
-BRING_FOR = 600                 # seconds a request stands: after that nobody is asked to send it any more
-BRING_GRACE = 300               # and how long after that an answer already under way is still taken
+BRING_FOR = 600                 # seconds a request stands: after that nobody is asked for it and no answer is taken
 
 
 def bring_from() -> list[dict]:
@@ -3181,9 +3181,9 @@ def file_request_of(c, who: str, rid: str) -> dict:
         raise HTTPException(404, "no such request of this runner")
     if r["state"] != "asked":
         raise HTTPException(409, "that request is answered already")
-    # over after its ten minutes, with room for an upload that was started inside them: a machine that slept on a
-    # request and woke hours later is not let to send the file then
-    if (dt.datetime.now(dt.timezone.utc) - r["asked_at"]).total_seconds() > BRING_FOR + BRING_GRACE:
+    # over after its ten minutes, for an answer as for the page: a machine that took the request and slept does not
+    # send the file hours later, and the page never says "did not answer" of a request that can still be answered
+    if (dt.datetime.now(dt.timezone.utc) - r["asked_at"]).total_seconds() > BRING_FOR:
         raise HTTPException(409, "that request is over: it was not answered in time")
     return r
 
@@ -4873,7 +4873,7 @@ def api_enqueue(ctx=Depends(signed)):
 # docs/SUBJECTS.md. A request that names a client or a project is marked with its card as it is queued, by plain
 # matching: the agent is then told who that is, where the work lives and his standing rules for it, and the work
 # starts in the card's folder when the agent it goes to is on the machine that folder is on.
-SUBJECT_KEYS = ("subjects", "subjects_placed", "subjects_unplaced")
+SUBJECT_KEYS = ("subjects", "subjects_placed", "subjects_unplaced", "subjects_out")
 
 
 def saved_cards(c) -> dict:
@@ -4881,8 +4881,12 @@ def saved_cards(c) -> dict:
     page (migration 0031). A card written by hand in the data folder, or changed since his Save, is in nobody's
     brief and places no work until he saves it on the page: what a card says is given to agents as his word, and a
     file can be written by anything that can write the folder."""
-    kept = {r["name"]: r["sha256"] for r in c.execute("select name, sha256 from subject_cards where sha256 <> ''").fetchall()}
-    return {n: s for n, s in subjects.all_subjects().items() if kept.get(n) and kept[n] == subjects.fingerprint(n)}
+    out = {}
+    for r in c.execute("select name, sha256 from subject_cards where sha256 <> '' order by name").fetchall():
+        s = subjects.read_saved(r["name"], r["sha256"])       # one read: the bytes compared are the bytes parsed
+        if s is not None:
+            out[s.name] = s
+    return out
 
 
 def unsaved_cards(c) -> list[str]:
@@ -4890,10 +4894,25 @@ def unsaved_cards(c) -> list[str]:
     return sorted(set(subjects.all_subjects()) - set(saved_cards(c)))
 
 
-def accept_card(c, name: str) -> None:
-    """The card's file as it is now is what the owner saved: only his Save on the page, signed in, calls this."""
+def accept_card(c, s) -> None:
+    """This card, as it was written from what the owner typed, is what he saved: only his Save on the page, signed
+    in, calls this. The fingerprint kept is of the card he saved (`subjects.sha_of`), never of the file read back."""
     c.execute("insert into subject_cards (name, sha256) values (%s, %s) on conflict (name) do update "
-              "set sha256 = excluded.sha256, saved_at = now()", (name, subjects.fingerprint(name)))
+              "set sha256 = excluded.sha256, saved_at = now()", (s.name, subjects.sha_of(s)))
+
+
+def cards_out(found: list, cards: dict, text: str = "") -> list[str]:
+    """Cards that bear on a request and are not in use: a file that reads as a card and is not as he saved it (or is
+    not there at all) which the text names, which is the client of a card that is named, or which is a project of a
+    client that is named. Their rules may hold for the work and cannot be given: the agent is told that much."""
+    off = {n: s for n, s in subjects.all_subjects().items() if n not in cards}
+    out = [s.name for s, _ in subjects.match(text, off)] if text and off else []
+    for s in found:
+        if s.client and s.client not in cards:
+            out.append(s.client)
+        if s.kind == "client":
+            out += [p.name for p in off.values() if p.kind == "project" and p.client == s.name]
+    return list(dict.fromkeys(out))[:subjects.NAMED_UP_TO]
 
 
 def name_subjects(c, text: str, payload: dict, pr, ticket: str = "") -> dict:
@@ -4909,9 +4928,17 @@ def name_subjects(c, text: str, payload: dict, pr, ticket: str = "") -> dict:
     except Exception as e:
         print(f"cards: not read for a request ({type(e).__name__}: {e})", flush=True)
         return payload
+    try:
+        out = cards_out([s for s, _ in found], cards, text)
+    except Exception:
+        out = []
+    if out:                             # said to the agent, never passed over: a card that bears on this is not in use
+        payload["subjects_out"] = out
     if not found:
         return payload
     payload["subjects"] = [{"name": s.name, "as": said} for s, said in found]
+    if out:
+        return payload                  # nothing is placed from half of what bears on it: the agent asks
     place, why = subjects.placing([s for s, _ in found], cards)
     if place is None:
         if why:
@@ -4964,11 +4991,14 @@ def subjects_told(c, job: dict) -> dict:
     job was marked with that are not there any more (set aside since, or their file cannot be read)."""
     p = job.get("payload") or {}
     named = [x for x in (p.get("subjects") or []) if isinstance(x, dict) and isinstance(x.get("name"), str)][:subjects.NAMED_UP_TO]
-    if not named:
+    marked_out = [str(x)[:60] for x in (p.get("subjects_out") or []) if isinstance(x, str)][:subjects.NAMED_UP_TO]
+    if not named and not marked_out:
         return {"text": "", "gone": []}
     cards = saved_cards(c)
     found = [(cards[x["name"]], str(x.get("as") or cards[x["name"]].title)[:120]) for x in named if x["name"] in cards]
     gone = [x["name"][:60] for x in named if x["name"] not in cards]
+    # and what bears on it now without being in use: marked so when it was queued (if still so), or so since
+    gone = list(dict.fromkeys(gone + [n for n in marked_out if n not in cards] + cards_out([s for s, _ in found], cards)))
     placed = cards.get(str(p.get("subjects_placed") or ""))
     shown = subjects.with_clients([s for s, _ in found] + ([placed] if placed else []), cards)
     history = {s.name: history_lines(c, s) for s in shown}
@@ -4976,8 +5006,11 @@ def subjects_told(c, job: dict) -> dict:
                          history=history, why_unplaced=str(p.get("subjects_unplaced") or "")[:300], placed=placed)
     if gone:
         text += ("\n\n" if text else "## Who and what this names, from the owner's cards\n\n") + (
-            "A card this request was marked with is not there any more, cannot be read, or was changed outside the "
-            "owner's page since: " + ", ".join(gone) + ". Say so in your answer; `sut subjects` lists the cards there are.")
+            "Not in use, and so not given to you: " + ", ".join(gone) + ". Each is a card that bears on this request (it "
+            "is named in it, or is the client or a project of a card that is) and is not there any more, cannot be read, "
+            "or was written or changed outside the owner's page. Its rules may hold for this work and you do not have "
+            "them. Say so at the top of your answer, and until he has said, do nothing that goes out to that client or "
+            "commits him. `sut subjects` lists the cards in use.")
     return {"text": text, "gone": gone}
 
 
@@ -5058,7 +5091,8 @@ def cards_page(request: Request, problem: str = "", said: str = "", open_: str =
     agents = [{"name": a.name, "machine": short_runner(a.runner)} for a in profiles.all_profiles().values()]
     r = page(request, "subjects.html", cards=rows, unreadable=subjects.unreadable(), problem=problem, said=said, open=open_,
              draft=draft, edited=edited, blank=subjects.as_dict(subjects.Subject(name="")), machines=card_machines(),
-             agents=sorted(agents, key=lambda a: a["name"]), clients=[r for r in rows if r["kind"] == "client"])
+             agents=sorted(agents, key=lambda a: a["name"]),
+             clients=[r for r in rows if r["kind"] == "client" and not r["unsaved"]])    # only a client whose rules can be given
     r.status_code = status
     return r
 
@@ -5106,6 +5140,11 @@ def subjects_save(request: Request, name: str = Form(""), title: str = Form(""),
                   f"Choose an agent of {short_runner(s.runner)}, or nobody in particular.")
     if s.client and (s.client not in cards or cards[s.client].kind != "client"):
         return no("Not saved: the client is not one of your client cards.")
+    with S.pool.connection() as c:
+        in_use = saved_cards(c)
+    if s.client and s.client not in in_use:
+        return no(f"Not saved: the card of the client, {cards[s.client].title}, is not in use: it was changed outside this "
+                  "page. Open it, read it and save it first; its rules cannot be given with this project until then.")
     if s.kind == "project" and not new and subjects.projects_of(cards[s.name], cards):
         return no("Not saved: this card is the client of other cards, so it stays a client.")
     others = subjects.answers_to({k: v for k, v in cards.items() if k != s.name})
@@ -5116,7 +5155,7 @@ def subjects_save(request: Request, name: str = Form(""), title: str = Form(""),
     try:
         subjects.save(s)
         with S.pool.connection() as c:
-            accept_card(c, s.name)          # from here on the file, as it is, is his word
+            accept_card(c, s)               # the card he saved, by its own fingerprint: not the file read back
     except (OSError, ValueError, psycopg.Error) as e:
         return no(f"Not saved: {e}.")
     print(f"cards: {s.name} {'added' if new else 'changed'} by the owner", flush=True)

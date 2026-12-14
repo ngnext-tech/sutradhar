@@ -70,7 +70,7 @@ The console marks the job as it is queued (`name_subjects`). It does so for the 
 More exact than a card, in this order, and each keeps the card's folder from being used:
 1. a folder the owner names in the message itself;
 2. a folder the caller gave with the work;
-3. a folder recorded on the ticket.
+3. a folder recorded on the ticket the work is on, or on a ticket a short reply of his was bound to. The work then starts in that ticket's folder if it is on the agent's machine, else in the agent's own; the agent is still told the card, with the folder it names.
 
 **Only on the machine the folder is on.** A folder is used when the agent the work goes to runs on the card's machine. An agent on another machine is told the card and told plainly that the folder is not on its machine, that it must not look for it or make one, and which agent works where it is. The chief is told the card and stays in its own folder: it hands work on (`docs/CHIEF.md`), and the work it hands to an agent of the card's machine starts in the card's folder.
 
@@ -88,7 +88,9 @@ A card set aside after a job was queued is said to the agent as gone; it is not 
 
 The owner, on the console's page **Clients and projects** (in the menu with Settings), signed in. No agent writes one: what a card says is given to every agent as his word, so only he says it.
 
-**A card counts only as he saved it.** A card is a file, and a file can be written by anything that can write the data folder. So at each Save on the page the console keeps the fingerprint of the file it wrote (migration 0031), and a card is used only while its file still carries that fingerprint. A file written by hand, or changed by any other hand since his Save, is given to no agent, places no work, and is in no lookup; `sut subjects` lists it as not in use, a job that was marked with it is told the card changed, and the page shows it to him as "changed outside this page: not in use". He reads it there and presses Save to accept it. A card he set aside does not come back into use by a file being put back under its name.
+**A card counts only as he saved it.** A card is a file, and a file can be written by anything that can write the data folder. So at each Save on the page the console keeps the fingerprint of the card he saved, worked out from what he typed and not from a read of the file afterwards (migration 0031), and a card is used only while its file still carries that fingerprint. The file is read once each time: the bytes that are compared are the bytes that are used. A file written by hand, or changed by any other hand since his Save, is given to no agent, places no work, and is in no lookup; `sut subjects` lists it as not in use, a job that was marked with it is told the card changed, and the page shows it to him as "changed outside this page: not in use". He reads it there and presses Save to accept it. A card he set aside does not come back into use by a file being put back under its name.
+
+**A card that bears on the work and is not in use is said, never passed over.** When a request names a card that is not in use, or names a project whose client's card is not in use, or names a client one of whose projects is not in use, the job is marked with it (`subjects_out`). The agent is told which card is missing, that its rules may hold for the work and it does not have them, to say so at the top of its answer, and to do nothing that goes out to that client or commits the owner until he has said. No folder is taken from the cards for such work: half of what bears on it is not a place to start from. The page offers only clients whose cards are in use as a project's client, and refuses a project that names one that is not.
 
 The page refuses, with the reason and with what he typed kept in the form:
 

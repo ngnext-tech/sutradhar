@@ -134,26 +134,28 @@ def load(path: Path) -> Subject:
         raise ValueError(f"{path.name}: {e}")
 
 
-def fingerprint(name: str) -> str:
-    """The fingerprint of a card's file as it is on disk now ("" when there is none): what the console compares with
-    the one it kept when the owner saved the card (migration 0031)."""
+def sha_of(s: Subject) -> str:
+    """The fingerprint of a card as it is written to its file: of the very bytes `save` writes for it. The console
+    keeps this, from the card the owner saved and not from a later read of the file (migration 0031): a file changed
+    between the write and a read would otherwise be recorded as what he saved (a fix-check of 0.9.97)."""
     import hashlib
-    f = folder() / f"{name}.md"
-    try:
-        return hashlib.sha256(f.read_bytes()).hexdigest() if NAME.match(name or "") else ""
-    except OSError:
-        return ""
+    return hashlib.sha256(text_of(s).encode("utf-8")).hexdigest()
 
 
-def fingerprint(name: str) -> str:
-    """The fingerprint of a card's file as it is on disk now ("" when there is none): what the console compares with
-    the one it kept when the owner saved the card (migration 0031)."""
+def read_saved(name: str, sha: str) -> Subject | None:
+    """The card of that name if its file is, byte for byte, the one with this fingerprint; else None. The file is
+    read once: the bytes that are compared are the bytes that are parsed, so a file that changes between two reads
+    cannot be checked as one text and used as another."""
     import hashlib
-    f = folder() / f"{name}.md"
+    if not sha or not NAME.match(name or ""):
+        return None
     try:
-        return hashlib.sha256(f.read_bytes()).hexdigest() if NAME.match(name or "") else ""
-    except OSError:
-        return ""
+        data = (folder() / f"{name}.md").read_bytes()
+        if hashlib.sha256(data).hexdigest() != sha:
+            return None
+        return parse(data.decode("utf-8"), name)
+    except (OSError, ValueError):
+        return None
 
 
 def all_subjects() -> dict[str, Subject]:
@@ -270,7 +272,8 @@ def told(found: list[tuple[Subject, str]], cards: dict[str, Subject], here: str 
                      else "- Not named itself: it is the client of a project that is.")
         if s.client:
             c = cards.get(s.client)
-            lines.append(f"- Client: {c.title if c else s.client + ' (no card of that name)'}.")
+            lines.append(f"- Client: {c.title}." if c else f"- Client: {s.client}, whose card is not in use: its notes and "
+                         "rules are not given here (see the end of this part).")
         if s.kind == "client":
             theirs = projects_of(s, cards)
             if theirs:
@@ -328,7 +331,7 @@ def save(s: Subject) -> Path:
             kept = d / "earlier"
             kept.mkdir(parents=True, exist_ok=True)
             (kept / f"{s.name}-{time.strftime('%Y%m%d-%H%M%S')}.md").write_text(f.read_text(encoding="utf-8"), encoding="utf-8")
-        tmp.write_text(text, encoding="utf-8")
+        tmp.write_bytes(text.encode("utf-8"))    # bytes, not text: the fingerprint is of exactly these, on every system
         os.replace(tmp, f)
     finally:
         tmp.unlink(missing_ok=True)

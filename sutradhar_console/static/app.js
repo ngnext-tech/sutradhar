@@ -102,7 +102,7 @@
   // itself, and a press copies the value whole. The agent writes the value and nothing else: what is said of it here
   // comes from the value (a path's own parts, a time's own instant) or from the console (a commit's version and place,
   // asked of the repository it runs from), never from the agent's words, so it cannot say more than is so.
-  var HEXID = /^[0-9a-f]{10,40}$/, WINPATH = /^[A-Za-z]:[\\/][^\n]+$/, ABSPATH = /^(?:~|\/)[^\s`"'<>|]*\/[^\s`"'<>|]+$/;
+  var HEXID = /^[0-9a-f]{10,40}$/, WINPATH = /^(?:\\\\\?\\)?[A-Za-z]:[\\/][^\n]+$/, ABSPATH = /^(?:~|\/)[^\s`"'<>|]*\/[^\s`"'<>|]+$/;
   var ISOTIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/;
   function small(text) { var x = document.createElement("small"); x.textContent = text; return x; }
   function exactChip(full, kind, label) {
@@ -117,7 +117,7 @@
   }
   // A path, said by its own parts: the name, then where it lives ("switch.log in sutradhar, app data").
   function placeWords(path) {
-    var win = /^([A-Za-z]):[\\/](.*)$/.exec(path), segs, base = "";
+    var win = /^(?:\\\\\?\\)?([A-Za-z]):[\\/](.*)$/.exec(path), segs, base = "";
     if (win) {
       segs = win[2].split(/[\\/]+/).filter(Boolean); base = win[1].toUpperCase() + " drive";
       if (/^users$/i.test(segs[0] || "") && segs.length > 2) {
