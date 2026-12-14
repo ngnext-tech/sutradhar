@@ -281,6 +281,22 @@ def test_a_line_is_masked_before_it_is_cut_and_a_title_is_masked_too():
     assert "abcd1234efgh5678" not in hit["title"] and "abcd1234efgh5678" not in hit["line"], hit
     assert hit["title"] == "Rotate access_token=[masked] today"
 
+    class Session:                                                          # a session opened from a result
+        def __init__(self):
+            self.n = 0
+
+        def execute(self, sql, args=()):
+            self.n += 1
+            return self
+
+        def fetchone(self):
+            return {"id": "s1", "tool": "claude", "kind": "main", "folder": "/work", "title": "Rotate access_token=abcd1234efgh5678"}
+
+        def fetchall(self):
+            return []
+
+    assert search.open_chat(Session(), "k1")["title"] == "Rotate access_token=[masked]"
+
 
 def test_the_exact_things_in_a_message_are_found_without_a_model():
     got = intake.exact_things('look at T-0043 and `host_memory_watch.py` in /home/x/data/routines, also "started a session on" for sutra.example.tech from 192.0.2.31')

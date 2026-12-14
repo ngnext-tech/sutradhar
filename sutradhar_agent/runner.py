@@ -1105,7 +1105,7 @@ def ticket_of(job: dict) -> str:
     reply of the owner's was bound to when this is a step he approved for that reply (both set by the console alone).
     0.9.96: a rule he gave for a ticket was read only for a job that carried it, not for work handed on for it."""
     pl = job.get("payload") if isinstance(job.get("payload"), dict) else {}
-    many = pl.get("for_tickets") if isinstance(pl.get("for_tickets"), list) else []
+    many = pl.get("for_tickets") if pl.get("approval") and isinstance(pl.get("for_tickets"), list) else []
     return str(job.get("ticket_id") or pl.get("for_ticket") or (many[0] if len(many) == 1 else "") or "")
 
 
@@ -1751,7 +1751,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         unnoted |= not note_answer(api, me, jid, handed_for, said, uuid.uuid5(uuid.UUID(jid), f"note:{handed_for}"))
     # ... and on the tickets a step was made for (for_tickets: a step he approved for a reply of his bound to them;
     # 0.9.96). Without it the console put only the first 1,500 characters there for the fresh reader.
-    for made_for in (p.get("for_tickets") if isinstance(p.get("for_tickets"), list) else []):
+    for made_for in (p.get("for_tickets") if p.get("approval") and isinstance(p.get("for_tickets"), list) else []):
         if isinstance(made_for, str) and made_for and made_for not in noted and made_for != handed_for:
             noted.add(made_for)
             unnoted |= not note_answer(api, me, jid, made_for, said, uuid.uuid5(uuid.UUID(jid), f"note:{made_for}"))

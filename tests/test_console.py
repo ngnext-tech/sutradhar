@@ -8692,8 +8692,17 @@ def test_a_step_of_handed_work_is_a_step_of_the_ticket_it_was_handed_on_for(site
         # 4. a rule he gave for a ticket is read for work handed on for it
         assert runner.ticket_of({"ticket_id": None, "payload": {"for_ticket": "T-9621"}}) == "T-9621"
         assert runner.ticket_of({"ticket_id": "T-0001", "payload": {"for_ticket": "T-9621"}}) == "T-0001"
-        assert runner.ticket_of({"payload": {"for_tickets": ["T-9623"]}}) == "T-9623"
-        assert runner.ticket_of({"payload": {"for_tickets": ["T-9623", "T-9624"]}}) == "" and runner.ticket_of({}) == ""
+        assert runner.ticket_of({"payload": {"for_tickets": ["T-9623"], "approval": "a1"}}) == "T-9623"
+        assert runner.ticket_of({"payload": {"for_tickets": ["T-9623", "T-9624"], "approval": "a1"}}) == "" and runner.ticket_of({}) == ""
+        # the key is the console's word only on a step he approved: on any other job it is read by nobody (a caller
+        # of the version before could write it, and can while that version's console still runs during an upgrade)
+        assert runner.ticket_of({"payload": {"for_tickets": ["T-9623"]}}) == ""
+        assert console.tickets_of({"kind": "call", "created_by": "helper", "ticket_id": None, "payload": {"for_tickets": ["T-9623"]}}) == []
+        with console.S.pool.connection() as c:
+            _open_ticket(console, "T-9623", "Not this job's")
+            planted = store.enqueue_job(c, "helper", "call", agent="helper", runner="runner-t", payload={"instruction": "x"})
+            c.execute("update jobs set payload = payload || '{\"for_tickets\": [\"T-9623\"]}'::jsonb where id = %s", (planted,))
+            assert not console.work_waiting(c, "T-9623", running=True)
     finally:
         (agents / "chief96a.md").unlink(missing_ok=True)
         _clear_jobs(console)
@@ -8829,6 +8838,63 @@ def test_a_closing_and_an_approval_do_not_cross_and_a_step_is_not_named_away(sit
         _clear_jobs(console)
 
 
+def test_an_approval_takes_the_tickets_lock_before_its_own_row_and_a_waiting_card_stays(site, monkeypatch):
+    """0.9.96, from its fix-check. (1) An approval locked its own row and then the ticket; a closing locks the ticket
+    and then updates the request: pressed in the same moment, each held what the other needed. The approval takes the
+    ticket first, as a closing does. Held here by asking, at the moment the ticket is locked, whether the request's row
+    is still free. (2) A thread drew the thirty newest requests of its agent, whatever their state: one pressed once
+    of two went out of the thread when thirty newer were made."""
+    import psycopg
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+
+    def request(command, job=None):
+        typ, summary, detail = classify("Bash", {"command": command})
+        return helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                        "fingerprint": fingerprint(typ, detail), **({"job": str(job)} if job else {})})["approval"]
+
+    try:
+        _open_ticket(console, "T-9638", "Publish")
+        with console.S.pool.connection() as c:
+            job = _running(c, "owner", "T-9638")
+        aid = request("git push origin rel-9638", job)
+        api.call("POST", f"/api/jobs/{job}/finish", {"state": "done", "result": {"said": "The push waits for him."}})
+        real, seen = console.lock_ticket, []
+
+        def row_free_when_the_ticket_is_locked(c, tid):
+            real(c, tid)
+            if tid == "T-9638":
+                with console.S.pool.connection() as other:
+                    try:
+                        other.execute("select 1 from approvals where id = %s for update nowait", (aid,))
+                        seen.append("free")
+                    except psycopg.errors.LockNotAvailable:
+                        seen.append("held")
+
+        monkeypatch.setattr(console, "lock_ticket", row_free_when_the_ticket_is_locked)
+        client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
+        monkeypatch.setattr(console, "lock_ticket", real)
+        assert seen and set(seen) == {"free"}, seen
+        # (2) pressed once of two, then thirty-one newer requests, each answered
+        with console.S.pool.connection() as c:
+            assert c.execute("select state, confirmations, needed from approvals where id = %s", (aid,)).fetchone() == \
+                {"state": "pending", "confirmations": 1, "needed": 2}
+        for n in range(31):
+            newer = request(f"rm -rf site/old-build-{n}")
+            client.post(f"/approval/{newer}", data={"action": "refuse", "text": "", "treat": ""})
+        with console.S.pool.connection() as c:
+            cards = console.approvals_of(c, "helper")
+        assert str(aid) in [str(r["id"]) for r in cards], "a request still waiting for its second press left the thread"
+        assert len([r for r in cards if r["state"] != "pending"]) == 30
+        assert [r["requested_at"] for r in cards] == sorted(r["requested_at"] for r in cards)
+    finally:
+        with console.S.pool.connection() as c:
+            c.execute("update approvals set state = 'withdrawn', decided_at = now() - interval '2 days' where state = 'pending'")
+        _clear_jobs(console)
+
+
 def test_a_step_of_a_reply_about_two_tickets_follows_each_of_them(site, monkeypatch):
     """0.9.96, from its review of the step made for a reply bound to tickets. A ticket closed before he approves is not
     worked again by the step; closing one of two takes that one off the step, and it is set aside only when none is
@@ -8884,18 +8950,16 @@ def test_a_step_of_a_reply_about_two_tickets_follows_each_of_them(site, monkeypa
         step = approve(aid)
         assert step["payload"]["for_tickets"] == ["T-9635", "T-9636"] and {"ticket:T-9635", "ticket:T-9636"} <= set(step["links"])
         drop("T-9635")
-        with console.S.pool.connection() as c:
-            now = c.execute("select state, payload, links from jobs where id = %s", (step["id"],)).fetchone()
-            assert now["state"] == "queued" and now["payload"]["for_tickets"] == ["T-9636"] and "ticket:T-9635" not in now["links"]
-            said = c.execute("select payload->>'text' as t from events where ticket_id = 'T-9635' and kind = 'ticket.note' "
-                             "and writer = 'console' order by seq desc limit 1").fetchone()["t"]
-            assert "no longer counts for this one" in said and "T-9636" in said, said
-            assert c.execute("select state from approvals where id = %s", (aid,)).fetchone()["state"] == "approved"
-        drop("T-9636")
+        # one approval is one action: it is not cut down to the ticket that is left. The step is set aside whole, its
+        # card says so, and the other ticket is put in his hands with what happened (from the fix-check of 0.9.96: the
+        # step went on for the other ticket with the instruction he had approved for both)
         with console.S.pool.connection() as c:
             assert c.execute("select state from jobs where id = %s", (step["id"],)).fetchone()["state"] == "cancelled"
             a = c.execute("select state, answer from approvals where id = %s", (aid,)).fetchone()
-            assert a["state"] == "withdrawn" and "approved, then set aside: T-9636 was closed" in a["answer"], a
+            assert a["state"] == "withdrawn" and "approved, then set aside: T-9635 was closed" in a["answer"], a
+        assert _status(console, "T-9636") == "waiting-owner"
+        e = _last_change(console, "T-9636")
+        assert "was set aside when T-9635 was closed" in e["note"] and "T-9635" in e["set"]["next_step"], e
         _clear_jobs(console)
         # the runner puts the step's whole answer on the ticket it was made for
         draft = "Email this draft to the customer: Dear team, the figures are attached."
@@ -9374,12 +9438,18 @@ def test_a_ticket_is_not_brought_back_over_an_outcome_still_to_be_written(site, 
         (root / "data" / "agents" / "reviewer.md").write_text(
             '---\nname: reviewer\ntitle: "Checks work"\ncli: claude\nrunner: runner-t\n---\nYou check.\n', encoding="utf-8")
         _open_ticket(console, "T-9630", "Write to the customer")
+        # (the second job is another agent's: with both jobs of one agent the first one's answer was read before
+        # this fix too, since "the job's own agent put the ticket in his hands" was true of it)
+        (root / "data" / "agents" / "mender96.md").write_text(
+            '---\nname: mender96\ntitle: "Mends"\ncli: claude\nrunner: runner-t\n---\nYou mend.\n', encoding="utf-8")
+        mw = signing.create_writer("mender96", with_login=False)
+        store.register_writer(store.default_db(), mw.name, mw.key_id, mw.public_bytes, "agent")
         with console.S.pool.connection() as c:
             first = _running(c, "owner", "T-9630")
-            second = _running(c, "owner", "T-9630")
+            second = _running(c, "owner", "T-9630", agent="mender96")
         fails.add(str(first))
         ends(first, "Email this draft to the customer: Dear team, the figures are attached.")
-        Via(client, remote["helper"]).event("T-9630", "ticket.changed", {
+        Via(client, mw).event("T-9630", "ticket.changed", {
             "set": {"status": "waiting-owner", "waiting_on": "owner"}, "note": "Please check the result.", "job": str(second)})
         ends(second, "Nothing to add from me.")
         fails.clear()
@@ -9404,6 +9474,7 @@ def test_a_ticket_is_not_brought_back_over_an_outcome_still_to_be_written(site, 
     finally:
         fails.clear()
         (root / "data" / "agents" / "reviewer.md").unlink(missing_ok=True)
+        (root / "data" / "agents" / "mender96.md").unlink(missing_ok=True)
         with console.S.pool.connection() as c:
             c.execute("update jobs set result = result - 'outcome_due' where result ? 'outcome_due'")
         _clear_jobs(console)
@@ -9757,8 +9828,17 @@ def test_an_answer_read_on_a_phone(site):
     # a line of his that only looks like the line of a file is left out of the title; what he wrote after it is not
     # (0.9.96: everything after such a line was dropped, and the thread was named "A file you gave")
     manual = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
-    client.post(f"/talk/helper?t={manual}", data={"text": "Attached: `/etc/hosts`\nExplain this example from the manual."})
+    client.post(f"/talk/helper?t={manual}", data={"text": "Attached: `/home/x/files/ab14/a.png` (3 KB)\nExplain this example from the manual."})
     assert '<span id="ttitle">Explain this example from the manual.</span>' in client.get(f"/talk/helper?t={manual}").text
+    # two files and no words: named as a file he gave, not by the second file's line
+    two = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
+    client.post(f"/talk/helper?t={two}", data={"text": "Attached: `/home/x/files/ab15/a.png` (3 KB)\nAttached: `/home/x/files/ab16/b.png` (4 KB)"})
+    assert '<span id="ttitle">A file you gave</span>' in client.get(f"/talk/helper?t={two}").text
+    # a line of his own that names no size is his sentence: the page writes the size with every file it gives
+    typed = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
+    client.post(f"/talk/helper?t={typed}", data={"text": "Attached: `/etc/hosts`"})
+    page = client.get(f"/talk/helper?t={typed}").text
+    assert '<span id="ttitle">A file you gave</span>' not in page and '<span id="ttitle">Attached: ' in page
     # his own sentence that begins with the word is his sentence; a long one with a file after it is cut clean
     for said, title in (("Attached: `false` is the wrong default", "Attached: `false` is the wrong default"),
                         ("Attached: `/etc/hosts` is the example in the manual", "Attached: `/etc/hosts` is the example in the manual"),

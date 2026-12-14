@@ -1272,3 +1272,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the key was read where a ticket's work is counted and where its end is told. It was not read where jobs are connected (the database makes those links from other fields, so the step could run beside other work on the ticket), nor by the runner that puts a job's whole answer on its tickets (so a draft far down a long answer was not on the ticket), nor at upgrade (a job queued before the version could carry the key from any caller). And it copied every ticket of the reply, closed ones included.
 - Wrong model: "the key means the same as the two it stands beside"; each of those two had been taught to five readers over several releases, and the new one to two.
 - Rule: a new field that stands for an existing notion is added by listing every reader of the existing fields (the queries, the database's own functions, the other program that reads the same record) and deciding each one; and a field that becomes the program's own word is cleared from records made before it was.
+
+## 2026-12-14: two locks taken in two orders, and a test that passed without its fix
+
+- Expected: the fix that made an approval and a closing wait for each other cannot itself stall them; and the test written for a fix fails when the fix is taken out.
+- Happened: the approval locked its own request and then the ticket, while a closing locks the ticket and then updates the request: pressed together, each held what the other needed, and the database had to end one. And the test of "the late job's answer is still read" used one agent for both jobs, a case the old code already handled, so it passed with the fix removed.
+- Wrong model: "I added the lock every closing takes"; a lock is safe only in the order the others take it. And "the test passes, so it tests the fix".
+- Rule: when a transaction takes a second lock, write down the order every other holder of both takes them in, and take them in that order; hold it in a test that asks, when the second is taken, whether the first is still free. A test for a fix is run once with the fix taken out before it is trusted.

@@ -263,7 +263,7 @@ def open_chat(c, key: str, around: int = 6, session: str = "") -> dict:
         "select m.key, m.at, m.role, m.said, m.command, m.output, m.origin, o.n from o join mem_messages m on m.key = o.key "
         "where o.n between (select n from o where key = %s) - %s and (select n from o where key = %s) + %s order by o.n",
         (s["id"], key, around, key, around)).fetchall()
-    return {"session": s["id"], "tool": s["tool"], "kind": s["kind"], "folder": s["folder"], "title": s["title"],
+    return {"session": s["id"], "tool": s["tool"], "kind": s["kind"], "folder": s["folder"], "title": mask(s["title"] or ""),
             "messages": [{"key": r["key"], "at": when(r["at"]), "who": r["role"], "hit": r["key"] == key,
                           "said": mask(r["said"]), "command": mask(r["command"]), "output": mask(r["output"]),
                           "note": "from the corpus, not an original transcript" if r["origin"] == "corpus" else ""} for r in rows]}

@@ -140,6 +140,7 @@ def test_a_program_that_only_reads_writes_a_file_when_told_where():
                 f"uniq notes.md {RULES}",                                   # uniq's second file is its output
                 f"sort notes.md | uniq - {RULES}",                          # "-" is its input; the next word is written
                 f"sort notes.md | uniq -c - {RULES}",
+                f"uniq -- -notes.md {RULES}",                               # after "--" a word with a dash is a file
                 f"tree -o {RULES}",
                 f"less -o {RULES} notes.md",
                 f"git diff --output={RULES}",
