@@ -7535,6 +7535,42 @@ def test_work_held_under_its_model_for_an_account_wide_limit_starts_when_the_acc
     assert due[str(jobs[0])] is True and due[str(jobs[1])] is False, due     # Opus's job starts; Fable's waits for Fable
 
 
+def test_jobs_made_in_one_instant_are_handed_out_in_the_order_they_were_made(site):
+    """0.9.96, migration 0029. Jobs made in one transaction carry the same time, and between them the queue's order was
+    whatever the database returned: the test above failed now and then for it. Each job carries a number that only
+    grows; it decides between equal times, in the order of the queue and where a job waits for an older connected one."""
+    client, console, remote, _ = site
+    api = Via(client, remote["runner-t"])
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        made = [store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": str(n)})
+                for n in range(4)]
+        rows = c.execute("select id, created_at, seq from jobs where id = any(%s) order by seq", (made,)).fetchall()
+    assert len({r["created_at"] for r in rows}) == 1                       # one instant
+    assert [r["id"] for r in rows] == made                                 # numbered in the order they were made
+    # the number decides, not the place a row happens to lie in: with the numbers turned round, so is the order
+    with console.S.pool.connection() as c:
+        top = c.execute("select max(seq) as n from jobs").fetchone()["n"]
+        for n, jid in enumerate(made):
+            c.execute("update jobs set seq = %s where id = %s", (top + len(made) - n, jid))
+    got = []
+    for _ in made:
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        got.append(job["id"])
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where id = %s", (job["id"],))
+    assert got == [str(j) for j in reversed(made)]
+    # two connected jobs of one instant (one ticket): the one made first runs, the other waits for it
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-9961", "ticket.created", {"fields": dict(FIELDS, id="T-9961", title="Two asks at once")})
+        pair = [store.enqueue_job(c, "owner", "call", agent=a, ticket="T-9961", runner="runner-t", payload={"instruction": "x"})
+                for a in ("helper", "reviewer")]
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(pair[0])
+    assert api.call("POST", "/api/jobs/claim")["job"] is None
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = any(%s)", (pair,))
+
+
 def test_his_answer_is_never_dropped_by_a_closing_or_asked_again(site):
     """0.9.88. On 13 Dec 2026 a run closed the ticket while his "Keep both" waited, and
     the console cancelled it unread; a later run then put the closed ticket back in his hands with an overtaken

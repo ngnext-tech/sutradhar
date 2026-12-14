@@ -15,5 +15,9 @@ def no_real_proof_run(monkeypatch):
     # runs out (as it must in the CLI's hook, where the process ends at once anyway). Left at 22 seconds, it ended the
     # test run itself, unsaid, once the suite ran longer than that after such a test. A test of the limit sets its own.
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_GATE_LIMIT", "3600")
+    # The suite may itself be run by a job (a builder agent running the tests): what that job's environment says of
+    # the job, its run and its thread is not the tests' (two tests failed inside a job, and passed outside one).
+    for name in ("NG_NEXT_SUTRADHAR_JOB", "NG_NEXT_SUTRADHAR_RUN", "NG_NEXT_SUTRADHAR_THREAD"):
+        monkeypatch.delenv(name, raising=False)
     runner.HELPER_SAID["why"] = None
     monkeypatch.setattr(runner, "PLACE_TOGETHER", False)      # one test client is not shared between threads
