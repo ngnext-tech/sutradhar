@@ -168,7 +168,7 @@ The console opens a file that is on the server. An answer often names one that i
 1. His press makes one request: which runner, which path. The same file asked of the same machine again while a request stands is the same request.
 2. That machine's runner looks for requests every four seconds, on a thread of its own, so a runner whose places are all taken still answers.
 3. The runner decides, by its own rules, whether the file is sent. It sends it in one signed upload into the console's files folder, where a file an agent attaches goes too; or it answers with the reason.
-4. A request not answered in ten minutes is over. No runner is asked for it any more, and none keeps an order to send a file later.
+4. A request not answered in ten minutes is over. No runner is asked for it any more, and none keeps an order to send a file later: an answer is taken for five minutes more, for an upload that was started in time, and refused after that, so a machine that slept on a request does not send the file hours later.
 
 **What a machine sends, and never sends.** The console's asking is not enough: a path is text on a page, and an agent can write a page. Each runner applies its own rules to its own files.
 

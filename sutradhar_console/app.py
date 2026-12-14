@@ -2935,7 +2935,8 @@ def api_lookup(q: str, ctx=Depends(signed)):
     words = list(dict.fromkeys(w for w in _re.findall(r"[a-z0-9][a-z0-9.@_-]{3,}", q.lower()) if w not in STOP_WORDS))[:10]
     # the owner's cards the words name come first: who that is and where the work lives (0.9.97, docs/SUBJECTS.md).
     # Matched on what was asked as written, so a name of two short words is found too.
-    cards = subjects.all_subjects()
+    with S.pool.connection() as c:
+        cards = saved_cards(c)
     named = [{**subjects.as_dict(s), "as": said} for s, said in subjects.match(q, cards)]
     if not words:
         return {"words": [], "tickets": [], "said": [], "rules": [], "subjects": named}
@@ -3022,7 +3023,10 @@ def search_page(request: Request, q: str = "", where: str = "all", digests: int 
     else:
         with S.pool.connection() as c:
             held = c.execute("select count(*) as n, max(at) as newest from mem_messages").fetchone()
-    named = [{**subjects.as_dict(x), "as": said} for x, said in subjects.match(q)] if q.strip() else []
+    named = []
+    if q.strip():
+        with S.pool.connection() as c:
+            named = [{**subjects.as_dict(x), "as": said} for x, said in subjects.match(q, saved_cards(c))]
     return page(request, "search.html", q=q, where=where, digests=digests, res=res, held=held, named=named)
 
 
@@ -3057,11 +3061,11 @@ def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(o
         # Not a file the server has, or serves. If its path could be a file on another machine, that machine can be
         # asked for it (0.9.97): the page offers each, and the machine decides by its own rules whether it is sent.
         try:
-            offer = bring_from() if files.elsewhere(path) else []
+            asked = bool(files.elsewhere(path))
         except ValueError:
-            offer = []
+            asked = False                   # a path nobody is asked for: never served by its name, or not a full path
         return page(request, "file.html", fname=path.replace(chr(92), "/").rsplit("/", 1)[-1] or "file", path=path,
-                    problem=str(e), offer=offer, not_here=bool(offer) and files.not_here(path))
+                    problem=str(e), offer=bring_from() if asked else [], not_here=asked and files.not_here(path))
     if raw or not files.is_text(f):
         # Shown in the page only when it is a kind that cannot carry a script: a picture of one of these kinds, sound,
         # video, a PDF. An SVG is a document that can; shown in place it would run with his sign-in, whoever made
@@ -3090,6 +3094,7 @@ def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(o
 # to the console's files folder (sutradhar_agent/bring.py), where it opens like any other. One row per request
 # (migration 0030).
 BRING_FOR = 600                 # seconds a request stands: after that nobody is asked to send it any more
+BRING_GRACE = 300               # and how long after that an answer already under way is still taken
 
 
 def bring_from() -> list[dict]:
@@ -3174,6 +3179,10 @@ def file_request_of(c, who: str, rid: str) -> dict:
         raise HTTPException(404, "no such request of this runner")
     if r["state"] != "asked":
         raise HTTPException(409, "that request is answered already")
+    # over after its ten minutes, with room for an upload that was started inside them: a machine that slept on a
+    # request and woke hours later is not let to send the file then
+    if (dt.datetime.now(dt.timezone.utc) - r["asked_at"]).total_seconds() > BRING_FOR + BRING_GRACE:
+        raise HTTPException(409, "that request is over: it was not answered in time")
     return r
 
 
@@ -4857,6 +4866,26 @@ def api_enqueue(ctx=Depends(signed)):
 SUBJECT_KEYS = ("subjects", "subjects_placed", "subjects_unplaced")
 
 
+def saved_cards(c) -> dict:
+    """The cards that count: each file that reads as a card and is, byte for byte, what the owner last saved on the
+    page (migration 0031). A card written by hand in the data folder, or changed since his Save, is in nobody's
+    brief and places no work until he saves it on the page: what a card says is given to agents as his word, and a
+    file can be written by anything that can write the folder."""
+    kept = {r["name"]: r["sha256"] for r in c.execute("select name, sha256 from subject_cards where sha256 <> ''").fetchall()}
+    return {n: s for n, s in subjects.all_subjects().items() if kept.get(n) and kept[n] == subjects.fingerprint(n)}
+
+
+def unsaved_cards(c) -> list[str]:
+    """Card files that read as cards and are not what he saved: shown to him on the page, used nowhere."""
+    return sorted(set(subjects.all_subjects()) - set(saved_cards(c)))
+
+
+def accept_card(c, name: str) -> None:
+    """The card's file as it is now is what the owner saved: only his Save on the page, signed in, calls this."""
+    c.execute("insert into subject_cards (name, sha256) values (%s, %s) on conflict (name) do update "
+              "set sha256 = excluded.sha256, saved_at = now()", (name, subjects.fingerprint(name)))
+
+
 def name_subjects(c, text: str, payload: dict, pr, ticket: str = "") -> dict:
     """The payload of a job being queued, with the cards its request names (`subjects`, each with the words it was
     named by) and, where the cards give one place and nothing more exact does, the folder the work starts in. More
@@ -4864,7 +4893,7 @@ def name_subjects(c, text: str, payload: dict, pr, ticket: str = "") -> dict:
     is told the cards and stays in its own folder: it hands work on. A broken card folder never stops a message."""
     payload = {k: v for k, v in payload.items() if k not in SUBJECT_KEYS}
     try:
-        cards = subjects.all_subjects()
+        cards = saved_cards(c)
         found = subjects.match(text, cards) if cards else []
     except Exception as e:
         print(f"cards: not read for a request ({type(e).__name__}: {e})", flush=True)
@@ -4925,7 +4954,7 @@ def subjects_told(c, job: dict) -> dict:
     named = [x for x in (p.get("subjects") or []) if isinstance(x, dict) and isinstance(x.get("name"), str)][:subjects.NAMED_UP_TO]
     if not named:
         return {"text": "", "gone": []}
-    cards = subjects.all_subjects()
+    cards = saved_cards(c)
     found = [(cards[x["name"]], str(x.get("as") or cards[x["name"]].title)[:120]) for x in named if x["name"] in cards]
     gone = [x["name"][:60] for x in named if x["name"] not in cards]
     placed = cards.get(str(p.get("subjects_placed") or ""))
@@ -4935,8 +4964,8 @@ def subjects_told(c, job: dict) -> dict:
                          history=history, why_unplaced=str(p.get("subjects_unplaced") or "")[:300], placed=placed)
     if gone:
         text += ("\n\n" if text else "## Who and what this names, from the owner's cards\n\n") + (
-            "A card this request was marked with is not there any more, or its file cannot be read: "
-            + ", ".join(gone) + ". Say so in your answer; `sut subjects` lists the cards there are.")
+            "A card this request was marked with is not there any more, cannot be read, or was changed outside the "
+            "owner's page since: " + ", ".join(gone) + ". Say so in your answer; `sut subjects` lists the cards there are.")
     return {"text": text, "gone": gone}
 
 
@@ -4944,19 +4973,21 @@ def subjects_told(c, job: dict) -> dict:
 def api_subjects(q: str = "", name: str = "", ctx=Depends(signed)):
     """The owner's cards for his clients and projects (docs/SUBJECTS.md): all of them, the ones a text names (`q`),
     or one by its name; and the files that cannot be used, each with the reason."""
-    cards = subjects.all_subjects()
-    if name:
-        s = cards.get(name.strip().lower())
-        if not s:
-            bad = subjects.unreadable().get(f"{name.strip().lower()}.md")
-            raise HTTPException(404, f"that card cannot be used: {bad}" if bad else
-                                "no card of that name; there are: " + (", ".join(sorted(cards)) or "none"))
-        with S.pool.connection() as c:
+    with S.pool.connection() as c:
+        cards, unsaved = saved_cards(c), unsaved_cards(c)
+        if name:
+            s = cards.get(name.strip().lower())
+            if not s:
+                bad = subjects.unreadable().get(f"{name.strip().lower()}.md")
+                raise HTTPException(404, f"that card cannot be used: {bad}" if bad else
+                                    "that card was written or changed outside the owner's page; it is used once he has "
+                                    "saved it there" if name.strip().lower() in unsaved else
+                                    "no card of that name; there are: " + (", ".join(sorted(cards)) or "none"))
             return {"subjects": [{**subjects.as_dict(s), "history": history_lines(c, s),
-                                  "projects": [p.name for p in subjects.projects_of(s, cards)]}], "unreadable": {}}
+                                  "projects": [p.name for p in subjects.projects_of(s, cards)]}], "unreadable": {}, "unsaved": []}
     rows = [{**subjects.as_dict(s), "as": said} for s, said in subjects.match(q, cards)] if q.strip() else \
         [subjects.as_dict(s) for s in cards.values()]
-    return {"subjects": rows, "unreadable": subjects.unreadable()}
+    return {"subjects": rows, "unreadable": subjects.unreadable(), "unsaved": unsaved}
 
 
 @app.get("/api/subjects/told")
@@ -5011,6 +5042,9 @@ def cards_page(request: Request, problem: str = "", said: str = "", open_: str =
     cards = subjects.all_subjects()
     with S.pool.connection() as c:
         rows = cards_view(c, cards)
+        outside = set(unsaved_cards(c))
+    for r in rows:
+        r["unsaved"] = r["name"] in outside
     agents = [{"name": a.name, "machine": short_runner(a.runner)} for a in profiles.all_profiles().values()]
     r = page(request, "subjects.html", cards=rows, unreadable=subjects.unreadable(), problem=problem, said=said, open=open_,
              draft=draft, edited=edited, blank=subjects.as_dict(subjects.Subject(name="")), machines=card_machines(),
@@ -5071,7 +5105,9 @@ def subjects_save(request: Request, name: str = Form(""), title: str = Form(""),
                       "One message would then name both; give this one other words.")
     try:
         subjects.save(s)
-    except (OSError, ValueError) as e:
+        with S.pool.connection() as c:
+            accept_card(c, s.name)          # from here on the file, as it is, is his word
+    except (OSError, ValueError, psycopg.Error) as e:
         return no(f"Not saved: {e}.")
     print(f"cards: {s.name} {'added' if new else 'changed'} by the owner", flush=True)
     return RedirectResponse(f"/subjects?saved={s.name}#card-{s.name}", status_code=303)
@@ -5089,7 +5125,9 @@ def subjects_aside(request: Request, name: str, _: str = Depends(owner)):
                                            + ", ".join(p.title for p in theirs) + ". Change those first.", open_=name, status=400)
     try:
         subjects.set_aside(name)
-    except (OSError, ValueError) as e:
+        with S.pool.connection() as c:      # a file put back under that name later is not his word until he saves it
+            c.execute("update subject_cards set sha256 = '', saved_at = now() where name = %s", (name,))
+    except (OSError, ValueError, psycopg.Error) as e:
         return cards_page(request, problem=f"Not set aside: {e}.", open_=name, status=400)
     print(f"cards: {name} set aside by the owner", flush=True)
     return RedirectResponse("/subjects?aside=1", status_code=303)

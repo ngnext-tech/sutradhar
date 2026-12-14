@@ -43,8 +43,9 @@
 <h2>{{ word }}</h2>
 {% for s in rows %}
 <details class="setcard subj" id="card-{{ s.name }}"{{ " open" if open == s.name }}>
-  <summary><b>{{ s.title }}</b>
+  <summary><b>{{ s.title }}</b>{% if s.unsaved %} <span class="pending">changed outside this page: not in use</span>{% endif %}
     <span class="sub">{% if s.client_title %}for {{ s.client_title }}{% endif %}{% if s.folder %}{{ " · " if s.client_title }}in <code>{{ s.folder }}</code>{% if s.machine %} on {{ s.machine }}{% endif %}{% endif %}{% if s.agent %}{{ " · " if s.client_title or s.folder }}{{ s.agent }}{% endif %}{% if s.projects %}{{ " · " if s.folder or s.agent }}{{ s.projects | length }} project{{ "" if s.projects | length == 1 else "s" }}{% endif %}</span></summary>
+  {% if s.unsaved %}<p class="help pending">This card's file was written or changed outside this page. Agents are not given it, and it places no work, until you have read it here and pressed Save.</p>{% endif %}
   {{ form(edited if edited and edited.name == s.name else s, false) }}
   {% if s.sessions %}<p class="help">Latest sessions in its folder:{% for r in s.sessions %} <span class="sess">{{ r.day }}, {{ r.tool }}: {{ r.title }}</span>{{ ";" if not loop.last }}{% endfor %}</p>{% endif %}
 </details>

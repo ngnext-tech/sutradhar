@@ -2,7 +2,8 @@
 
 Status: built in 0.9.97. Code:
 - `sutradhar_agent/subjects.py` (a card's format, what makes one unusable, how a request names one, where the work is placed, what the agent is told);
-- `sutradhar_console/app.py` (`name_subjects`, `subjects_told`, `api_subjects`, the page `Clients and projects`);
+- `sutradhar_console/app.py` (`name_subjects`, `subjects_told`, `saved_cards`, `api_subjects`, the page `Clients and projects`);
+- `db/migrations/0031_a_card_is_his_word_as_he_saved_it.sql` (the fingerprint of each card as the owner saved it);
 - `sutradhar_agent/runner.py` (`subjects_part`: the agent is told the cards as its work starts);
 - `sutradhar_agent/cli.py` (`sut subjects`, `sut subject NAME`, and the cards in `sut lookup`).
 
@@ -50,7 +51,7 @@ A card says something: it has notes, a folder, or an agent. A file that cannot b
 
 ## How a request finds a card
 
-A card is named when its title or one of its names stands in the request **as whole words**: not inside a longer word or number, with any spacing between its words, in any case. "the EXAMPLE villa" names the card above; "Example villas" does not. A name of fewer than three characters is never matched. The file's own name is not matched.
+A card is named when its title or one of its names stands in the request **as whole words**: not inside a longer word or number (letters and digits of any alphabet count), with any spacing between its words, in any case. "the EXAMPLE villa" names the card above; "Example villas" does not. A name of fewer than three characters is never matched. The file's own name is not matched.
 
 When several of a card's names stand in the request, the longest is the one it is said to be named by. A request is given at most six cards.
 
@@ -85,7 +86,11 @@ A card set aside after a job was queued is said to the agent as gone; it is not 
 
 ## Who writes a card
 
-The owner, on the console's page **Clients and projects** (in the menu with Settings), signed in. No agent writes one: what a card says is given to every agent as his word, so only he says it. The page refuses, with the reason and with what he typed kept in the form:
+The owner, on the console's page **Clients and projects** (in the menu with Settings), signed in. No agent writes one: what a card says is given to every agent as his word, so only he says it.
+
+**A card counts only as he saved it.** A card is a file, and a file can be written by anything that can write the data folder. So at each Save on the page the console keeps the fingerprint of the file it wrote (migration 0031), and a card is used only while its file still carries that fingerprint. A file written by hand, or changed by any other hand since his Save, is given to no agent, places no work, and is in no lookup; `sut subjects` lists it as not in use, a job that was marked with it is told the card changed, and the page shows it to him as "changed outside this page: not in use". He reads it there and presses Save to accept it. A card he set aside does not come back into use by a file being put back under its name.
+
+The page refuses, with the reason and with what he typed kept in the form:
 
 - a machine that is not one of his, or an agent that does not exist;
 - an agent that works on another machine than the folder's;
@@ -95,12 +100,13 @@ The owner, on the console's page **Clients and projects** (in the menu with Sett
 
 A change keeps the copy it replaces in `subjects/earlier/`, with the time in its name. "Set aside" takes a card out of use by moving its file to `subjects/removed/`; nothing is destroyed. A new card's file name is made from its title and does not change when the title does.
 
-The files can also be written by hand in the data folder; the same rules are read when they load.
+A file written by hand in the data folder is read by the same rules, shown on the page, and comes into use at his Save there.
 
 ## Limits
 
 - A card is found only by its words. A request that describes a client without naming them ("the tile people") finds nothing, and the folder is then chosen as before, from what the owner names, the ticket, and past sessions (`docs/INTAKE.md`).
-- Matching does not know grammar: a card named "Example" is found in every sentence with that word. The owner chooses names that are his; the page does not judge them.
+- Matching does not know grammar: a card named "Example" is found in every sentence with that word. The owner chooses names that are his; the page does not judge them. In a script that joins marks to its letters, a name may be found at the start of a longer word.
+- The fingerprint says a card is as he saved it on the page; it does not say who was at the page. Anything that can write the console's own database can accept a card, as it can do everything else there (`docs/state/NOW.md`, "Known limits", Security).
 - One folder and one machine per card. Work that lives on two machines has a card for each, or one card and the folder map (`docs/THREADS.md`).
 - The cards are read from the server's data folder. A machine that keeps a working copy does not mirror them: its runner asks the console.
 - The usual agent is told, not enforced: the owner's message goes to the agent he sent it to.

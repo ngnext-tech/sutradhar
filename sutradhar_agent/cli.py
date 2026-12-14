@@ -662,7 +662,9 @@ def main() -> int:
                 show_subject(g)
             for name, why in sorted(got["unreadable"].items()):
                 print(f"{name:<16} cannot be used: {why}")
-            if not got["subjects"] and not got["unreadable"]:
+            for name in got.get("unsaved") or []:
+                print(f"{name:<16} not in use: written or changed outside the owner's page; used once he saves it there")
+            if not got["subjects"] and not got["unreadable"] and not got.get("unsaved"):
                 print("no cards yet: the owner writes them on the console's page Clients and projects (docs/SUBJECTS.md)")
         elif a.cmd == "subject":
             show_subject(api.call("GET", "/api/subjects?name=" + urllib.parse.quote(a.name))["subjects"][0], whole=True)

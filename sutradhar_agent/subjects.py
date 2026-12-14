@@ -134,6 +134,28 @@ def load(path: Path) -> Subject:
         raise ValueError(f"{path.name}: {e}")
 
 
+def fingerprint(name: str) -> str:
+    """The fingerprint of a card's file as it is on disk now ("" when there is none): what the console compares with
+    the one it kept when the owner saved the card (migration 0031)."""
+    import hashlib
+    f = folder() / f"{name}.md"
+    try:
+        return hashlib.sha256(f.read_bytes()).hexdigest() if NAME.match(name or "") else ""
+    except OSError:
+        return ""
+
+
+def fingerprint(name: str) -> str:
+    """The fingerprint of a card's file as it is on disk now ("" when there is none): what the console compares with
+    the one it kept when the owner saved the card (migration 0031)."""
+    import hashlib
+    f = folder() / f"{name}.md"
+    try:
+        return hashlib.sha256(f.read_bytes()).hexdigest() if NAME.match(name or "") else ""
+    except OSError:
+        return ""
+
+
 def all_subjects() -> dict[str, Subject]:
     out = {}
     d = folder()
@@ -166,7 +188,7 @@ def _stands_in(name: str, text: str) -> bool:
     words = [re.escape(w) for w in _plain(name).split()]
     if not words:
         return False
-    return re.search(r"(?<![a-z0-9])" + r"\s+".join(words) + r"(?![a-z0-9])", text.lower()) is not None
+    return re.search(r"(?<!\w)" + r"\s+".join(words) + r"(?!\w)", text.lower()) is not None
 
 
 def match(text: str, cards: dict[str, Subject] | None = None) -> list[tuple[Subject, str]]:

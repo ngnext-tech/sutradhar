@@ -88,6 +88,10 @@ def test_a_request_names_a_card_by_whole_words_and_nothing_else():
     assert found("example-villa") == []         # its words stand with spaces between them, as he writes them
     assert found("(Example villa), and more") == [("example-villa", "Example villa")]      # marks around it do not hide it
     assert found("") == [] and found("nothing of his") == []
+    # letters of any script are letters: a name is not found inside a longer word written in another alphabet
+    cards["example-shop"].names = ["\u0915\u093e\u092e \u0918\u0930", "caf\u00e9"]
+    assert found("\u0915\u093e\u092e \u0918\u0930 \u0915\u093e \u0928\u0915\u094d\u0936\u093e") == [("example-shop", "\u0915\u093e\u092e \u0918\u0930")]
+    assert found("the caf\u00e9s reopened") == [] and found("At the CAF\u00c9.") == [("example-shop", "caf\u00e9")]
     # a name too short to mean anything is never matched, even if a file carries it
     cards["example-shop"].names = ["sh"]
     assert found("sh") == []
