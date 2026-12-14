@@ -456,7 +456,9 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
 AWAKE_FOR = 30                 # seconds since a runner last asked for work: it is awake (they ask every few seconds)
 ASLEEP_FOR = 3 * 3600          # after that and up to this it is asleep (a laptop closed); after this, down
 COLOURS = ("#8a5a2b", "#3d5a80", "#6b4c7a", "#2f6b3d", "#7a6a2b", "#80423d", "#3f6b6b", "#5a5f2b")
-FILE_NAMED = re.compile(r"`((?:~|/home/[a-z0-9_-]+)/[^\s`\"'<>|]+)`", re.I)      # as app.js links a path in a message
+# as app.js links a path in a message: a path on the server, or a file on a Windows machine (its name ends in an
+# extension; a folder is not a file to open), whose page asks that machine for it (0.9.97)
+FILE_NAMED = re.compile(r"`((?:~|/home/[a-z0-9_-]+)/[^\s`\"'<>|]+|[A-Za-z]:[\\/][^`\n]*[\\/][^`\n\\/]+\.[A-Za-z0-9]{1,8})`", re.I)
 
 
 def pins_file() -> Path:
@@ -2337,7 +2339,7 @@ def agent_panel(c: psycopg.Connection, pr) -> dict:
         for path in FILE_NAMED.findall(r["body"] or ""):
             if path not in seen and len(named) < 20:
                 seen.add(path)
-                named.append({"path": path, "name": path.rstrip("/").rsplit("/", 1)[-1], "at": r["recorded_at"]})
+                named.append({"path": path, "name": path.replace(chr(92), "/").rstrip("/").rsplit("/", 1)[-1], "at": r["recorded_at"]})
     # What the sidebar's number on this agent counts, so the number is explained where he clicks: the tickets it put in
     # his hands (as the sidebar decides) and its requests for approval.
     waits = [{"href": f"/ticket/{r['id']}", "what": r["title"], "id": r["id"], "at": r["updated_at"]} for r in c.execute(
@@ -3277,9 +3279,17 @@ async def api_file_attach(request: Request, name: str = ""):
 
 
 @app.get("/api/threads")
-def api_thread(thread: str, limit: int = 12, ctx=Depends(signed)):
+def api_thread(thread: str, limit: int = 12, message: str = "", ctx=Depends(signed)):
+    """The newest messages of a thread, oldest first; or, with `message`, that one message of it whole, however much
+    was said after it (0.9.97: what a job needs is read from the message it was made for, not from a cut list)."""
     with S.pool.connection() as c:
-        msgs = thread_messages(c, thread, limit=max(1, min(limit, 100)))
+        if message:
+            if not UUID_TEXT.fullmatch(message):
+                raise HTTPException(400, "message must be a message's id")
+            msgs = c.execute("select id, sender, recipient, body, at from messages where thread = %s and id = %s",
+                             (thread, message)).fetchall()
+        else:
+            msgs = thread_messages(c, thread, limit=max(1, min(limit, 100)))
     return {"messages": [{"id": str(m["id"]), "sender": m["sender"], "recipient": m["recipient"],
                           "text": m["body"], "at": m["at"].isoformat()} for m in msgs]}
 
@@ -5168,13 +5178,21 @@ def api_draft(ctx=Depends(signed)):
     if not t or t["status"] in ("done", "dropped"):
         raise HTTPException(400, "a draft needs an open ticket (--ticket): the draft and its check are written on it")
     mark = {"platform": pf.name}
-    jobs = []
+    jobs, made = [], []
     for step, tool, model, brief in (("draft", pf.draft, pf.draft_model, platforms.draft_brief(pf, about, tid)),
                                      ("check", pf.check, pf.check_model, platforms.check_brief(pf, tid))):
         payload = {"instruction": brief, "reply_thread": f"agent/{pr.name}", "cli": tool,
-                   **({"model": model} if model else {}), "draft": {**mark, "step": step, **({"of": jobs[0]} if jobs else {})}}
-        # one transaction each: the check is the younger job, so it starts only when the draft has ended
-        with S.pool.connection() as c:
+                   **({"model": model} if model else {}), "draft": {**mark, "step": step}}
+        made.append(payload)
+    # Both in one transaction, the draft first: the check is the later job by its number (migration 0029), so it
+    # starts only when the draft has ended, and a draft is never left queued with no check behind it (a review of
+    # 0.9.97: with a transaction each, a failure between them left a draft that nothing would check).
+    with S.pool.connection() as c:
+        for payload in made:
+            if jobs:
+                payload["draft"]["of"] = jobs[0]
+            # the cards the subject names are told to the drafter and to the checker (docs/SUBJECTS.md)
+            payload = name_subjects(c, about, payload, pr, tid)
             jobs.append(str(store.enqueue_job(c, who, "call", agent=pr.name, ticket=tid, runner=pr.runner or None,
                                               payload=payload)))
     return {"draft": jobs[0], "check": jobs[1], "agent": pr.name, "platform": pf.name,

@@ -61,7 +61,7 @@ No model takes part. Matching is in `subjects.match`, and its test lists what is
 
 ## What happens when work names a card
 
-The console marks the job as it is queued (`name_subjects`). It does so for the owner's message to an agent, for work an agent calls (`sut call`), and for work the chief hands on. The mark is the console's alone: a caller that sets it on its own job is refused.
+The console marks the job as it is queued (`name_subjects`). It does so for the owner's message to an agent, for work an agent calls (`sut call`), for work the chief hands on, and for the two jobs of a draft for a platform (`sut draft`: the drafter and the checker are both told the card its subject names). The mark is the console's alone: a caller that sets it on its own job is refused.
 
 **The agent is told the card before it starts.** As the job starts, the runner asks the console what the cards say now (`/api/subjects/told`) and puts it in what the agent reads, under "Who and what this names, from the owner's cards": who that is, the words it was named by, its client, where the work lives and on which machine, who usually does it, and the owner's notes and rules, which hold for the work as his standing rules do. A project brings its client's card with it. A continued turn of a thread is told again: a rule given once is not a rule for every later turn. If the console cannot be asked, the agent is told to read the card itself (`sut subject NAME`) before anything else; it is never started without a word.
 

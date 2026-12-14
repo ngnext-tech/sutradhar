@@ -665,6 +665,8 @@ def test_the_runner_moves_work_only_to_a_maker_on_record_as_able_to_run_here_and
             if path.startswith("/api/tickets/"):
                 return {"fields": {"lane": "engineering"}}
             if path.startswith("/api/threads"):
+                # asked for by its id, never read from the newest few of the thread (a review of 0.9.97)
+                assert path == "/api/threads?thread=agent/helper&message=m1", path
                 return {"messages": [{"id": "m1", "text": "see this\nAttached: `/files/a.mov` (1 MB)"}]}
             raise AssertionError(path)
 

@@ -10081,13 +10081,16 @@ def test_a_draft_for_a_platform_is_two_connected_jobs_and_posts_nothing(site):
         j = r.json()
         assert (j["agent"], j["drafts"], j["checks"]) == ("helper", "grok", "claude opus")
         with console.S.pool.connection() as c:
-            rows = {str(x["id"]): x for x in c.execute("select id, kind, agent, ticket_id, payload, created_by, created_at "
+            rows = {str(x["id"]): x for x in c.execute("select id, kind, agent, ticket_id, payload, created_by, created_at, seq "
                                                       "from jobs where id in (%s, %s)", (j["draft"], j["check"])).fetchall()}
         draft, check = rows[j["draft"]], rows[j["check"]]
         assert draft["payload"]["cli"] == "grok" and "model" not in draft["payload"]
         assert check["payload"]["cli"] == "claude" and check["payload"]["model"] == "opus"
         assert check["payload"]["draft"] == {"platform": "example-network", "step": "check", "of": j["draft"]}
-        assert draft["created_at"] < check["created_at"] and draft["ticket_id"] == check["ticket_id"] == "T-9971"
+        # one transaction, the draft first: the same time, and the check the later job by its number (0029); never a
+        # draft queued with no check behind it (a review of 0.9.97)
+        assert draft["created_at"] == check["created_at"] and draft["seq"] < check["seq"]
+        assert draft["ticket_id"] == check["ticket_id"] == "T-9971"
         for row in (draft, check):
             assert row["created_by"] == "helper" and row["agent"] == "helper" and row["kind"] == "call"
             assert "Nothing is posted, sent or published by you" in row["payload"]["instruction"]
@@ -10120,6 +10123,11 @@ def test_a_draft_for_a_platform_is_two_connected_jobs_and_posts_nothing(site):
 
 
 # ---------------------------------------------------------------- 0.9.97: the owner's cards, and a file on another machine
+
+def runner_text_of(api, t, mid):
+    """The text the runner reads a job's needs from: the message it was made for, asked for by its id."""
+    return api.call("GET", f"/api/threads?thread=agent/helper/{t}&message={mid}")["messages"][0]["text"]
+
 
 def _cards(console, root, folder):
     """Two made-up cards in the test site's data folder, as the owner saved them on the page: a client and the one
@@ -10273,6 +10281,33 @@ def test_work_that_names_a_card_is_told_it_and_starts_where_that_work_lives(site
         assert sorted(s["name"] for s in every["subjects"]) == ["example-client", "example-villa"] and every["unreadable"] == {}
         r = client.get("/search", params={"q": "Example villa"})
         assert r.status_code == 200 and "Your cards" in r.text and "Example villa interiors" in r.text
+        # a draft for a platform about a named card: the drafter and the checker are both told the card
+        pf = root / "data" / "platforms"
+        pf.mkdir(exist_ok=True)
+        (pf / "example-network.md").write_text(
+            '---\nname: example-network\ntitle: "Posts"\ndraft: grok\ncheck: claude\nlooks_for: ["no private detail"]\n---\nPlain.\n',
+            encoding="utf-8")
+        _open_ticket(console, "T-9973", "A post about the villa")
+        r = signed(client, helper, "POST", "/api/drafts", {"platform": "example-network", "about": "the Example villa is finished",
+                                                           "ticket": "T-9973"})
+        assert r.status_code == 200, r.text
+        for jid_ in (r.json()["draft"], r.json()["check"]):
+            assert payload_of(jid_)["subjects"] == [{"name": "example-villa", "as": "Example villa"}]
+        (pf / "example-network.md").unlink()
+        # the Files list of an agent names a file on a Windows machine too, and its page asks that machine for it
+        assert console.FILE_NAMED.findall("see `D:\\work\\villa\\plan.pdf`, the folder `D:\\work\\villa` and `~/x/y.md`") == [
+            "D:\\work\\villa\\plan.pdf", "~/x/y.md"]
+        # the message a job was made for is read by its id, however much was said after it
+        t = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
+        first = client.post(f"/talk/helper?t={t}", data={"text": "watch this\nAttached: `/files/clip.mp4` (3 MB)"}, headers=fetch).json()["id"]
+        for i in range(13):
+            client.post(f"/talk/helper?t={t}", data={"text": f"and also number {i}"}, headers=fetch)
+        got = signed(client, remote["runner-t"], "GET", f"/api/threads?thread=agent/helper/{t}&message={first}").json()["messages"]
+        assert [m["id"] for m in got] == [first] and "clip.mp4" in got[0]["text"]
+        newest = signed(client, remote["runner-t"], "GET", f"/api/threads?thread=agent/helper/{t}&limit=12").json()["messages"]
+        assert first not in [m["id"] for m in newest]
+        assert "clip.mp4" in runner_text_of(api, t, first)
+        assert signed(client, remote["runner-t"], "GET", f"/api/threads?thread=agent/helper/{t}&message=nope").status_code == 400
         # 9. work the chief hands on that names a card starts where that work lives
         lead = Via(client, signing.create_writer("chief97", with_login=False))
         store.register_writer(store.default_db(), lead.w.name, lead.w.key_id, lead.w.public_bytes, "agent")

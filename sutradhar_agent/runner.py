@@ -1139,8 +1139,13 @@ def job_needs(api: Client, job: dict, p: dict) -> dict | None:
     text, lane = str(p.get("instruction") or ""), ""
     try:
         if not text and p.get("thread") and p.get("message"):
-            msgs = api.call("GET", f"/api/threads?thread={p['thread']}&limit=12")["messages"]
+            # the message itself, by its id: the newest twelve of the thread need not hold it (a job that waited
+            # while he wrote on lost its attachment, and with it the reason to move: a review of 0.9.97)
+            msgs = api.call("GET", f"/api/threads?thread={p['thread']}&message={p['message']}")["messages"]
             text = next((str(m.get("text") or "") for m in msgs if m.get("id") == p["message"]), "")
+            if not text:
+                log(f"job {str(job.get('id'))[:8]}: its message {str(p['message'])[:8]} could not be read for what the "
+                    "work needs; it is routed as work with no needs")
         if ticket_of(job):
             lane = str(api.call("GET", f"/api/tickets/{ticket_of(job)}?log=1")["fields"].get("lane") or "")
     except (ApiError, Offline, KeyError, TypeError, AttributeError):

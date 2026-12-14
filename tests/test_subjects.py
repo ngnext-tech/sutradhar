@@ -252,3 +252,11 @@ def test_the_rule_for_what_is_never_served_is_written_once():
     assert served.refused(["work", "plan.pdf"]) == ""
     assert served.refused(["work", ".git", "config"]) == served.HIDDEN
     assert served.refused(["work", "api-token.txt"]) == served.NAMED_SECRET
+    # a kind of file that holds a key is refused with anything after its extension too (a review of 0.9.97: a copy of
+    # a private key, `server.pem.bak`, was served because the extension had to end the name)
+    for name in ("server.pem", "server.pem.bak", "site.key.old", "wg0.conf", "wg0.conf~", "wg0.conf.bak", "shadow", "shadow.bak",
+                 "shadow-", "store.p12_old", "vault.kdbx.1", "home.ovpn.txt", "prod.env.local", "x.env", "id_ecdsa", "KEYS.md"):
+        assert served.refused(["work", name]) == served.NAMED_SECRET, name
+    # and what merely looks near is not: refusing costs a rename, but a rule that refuses everything is switched off
+    for name in ("plan.pdf", "keyboard.md", "environment.md", "monkey.txt", "shadows.png", "report.keynote", "site.conf", "pemberton.txt"):
+        assert served.refused(["work", name]) == "", name

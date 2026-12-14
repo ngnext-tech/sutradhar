@@ -47,9 +47,9 @@ A profile is not used, and `sut platforms` says why, when: its check names the t
 
 `sut draft PLATFORM "what the post is about" --ticket T-0001 [--as AGENT]`, by any agent asked for a post (an agent a runner starts is told of the command), or by the owner.
 
-1. The console queues two jobs under one agent's name (the caller's, or `--as`) on the ticket. Both run with that agent's own brief, rules and folder; only the tool differs.
+1. The console queues two jobs under one agent's name (the caller's, or `--as`) on the ticket, both in one step: either both are queued or neither, so a draft is never left with no check behind it. Both run with that agent's own brief and rules; only the tool differs. When the subject names a client or a project the owner keeps a card for, both are told the card (`docs/SUBJECTS.md`).
 2. **The draft** runs on the profile's drafting tool. The agent is given the subject and the voice, writes the draft on the ticket as a note that begins `DRAFT (<platform>):`, marks the ticket as waiting for its check, and stops.
-3. **The check** is connected to the draft through the ticket and is the younger job, so the queue starts it only when the draft has ended (`docs/SURVIVE.md`). It runs on the profile's checking tool, reads the draft from the ticket against each line of `looks_for`, gives one verdict (`fine to post as it is`, or `change first` with each change), and puts the ticket in the owner's hands with it.
+3. **The check** is connected to the draft through the ticket and is the later job of the two, so the queue starts it only when the draft has ended (`docs/SURVIVE.md`). It runs on the profile's checking tool, reads the draft from the ticket against each line of `looks_for`, gives one verdict (`fine to post as it is`, or `change first` with each change), and puts the ticket in the owner's hands with it.
 4. **The owner** reads the draft and the verdict on his Waiting list and says post, change or drop. A post he approves is an ordinary step: the agent that posts it is stopped by the check before commands, and his approval there lets that one step through.
 
 Both jobs are told in the same words that nothing is posted, sent or published by them. That sentence is an instruction; what enforces it is the check before commands, which does not depend on the model reading it.

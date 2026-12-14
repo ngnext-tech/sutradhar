@@ -55,6 +55,7 @@ Three statements made on the way to this plan were guesses and were wrong. They 
 
 Stored well is half of it. The other half is how agents use it.
 
+0. **Who and what a request names comes first.** `sut lookup` and the console's Search page show, above everything else, the owner's cards for the clients and projects the words name: who that is, where the work lives, his standing rules (`docs/SUBJECTS.md`). A card is his own record, not a lead.
 1. **Search before investigating, and before asking the owner.** The order is fixed: what Sutradhar itself runs and knows first, then history, then one live check.
 2. **Exact text first.** The exact words of an alert, an error, a path, an address or an id go in quotes before any loose wording.
 3. **A hit is a lead, not proof.** Anything about the present state is confirmed on the live system before acting.
