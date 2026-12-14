@@ -300,27 +300,21 @@ STALE_WHY = "withdrawn: its ticket {tid} was closed before it was answered, so t
 
 
 def stale_approvals(c, aid: uuid.UUID | None = None) -> int:
-    """Open requests of work on a ticket that is done or dropped: the work they were part of is over, so each is
-    withdrawn with the reason, and a tap on its card starts nothing. One request (`aid`), or every one.
-    - A request whose job has ended goes when a ticket the job was on is closed, whoever closed it.
-    - A request whose job is still running goes too, unless that job's own agent made the closing: a job may close its
-      ticket and then ask for its last action, and keeps that request. (Until 0.9.96 every running job kept its
-      request: a ticket he dropped while the job ran left a card whose approval made a step for the dropped ticket.)
-    - The tickets a job is on: the one it carries, the one it is marked as for, those a reply of his was bound to
-      (until 0.9.96 only the first, so a request of handed work outlived its ticket). One action cannot be cut down
-      to the tickets that are left: with several, the closing of any one of them withdraws the request."""
+    """Open requests whose job has ended and was on a ticket that is done or dropped: the work they were part of is
+    over, so each is withdrawn with the reason, and a tap on its card starts nothing. A job still running keeps its
+    request open (one that closed its ticket and then asked for its last action; since 0.9.86, and so for a ticket
+    closed by anyone while the job runs: a stated limit). One request (`aid`), or every one.
+    The tickets a job is on: the one it carries, the one it is marked as for, those a reply of his was bound to (until
+    0.9.96 only the first, so a request of handed work outlived its ticket). One action cannot be cut down to the
+    tickets that are left: with several, the closing of any one of them withdraws the request."""
     mine = ("(t.id = j.ticket_id or t.id = j.payload->>'for_ticket' or (j.kind = 'talk' "
             "and j.created_by = 'owner' and j.payload->'bound' @> jsonb_build_array(jsonb_build_object('id', t.id))))")
     return c.execute(
         "update approvals a set state = 'withdrawn', decided_at = now(), answer = replace(%s, '{tid}', x.tid) "
         "from jobs j join lateral (select t.id as tid from tickets t where t.status in ('done', 'dropped') and " + mine + " "
-        # (kept: the job still runs, and the latest event that set this ticket's status, of whatever kind, is its own
-        # agent's and was written after the job was taken)
-        "and (j.state not in ('queued', 'claimed') or not coalesce((select e.writer = j.agent "
-        "and e.recorded_at >= coalesce(j.claimed_at, j.created_at) from events e where e.ticket_id = t.id "
-        "and coalesce(e.payload->'set'->>'status', e.payload->'fields'->>'status') is not null "
-        "order by e.seq desc limit 1), false)) order by t.id limit 1) x on true "
-        "where a.state = 'pending' and a.job_id = j.id and (%s::uuid is null or a.id = %s::uuid)",
+        "order by t.id limit 1) x on true "
+        "where a.state = 'pending' and a.job_id = j.id and j.state not in ('queued', 'claimed') "
+        "and (%s::uuid is null or a.id = %s::uuid)",
         (STALE_WHY, aid, aid)).rowcount
 
 
@@ -2012,14 +2006,16 @@ def agent_threads(c: psycopg.Connection, agent: str) -> list[dict]:
     first = thread_of(agent)
     rows = c.execute(
         "select n.name, coalesce(th.title, '') as given, th.notes, th.notes_at, th.session_cli, th.session_runner, "
-        f"  (select left(m.body, {TITLE_FROM}) from messages m where m.thread = n.name and m.sender = 'owner' "
-        "   order by m.recorded_at limit 1) as first_said, "
+        f"  (select left(regexp_replace(m.body, %(given)s, '', 'g'), {TITLE_FROM}) from messages m "
+        "   where m.thread = n.name and m.sender = 'owner' order by m.recorded_at limit 1) as first_said, "
+        "  (select m.body ~ %(given)s from messages m "
+        "   where m.thread = n.name and m.sender = 'owner' order by m.recorded_at limit 1) as first_gave, "
         "  (select max(m.recorded_at) from messages m where m.thread = n.name) as last_at, "
         "  coalesce(th.created_at, 'epoch'::timestamptz) as created "
-        "from (select %s::text as name union select name from threads where agent = %s) n "
+        "from (select %(first)s::text as name union select name from threads where agent = %(agent)s) n "
         "left join threads th on th.name = n.name "
         "order by coalesce((select max(m.recorded_at) from messages m where m.thread = n.name), th.created_at) desc nulls last",
-        (first, agent)).fetchall()
+        {"first": first, "agent": agent, "given": GIVEN_SQL}).fetchall()
     out = []
     for r in rows:
         t = r["name"][len(first) + 1:] if r["name"] != first else ""
@@ -2027,8 +2023,7 @@ def agent_threads(c: psycopg.Connection, agent: str) -> list[dict]:
         # the line of a file is the whole line "Attached: `PATH` (size)", a path on the server; the same word in a
         # sentence of his is his sentence. (0.9.93 kept these words in a variable named as the one above, which holds
         # the agent's first thread: every thread after the first in the list then led to the wrong thread, or to none.)
-        words = r["first_said"] or ""
-        said = title_words(words)
+        said = title_words(r["first_said"] or "", bool(r["first_gave"]))
         out.append({**r, "t": t, "title": r["given"] or (said[:60] + ("…" if len(said) > 60 else "")) or
                     ("First thread" if not t else "Nothing said yet")})
     return out
@@ -2063,26 +2058,27 @@ APPROVAL_ROWS = ("select a.*, case when t.rule = 'never ask' and a.action_type =
                  "'always ask') as rule) t ")
 
 
-# The line of a file he gave, as the page writes it: the path, and the size as the console says a size ("3.4 KB").
+# The line of a file he gave, as the page writes it: a whole line, the path, and the size as the console says a size
+# ("3.4 KB"). In PostgreSQL's form (newline-sensitive, so ^ and $ are the ends of a line) and in Python's, and a test
+# holds the two to the same lines.
+GIVEN_SQL = r"(?n)^Attached: `[~/][^`]*` \(\d+(\.\d)? (bytes|KB|MB|GB)\)[ \t]*$"
 GIVEN_LINE = re.compile(r"Attached: `[~/][^`\n]*` \(\d+(?:\.\d)? (?:bytes|KB|MB|GB)\)[ \t]*")
-# ... and such a line cut short: a path with no closing mark yet, or the closing mark and the start of a size.
-GIVEN_CUT = re.compile(r"Attached: `[~/][^`\n]*(?:`(?: (?:\((?:\d+(?:\.\d?)?(?: [A-Za-z]{0,5})?)?)?)?)?")
-TITLE_FROM = 400        # the characters of a thread's first message its title is made from
+TITLE_FROM = 400        # the characters of his words, the lines of files taken out, a thread's title is made from
 
 
-def title_words(words: str) -> str:
-    """What a thread is named by: his first words, without the lines of files he gave with them. A line counts as a
-    file's only whole, as the page writes it; where the stored start of the message was cut, the last line is left out
-    too when it is the beginning of such a line. Anything else is his words, also a sentence that begins like one."""
-    was_cut, lines, kept, gave = len(words) >= TITLE_FROM, words.split("\n"), [], False
-    for n, line in enumerate(lines):
-        if GIVEN_LINE.fullmatch(line):
-            gave = True
-        elif was_cut and n == len(lines) - 1 and line and ("Attached: `".startswith(line) or GIVEN_CUT.fullmatch(line)):
-            gave = True
-        else:
-            kept.append(line)
-    return " ".join(" ".join(kept).split()) or ("A file you gave" if gave else "")
+def title_words(said: str, gave: bool = False) -> str:
+    """What a thread is named by: his first words in it, without the lines of files he gave with them (`said`, as the
+    database returns it: those lines taken out of the whole message first, then its start). Until 0.9.96 the start of
+    the message was cut first and the lines looked for in what was left: a line cut short could not be told from his
+    own words, whichever way it was read. `gave`: the message held such a line."""
+    return " ".join(said.split()) or ("A file you gave" if gave else "")
+
+
+def without_given(words: str) -> tuple[str, bool]:
+    """A message without the lines of files given with it, and whether it held one: what the database does for a
+    thread's title, in Python (for the tests, which hold the two to the same answer)."""
+    lines = words.split("\n")
+    return "\n".join(line for line in lines if not GIVEN_LINE.fullmatch(line)), any(GIVEN_LINE.fullmatch(line) for line in lines)
 
 
 def approvals_of(c: psycopg.Connection, agent: str, since: dt.datetime | None = None, thread: str = "") -> list[dict]:

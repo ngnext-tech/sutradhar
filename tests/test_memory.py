@@ -304,14 +304,12 @@ def test_a_secret_cut_by_the_edge_of_a_piece_of_a_file_is_not_shown():
     value = "Zq7Kx9" * 30
     first, second = "config of the service\n" + "x" * 50 + f" access_token={value[:60]}", value[60:] + " orchard and the rest"
     assert value[60:120] in search.mask(second)                              # by itself: nothing says it is a secret
-    got = search.piece_masked(first, second, "")
+    first = first.ljust(search.CUT_AT, "x")[:search.CUT_AT - len(f" access_token={value[:60]}")] + f" access_token={value[:60]}"
+    assert len(first) == search.CUT_AT                                       # a piece cut inside its paragraph
+    got = search.piece_masked([first], second, [])
     assert value[60:120] not in got and got.startswith("[masked] ") and "orchard and the rest" in got
-    assert value[:60] not in search.mask(search.piece_masked("", first, second))
-    key = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "QUFB" * 40 + "\n-----END OPENSSH PRIVATE KEY-----"
-    head, tail = "the key of the host:\n" + key[:100], key[100:] + "\nkept on the server"
-    assert "QUFBQUFB" not in search.piece_masked("", head, tail) and "the key of the host" in search.piece_masked("", head, tail)
-    assert "QUFBQUFB" not in search.piece_masked(head, tail, "") and "kept on the server" in search.piece_masked(head, tail, "")
-    assert search.piece_masked("before", "plain words only", "after") == "plain words only"
+    assert value[:60] not in search.mask(search.piece_masked([], first, [second]))
+    assert search.piece_masked(["before"], "plain words only", ["after"]) == "plain words only"
 
     # Through more than one edge, with the pieces cut as the loader cuts them (the fix-checks: a hand-made split of
     # one string passed while these did not).
@@ -349,10 +347,17 @@ def test_a_secret_cut_by_the_edge_of_a_piece_of_a_file_is_not_shown():
     for part in range(8):
         assert "QUFBQUFB" not in line_for(cut, part, "gateway"), part
     assert line_for(cut, 0, "gateway") == "the gateway key: [masked]" and line_for(cut, 7, "gateway") == "[masked] kept on the gateway"
-    # two paragraphs that are not one secret stay two: the end of one piece is not glued to the start of the next
-    assert search.joined(["ends with a word", "Begins another"]) == "ends with a word\n\nBegins another\n\n"
-    assert search.joined(["a" * 3600, "b"]) == "a" * 3600 + "b\n\n"
-
+    # a paragraph of exactly the length a cut piece has, then the value: the store does not say whether that piece
+    # was cut or whole, so both are tried (the fix-check: taken for a cut, its last letter was read into the name)
+    cut = load.pieces("x" * 3600 + "\n\ntoken=" + "abcdefghij" * 365 + " orchard")
+    assert [len(p) for p in cut] == [3600, 3600, 64] and line_for(cut, 2, "orchard") == "[masked] orchard"
+    # a key of fifteen pieces: a piece next to its first line sees no last line, and is the key's own text all the same
+    key = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "\n\n".join("QUFB" * 250 + (" gateway" if n == 1 else "") for n in range(15)) \
+        + "\n-----END OPENSSH PRIVATE KEY-----"
+    cut = load.pieces("the key:\n" + key + "\n\nkept safe")
+    assert len(cut) == 15 and "gateway" in cut[1]
+    assert all("QUFBQUFB" not in search.piece_masked(cut[max(0, n - search.BESIDE):n], cut[n], cut[n + 1:n + 1 + search.BESIDE])
+               for n in range(15))
 
 def test_the_exact_things_in_a_message_are_found_without_a_model():
     got = intake.exact_things('look at T-0043 and `host_memory_watch.py` in /home/x/data/routines, also "started a session on" for sutra.example.tech from 192.0.2.31')

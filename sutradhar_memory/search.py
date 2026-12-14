@@ -139,38 +139,62 @@ def shown(texts: list, parts: list[dict]) -> str:
 
 
 BESIDE = 12         # pieces read on each side of a hit in a file, to see a secret that an edge cuts
-CUT_AT = 3600       # a piece this long was cut inside a paragraph (load.PIECE * 2); any other ended with its paragraph
+CUT_AT = 3600       # load.PIECE * 2: the length of a piece that was cut inside a long paragraph
 KEY_OPENS = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 KEY_CLOSES = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
 
 
-def joined(pieces: list[str]) -> str:
-    """Pieces of one file, in order, as the file had them: a piece cut inside a paragraph runs on into the next, and
-    any other is followed by the blank line that ended its paragraph (so a word that ends one piece is not read as one
-    word with the word that begins the next)."""
-    return "".join(p + ("" if len(p) >= CUT_AT else "\n\n") for p in pieces)
+def _joins(pieces: list[str], near: int) -> list[list[str]]:
+    """The ways these pieces of one file may have stood together. A piece of any other length than CUT_AT ended with
+    its paragraph, and a blank line followed it. A piece of exactly CUT_AT was either cut inside a paragraph (the next
+    piece goes on from it) or was a paragraph of just that length: the store does not say which, so both are tried,
+    for the four such edges nearest the piece at `near`; further ones are taken as cuts. Each way is a list of what
+    stands after each piece ("" or a blank line)."""
+    edges = [n for n in range(len(pieces) - 1) if len(pieces[n]) == CUT_AT]
+    tried = sorted(edges, key=lambda n: abs(n + 0.5 - near))[:4]
+    ways = []
+    for bits in range(1 << len(tried)):
+        after = ["" if n in edges else "\n\n" for n in range(len(pieces))]
+        for i, n in enumerate(tried):
+            if bits >> i & 1:
+                after[n] = "\n\n"
+        ways.append(after)
+    return ways
 
 
-def piece_masked(before: str, text: str, after: str) -> str:
-    """One piece of a file, with what of it belongs to a secret that begins in the pieces before or ends in the pieces
-    after taken out. A file is kept in pieces, each read by itself: a key or a long value cut by the edge of a piece
-    was shown, from the edge on, with nothing in that piece to say what it was (0.9.96). A private key that is opened
-    in the piece and not closed in it is hidden from its first line on, and one closed in it and not opened, up to its
-    last line, whatever the pieces beside it hold."""
-    whole, a, b = before + text + after, len(before), len(before) + len(text)
-    lo, hi = a, b
-    for rx in MASKS + MORE:
-        for m in rx.finditer(whole):
-            if m.start() < a < m.end():
-                lo = max(lo, min(m.end(), b))
-            if m.start() < b < m.end():
-                hi = min(hi, max(m.start(), a))
-    opens, closes = list(KEY_OPENS.finditer(text)), list(KEY_CLOSES.finditer(text))
-    if opens and not any(c.start() > opens[-1].start() for c in closes):
-        hi = min(hi, a + opens[-1].start())
-    if closes and not any(o.start() < closes[0].start() for o in opens):
-        lo = max(lo, a + closes[0].end())
-    return ("[masked] " if lo > a else "") + (whole[lo:hi] if lo < hi else "") + (" [masked]" if hi < b else "")
+def piece_masked(before: list[str], text: str, after: list[str]) -> str:
+    """One piece of a file, with what of it belongs to a secret that begins in the pieces before it or ends in the
+    pieces after it taken out. A file is kept in pieces, each read by itself: a key or a long value cut by the edge of
+    a piece was shown, from the edge on, with nothing in that piece to say what it was (0.9.96).
+    - A value after a name: read with the pieces put together in each way they may have stood (`_joins`); what any of
+      those ways hides is hidden.
+    - A private key: by its first and last lines, wherever they are among the pieces in view. A piece that follows a
+      first line with no last line yet, or that is followed by a last line with no first line before it, is the key's
+      own text, and is hidden whole up to the key's last line and from its first."""
+    pieces, at = before + [text] + after, len(before)
+    lo, hi = 0, len(text)
+    for way in _joins(pieces, at):
+        head = "".join(p + way[n] for n, p in enumerate(pieces[:at]))
+        tail = way[at] + "".join(p + way[at + 1 + n] for n, p in enumerate(pieces[at + 1:]))
+        whole, a, b = head + text + tail, len(head), len(head) + len(text)
+        for rx in MASKS + MORE:
+            for m in rx.finditer(whole):
+                if m.start() < a < m.end():
+                    lo = max(lo, min(m.end(), b) - a)
+                if m.start() < b < m.end():
+                    hi = min(hi, max(m.start(), a) - a)
+    marks = lambda t: sorted([(m.start(), "open", m.end()) for m in KEY_OPENS.finditer(t)]
+                             + [(m.start(), "close", m.end()) for m in KEY_CLOSES.finditer(t)])
+    earlier, here, later = marks("\n".join(before)), marks(text), marks("\n".join(after))
+    open_before = bool(earlier) and earlier[-1][1] == "open"
+    closed_after = bool(later) and later[0][1] == "close"
+    if not here and (open_before or closed_after):
+        lo, hi = len(text), len(text)                   # a piece from the middle of a key
+    if here and here[0][1] == "close":
+        lo = max(lo, here[0][2])                        # the end of a key that began earlier
+    if here and here[-1][1] == "open":
+        hi = min(hi, here[-1][0])                       # the beginning of a key that ends later
+    return ("[masked] " if lo > 0 else "") + (text[lo:hi] if lo < hi else "") + (" [masked]" if hi < len(text) else "")
 
 
 def when(at) -> str:
@@ -271,7 +295,7 @@ def docs(c, parts, tq, limit) -> list[dict]:
             if n not in beside:
                 break
             later.append(beside[n])
-        body = piece_masked(joined(earlier), here, joined([here])[len(here):] + joined(later))
+        body = piece_masked(earlier, here, later)
         out.append({"kind": "file", "ref": r["path"], "at": when(r["changed"]), "who": "", "title": r["path"].rsplit("/", 1)[-1],
                     "line": shown([body], parts)})
         if len(out) >= limit:
