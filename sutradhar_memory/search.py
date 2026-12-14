@@ -144,39 +144,32 @@ KEY_OPENS = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 KEY_CLOSES = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
 
 
-def _joins(pieces: list[str], near: int) -> list[list[str]]:
-    """The ways these pieces of one file may have stood together. A piece of any other length than CUT_AT ended with
-    its paragraph, and a blank line followed it. A piece of exactly CUT_AT was either cut inside a paragraph (the next
-    piece goes on from it) or was a paragraph of just that length: the store does not say which, so both are tried,
-    for the four such edges nearest the piece at `near`; further ones are taken as cuts. Each way is a list of what
-    stands after each piece ("" or a blank line)."""
-    edges = [n for n in range(len(pieces) - 1) if len(pieces[n]) == CUT_AT]
-    tried = sorted(edges, key=lambda n: abs(n + 0.5 - near))[:4]
-    ways = []
-    for bits in range(1 << len(tried)):
-        after = ["" if n in edges else "\n\n" for n in range(len(pieces))]
-        for i, n in enumerate(tried):
-            if bits >> i & 1:
-                after[n] = "\n\n"
-        ways.append(after)
-    return ways
-
-
 def piece_masked(before: list[str], text: str, after: list[str]) -> str:
     """One piece of a file, with what of it belongs to a secret that begins in the pieces before it or ends in the
     pieces after it taken out. A file is kept in pieces, each read by itself: a key or a long value cut by the edge of
     a piece was shown, from the edge on, with nothing in that piece to say what it was (0.9.96).
-    - A value after a name: read with the pieces put together in each way they may have stood (`_joins`); what any of
-      those ways hides is hidden.
+    - A value after a name. A piece of any other length than CUT_AT ended with its paragraph: nothing runs on from it.
+      A piece of exactly CUT_AT was either cut inside a paragraph (the next goes on from it) or was a paragraph of just
+      that length: the store does not say which. So the piece is read once for every number of pieces before it that
+      may run on into it (none, the one before, the two before ...: each time as if the text began there), with the
+      pieces after it that may go on from it; what any of those readings hides is hidden. That is one reading per piece
+      in view, however many such edges there are.
     - A private key: by its first and last lines, wherever they are among the pieces in view. A piece that follows a
       first line with no last line yet, or that is followed by a last line with no first line before it, is the key's
       own text, and is hidden whole up to the key's last line and from its first."""
-    pieces, at = before + [text] + after, len(before)
     lo, hi = 0, len(text)
-    for way in _joins(pieces, at):
-        head = "".join(p + way[n] for n, p in enumerate(pieces[:at]))
-        tail = way[at] + "".join(p + way[at + 1 + n] for n, p in enumerate(pieces[at + 1:]))
-        whole, a, b = head + text + tail, len(head), len(head) + len(text)
+    on = ""                                             # the pieces after it that it may run on into
+    if len(text) == CUT_AT:
+        for p in after:
+            on += p
+            if len(p) != CUT_AT:
+                break
+    back = 0                                            # how many pieces before it may run on into it
+    while back < len(before) and len(before[-1 - back]) == CUT_AT:
+        back += 1
+    for n in range(back + 1):
+        head = "".join(before[len(before) - n:])
+        whole, a, b = head + text + on, len(head), len(head) + len(text)
         for rx in MASKS + MORE:
             for m in rx.finditer(whole):
                 if m.start() < a < m.end():

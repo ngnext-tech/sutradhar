@@ -351,6 +351,13 @@ def test_a_secret_cut_by_the_edge_of_a_piece_of_a_file_is_not_shown():
     # was cut or whole, so both are tried (the fix-check: taken for a cut, its last letter was read into the name)
     cut = load.pieces("x" * 3600 + "\n\ntoken=" + "abcdefghij" * 365 + " orchard")
     assert [len(p) for p in cut] == [3600, 3600, 64] and line_for(cut, 2, "orchard") == "[masked] orchard"
+    # ... and however many such edges the value runs through (the next fix-check: only the four nearest were tried
+    # both ways, and a name further back than that was glued to the letter before it)
+    cut = load.pieces("x" * 3600 + "\n\ntoken=" + "abcdefghij" * 1445 + " orchard")
+    assert [len(p) for p in cut] == [3600] * 5 + [64] and line_for(cut, 5, "orchard") == "[masked] orchard"
+    cut = load.pieces("x" * 3600 + "\n\ntoken=" + "abcdefghij" * 3000 + " orchard")           # nine such edges
+    assert len(cut) == 10 and all("abcdefghij" not in search.piece_masked(
+        cut[max(0, n - search.BESIDE):n], cut[n], cut[n + 1:n + 1 + search.BESIDE]) for n in range(1, len(cut)))
     # a key of fifteen pieces: a piece next to its first line sees no last line, and is the key's own text all the same
     key = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "\n\n".join("QUFB" * 250 + (" gateway" if n == 1 else "") for n in range(15)) \
         + "\n-----END OPENSSH PRIVATE KEY-----"
