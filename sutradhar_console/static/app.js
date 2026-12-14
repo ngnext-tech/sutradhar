@@ -323,6 +323,12 @@
     if (dropped && el && el.closest && el.closest(".waitcard, .waitwrap, #side, #panel, header, dialog")) { return null; }
     return nearestGiving();
   }
+  // The two controls are reached with the keyboard too: Tab comes to them, Enter or Space opens the device's picker.
+  document.addEventListener("keydown", function (ev) {
+    var l = ev.target && ev.target.matches && ev.target.matches("label.give") ? ev.target : null;
+    if (!l || (ev.key !== "Enter" && ev.key !== " ")) { return; }
+    ev.preventDefault(); var inp = l.querySelector("input"); if (inp) { giverOf(l.closest("form")); inp.click(); }
+  });
   function filesOf(dt) { return dt && dt.files && dt.files.length ? dt.files : null; }
   function draggingFiles(ev) { return ev.dataTransfer && Array.prototype.indexOf.call(ev.dataTransfer.types || [], "Files") >= 0; }
   document.addEventListener("focusin", function (ev) { var f = givingForm(ev.target); if (f) { giverOf(f); } });
