@@ -4901,18 +4901,22 @@ def accept_card(c, s) -> None:
               "set sha256 = excluded.sha256, saved_at = now()", (s.name, subjects.sha_of(s)))
 
 
-def cards_out(found: list, cards: dict, text: str = "") -> list[str]:
+def cards_out(found: list, cards: dict, text: str = "") -> list[dict]:
     """Cards that bear on a request and are not in use: a file that reads as a card and is not as he saved it (or is
     not there at all) which the text names, which is the client of a card that is named, or which is a project of a
-    client that is named. Their rules may hold for the work and cannot be given: the agent is told that much."""
+    client that is named. Their rules may hold for the work and cannot be given: the agent is told that much. Each
+    with the words it was named by ("" for one that bears on the request without being named in it), so that a card
+    he saves before the work starts can be told then as the named card it is."""
     off = {n: s for n, s in subjects.all_subjects().items() if n not in cards}
-    out = [s.name for s, _ in subjects.match(text, off)] if text and off else []
+    out = {s.name: said for s, said in subjects.match(text, off)} if text and off else {}
     for s in found:
         if s.client and s.client not in cards:
-            out.append(s.client)
+            out.setdefault(s.client, "")
         if s.kind == "client":
-            out += [p.name for p in off.values() if p.kind == "project" and p.client == s.name]
-    return list(dict.fromkeys(out))[:subjects.NAMED_UP_TO]
+            for p in off.values():
+                if p.kind == "project" and p.client == s.name:
+                    out.setdefault(p.name, "")
+    return [{"name": n, "as": said} for n, said in out.items()][:subjects.NAMED_UP_TO]
 
 
 def name_subjects(c, text: str, payload: dict, pr, ticket: str = "") -> dict:
@@ -4991,19 +4995,27 @@ def subjects_told(c, job: dict) -> dict:
     job was marked with that are not there any more (set aside since, or their file cannot be read)."""
     p = job.get("payload") or {}
     named = [x for x in (p.get("subjects") or []) if isinstance(x, dict) and isinstance(x.get("name"), str)][:subjects.NAMED_UP_TO]
-    marked_out = [str(x)[:60] for x in (p.get("subjects_out") or []) if isinstance(x, str)][:subjects.NAMED_UP_TO]
+    marked_out = [x for x in (p.get("subjects_out") or []) if isinstance(x, dict) and isinstance(x.get("name"), str)][:subjects.NAMED_UP_TO]
     if not named and not marked_out:
         return {"text": "", "gone": []}
     cards = saved_cards(c)
     found = [(cards[x["name"]], str(x.get("as") or cards[x["name"]].title)[:120]) for x in named if x["name"] in cards]
-    gone = [x["name"][:60] for x in named if x["name"] not in cards]
+    # A card that was not in use when the work was asked and is in use now (he read it on the page and saved it
+    # before the runner started): told as the card it is, named by the words it was named by, or as one that bears
+    # on a named card. Passed over, the job would start with nothing said of it at all (a fix-check of 0.9.97).
+    back = [x for x in marked_out if x["name"] in cards and x["name"] not in {s.name for s, _ in found}]
+    found += [(cards[x["name"]], str(x["as"])[:120]) for x in back if x.get("as")]
+    also = [cards[x["name"]] for x in back if not x.get("as")]
+    gone = [x["name"][:60] for x in named + marked_out if x["name"] not in cards]
     # and what bears on it now without being in use: marked so when it was queued (if still so), or so since
-    gone = list(dict.fromkeys(gone + [n for n in marked_out if n not in cards] + cards_out([s for s, _ in found], cards)))
+    gone = list(dict.fromkeys(gone + [x["name"] for x in cards_out([s for s, _ in found], cards)]))
     placed = cards.get(str(p.get("subjects_placed") or ""))
-    shown = subjects.with_clients([s for s, _ in found] + ([placed] if placed else []), cards)
+    shown = subjects.with_clients([s for s, _ in found] + ([placed] if placed else []) + also, cards)
     history = {s.name: history_lines(c, s) for s in shown}
+    unplaced = str(p.get("subjects_unplaced") or "")[:300] or (
+        "a card that bears on this work was not in use when it was asked, so no folder was taken from the cards" if marked_out else "")
     text = subjects.told(found, cards, here=str(job.get("claimed_by") or job.get("runner") or ""), agent=str(job.get("agent") or ""),
-                         history=history, why_unplaced=str(p.get("subjects_unplaced") or "")[:300], placed=placed)
+                         history=history, why_unplaced=unplaced, placed=placed, also=also)
     if gone:
         text += ("\n\n" if text else "## Who and what this names, from the owner's cards\n\n") + (
             "Not in use, and so not given to you: " + ", ".join(gone) + ". Each is a card that bears on this request (it "

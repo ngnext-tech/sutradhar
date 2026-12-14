@@ -255,20 +255,24 @@ def with_clients(found: list[Subject], cards: dict[str, Subject]) -> list[Subjec
 
 
 def told(found: list[tuple[Subject, str]], cards: dict[str, Subject], here: str = "", agent: str = "",
-         history: dict | None = None, why_unplaced: str = "", placed: Subject | None = None) -> str:
+         history: dict | None = None, why_unplaced: str = "", placed: Subject | None = None, also: list | None = None) -> str:
     """What an agent is told of the cards its work names. `here`: the runner the work runs on; `agent`: who does it;
     `history`: for a card's name, lines about the latest sessions in its folder; `placed`: the card that says where
-    the work lives, told too when the request did not name it (a client's one project)."""
-    if not found:
+    the work lives, told too when the request did not name it (a client's one project); `also`: cards that bear on
+    the request without being named in it (a project of a client that is), told too."""
+    also = [s for s in (also or []) if s.name not in {x.name for x, _ in found}]
+    if not found and not also:
         return ""
     said = {s.name: as_ for s, as_ in found}
     parts = []
     named = [s for s, _ in found]
-    for s in with_clients(named + ([placed] if placed is not None and placed.name not in said else []), cards):
+    for s in with_clients(named + ([placed] if placed is not None and placed.name not in said else []) + also, cards):
         lines = [f"### {s.title} ({s.kind})", ""]
         lines.append(f"- Named in the request as: \"{said[s.name]}\"." if s.name in said
                      else "- Not named itself: it is the one project on record for a client that is."
                      if placed is not None and s.name == placed.name
+                     else "- Not named itself: it is a project on record for a client that is."
+                     if s.kind == "project" and s.name in {x.name for x in also}
                      else "- Not named itself: it is the client of a project that is.")
         if s.client:
             c = cards.get(s.client)

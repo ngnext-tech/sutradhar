@@ -12,8 +12,10 @@
   <label>Also called<input name="names" value="{{ s.names | join(', ') }}" placeholder="Example villa, the villa job">
     <span class="help">Other words you use for it, with commas between them. A message that says the name or one of these finds this card.</span></label>
   <label>Client<select name="client"><option value="">None, or this is a client</option>
-    {% for c in clients if new or c.name != s.name %}<option value="{{ c.name }}"{{ " selected" if s.client == c.name }}>{{ c.title }}</option>{% endfor %}</select>
-    <span class="help">For a project: whose it is. That client's rules then hold for the project too. A client whose card is not in use is not offered.</span></label>
+    {% for c in clients if new or c.name != s.name %}<option value="{{ c.name }}"{{ " selected" if s.client == c.name }}>{{ c.title }}</option>{% endfor %}
+    {#- the client this card names, when that client's card is not in use: still sent with the form, so that a Save of this card says so and refuses, and never drops the client without a word -#}
+    {% if s.client and s.client not in (clients | map(attribute="name") | list) %}<option value="{{ s.client }}" selected>{{ s.client_title or s.client }} (its card is not in use: open it and save it first)</option>{% endif %}</select>
+    <span class="help">For a project: whose it is. That client's rules then hold for the project too. A client whose card is not in use cannot be chosen: save that card first.</span></label>
   <label>Folder the work is in<input name="folder" value="{{ s.folder }}" maxlength="500" placeholder="The full path of the folder the work is in" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
   <label>That folder is on<select name="runner"><option value="">Not said</option>
     {% for r, word in machines %}<option value="{{ r }}"{{ " selected" if s.runner == r }}>{{ word }}</option>{% endfor %}</select>

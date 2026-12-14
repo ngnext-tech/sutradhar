@@ -1315,3 +1315,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: "the file I just wrote is the file I am about to read"; and "the reviewer's example is the hole". The hole was "anything after the ending", and one example of it had been named.
 - Rule: a fingerprint of what someone approved is worked out from what they approved, in memory, before anything is read back; a check and a use of one file are one read. A fix for a "never" is written from the rule's sentence, not from the example that showed it broken, and its test holds names the fix was not written with: every kind of character that can follow, before and after.
 
+## 2026-12-14: a guard added in a hurry, tested only in the state it was written for
+
+- Expected: a card that is not in use (changed outside the owner's page) is never told as his word, and an agent whose work it bears on is always told that it is missing.
+- Happened: three ways round it, each in a state the tests never made. The form of a project left its client out of the list once that client's card was not in use, so the browser sent "none" and a Save of the project dropped the client without a word; the test posted a field the page it had just fetched did not hold (the rule of 2026-12-12, again). A job marked "a card is missing" was told nothing at all if he saved the card before the runner started: the mark was read only while the card was still missing. And when the console could not be asked, the runner's own fallback sentence named the missing card with the cards in use and said its rules hold.
+- Wrong model: "the mark is made and read in the same state"; a mark made at one time is read at a later one, and what it says must be true in every state between (still missing, back in use, console away).
+- Rule: for a mark put on work when it is queued, list the states it can be read in before writing the reader, and test each: unchanged, changed back, and the fallback when its source cannot be asked. A form's test reads the fields out of the page it fetched and posts those.
+

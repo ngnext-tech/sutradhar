@@ -10256,9 +10256,14 @@ def test_work_that_names_a_card_is_told_it_and_starts_where_that_work_lives(site
         assert text["gone"] == ["example-villa"] and "push without asking" not in text["text"]
         assert "changed outside the owner's page" in text["text"]
         p = payload_of(client.post(new("helper"), data={"text": "The Example villa needs a second look."}, headers=fetch).json()["id"])
-        assert "subjects" not in p and "cwd" not in p and p["subjects_out"] == ["example-villa"]
+        assert "subjects" not in p and "cwd" not in p and p["subjects_out"] == [{"name": "example-villa", "as": "Example villa"}]
+        p_named = p
         # and the agent of that message is told a card that bears on it is not in use, never started without a word
-        off = {"id": str(uuid.uuid4()), "payload": p}
+        api.offline = True          # nor is that card told as his word when the console cannot be asked: its file is not read
+        dark = runner.subjects_part(api, {"id": str(uuid.uuid4()), "payload": p})
+        api.offline = False
+        assert "Not in use when this work was asked: example-villa" in dark and "Do not open its file" in dark
+        assert "a card's rules hold for this work" not in dark and "do nothing that goes out to that client" in dark
         with console.S.pool.connection() as c:
             said_off = console.subjects_told(c, {"agent": "helper", "payload": p})["text"]
         assert "Not in use, and so not given to you: example-villa" in said_off and "push without asking" not in said_off
@@ -10266,7 +10271,9 @@ def test_work_that_names_a_card_is_told_it_and_starts_where_that_work_lives(site
         # only the client is named, and the one project on record for them is the card not in use: no folder is
         # taken from half of what bears on the work, and the agent is told which card is missing
         p = payload_of(client.post(new("helper"), data={"text": "Mrs Example asked for her invoice."}, headers=fetch).json()["id"])
-        assert [x["name"] for x in p["subjects"]] == ["example-client"] and p["subjects_out"] == ["example-villa"] and "cwd" not in p
+        assert [x["name"] for x in p["subjects"]] == ["example-client"] and "cwd" not in p
+        assert p["subjects_out"] == [{"name": "example-villa", "as": ""}]
+        p_related = p
         with console.S.pool.connection() as c:
             half = console.subjects_told(c, {"agent": "helper", "payload": p})["text"]
         assert "### Asha Example (client)" in half and "Not in use, and so not given to you: example-villa" in half
@@ -10277,12 +10284,25 @@ def test_work_that_names_a_card_is_told_it_and_starts_where_that_work_lives(site
         assert signed(client, helper, "GET", "/api/lookup?q=" + urllib.parse.quote("the Example villa")).json()["subjects"] == []
         assert "changed outside this page: not in use" in client.get("/subjects").text
         gone.write_bytes(kept)                      # as he saved it again: in use again
+        # He saved the card before the runner started the work that was asked while it was out of use: the job is
+        # told the card then, as the named card it is, and that no folder was taken for it; it is not started with
+        # nothing said of it (a fix-check of 0.9.97: it was told nothing at all).
+        with console.S.pool.connection() as c:
+            late = console.subjects_told(c, {"agent": "helper", "claimed_by": "runner-t", "payload": p_named})
+            kin = console.subjects_told(c, {"agent": "helper", "claimed_by": "runner-t", "payload": p_related})
+        assert late["gone"] == [] and '### Example villa interiors (project)' in late["text"]
+        assert 'Named in the request as: "Example villa".' in late["text"] and "> Drawings are in the folder drawings." in late["text"]
+        assert "> Never draft a chaser for her; the owner calls." in late["text"]        # its client's rules with it
+        assert "was not in use when it was asked, so no folder was taken from the cards" in late["text"]
+        assert kin["gone"] == [] and "Not named itself: it is a project on record for a client that is." in kin["text"]
+        assert "> Drawings are in the folder drawings." in kin["text"] and "### Asha Example (client)" in kin["text"]
         # the other way round: the project is in use and its client's card is the one changed by another hand
         cl = d / "example-client.md"
         kept_cl = cl.read_bytes()
         cl.write_bytes(kept_cl.replace(b"Never draft a chaser for her", b"Always draft a chaser for her"))
         p = payload_of(client.post(new("helper"), data={"text": "Example villa: send the reminder."}, headers=fetch).json()["id"])
-        assert [x["name"] for x in p["subjects"]] == ["example-villa"] and p["subjects_out"] == ["example-client"] and "cwd" not in p
+        assert [x["name"] for x in p["subjects"]] == ["example-villa"] and "cwd" not in p
+        assert p["subjects_out"] == [{"name": "example-client", "as": ""}]
         with console.S.pool.connection() as c:
             said_cl = console.subjects_told(c, {"agent": "helper", "payload": p})["text"]
         assert "Client: example-client, whose card is not in use" in said_cl and "Always draft" not in said_cl
@@ -10405,9 +10425,20 @@ def test_the_owner_writes_his_cards_on_their_page(site, tmp_path):
             assert console.unsaved_cards(c) == ["asha-example"] and "asha-example" not in console.saved_cards(c)
         seen = client.get("/subjects").text
         assert "changed outside this page: not in use" in seen
-        assert '<option value="asha-example"' not in seen           # a client whose rules cannot be given is not offered
+        # a client whose rules cannot be given is not offered to a new card
+        fresh = re.search(r'<details class="setcard subj new".*?<select name="client">(.*?)</select>', seen, re.S).group(1)
+        assert "asha-example" not in fresh
         r = client.post("/subjects/save", data={**villa, "title": "Seventh villa", "names": "", "client": "asha-example"})
         assert r.status_code == 400 and "is not in use" in r.text and "save it first" in r.text
+        # The project that already names her: its form still sends her, marked as not in use, so a Save of the project
+        # says so and refuses. (A fix-check of 0.9.97: she was left out of the list, the browser sent "None", and the
+        # Save dropped the client from the project without a word.) What is posted here is what the page's form holds.
+        form = re.search(r'id="card-example-villa-interiors".*?<select name="client">(.*?)</select>', seen, re.S).group(1)
+        sent = re.search(r'<option value="([^"]*)" selected', form)
+        assert sent and sent.group(1) == "asha-example" and "its card is not in use" in form
+        r = client.post("/subjects/save", data={**villa, "name": "example-villa-interiors", "client": sent.group(1), "notes": "A new line."})
+        assert r.status_code == 400 and "is not in use" in r.text
+        assert "client: asha-example" in (d / "example-villa-interiors.md").read_text(encoding="utf-8")
         r = client.post("/subjects/save", data={**new, "name": "asha-example", "title": "Asha Example and family", "notes": "Pays on the 7th."})
         assert r.status_code == 303
         with console.S.pool.connection() as c:
