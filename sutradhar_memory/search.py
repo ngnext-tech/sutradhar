@@ -138,13 +138,25 @@ def shown(texts: list, parts: list[dict]) -> str:
     return mask(excerpt([mask(t or "") for t in texts], parts))
 
 
-BESIDE = 6          # pieces read on each side of a hit in a file, to see a secret that an edge cuts
+BESIDE = 12         # pieces read on each side of a hit in a file, to see a secret that an edge cuts
+CUT_AT = 3600       # a piece this long was cut inside a paragraph (load.PIECE * 2); any other ended with its paragraph
+KEY_OPENS = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+KEY_CLOSES = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+
+
+def joined(pieces: list[str]) -> str:
+    """Pieces of one file, in order, as the file had them: a piece cut inside a paragraph runs on into the next, and
+    any other is followed by the blank line that ended its paragraph (so a word that ends one piece is not read as one
+    word with the word that begins the next)."""
+    return "".join(p + ("" if len(p) >= CUT_AT else "\n\n") for p in pieces)
 
 
 def piece_masked(before: str, text: str, after: str) -> str:
-    """One piece of a file, with what of it belongs to a secret that begins in the piece before or ends in the piece
+    """One piece of a file, with what of it belongs to a secret that begins in the pieces before or ends in the pieces
     after taken out. A file is kept in pieces, each read by itself: a key or a long value cut by the edge of a piece
-    was shown, from the edge on, with nothing in that piece to say what it was (0.9.96)."""
+    was shown, from the edge on, with nothing in that piece to say what it was (0.9.96). A private key that is opened
+    in the piece and not closed in it is hidden from its first line on, and one closed in it and not opened, up to its
+    last line, whatever the pieces beside it hold."""
     whole, a, b = before + text + after, len(before), len(before) + len(text)
     lo, hi = a, b
     for rx in MASKS + MORE:
@@ -153,6 +165,11 @@ def piece_masked(before: str, text: str, after: str) -> str:
                 lo = max(lo, min(m.end(), b))
             if m.start() < b < m.end():
                 hi = min(hi, max(m.start(), a))
+    opens, closes = list(KEY_OPENS.finditer(text)), list(KEY_CLOSES.finditer(text))
+    if opens and not any(c.start() > opens[-1].start() for c in closes):
+        hi = min(hi, a + opens[-1].start())
+    if closes and not any(o.start() < closes[0].start() for o in opens):
+        lo = max(lo, a + closes[0].end())
     return ("[masked] " if lo > a else "") + (whole[lo:hi] if lo < hi else "") + (" [masked]" if hi < b else "")
 
 
@@ -245,8 +262,16 @@ def docs(c, parts, tq, limit) -> list[dict]:
         beside = {b["part"]: b["body"] or "" for b in c.execute(
             "select part, body from mem_docs where path = %s and part between %s and %s and part <> %s",
             (r["path"], r["part"] - BESIDE, r["part"] + BESIDE, r["part"]))}
-        body = piece_masked("".join(beside.get(n, "") for n in range(r["part"] - BESIDE, r["part"])), r["body"] or "",
-                            "".join(beside.get(n, "") for n in range(r["part"] + 1, r["part"] + BESIDE + 1)))
+        here, earlier, later = r["body"] or "", [], []
+        for n in range(r["part"] - 1, r["part"] - BESIDE - 1, -1):         # the run of pieces that stands unbroken before it
+            if n not in beside:
+                break
+            earlier.insert(0, beside[n])
+        for n in range(r["part"] + 1, r["part"] + BESIDE + 1):
+            if n not in beside:
+                break
+            later.append(beside[n])
+        body = piece_masked(joined(earlier), here, joined([here])[len(here):] + joined(later))
         out.append({"kind": "file", "ref": r["path"], "at": when(r["changed"]), "who": "", "title": r["path"].rsplit("/", 1)[-1],
                     "line": shown([body], parts)})
         if len(out) >= limit:

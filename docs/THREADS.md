@@ -42,4 +42,4 @@ An agent whose profile tells it to end with a verdict line (a reviewer) is told,
 - The notes are only as good as the agent writes them. A turn whose answer has no notes keeps the notes from before, and the runner's log says so.
 - An agent's approval requests stand in its first thread, and also in a thread he opened when the request was made there (0.9.81).
 - A message that holds several asks is split into one ticket per ask (`docs/INTAKE.md`) only in an agent's first thread, its inbox. In a thread the owner opened, every message is the next turn of one conversation (0.9.67; in 0.9.66 a one-line message in a new thread was split into two tickets).
-- Threads cannot be renamed, closed or deleted from the console yet; a thread's title is how the owner's first message in it begins.
+- Threads cannot be renamed, closed or deleted from the console yet; a thread's title is how the owner's first message in it begins, without the lines of files he gave with it (`docs/CONSOLE.md`).

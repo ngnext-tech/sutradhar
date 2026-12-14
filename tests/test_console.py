@@ -8840,11 +8840,12 @@ def test_a_closing_and_an_approval_do_not_cross_and_a_step_is_not_named_away(sit
 
 
 def test_nothing_he_approved_is_carried_out_for_a_ticket_he_has_closed(site):
-    """0.9.96, raised by each of its four reviews in another shape. (1) He drops a ticket while the job that asked is
-    still running: the request stayed, and approving it made a step for the dropped ticket. (2) A step a runner had
-    already taken when he closed the ticket went on and carried out the action, and was handed out again if that runner
-    was lost. (3) A reply bound to two tickets, one of them dropped before he approves: the one action was carried out
-    all the same. What stays: a job that closes its own ticket and then asks for its last action keeps its request."""
+    """0.9.96, raised by each of its reviews in another shape. (1) He drops a ticket while the job that asked is still
+    running: the request stayed, and approving it made a step for the dropped ticket. (2) A reply bound to two
+    tickets, one of them dropped before he approves: the one action was carried out all the same. What stays: a job
+    that closes its own ticket and then asks for its last action keeps its request, unless someone else has closed the
+    ticket since. And a step a runner has already taken is running work, which a closing leaves alone (a stated
+    limit): the closing goes through, and says nothing untrue about that step."""
     from sutradhar_agent.gate import classify, fingerprint
     client, console, remote, _ = site
     owner_signs_in(site)
@@ -8888,7 +8889,19 @@ def test_nothing_he_approved_is_carried_out_for_a_ticket_he_has_closed(site):
             assert console.stale_approvals(c) == 0
         assert state(aid)["state"] == "pending"
         _clear_jobs(console)
-        # (2) a step a runner has taken when he closes the ticket: his yes is withdrawn, and the check stops the action
+        # ... and not when the ticket was reopened and closed again by someone else: the latest closing counts
+        _open_ticket(console, "T-9646", "Tag the next release")
+        with console.S.pool.connection() as c:
+            job = _running(c, "owner", "T-9646")
+        helper.event("T-9646", "ticket.changed", {"set": {"status": "done", "evidence": ["Tagged locally."]}, "job": str(job)})
+        aid = check("git push origin v9.6.46", job)["approval"]
+        with console.S.pool.connection() as c:
+            store.append(c, console.S.owner, "T-9646", "ticket.changed", {"set": {"status": "open"}})
+            store.append(c, console.S.console, "T-9646", "ticket.changed", {"set": {"status": "dropped", "evidence": ["superseded"]}})
+            assert console.stale_approvals(c) == 1
+        assert state(aid)["state"] == "withdrawn"
+        _clear_jobs(console)
+        # a step a runner has already taken: the closing goes through and leaves it (running work; a stated limit)
         _open_ticket(console, "T-9643", "Publish the notes")
         with console.S.pool.connection() as c:
             job = _running(c, "owner", "T-9643")
@@ -8899,19 +8912,13 @@ def test_nothing_he_approved_is_carried_out_for_a_ticket_he_has_closed(site):
         step = api.call("POST", "/api/jobs/claim")["job"]
         assert step["payload"]["approval"] == str(aid)
         drop("T-9643")
-        a = state(aid)
-        assert a["state"] == "withdrawn" and "approved, then withdrawn: T-9643 was closed" in a["answer"], a
         with console.S.pool.connection() as c:
-            said = c.execute("select payload->>'text' as t from events where ticket_id = 'T-9643' and kind = 'ticket.note' "
-                             "and writer = 'console' order by seq desc limit 1").fetchone()["t"]
-        assert "had been taken by a runner" in said and "stopped at the check" in said, said
-        again = check("git push origin notes-9643", step["id"])              # the step comes to its action
-        assert again["allow"] is False, again
-        with console.S.pool.connection() as c:                               # and what it asked anew goes at the next look
-            console.stale_approvals(c)
-        assert state(again["approval"])["state"] == "withdrawn"
+            assert c.execute("select state from jobs where id = %s", (step["id"],)).fetchone()["state"] == "claimed"
+            assert not c.execute("select 1 from events where ticket_id = 'T-9643' and kind = 'ticket.note' and writer = 'console' "
+                                 "and payload->>'text' like 'Step %%'").fetchone()
+        assert state(aid)["state"] == "approved"
         _clear_jobs(console)
-        # (3) a reply bound to two tickets, one dropped before he approves: one action is not cut down to the other
+        # (2) a reply bound to two tickets, one dropped before he approves: one action is not cut down to the other
         for tid in ("T-9644", "T-9645"):
             _open_ticket(console, tid, f"Part {tid}")
         with console.S.pool.connection() as c:
@@ -9905,6 +9912,36 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
                 "type": typ2, "summary": summary2, "detail": detail2, "fingerprint": fingerprint(typ2, detail2)})["approval"]
         client.post(f"/approval/{aid}", data={"action": "refuse", "text": "", "treat": "never ask", **unticked})
         assert rule() == before
+
+
+def test_what_a_thread_is_named_by():
+    """0.9.96, from its reviews: each rule for leaving a file's line out of a thread's title took something of his with
+    it, or left a piece of a file's line. Held here as one function over the cases the reviews gave."""
+    from sutradhar_console import app as console
+    name, f = console.title_words, "Attached: `/home/x/files/ab12/shot.png` (12.5 KB)"
+    assert name("Look at this screen\n\n" + f) == "Look at this screen"
+    assert name(f) == "A file you gave" and name(f + "\n" + f.replace("ab12", "ab13")) == "A file you gave"
+    assert name(f + "\nExplain this example from the manual.") == "Explain this example from the manual."
+    # his own lines that begin like a file's: no size as the console writes one, or no path
+    assert name("Attached: `/etc/hosts`") == "Attached: `/etc/hosts`"
+    assert name("Attached: `/etc/hosts` (example)") == "Attached: `/etc/hosts` (example)"
+    assert name("") == "" and name("Attached to this is my question") == "Attached to this is my question"
+    # the stored start of a long message, cut inside a line
+    long_name = "a-long-name-of-a-screenshot-" * 5
+    three = "\n".join(f"Attached: `/home/x/files/ab{n}/{long_name}{n}.png` (12.5 KB)" for n in (17, 18, 19))[:console.TITLE_FROM]
+    assert len(three) == console.TITLE_FROM and name(three) == "A file you gave"
+    second = "Attached: `/home/x/files/ab22/{}.png` (9.9 MB)"
+    second = second.format("b" * (console.TITLE_FROM - len(f) - len(second.format("")) - len("\n\nAtta")))
+    two = (f + "\n" + second + "\nAttached: `/home/x/files/ab23/c.png` (1 KB)")[:console.TITLE_FROM]
+    assert two.endswith("\nAtta") and name(two) == "A file you gave"
+    own = (f + "\nAttached: `/etc/hosts` is the example I meant, " + "and there is more to say about it, " * 12)[:console.TITLE_FROM]
+    assert name(own).startswith("Attached: `/etc/hosts` is the example I meant, and there is more")
+    own2 = (f + "\nAttached: `the contract addendum I meant " + "to send you last week, " * 20)[:console.TITLE_FROM]
+    assert name(own2).startswith("Attached: `the contract addendum I meant")
+    for size in ("", " (", " (12", " (12.", " (12.5", " (12.5 K"):            # cut after the path, inside the size
+        last = "\nAttached: `/a/b.png`" + size
+        filled = "My question about the two screens. " + "x" * (console.TITLE_FROM - len(last) - 35) + last
+        assert len(filled) == console.TITLE_FROM and "Attached" not in name(filled) and name(filled).startswith("My question"), size
 
 
 def test_an_answer_read_on_a_phone(site):

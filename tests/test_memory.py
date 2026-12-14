@@ -313,47 +313,45 @@ def test_a_secret_cut_by_the_edge_of_a_piece_of_a_file_is_not_shown():
     assert "QUFBQUFB" not in search.piece_masked(head, tail, "") and "kept on the server" in search.piece_masked(head, tail, "")
     assert search.piece_masked("before", "plain words only", "after") == "plain words only"
 
-    class Pieces:                                                           # the hits, then the pieces beside each
-        def __init__(self):
-            self.n = 0
+    # Through more than one edge, with the pieces cut as the loader cuts them (the fix-checks: a hand-made split of
+    # one string passed while these did not).
+    from sutradhar_memory import load
+    assert search.CUT_AT == load.PIECE * 2
 
-        def execute(self, sql, args=()):
-            self.n += 1
-            if self.n == 1:
-                return self
-            return [{"part": 0, "body": first}]
-
-        def fetchall(self):
-            return [{"path": "/work/notes.md", "part": 1, "changed": None, "body": second, "r": 1.0}]
-
-    hit = search.docs(Pieces(), search.read_query("orchard"), "orchard", 5)[0]
-    assert "orchard" in hit["line"] and value[60:120] not in hit["line"], hit
-
-    # through more than one edge (the second fix-check): a key whose first line is in one piece and its last two pieces
-    # on, and a value of 8,400 characters whose name is in the first piece
-    long_key = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "QUFB" * 2500 + "\n-----END OPENSSH PRIVATE KEY-----"
-    long_value = "Zq7Kx9" * 1400
-    for whole, word in (("the key of the gateway host:\n" + long_key + "\nkept on the gateway", "gateway"),
-                        ("settings of the orchard service access_token=" + long_value + " orchard closes at six", "orchard")):
-        cut = [whole[i:i + 3600] for i in range(0, len(whole), 3600)]
-        assert len(cut) >= 3
-
-        class Long:
-            def __init__(self, part):
-                self.part, self.n = part, 0
+    def line_for(pieces, part, word):
+        class Kept:
+            def __init__(self):
+                self.n = 0
 
             def execute(self, sql, args=()):
                 self.n += 1
                 if self.n == 1:
                     return self
-                return [{"part": n, "body": cut[n]} for n in range(len(cut)) if args[1] <= n <= args[2] and n != args[3]]
+                return [{"part": n, "body": pieces[n]} for n in range(len(pieces)) if args[1] <= n <= args[2] and n != args[3]]
 
             def fetchall(self):
-                return [{"path": "/work/notes.md", "part": self.part, "changed": None, "body": cut[self.part], "r": 1.0}]
+                return [{"path": "/work/notes.md", "part": part, "changed": None, "body": pieces[part], "r": 1.0}]
 
-        for part in (0, len(cut) - 1):
-            line = search.docs(Long(part), search.read_query(word), word, 5)[0]["line"]
-            assert word in line and "QUFBQUFB" not in line and "Zq7Kx9Zq7" not in line, (part, line)
+        return search.docs(Kept(), search.read_query(word), word, 5)[0]["line"]
+
+    # a short paragraph, then a value long enough to be cut: the word before it is not read as part of its name
+    cut = load.pieces("x\n\ntoken=" + "abcdefghij" * 365 + " orchard")
+    assert [len(p) for p in cut] == [1, 3600, 64]
+    assert all("abcdefghij" not in line_for(cut, part, "orchard") for part in range(3))
+    assert line_for(cut, 2, "orchard") == "[masked] orchard"
+    # a value that runs through three pieces, its name in the first
+    cut = load.pieces("settings of the orchard service access_token=" + "Zq7Kx9" * 1400 + " orchard closes at six")
+    assert len(cut) >= 3 and all("Zq7Kx9Zq7" not in line_for(cut, part, "orchard") for part in (0, len(cut) - 1))
+    # a private key in eight paragraphs, one piece each: the piece with its first line cannot see its last line
+    key = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "\n\n".join("QUFB" * 250 for _ in range(8)) + "\n-----END OPENSSH PRIVATE KEY-----"
+    cut = load.pieces("the gateway key:\n" + key + "\n\nkept on the gateway")
+    assert len(cut) == 8
+    for part in range(8):
+        assert "QUFBQUFB" not in line_for(cut, part, "gateway"), part
+    assert line_for(cut, 0, "gateway") == "the gateway key: [masked]" and line_for(cut, 7, "gateway") == "[masked] kept on the gateway"
+    # two paragraphs that are not one secret stay two: the end of one piece is not glued to the start of the next
+    assert search.joined(["ends with a word", "Begins another"]) == "ends with a word\n\nBegins another\n\n"
+    assert search.joined(["a" * 3600, "b"]) == "a" * 3600 + "b\n\n"
 
 
 def test_the_exact_things_in_a_message_are_found_without_a_model():

@@ -314,9 +314,12 @@ def stale_approvals(c, aid: uuid.UUID | None = None) -> int:
     return c.execute(
         "update approvals a set state = 'withdrawn', decided_at = now(), answer = replace(%s, '{tid}', x.tid) "
         "from jobs j join lateral (select t.id as tid from tickets t where t.status in ('done', 'dropped') and " + mine + " "
-        "and (j.state not in ('queued', 'claimed') or (select e.writer from events e where e.ticket_id = t.id "
-        "and e.kind = 'ticket.changed' and e.payload->'set'->>'status' in ('done', 'dropped') order by e.seq desc limit 1) "
-        "is distinct from j.agent) order by t.id limit 1) x on true "
+        # (kept: the job still runs, and the latest event that set this ticket's status, of whatever kind, is its own
+        # agent's and was written after the job was taken)
+        "and (j.state not in ('queued', 'claimed') or not coalesce((select e.writer = j.agent "
+        "and e.recorded_at >= coalesce(j.claimed_at, j.created_at) from events e where e.ticket_id = t.id "
+        "and coalesce(e.payload->'set'->>'status', e.payload->'fields'->>'status') is not null "
+        "order by e.seq desc limit 1), false)) order by t.id limit 1) x on true "
         "where a.state = 'pending' and a.job_id = j.id and (%s::uuid is null or a.id = %s::uuid)",
         (STALE_WHY, aid, aid)).rowcount
 
@@ -1233,25 +1236,13 @@ def closed_stops_answers(c: psycopg.Connection, tid: str | None = None, his: boo
     # a step he approved for work on a ticket that is closed since does not run either (a review of 0.9.88)
     # (only on his own closing: an agent's closing is refused while his approved step waits)
     # (0.9.96: a step of work handed on for the ticket, or of a reply of his bound to it, is one of its steps too)
-    found = c.execute("select j.id, j.state, j.kind, j.created_by, j.ticket_id, j.payload, t.status from jobs j, tickets t "
-                      "where j.state in ('queued', 'claimed') and t.id = %(tid)s and t.status in ('done', 'dropped') and "
-                      + STEP_ON_TICKET + " for update of j", on_ticket(tid)).fetchall() if his and tid else []
+    # (a step waiting to run, not one a runner has taken: that one is running work, which no closing stops, and its
+    # row is the runner's to write; docs/INTAKE.md states it as a limit)
+    found = c.execute("select j.id, j.kind, j.created_by, j.ticket_id, j.payload, t.status from jobs j, tickets t "
+                      "where j.state = 'queued' and t.id = %(tid)s and t.status in ('done', 'dropped') and " + STEP_ON_TICKET + " "
+                      "for update of j", on_ticket(tid)).fetchall() if his and tid else []
     steps = []
     for r in found:
-        if r["state"] == "claimed":
-            # A runner has taken the step: the job cannot be taken back, but his yes can. The step's action passes the
-            # check only on an approval that still stands; withdrawn, the action is stopped there, whether this runner
-            # goes on or is lost and the step is handed out again (0.9.96: a step already taken ran on the closed
-            # ticket). A yes already used is an action already carried out.
-            gone = c.execute("update approvals set state = 'withdrawn', answer = concat_ws(' | ', nullif(answer, ''), %s::text) "
-                             "where id::text = %s and state = 'approved' returning id",
-                             (f"approved, then withdrawn: {tid} was closed before its step carried it out",
-                              str((r["payload"] or {}).get("approval") or ""))).fetchone()
-            store.append(c, S.console, tid, "ticket.note", {"job": str(r["id"]), "text": (
-                f"Step {str(r['id'])[:8]}, which he approved, had been taken by a runner when the ticket was closed "
-                f"({r['status']}). " + ("His approval is withdrawn: the action it was approved for is stopped at the check."
-                                        if gone else "Its action had already been carried out."))})
-            continue
         c.execute("update jobs set state = 'cancelled', finished_at = now() where id = %s", (r["id"],))
         # its card says what became of it: approved, then set aside (it said "the step runs next" for a step that will not)
         c.execute("update approvals set state = 'withdrawn', answer = concat_ws(' | ', nullif(answer, ''), %s::text) "
@@ -2021,7 +2012,7 @@ def agent_threads(c: psycopg.Connection, agent: str) -> list[dict]:
     first = thread_of(agent)
     rows = c.execute(
         "select n.name, coalesce(th.title, '') as given, th.notes, th.notes_at, th.session_cli, th.session_runner, "
-        "  (select left(m.body, 400) from messages m where m.thread = n.name and m.sender = 'owner' "
+        f"  (select left(m.body, {TITLE_FROM}) from messages m where m.thread = n.name and m.sender = 'owner' "
         "   order by m.recorded_at limit 1) as first_said, "
         "  (select max(m.recorded_at) from messages m where m.thread = n.name) as last_at, "
         "  coalesce(th.created_at, 'epoch'::timestamptz) as created "
@@ -2037,13 +2028,7 @@ def agent_threads(c: psycopg.Connection, agent: str) -> list[dict]:
         # sentence of his is his sentence. (0.9.93 kept these words in a variable named as the one above, which holds
         # the agent's first thread: every thread after the first in the list then led to the wrong thread, or to none.)
         words = r["first_said"] or ""
-        # as the page writes it: the path, and the size as the console says a size ("12 bytes", "3.4 KB")
-        given_line = r"(?m)^Attached: `[~/][^`\n]*` \(\d+(?:\.\d)? (?:bytes|KB|MB|GB)\)[ \t]*$"
-        gave = re.search(given_line, words)
-        said = re.sub(given_line, " ", words)
-        if gave and len(words) >= 400:          # the stored start of a long message (400 characters) may end inside
-            said = re.sub(r"\n?Attached: `[~/][^`\n]*(?:`[^\n]*)?\Z", " ", said)    # such a line: a path, as the page writes
-        said = " ".join(said.split()) or ("A file you gave" if gave else "")
+        said = title_words(words)
         out.append({**r, "t": t, "title": r["given"] or (said[:60] + ("…" if len(said) > 60 else "")) or
                     ("First thread" if not t else "Nothing said yet")})
     return out
@@ -2076,6 +2061,28 @@ APPROVAL_ROWS = ("select a.*, case when t.rule = 'never ask' and a.action_type =
                  "(select treatment from risk_rules r where r.action_type = a.action_type), "            # every time (0.9.88)
                  "(select treatment from risk_rules r where r.action_type = split_part(a.action_type, '.', 1)), "
                  "'always ask') as rule) t ")
+
+
+# The line of a file he gave, as the page writes it: the path, and the size as the console says a size ("3.4 KB").
+GIVEN_LINE = re.compile(r"Attached: `[~/][^`\n]*` \(\d+(?:\.\d)? (?:bytes|KB|MB|GB)\)[ \t]*")
+# ... and such a line cut short: a path with no closing mark yet, or the closing mark and the start of a size.
+GIVEN_CUT = re.compile(r"Attached: `[~/][^`\n]*(?:`(?: (?:\((?:\d+(?:\.\d?)?(?: [A-Za-z]{0,5})?)?)?)?)?")
+TITLE_FROM = 400        # the characters of a thread's first message its title is made from
+
+
+def title_words(words: str) -> str:
+    """What a thread is named by: his first words, without the lines of files he gave with them. A line counts as a
+    file's only whole, as the page writes it; where the stored start of the message was cut, the last line is left out
+    too when it is the beginning of such a line. Anything else is his words, also a sentence that begins like one."""
+    was_cut, lines, kept, gave = len(words) >= TITLE_FROM, words.split("\n"), [], False
+    for n, line in enumerate(lines):
+        if GIVEN_LINE.fullmatch(line):
+            gave = True
+        elif was_cut and n == len(lines) - 1 and line and ("Attached: `".startswith(line) or GIVEN_CUT.fullmatch(line)):
+            gave = True
+        else:
+            kept.append(line)
+    return " ".join(" ".join(kept).split()) or ("A file you gave" if gave else "")
 
 
 def approvals_of(c: psycopg.Connection, agent: str, since: dt.datetime | None = None, thread: str = "") -> list[dict]:
