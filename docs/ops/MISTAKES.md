@@ -1216,3 +1216,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the brief told agents to say what they did and found "with evidence", and they did, in the order they had worked: the folder, the task, the log, an aside in a box, a correction, what was not checked, and in the last line that nothing was needed from him. Every line was true. A reader who was not the one who had done the work had to read all of it to learn the one thing meant for him.
 - Wrong model: "an honest report is a complete one, in the order of the work". The order of the work is the writer's; the reader's order is what it means for him, then how sure that is, then the proof.
 - Rule: a report for a person leads with the outcome and what he must do, then what was not verified, and puts the proof last under a label he can stop at. The exact values stay exact; their plain form is made by the program from the value, not by the writer.
+
+## 2026-12-14: a new variable given the name of one the loop still needed
+
+- Expected: every thread in an agent's list of threads opens that thread.
+- Happened: a change to how a thread is named kept the words of its first message in a variable called `first`. The function already had a `first`, holding the name of the agent's first thread, and read it at the top of each turn of the loop to work out each thread's short id. From the second thread on, the short id was cut from the wrong length: its link led to the agent's first thread, or to an address with no thread. It shipped, and ran for about two hours. A review found it by reading. The release's own test made several threads and looked only at their titles.
+- Wrong model: "I am adding a line"; the line reused a name whose old meaning the next turn of the loop depended on.
+- Rule: a name added inside a loop is checked against every name the loop reads, before and after it. And a change to a list is tested with more than one thing in the list, by following each entry to what it opens.

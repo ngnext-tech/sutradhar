@@ -1952,10 +1952,12 @@ def agent_threads(c: psycopg.Connection, agent: str) -> list[dict]:
     for r in rows:
         t = r["name"][len(first) + 1:] if r["name"] != first else ""
         # a thread named by its first message is named by his words, not by the line of a file he gave with them
-        # the line of a file is "Attached: `PATH` (size)" with a path on the server; the same word before anything else is his
-        first = r["first_said"] or ""
-        gave = re.search(r"(?m)^Attached: `[~/]", first)
-        said = " ".join((first[:gave.start()] if gave else first).split()) or ("A file you gave" if gave else "")
+        # the line of a file is the whole line "Attached: `PATH` (size)", a path on the server; the same word in a
+        # sentence of his is his sentence. (0.9.93 kept these words in a variable named as the one above, which holds
+        # the agent's first thread: every thread after the first in the list then led to the wrong thread, or to none.)
+        words = r["first_said"] or ""
+        gave = re.search(r"(?m)^Attached: `[~/][^`\n]*`(?: \([^()\n]*\))?[ \t]*$", words)
+        said = " ".join((words[:gave.start()] if gave else words).split()) or ("A file you gave" if gave else "")
         out.append({**r, "t": t, "title": r["given"] or (said[:60] + ("…" if len(said) > 60 else "")) or
                     ("First thread" if not t else "Nothing said yet")})
     return out
@@ -2939,7 +2941,9 @@ def commits_named(ids: str = "", _: str = Depends(owner)):
     return {"commits": commits.named([x for x in ids.split(",") if x][:commits.UP_TO])}
 
 
-SHOWN_IN_PLACE = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "application/pdf"}
+SHOWN_IN_PLACE = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "application/pdf",
+                  "video/mp4", "video/webm", "video/ogg", "video/quicktime",
+                  "audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/x-wav", "audio/webm", "audio/aac", "audio/flac"}
 
 
 @app.get("/file")
@@ -2955,7 +2959,7 @@ def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(o
         # the file (a review of 0.9.93; so before it too). It, and anything else, is handed over as a download, and
         # the browser is told not to guess another kind from the content.
         kind = files.media_type(f)
-        inline = kind in SHOWN_IN_PLACE or kind.split("/")[0] in ("video", "audio")
+        inline = kind in SHOWN_IN_PLACE
         return FileResponse(f, media_type=kind, filename=f.name, headers={"X-Content-Type-Options": "nosniff"},
                             content_disposition_type="inline" if inline and not raw else "attachment")
     st = f.stat()

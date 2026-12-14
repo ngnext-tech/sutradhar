@@ -32,18 +32,19 @@ _lock = threading.Lock()
 _known: dict = {}                # (the commit that runs, id as asked) -> the answer, or None
 
 
-def _git(*args: str) -> tuple[bool, str]:
+def _git(*args: str) -> tuple[int | None, str]:
+    """(git's own answer, what it printed); None when git could not be asked or did not answer in time."""
     try:
         out = subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, timeout=8)
     except (OSError, subprocess.SubprocessError):
-        return False, ""
-    return out.returncode == 0, out.stdout
+        return None, ""
+    return out.returncode, out.stdout
 
 
 def named(asked: list[str]) -> dict[str, dict]:
     """For each id this checkout holds: {"id": the whole id, "version": what its VERSION file says, "day": the
     commit's day and time (ISO), "state": "runs" (it is what runs here) | "in" (it is in what runs here) | "apart"
-    (it is not)}. An id it does not hold is left out."""
+    (it is not) | "" (that could not be found out just now)}. An id it does not hold is left out."""
     runs = about.commit()
     out: dict[str, dict] = {}
     if not runs:
@@ -53,23 +54,32 @@ def named(asked: list[str]) -> dict[str, dict]:
         if not ID.fullmatch(short):
             continue
         with _lock:
-            if (runs, short) not in _known:
-                _known[(runs, short)] = _one(runs, short)
-                if len(_known) > 4000:
-                    for k in list(_known)[:2000]:
-                        _known.pop(k, None)
-            got = _known[(runs, short)]
+            got = _known.get((runs, short))
+            if got is None:
+                got = _one(runs, short)
+                # kept only when it is whole: a commit not here yet may arrive, and a question git did not answer
+                # is asked again
+                if got and got["state"]:
+                    if len(_known) > 4000:
+                        _known.clear()
+                    _known[(runs, short)] = got
         if got:
             out[short] = got
     return out
 
 
 def _one(runs: str, short: str) -> dict | None:
-    ok, seen = _git("show", "-s", "--format=%H%x1f%cI", f"{short}^{{commit}}")
+    code, seen = _git("show", "-s", "--format=%H%x1f%cI", f"{short}^{{commit}}")
     parts = seen.strip().split("\x1f")
-    if not ok or len(parts) != 2 or not re.fullmatch(r"[0-9a-f]{40}", parts[0]):
+    # the id of the commit itself, as written: git also reads the id of a tag and answers with the commit it points
+    # to, and the page would then show, and copy, another id than the one the agent wrote
+    if code != 0 or len(parts) != 2 or not re.fullmatch(r"[0-9a-f]{40}", parts[0]) or not parts[0].startswith(short):
         return None
     whole, day = parts
     version = _git("show", f"{whole}:VERSION")[1].strip().splitlines()
-    state = "runs" if whole == runs else "in" if _git("merge-base", "--is-ancestor", whole, runs)[0] else "apart"
+    if whole == runs:
+        state = "runs"
+    else:
+        # git says 0 for "is part of it" and 1 for "is not"; anything else is no answer, and none is given
+        state = {0: "in", 1: "apart"}.get(_git("merge-base", "--is-ancestor", whole, runs)[0], "")
     return {"id": whole, "version": version[0][:20] if version else "", "day": day, "state": state}

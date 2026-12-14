@@ -121,7 +121,7 @@
     if (win) {
       segs = win[2].split(/[\\/]+/).filter(Boolean); base = win[1].toUpperCase() + " drive";
       if (/^users$/i.test(segs[0] || "") && segs.length > 2) {
-        segs = segs.slice(2); base = "your user folder";
+        base = "user folder of " + segs[1]; segs = segs.slice(2);       // whose it is, from the path itself
         if (/^appdata$/i.test(segs[0] || "")) { segs = segs.slice(/^(local|roaming|locallow)$/i.test(segs[1] || "") ? 2 : 1); base = "app data"; }
       }
     } else {
@@ -159,21 +159,36 @@
     var chips = Array.prototype.slice.call((root || document).querySelectorAll(".exact.hex:not([data-asked])"));
     if (!chips.length || document.body.classList.contains("standby")) { return; }
     var ids = [];
-    chips.forEach(function (c) { c.dataset.asked = "1"; if (ids.indexOf(c.dataset.full) < 0 && ids.length < 30) { ids.push(c.dataset.full); } });
-    fetch("/commits?ids=" + ids.join(","), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
-      if (!j || !j.commits) { return; }
+    chips.forEach(function (c) { c.dataset.asked = "1"; if (ids.indexOf(c.dataset.full) < 0) { ids.push(c.dataset.full); } });
+    var asks = [];
+    for (var i = 0; i < ids.length; i += 30) {            // thirty to a question, as many questions as it takes
+      asks.push(fetch("/commits?ids=" + ids.slice(i, i + 30).join(","), { credentials: "same-origin" })
+        .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }));
+    }
+    Promise.all(asks).then(function (answers) {
+      var known = {};
+      answers.forEach(function (j) { if (j && j.commits) { Object.keys(j.commits).forEach(function (k) { known[k] = j.commits[k]; }); } });
       chips.forEach(function (c) {
-        var k = j.commits[c.dataset.full]; if (!k || c.classList.contains("whole")) { return; }
+        var k = known[c.dataset.full]; if (!k || c.classList.contains("whole")) { return; }
         var words = k.state === "runs" ? "running now" : k.state === "apart" ? "not in what runs here" : "";
         var d = new Date(k.day), code = document.createElement("code");
         c.textContent = ""; code.textContent = k.version || k.id.slice(0, 12); c.append(code);
         // never the version alone: two commits can carry one version, and their day and time tell them apart
         c.append(small((isNaN(d) ? "" : " · " + dayOnly.format(d) + ", " + fmtHour.format(d)) + (words ? " · " + words : "")));
-        c.dataset.full = k.id; c.classList.add("commit");
+        c.dataset.full = k.id; c.classList.add("commit"); c.dataset.says = c.textContent;
         c.title = "Commit " + k.id + " (press to copy all of it)";
         c.setAttribute("aria-label", "Commit of version " + (k.version || "unknown") + (words ? ", " + words : "") + ", press to copy its id");
       });
-    }).catch(function () {});
+      // two commits made in the same minute would read the same: then each also shows the start of its id
+      var same = {};
+      Array.prototype.forEach.call(document.querySelectorAll(".exact.commit"), function (c) { (same[c.dataset.says] = same[c.dataset.says] || []).push(c); });
+      Object.keys(same).forEach(function (label) {
+        var group = same[label], distinct = {};
+        group.forEach(function (c) { distinct[c.dataset.full] = 1; });
+        if (Object.keys(distinct).length < 2) { return; }
+        group.forEach(function (c) { if (!c.querySelector("small.tail")) { var x = small(" · " + c.dataset.full.slice(0, 7)); x.className = "tail"; c.append(x); } });
+      });
+    });
   }
   function inline(parent, text) {
     var re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^()\s]+\)|\bT-\d{4,}\b)/g, last = 0, m, el;
@@ -191,8 +206,9 @@
         else if ((WINPATH.test(val) || ABSPATH.test(val)) && val.length > 22) { el = placeChip(val); }        // a path elsewhere
         else if (HEXID.test(val)) { el = hexChip(val); }                             // a commit, perhaps: named once asked
         else if (when && !isNaN(when)) {                                             // an exact time, as a clock reads it
-          el = document.createElement("time"); el.setAttribute("datetime", val.replace(" ", "T"));
-          el.textContent = said(when, new Date()); el.title = val; el.className = "exacttime";
+          var tm = document.createElement("time"); tm.setAttribute("datetime", val.replace(" ", "T"));
+          tm.textContent = said(when, new Date()); tm.title = val; tm.className = "exacttime";
+          el = exactChip(val, "when", "A time, " + tm.textContent); el.append(tm);
         }
       }
       else { el = document.createElement("strong"); inline(el, m[0].slice(2, -2)); }
@@ -654,7 +670,7 @@
           if (list && j.threads_html && list.dataset.was !== j.threads_html) {
             var keep = list.querySelector("details.notes"), open = keep && keep.open;
             list.innerHTML = j.threads_html; list.dataset.was = j.threads_html; localTimes(list);
-            list.querySelectorAll(".md").forEach(formatted);
+            list.querySelectorAll(".md").forEach(formatted); nameCommits(list);
             var again = list.querySelector("details.notes"); if (again && open) { again.open = true; }
           }
           if (title && j.title && title.textContent !== j.title) { title.textContent = j.title; }

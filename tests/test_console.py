@@ -2504,7 +2504,7 @@ def test_runs_survive_a_restart_a_limit_and_a_silent_runner(site, monkeypatch):
 def test_the_owner_opens_a_file_an_agent_named_or_attached(site, monkeypatch, tmp_path):
     from pathlib import Path
     client, console, remote, _ = site
-    client.post("/login", data={"password": "a long password"})
+    owner_signs_in(site)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     work = tmp_path / "sutradhar" / "work"; work.mkdir(parents=True)
     (work / "part-B.md").write_text("# Triage part B\n\n| Proposal | Count |\n|---|---|\n| KEEP | 45 |\n", encoding="utf-8")
@@ -2532,6 +2532,14 @@ def test_the_owner_opens_a_file_an_agent_named_or_attached(site, monkeypatch, tm
     assert "attachment" in got.headers["content-disposition"] and got.headers["x-content-type-options"] == "nosniff"
     png = helper.call_raw("POST", "/api/files?name=shot.png", b"\x89PNG\r\n\x1a\n....")
     assert "inline" in client.get("/file", params={"path": png["path"]}).headers["content-disposition"]
+    # sound and video too are shown in place by exact kind, not by family
+    for name, shown in (("voice.mp3", True), ("clip.mp4", True), ("tune.mid", False), ("page.html", False), ("old.avi", False)):
+        up = helper.call_raw("POST", f"/api/files?name={name}", b"0000 not really this kind")
+        got = client.get("/file", params={"path": up["path"], "raw": 0 if shown else 0})
+        if "content-disposition" in got.headers:                       # a file shown as text has its page, with a download
+            assert ("inline" in got.headers["content-disposition"]) == shown, name
+        else:
+            assert not shown and "Download" in got.text, name
 
 
 def test_the_owner_gives_a_file_and_an_agent_elsewhere_fetches_it(site, monkeypatch, tmp_path):
@@ -9328,11 +9336,22 @@ def test_an_answer_read_on_a_phone(site):
     assert '<span id="ttitle">A file you gave</span>' in client.get(f"/talk/helper?t={only}").text
     # his own sentence that begins with the word is his sentence; a long one with a file after it is cut clean
     for said, title in (("Attached: `false` is the wrong default", "Attached: `false` is the wrong default"),
+                        ("Attached: `/etc/hosts` is the example in the manual", "Attached: `/etc/hosts` is the example in the manual"),
                         ("The quarterly figures for the northern region look wrong to me\n\nAttached: `/home/x/files/ab14/q.png` (9 KB)",
                          "The quarterly figures for the northern region look wrong to me"[:60] + "…")):
         tt = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
         client.post(f"/talk/helper?t={tt}", data={"text": said})
         assert f'<span id="ttitle">{title}</span>' in client.get(f"/talk/helper?t={tt}").text.replace("&#96;", "`").replace("&#x60;", "`"), said
+    # Every thread in the agent's list leads to itself. (0.9.93 named the words of a thread's first message with the
+    # name of the variable that holds the agent's first thread: each thread after the first in the list then led to
+    # the wrong thread or to none. No test opened the list with more than one thread in it.)
+    listed = client.get("/talk/helper").text
+    for mine in (t, only):
+        assert f'href="/talk/helper?t={mine}"' in listed, mine
+    from sutradhar_console import app as console_app
+    with console.S.pool.connection() as c:
+        for th in console_app.agent_threads(c, "helper"):
+            assert th["name"] == console_app.thread_named("helper", th["t"]), th["name"]
     _clear_jobs(console)
     from sutradhar_agent import runner, sessions
     for brief in (runner.HOW, sessions.HOW):
@@ -9344,35 +9363,67 @@ def test_an_answer_read_on_a_phone(site):
     assert ".pill .pillname { display: none; }" in css and ".md code.long, .md a.filelink code.long { word-break: break-all; }" in css
 
 
-def test_the_console_names_a_commit_from_its_own_repository(site):
+def test_the_console_names_a_commit_from_its_own_repository(site, tmp_path, monkeypatch):
     """An agent writes a commit as its id; the page says which version it carries, its day and time and whether it is
-    what runs, asked of the repository the console runs from (0.9.94). Nothing is said of an
-    id that repository does not hold, and nothing but an id is taken."""
+    what runs, asked of the repository the console runs from (0.9.94). Nothing is said of an id that repository does
+    not hold, nothing but a commit's own id is taken, and a question git did not answer is not answered for it.
+    The repository here is one made for the test."""
     import subprocess
-    from sutradhar_agent import about
     from sutradhar_console import commits
     client, _, _, _ = site
-    runs = about.commit()
-    if not runs:
-        pytest.skip("the tests do not run from a checkout")
     owner_signs_in(site)
+    repo = tmp_path / "repo"
+    repo.mkdir()
 
     def git(*args):
-        return subprocess.run(["git", "-C", str(commits.REPO), *args], capture_output=True, text=True).stdout.strip()
-    older = git("rev-parse", f"{runs}~1")
-    # a commit this repository holds that is not on the way to what runs: made here, on no branch
-    apart = git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit-tree", f"{older}^{{tree}}", "-p", older, "-m", "apart")
-    asked = [runs[:12], older, apart, "f" * 40, "0123456789", "zz", "abc", runs[:12] + ";rm"]
+        done = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.test",
+                               "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args], capture_output=True, text=True)
+        assert done.returncode == 0, (args, done.stderr)
+        return done.stdout.strip()
+    git("init", "-q", "-b", "main")
+    made = []
+    for version in ("0.9.2", "0.9.2", "0.9.3"):          # two commits carry one version
+        (repo / "VERSION").write_text(version + "\n", encoding="utf-8")
+        (repo / "note.txt").write_text(str(len(made)), encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", f"change {len(made)}")
+        made.append(git("rev-parse", "HEAD"))
+    first, second, runs = made
+    apart = git("commit-tree", f"{second}^{{tree}}", "-p", second, "-m", "left out")       # held, and not in what runs
+    git("tag", "-a", "v1", "-m", "a tag", second)
+    tag = git("rev-parse", "v1")                           # the id of the tag itself, which is not a commit's id
+    assert tag != second
+    monkeypatch.setattr(commits, "REPO", repo)
+    monkeypatch.setattr(commits.about, "commit", lambda: runs)
+    commits._known.clear()
+    asked = [runs[:12], first, second[:10], apart, tag, "f" * 40, "0123456789", "zz", "abc", runs[:12] + ";rm"]
     got = client.get("/commits", params={"ids": ",".join(asked)}).json()["commits"]
-    assert set(got) == {runs[:12], older, apart}                      # an id it does not hold, or no id at all, is not named
-    here = got[runs[:12]]
-    assert here["id"] == runs and here["state"] == "runs" and here["version"] == git("show", f"{runs}:VERSION")
-    before = got[older]
-    assert before["id"] == older and before["state"] == "in" and before["version"] == git("show", f"{older}:VERSION")
-    assert got[apart]["state"] == "apart" and got[apart]["id"] == apart
-    assert set(here) == {"id", "version", "day", "state"}             # no place "in its version": it cannot be said truly
+    assert set(got) == {runs[:12], first, second[:10], apart}          # no tag's id, no id it does not hold, nothing else
+    assert got[runs[:12]] == {"id": runs, "version": "0.9.3", "day": got[runs[:12]]["day"], "state": "runs"}
+    assert (got[first]["state"], got[first]["version"], got[first]["id"]) == ("in", "0.9.2", first)
+    assert (got[second[:10]]["state"], got[second[:10]]["version"], got[second[:10]]["id"]) == ("in", "0.9.2", second)
+    assert (got[apart]["state"], got[apart]["id"]) == ("apart", apart)
     assert all(re.fullmatch(r"\d{4}-\d{2}-\d{2}T.*", x["day"]) for x in got.values())
-    assert client.get("/commits", params={"ids": ",".join(["a" * 12] * 80)}).json() == {"commits": {}}
+    # more ids than one question takes: the first thirty are read, and the page asks again for the rest
+    many = ["a" * 11 + f"{k:02d}" for k in range(40)] + [first]
+    assert client.get("/commits", params={"ids": ",".join(many)}).json() == {"commits": {}}
+    assert first in client.get("/commits", params={"ids": ",".join(many[-30:])}).json()["commits"]
+    # git gives no answer on whether it is part of what runs (too slow, or gone): nothing is claimed, and it is asked again
+    commits._known.clear()
+    real = commits._git
+    monkeypatch.setattr(commits, "_git", lambda *a: (None, "") if a[0] == "merge-base" else real(*a))
+    assert client.get("/commits", params={"ids": first}).json()["commits"][first]["state"] == ""
+    monkeypatch.setattr(commits, "_git", real)
+    assert client.get("/commits", params={"ids": first}).json()["commits"][first]["state"] == "in"
+    # a commit that was not here and has arrived is named the next time it is asked for
+    later = git("commit-tree", f"{runs}^{{tree}}", "-p", runs, "-m", "arrives later")
+    gone = repo / ".git" / "objects" / later[:2] / later[2:]
+    held = gone.read_bytes()
+    gone.unlink()
+    assert client.get("/commits", params={"ids": later}).json() == {"commits": {}}
+    gone.write_bytes(held)
+    assert client.get("/commits", params={"ids": later}).json()["commits"][later]["state"] == "apart"
     client.post("/logout")
     assert client.get("/commits", params={"ids": runs}, follow_redirects=False).status_code in (303, 401, 403)     # the owner only
-    client.post("/login", data={"password": "a long password"})
+    owner_signs_in(site)
+    commits._known.clear()
