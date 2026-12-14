@@ -1,0 +1,107 @@
+# Clients and projects: who a request is about, and where that work lives
+
+Status: built in 0.9.97. Code:
+- `sutradhar_agent/subjects.py` (a card's format, what makes one unusable, how a request names one, where the work is placed, what the agent is told);
+- `sutradhar_console/app.py` (`name_subjects`, `subjects_told`, `api_subjects`, the page `Clients and projects`);
+- `sutradhar_agent/runner.py` (`subjects_part`: the agent is told the cards as its work starts);
+- `sutradhar_agent/cli.py` (`sut subjects`, `sut subject NAME`, and the cards in `sut lookup`).
+
+Tests: `tests/test_subjects.py`; `test_work_that_names_a_card_is_told_it_and_starts_where_that_work_lives` and `test_the_owner_writes_his_cards_on_their_page` in `tests/test_console.py`.
+
+## Why
+
+A request names a person or a piece of work: "send the plan for the Example villa". Until 0.9.97 nothing on record said who that is, where the work lives, on which machine, who usually does it, or what the owner has ruled about it. Only old sessions knew. `sut lookup` found nothing, and an agent started in its own folder with none of it, on whatever machine it happened to run on.
+
+- **What the owner knows about a client is his word, not something to rediscover.** "Never draft a chaser for her; I call" is a standing rule. It belongs where every agent is given it, not in the memory of one session.
+- **Where the work lives is a fact, not a guess.** A folder picked by a model from past sessions is a lead. A folder the owner wrote on a card is the answer.
+- **Found by plain matching, never by a model.** A card is found when its name stands in the request. Nothing decides by judgement that a request is "probably about" a client.
+
+## A card
+
+One file per client and per project, in the data folder: `subjects/<name>.md`. Nothing about a real person is in this repository; the example is made up.
+
+```
+---
+name: example-villa
+title: "Example villa interiors"
+kind: project
+names: ["Example villa", "the villa job"]
+client: example-client
+folder: "/home/me/work/example-villa"
+runner: runner-home
+agent: example
+---
+Drawings are in the folder drawings. Quotes go out only after I have read them.
+```
+
+| Field | What it is |
+|---|---|
+| `name` | The file's own name: lower-case letters, digits and hyphens. Nobody says it in a request; it is how commands and other cards name this one |
+| `title` | What the owner calls it. A request that says the title finds the card |
+| `kind` | `client` or `project` |
+| `names` | Other words he uses for it, at most 12. A request that says one of them finds the card |
+| `client` | A project only: the `name` of the card of the client it is for. That client's notes and rules are then given with the project's |
+| `folder` | Where the work lives, as a full path on the machine it is on |
+| `runner` | The runner of the machine that folder is on. Needed with a folder: a folder alone could be on any machine |
+| `agent` | Who usually does this work: an agent of that machine |
+| the text under the header | Who they are and the owner's standing rules for the work, in his words, at most 8,000 characters |
+
+A card says something: it has notes, a folder, or an agent. A file that cannot be used (a field of the wrong shape, a folder with no machine, a name that is not the file's) is left out, and `sut subjects`, the page and `/api/subjects` each say which file and why. It is never used half read.
+
+## How a request finds a card
+
+A card is named when its title or one of its names stands in the request **as whole words**: not inside a longer word or number, with any spacing between its words, in any case. "the EXAMPLE villa" names the card above; "Example villas" does not. A name of fewer than three characters is never matched. The file's own name is not matched.
+
+When several of a card's names stand in the request, the longest is the one it is said to be named by. A request is given at most six cards.
+
+Two cards never answer to the same words. The page refuses to save a card whose title or name already finds another: one request would then name both.
+
+No model takes part. Matching is in `subjects.match`, and its test lists what is and is not a match.
+
+## What happens when work names a card
+
+The console marks the job as it is queued (`name_subjects`). It does so for the owner's message to an agent, for work an agent calls (`sut call`), and for work the chief hands on. The mark is the console's alone: a caller that sets it on its own job is refused.
+
+**The agent is told the card before it starts.** As the job starts, the runner asks the console what the cards say now (`/api/subjects/told`) and puts it in what the agent reads, under "Who and what this names, from the owner's cards": who that is, the words it was named by, its client, where the work lives and on which machine, who usually does it, and the owner's notes and rules, which hold for the work as his standing rules do. A project brings its client's card with it. A continued turn of a thread is told again: a rule given once is not a rule for every later turn. If the console cannot be asked, the agent is told to read the card itself (`sut subject NAME`) before anything else; it is never started without a word.
+
+**The work starts where it lives.** When the cards give one place, the job starts in that folder (`cwd`, with the reason "the owner's card for ... names it"). One place means: the folder of the one project named; or, when only a client is named, of that client's one project on record, or the client's own folder when it has no projects. Two cards with different folders give no place, and the agent is told so and asks.
+
+More exact than a card, in this order, and each keeps the card's folder from being used:
+1. a folder the owner names in the message itself;
+2. a folder the caller gave with the work;
+3. a folder recorded on the ticket.
+
+**Only on the machine the folder is on.** A folder is used when the agent the work goes to runs on the card's machine. An agent on another machine is told the card and told plainly that the folder is not on its machine, that it must not look for it or make one, and which agent works where it is. The chief is told the card and stays in its own folder: it hands work on (`docs/CHIEF.md`), and the work it hands to an agent of the card's machine starts in the card's folder.
+
+**With its history.** For each card with a folder the agent is given the latest three sessions in the archive that ran in that folder or under it (date, tool, title, and the command that searches each), and the command that searches all of them. A thread that is under way keeps its own session and folder, as before (`docs/THREADS.md`).
+
+A card set aside after a job was queued is said to the agent as gone; it is not passed over.
+
+## Looking one up
+
+- `sut lookup "words"` shows the cards the words name first, then tickets, the owner's own words and rules.
+- `sut subjects` lists every card; `sut subject NAME` shows one whole, with its latest sessions.
+- The console's Search page shows the cards a search names above what it found.
+
+## Who writes a card
+
+The owner, on the console's page **Clients and projects** (in the menu with Settings), signed in. No agent writes one: what a card says is given to every agent as his word, so only he says it. The page refuses, with the reason and with what he typed kept in the form:
+
+- a machine that is not one of his, or an agent that does not exist;
+- an agent that works on another machine than the folder's;
+- a client that is not one of his client cards;
+- a title or name that already finds another card;
+- a client being made a project, or set aside, while projects still name it.
+
+A change keeps the copy it replaces in `subjects/earlier/`, with the time in its name. "Set aside" takes a card out of use by moving its file to `subjects/removed/`; nothing is destroyed. A new card's file name is made from its title and does not change when the title does.
+
+The files can also be written by hand in the data folder; the same rules are read when they load.
+
+## Limits
+
+- A card is found only by its words. A request that describes a client without naming them ("the tile people") finds nothing, and the folder is then chosen as before, from what the owner names, the ticket, and past sessions (`docs/INTAKE.md`).
+- Matching does not know grammar: a card named "Example" is found in every sentence with that word. The owner chooses names that are his; the page does not judge them.
+- One folder and one machine per card. Work that lives on two machines has a card for each, or one card and the folder map (`docs/THREADS.md`).
+- The cards are read from the server's data folder. A machine that keeps a working copy does not mirror them: its runner asks the console.
+- The usual agent is told, not enforced: the owner's message goes to the agent he sent it to.
+- The history given is the session archive's. A machine whose transcripts are not copied (`copy_transcripts`) has none to give.

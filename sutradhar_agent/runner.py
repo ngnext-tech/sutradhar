@@ -49,6 +49,7 @@ HOW = """## How you work here
     sut notify "text"              a notification on the owner's phone and other devices. This is the only way to notify the owner; do not use any other notification tool.
     sut now                        what is in flight, from the ledger: each machine's version and commit, running and held work, reviews and their verdicts, what waits on the owner
     sut tools                      whether each tool can run now on each machine (out of credits, at a limit until when, broken). Code keeps it true from runs and test calls; read it before you name a tool for work, and never judge it yourself
+    sut draft PLATFORM "what it is about" --ticket T-0001    a draft post by that platform's profile (`sut platforms` lists them): one maker's model drafts it, another's checks it, and the ticket goes to the owner with both. Use it when a post is asked for and the platform has a profile; nothing is posted by it
 - You do the whole of what you are asked, yourself. Before working in an area that is not your usual one, read its rules with `sut rules AREA`.
 - A line "Attached: `PATH`" in the owner's message is a file he gave you (a screenshot, a document, a video), kept on {server}. Open it and use it; never answer as if you had seen it when you have not. An image, a PDF or a text file can be read directly. If this machine is not {server}, `sut fetch PATH` brings it here and prints where it is. A video cannot be watched: take frames or sound out of it with the tools on the machine, and say that is what you did.
 - A file you mention to the owner must be one he can open. He reads on a phone or a PC, not on this machine. Give the full path of a file on {server} (under the home folder, not in a hidden folder): the console turns it into a link he can open. A file on any other machine: `sut attach FILE` first, and give him the path it prints.
@@ -745,12 +746,13 @@ def outcome_part(job: dict, p: dict) -> str:
     return OUTCOME_RULE.format(tids=", ".join(dict.fromkeys(worked)), tid=worked[0])
 
 
-def again(ask: str, p: dict, pr: profiles.Profile, job: dict | None = None) -> str:
+def again(ask: str, p: dict, pr: profiles.Profile, job: dict | None = None, cards: str = "") -> str:
     """What a continued turn of a thread is told: what he said now, the notes reminder, and every note a first turn
     would carry that holds for this turn too (a question, read-only on a tool without the mode, not a review, the
-    tickets his reply was bound to and the rule to write the outcome there). The session remembers the first turn,
-    but a note given once is not a rule for every later turn."""
-    return "\n\n".join(x for x in [ask, bound_part(p), NOTES_AGAIN, outcome_part(job or {}, p)]
+    tickets his reply was bound to and the rule to write the outcome there, and what his cards say of who and what
+    this turn names: `cards`, from `subjects_part`). The session remembers the first turn, but a note given once is
+    not a rule for every later turn."""
+    return "\n\n".join(x for x in [ask, bound_part(p), cards, NOTES_AGAIN, outcome_part(job or {}, p)]
                        + ([questions.NOTE] if p.get("answer_only") else [READ_ONLY_NOTE] if p.get("read_only_told") else [])
                        + ([CONVERSATION] if reviews(pr) else []) if x)
 
@@ -848,6 +850,7 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
         if msgs:
             parts.append("## Conversation so far, oldest first\n\n" + "\n\n".join(
                 f"{m['sender']} ({m['at'][:16]}): {m['text']}" for m in msgs))
+    parts.append(subjects_part(api, job))
     found = records_for(ask, api, job["id"]) if job.get("kind") == "talk" and job.get("created_by") == "owner" else ""
     if found:
         parts.append(found)
@@ -875,6 +878,24 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
         parts.append(CONVERSATION)
     parts.append(f"## The ask, from {job['created_by']}\n\n{ask}")
     return "\n\n".join(x for x in parts if x), ask
+
+
+def subjects_part(api: Client, job: dict) -> str:
+    """What the owner's cards say of who and what this work names (docs/SUBJECTS.md): who that is, where the work
+    lives, who usually does it and his standing rules for it, as the console tells it for this job. "" for work that
+    names no card. A card's rules are his word: when the console cannot be asked, the agent is told to read the card
+    itself before it starts, never left to start without a word."""
+    if not (job.get("payload") or {}).get("subjects"):
+        return ""
+    try:
+        return str(api.call("GET", f"/api/subjects/told?job={job['id']}").get("text") or "")
+    except (ApiError, Offline, KeyError, TypeError, AttributeError) as e:
+        log(f"job {str(job.get('id'))[:8]}: the cards its request names could not be read from the console ({e})")
+        names = ", ".join(str(x.get("name")) for x in job["payload"]["subjects"] if isinstance(x, dict))[:300]
+        return ("## Who and what this names, from the owner's cards\n\nThis request names what the owner keeps a card for "
+                f"({names}), and the console could not be asked for it as you were started. Before anything else, read "
+                "each one yourself (`sut subject NAME`): a card's rules hold for this work. If it cannot be read, say so "
+                "in your answer.")
 
 
 def session_here(cwd: str, sid: str, cli: str = "claude") -> bool:
@@ -1108,10 +1129,64 @@ def ticket_of(job: dict) -> str:
     return str(job.get("ticket_id") or pl.get("for_ticket") or "")
 
 
-def route_job(job: dict, pr, p: dict):
+def job_needs(api: Client, job: dict, p: dict) -> dict | None:
+    """What this work needs, read from its words (and the files attached in them) and its ticket's lane, as the
+    catalog says to read them (docs/ROUTING.md, "What the work needs"). None for a kind of job that is not routed by
+    its needs, or when nothing could be read: the work is then routed as before, never held for this."""
+    from . import routing
+    if job.get("kind") not in ("call", "talk", "routine") or not routing.catalog().get("needs"):
+        return None
+    text, lane = str(p.get("instruction") or ""), ""
+    try:
+        if not text and p.get("thread") and p.get("message"):
+            msgs = api.call("GET", f"/api/threads?thread={p['thread']}&limit=12")["messages"]
+            text = next((str(m.get("text") or "") for m in msgs if m.get("id") == p["message"]), "")
+        if ticket_of(job):
+            lane = str(api.call("GET", f"/api/tickets/{ticket_of(job)}?log=1")["fields"].get("lane") or "")
+    except (ApiError, Offline, KeyError, TypeError, AttributeError):
+        pass
+    needs = routing.needs_of(text, lane)
+    return needs if needs["why"] else None
+
+
+def makers_now(api: Client, name: str, home: str) -> tuple[list[str], set]:
+    """The other makers' tools work may be moved to from `home` on this runner now: switched on in Settings
+    (`makers_on`), with an adapter here, on record as able to run on this machine (a tool with no record never ran
+    here: not installed, not signed in, or not proven), not out of credits, broken or at a limit, and with no usage
+    window nearly full. With them, the models of theirs that are out by themselves. Nothing when the console cannot
+    say: work is moved only on what is known."""
+    from . import routing
+    others = [t for t in settings.makers_on(name) if t != home and t in adapters.ADAPTERS]
+    if not others:
+        return [], set()
+    try:
+        rows = [r for r in api.call("GET", "/api/tools")["tools"] if r.get("runner") == name]
+    except (ApiError, Offline, KeyError, TypeError):
+        return [], set()
+    out = lambda r: (r.get("acts_as") or r.get("state")) != "usable"
+    known = {r.get("cli") for r in rows}
+    account_out = {r.get("cli") for r in rows if not r.get("model") and out(r)}
+    models_out = {(r.get("cli"), str(r.get("model")).lower()) for r in rows if r.get("model") and out(r)}
+    ok = []
+    for t in others:
+        if t not in known or t in account_out or not routing.catalog_knows(t):
+            continue
+        try:
+            at = int(settings.get("window_wait_at", name) or 90)
+            if api.call("GET", f"/api/limits/window?cli={urllib.parse.quote(t)}&model=&at={at or 90}").get("full"):
+                continue
+        except (ApiError, Offline, TypeError, ValueError):
+            continue
+        ok.append(t)
+    return ok, models_out
+
+
+def route_job(job: dict, pr, p: dict, needs: dict | None = None, makers=(), models_out=frozenset()):
     """The profile to run a job with, and why. Each piece (tool, model, effort) comes from the first that gives it:
     the owner's explicit choice in the message; a routing rule written from his words; the agent's profile; the
-    picker, by the work (docs/ROUTING.md)."""
+    picker, by the work (docs/ROUTING.md). `needs` is what the work needs (`job_needs`); `makers` the other tools it
+    may be moved to now and `models_out` their models that cannot run (`makers_now`): the picker chooses the maker,
+    then the model, then the effort by them, only where nothing of the owner's fixed the tool or the model."""
     from . import routing
     kind = str(job.get("kind") or "")
     # An ask split from his message (intake, through a runner, marks it) is routed as that message was: his kind of
@@ -1152,7 +1227,18 @@ def route_job(job: dict, pr, p: dict):
         # long as the picker may still choose it (not retired, never, or on his never list since)
         model, src = str(p["keep_model"]), "the model it waited for"
     else:
-        got = routing.pick(cli, tier, raise_by=raise_by, can_run=routing.offered_check, work=work)
+        can_run = lambda c, m: routing.offered_check(c, m) and (c, str(m).lower()) not in models_out
+        if needs and makers and cli == pr.cli and not p.get("cli") and not use["cli"] and not use["model"]:
+            # Nothing of his fixed the tool: the work itself may (0.9.97). The agent's own tool unless another maker's
+            # model takes what the work brings and none of its own does (or, when he set it so, is the stronger fit).
+            to, moved_why = routing.choose_maker(cli, makers, tier, needs, by=settings.maker_by_need(), can_run=can_run,
+                                                 work=work)
+            if to != cli:
+                cli = to
+                whys.append(moved_why)
+        got = routing.pick(cli, tier, raise_by=raise_by, can_run=can_run, work=work, needs=needs)
+        if needs and needs.get("why"):
+            whys.append("the work needs " + ", ".join(needs["why"]))
         if got.get("refuse"):
             raise RefusedRoute(got["why"])
         model, src = got["model"], got["why"]
@@ -1513,12 +1599,19 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     # Which model, at which effort, by the work and the owner's word (docs/ROUTING.md).
     try:
         before_route = pr.cli
-        pr, routed = route_job(job, pr, p)
+        # What the work needs, and the other makers it may go to now; asked for only when a need could move it.
+        # (a step he approved runs in the session it was stopped in, on that session's tool: its needs move nothing)
+        needs = None if approved_step(job) else job_needs(api, job, p)
+        by = settings.maker_by_need()
+        makers, models_out = (makers_now(api, name, pr.cli) if needs and not asked and not pr.model and (
+            (by == "inputs" and routing.must(needs)) or (by == "strengths" and (routing.must(needs) or needs["strengths"])))
+            else ([], set()))
+        pr, routed = route_job(job, pr, p, needs, makers, models_out)
     except RefusedRoute as e:
         return fail(f"no model may do this work: {e}. Name a model for it, or change the never list in Settings")
     if pr.cli not in adapters.ADAPTERS:
         return fail(f"the owner's routing rule names the tool {pr.cli!r}, and this runner has no adapter of that name")
-    if pr.cli != before_route:          # a routing rule moved it: the mode follows, as for a choice beside Send
+    if pr.cli != before_route:          # a rule, or the needs of the work, moved it: the mode follows, as for a choice beside Send
         moved, p = moved_to(dataclasses.replace(pr, cli=before_route), pr.cli, job)
         pr = dataclasses.replace(pr, mode=moved.mode)
     run = adapters.ADAPTERS[pr.cli]
@@ -1637,7 +1730,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
             # The next turn of a thread, in the session that holds the whole conversation: it is told only
             # what he said now, and to keep the notes.
             env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
-            prompt = again(ask, p, pr, job)
+            prompt = again(ask, p, pr, job, subjects_part(api, job))
             log(f"job {jid[:8]} continues the session {str(st['session'])[:8]} of {thread}")
             try:
                 api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": str(st["session"]), "cli": pr.cli})
@@ -1658,7 +1751,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     elif go_on:
         # codex and grok: the next turn of a thread in its own session, as for claude above
         env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
-        prompt = again(ask, p, pr, job)
+        prompt = again(ask, p, pr, job, subjects_part(api, job))
         log(f"job {jid[:8]} continues the {pr.cli} session {str(st['session'])[:8]} of {thread}")
     # What the run is doing now, read from its own session file, goes with each heartbeat (claude: the session's file
     # is known before it starts; codex and grok name theirs only when they end, so they show no step).
@@ -2052,6 +2145,10 @@ def main() -> int:
                          kwargs={"log": log}, daemon=True).start()
     if not a.once:                       # whether each tool can run now, by its own report (docs/ROUTING.md)
         threading.Thread(target=probe_loop, args=(Client(a.name), a.name), daemon=True).start()
+    if not a.once:                       # a file on this machine the owner asks for from a file's page (bring.py)
+        from . import bring
+        log(f"files: when the owner asks this machine for a file, it sends one from: {settings.files_from(a.name)}")
+        threading.Thread(target=bring.run_forever, args=(Client(a.name), a.name, log), daemon=True).start()
     offline = False
     active: dict = {}                    # job id -> (thread, agent, kind)
     told_file = ""                       # what the log last said about this machine's settings file

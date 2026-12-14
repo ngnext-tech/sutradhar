@@ -55,7 +55,7 @@
   var LINK = /^\[([^\]\n]+)\]\(([^()\s]+)\)$/;
   function linked(label, target) {
     var path = target.replace(/:\d+(?::\d+)?$/, ""), a;
-    if (FILE.test(path)) { a = fileLink(path, label); a.title = target; return a; }
+    if (FILE.test(path) || (WINPATH.test(path) && /[\\/][^\\/]+\.[A-Za-z0-9]{1,8}$/.test(path))) { a = fileLink(path, label); a.title = target; return a; }
     if (/^\/(talk|waiting|ticket)(\/|\?|#|$)/.test(target)) {          // a page of the console itself
       a = document.createElement("a"); a.href = target; a.append(label); return a;
     }
@@ -204,6 +204,8 @@
         // a long address goes on from where the words before it stop, instead of dropping whole to a line of its own
         if (val.length > 22 && !/\s/.test(val)) { el.className = "long"; }
         if (FILE.test(val)) { el = fileLink(val, val.length > 22 ? placeNodes(val) : el); el.title = val; }   // a file he can open
+        // a file on a Windows machine of his: its page asks that machine for it (0.9.97). A folder stays a chip to copy.
+        else if (WINPATH.test(val) && /[\\/][^\\/]+\.[A-Za-z0-9]{1,8}$/.test(val)) { el = fileLink(val, val.length > 22 ? placeNodes(val) : el); el.title = val; }
         else if ((WINPATH.test(val) || ABSPATH.test(val)) && val.length > 22) { el = placeChip(val); }        // a path elsewhere
         else if (HEXID.test(val)) { el = hexChip(val); }                             // a commit, perhaps: named once asked
         else if (when && !isNaN(when)) {                                             // an exact time, as a clock reads it

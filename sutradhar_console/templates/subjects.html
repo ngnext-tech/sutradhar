@@ -1,0 +1,52 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "subjects" %}
+{% block title %}Clients and projects · Sutradhar{% endblock %}
+{% macro form(s, new) %}
+<form class="subjform" method="post" action="/subjects/save">
+  <input type="hidden" name="name" value="{{ '' if new else s.name }}">
+  <label>Name<input name="title" value="{{ s.title }}" maxlength="120" required placeholder="Example villa interiors"></label>
+  <fieldset class="plainset pick"><legend>This is a</legend>
+    <span class="seg"><label><input type="radio" name="kind" value="project"{{ " checked" if s.kind != "client" }}><span>Project</span></label><label><input type="radio" name="kind" value="client"{{ " checked" if s.kind == "client" }}><span>Client</span></label></span>
+  </fieldset>
+  <label>Also called<input name="names" value="{{ s.names | join(', ') }}" placeholder="Example villa, the villa job">
+    <span class="help">Other words you use for it, with commas between them. A message that says the name or one of these finds this card.</span></label>
+  <label>Client<select name="client"><option value="">None, or this is a client</option>
+    {% for c in clients if new or c.name != s.name %}<option value="{{ c.name }}"{{ " selected" if s.client == c.name }}>{{ c.title }}</option>{% endfor %}</select>
+    <span class="help">For a project: whose it is. That client's rules then hold for the project too.</span></label>
+  <label>Folder the work is in<input name="folder" value="{{ s.folder }}" maxlength="500" placeholder="The full path of the folder the work is in" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+  <label>That folder is on<select name="runner"><option value="">Not said</option>
+    {% for r, word in machines %}<option value="{{ r }}"{{ " selected" if s.runner == r }}>{{ word }}</option>{% endfor %}</select>
+    <span class="help">Which of your machines. Needed with a folder.</span></label>
+  <label>Usually done by<select name="agent"><option value="">Nobody in particular</option>
+    {% for a in agents %}<option value="{{ a.name }}"{{ " selected" if s.agent == a.name }}>{{ a.name }}{% if a.machine %} (on {{ a.machine }}){% endif %}</option>{% endfor %}</select>
+    <span class="help">Work starts in the folder when it goes to an agent on that machine.</span></label>
+  <label>Who they are, and your standing rules<textarea name="notes" rows="5" maxlength="8000" placeholder="Pays on the 5th. Never draft a chaser for her; I call.">{{ s.notes }}</textarea>
+    <span class="help">Given to the agent, in your words, with every piece of work that names this card.</span></label>
+  <p class="acts"><button type="submit">{{ "Add the card" if new else "Save" }}</button>
+  {% if not new %}<button type="submit" class="quiet" formaction="/subjects/{{ s.name }}/aside" formnovalidate>Set aside</button>{% endif %}</p>
+</form>
+{% endmacro %}
+{% block main %}
+<div class="head"><h1>Clients and projects</h1></div>
+<p class="hint">One card for each client and each project: who they are, where the work lives, who usually does it, and your standing rules for it. When a message names one, the agent is told what its card says before it starts, and the work starts in the card's folder.</p>
+{% if problem %}<p class="pending" role="alert">{{ problem }}</p>{% endif %}
+{% if said %}<p class="said" role="status">{{ said }}</p>{% endif %}
+{% if unreadable %}<h2>Card files that cannot be read</h2>
+<ul class="plain">{% for name, why in unreadable.items() %}<li><b>{{ name }}</b>: {{ why }}</li>{% endfor %}</ul>{% endif %}
+<details class="setcard subj new"{{ " open" if draft or not cards }}>
+  <summary><b>Add a card</b></summary>
+  {{ form(draft or blank, true) }}
+</details>
+{% if not cards %}<p class="empty">No cards yet. Add your first client or project above.</p>{% endif %}
+{% for kind, word in (("client", "Clients"), ("project", "Projects")) %}{% set rows = cards | selectattr("kind", "equalto", kind) | list %}{% if rows %}
+<h2>{{ word }}</h2>
+{% for s in rows %}
+<details class="setcard subj" id="card-{{ s.name }}"{{ " open" if open == s.name }}>
+  <summary><b>{{ s.title }}</b>
+    <span class="sub">{% if s.client_title %}for {{ s.client_title }}{% endif %}{% if s.folder %}{{ " · " if s.client_title }}in <code>{{ s.folder }}</code>{% if s.machine %} on {{ s.machine }}{% endif %}{% endif %}{% if s.agent %}{{ " · " if s.client_title or s.folder }}{{ s.agent }}{% endif %}{% if s.projects %}{{ " · " if s.folder or s.agent }}{{ s.projects | length }} project{{ "" if s.projects | length == 1 else "s" }}{% endif %}</span></summary>
+  {{ form(edited if edited and edited.name == s.name else s, false) }}
+  {% if s.sessions %}<p class="help">Latest sessions in its folder:{% for r in s.sessions %} <span class="sess">{{ r.day }}, {{ r.tool }}: {{ r.title }}</span>{{ ";" if not loop.last }}{% endfor %}</p>{% endif %}
+</details>
+{% endfor %}{% endif %}{% endfor %}
+{% endblock %}

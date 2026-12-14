@@ -16,6 +16,12 @@
 </form>
 <p class="hint">With Everything or Tickets and Talk chosen, a ticket's number alone (T-0042, or just 42) opens that ticket. An address, a path or a file name is matched exactly as written. Put a phrase in double quotes to match it exactly.
 {{ "{:,}".format(held.n) }} messages of session history are held{% if held.newest %}, the newest from <time datetime="{{ held.newest.isoformat() }}">{{ held.newest.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}.</p>
+{% if named %}<h2>Your cards</h2>
+<ol class="hits">{% for g in named %}
+  <li><p class="meta"><a href="/subjects#card-{{ g.name }}">{{ g.title }}</a> · {{ g.kind }}{% if g.agent %} · usually done by {{ g.agent }}{% endif %}</p>
+    {% if g.folder %}<p class="pre">The work lives in <code>{{ g.folder }}</code>{% if g.machine %} on {{ g.machine }}{% endif %}.</p>{% endif %}
+    {% if g.notes %}<p class="pre">{{ g.notes[:400] }}{{ "…" if g.notes | length > 400 }}</p>{% endif %}</li>{% endfor %}
+</ol>{% endif %}
 {% if res %}
 {% if res.said %}<p>{{ res.said }}</p>{% else %}
 {% if res.loose %}<p class="pending">No place holds every part of this. These hold some of it.</p>{% endif %}

@@ -29,10 +29,18 @@
                                          search the ledger, Sutradhar's own files and all session history. An address,
                                          a path or an id is matched exactly; put a phrase in double quotes
   sut search --open c:KEY [--around N]   the messages around a hit in its session
-  sut lookup "words"                     what is already on record about them: tickets, the owner's own words, rules
+  sut lookup "words"                     what is already on record about them: the owner's cards for the clients
+                                         and projects they name, tickets, the owner's own words, rules
+  sut subjects | sut subject NAME        the owner's cards for his clients and projects | one of them: who that is,
+                                         where the work lives, on which machine, who usually does it, his standing
+                                         rules for it, the latest sessions there (docs/SUBJECTS.md)
   sut agents                             every agent: what it is for, its tool, machine and folder
   sut tools                              whether each tool can run now on each machine, as code keeps it (runs, test
                                          calls, Try now); read it, never guess it (docs/ROUTING.md)
+  sut platforms                          the platform profiles: who drafts a post for each place, who checks it
+  sut draft PLATFORM "what it is about" --ticket T-0001 [--as AGENT]
+                                         a draft post by that platform's profile: drafted, checked by another maker's
+                                         model, then in the owner's hands; nothing is posted (docs/PLATFORMS.md)
   sut review T-0001 --repo PATH --range A..B [--author-cli claude] [--author-model opus] [--full]
                                          a second model reviews that change; run again after fixes for the second
                                          pass. The verdict goes on the ticket (docs/REVIEW.md)
@@ -111,10 +119,36 @@ def offline(a, api) -> int:
     return 2
 
 
+def show_subject(g: dict, out=None, whole: bool = False) -> None:
+    """One card of the owner's for a client or a project, in lines."""
+    out = out or sys.stdout
+    print(f"card    {g['name']} ({g['kind']}): {g['title']}" + (f"  [named as \"{g['as']}\"]" if g.get("as") else ""), file=out)
+    if g.get("names"):
+        print(f"        also called: {', '.join(g['names'])}", file=out)
+    if g.get("client"):
+        print(f"        client: {g['client']}", file=out)
+    if g.get("projects"):
+        print(f"        projects on record: {', '.join(g['projects'])}", file=out)
+    if g.get("folder"):
+        print(f"        the work lives in {g['folder']} on {g.get('machine') or 'a machine the card does not name'}", file=out)
+    if g.get("agent"):
+        print(f"        usually done by {g['agent']}", file=out)
+    notes = (g.get("notes") or "").strip().splitlines()
+    for ln in notes if whole else notes[:4]:
+        print(f"        > {ln}", file=out)
+    if not whole and len(notes) > 4:
+        print(f"        > ... {len(notes) - 4} more lines: sut subject {g['name']}", file=out)
+    for ln in g.get("history") or []:
+        print("        " + ln, file=out)
+
+
 def show_lookup(d: dict, out=None) -> None:
     out = out or sys.stdout
+    for g in d.get("subjects", []):
+        show_subject(g, out)
     if not (d.get("tickets") or d.get("said") or d.get("rules")):
-        print("nothing on record for: " + " ".join(d.get("words", [])), file=out)
+        if not d.get("subjects"):
+            print("nothing on record for: " + " ".join(d.get("words", [])), file=out)
         return
     for t in d.get("tickets", []):
         print(f"ticket  {t['id']} [{t['status']}] {t['title'][:110]}", file=out)
@@ -301,6 +335,11 @@ def main() -> int:
     p.add_argument("--model", default="", help="the model to do this once with, if not the agent's own (for claude: opus, sonnet, fable)")
     p.add_argument("--effort", default="", choices=("", "low", "medium", "high", "xhigh", "max"),
                    help="the effort to do this once with; else the picker's, by the work (docs/ROUTING.md)")
+    p = sub.add_parser("draft"); p.add_argument("platform"); p.add_argument("about"); p.add_argument("--ticket", required=True)
+    p.add_argument("--as", dest="agent", default="", help="the agent it is drafted under, if not you")
+    sub.add_parser("platforms")
+    sub.add_parser("subjects")
+    p = sub.add_parser("subject"); p.add_argument("name")
     p = sub.add_parser("open"); p.add_argument("prompt", nargs="?", default=""); p.add_argument("--on", required=True)
     p.add_argument("--folder", required=True); p.add_argument("--as", dest="agent", default="")
     p.add_argument("--name", default=""); p.add_argument("--ask-each-time", action="store_true",
@@ -602,6 +641,31 @@ def main() -> int:
                 d["lanes"] = split(a.lanes)
             j = api.call("POST", "/api/agents/new", d)
             print(f"agent {j['name']} written: {j['file']}, key {j['key_id']}, runs on {j['runner']}")
+        elif a.cmd == "draft":
+            j = api.call("POST", "/api/drafts", {"platform": a.platform, "about": a.about, "ticket": a.ticket, "agent": a.agent})
+            print(f"draft for {j['platform']} queued under {j['agent']}: {j['drafts']} drafts (job {j['draft']}), then "
+                  f"{j['checks']} checks it (job {j['check']}). The draft and the check's verdict go on {a.ticket}, and "
+                  "the ticket to the owner. Nothing is posted.")
+        elif a.cmd == "platforms":
+            got = api.call("GET", "/api/platforms")
+            tool = lambda t, m: t + (f" {m}" if m else "")
+            for g in got["platforms"]:
+                print(f"{g['name']:<16} {tool(g['draft'], g['draft_model'])} drafts, {tool(g['check'], g['check_model'])} checks"
+                      f"\n{'':<16} {g['title']}" + "".join(f"\n{'':<16} - {x}" for x in g["looks_for"]))
+            for name, why in sorted(got["unreadable"].items()):
+                print(f"{name:<16} cannot be used: {why}")
+            if not got["platforms"] and not got["unreadable"]:
+                print("no platform profiles yet (docs/PLATFORMS.md)")
+        elif a.cmd == "subjects":
+            got = api.call("GET", "/api/subjects")
+            for g in got["subjects"]:
+                show_subject(g)
+            for name, why in sorted(got["unreadable"].items()):
+                print(f"{name:<16} cannot be used: {why}")
+            if not got["subjects"] and not got["unreadable"]:
+                print("no cards yet: the owner writes them on the console's page Clients and projects (docs/SUBJECTS.md)")
+        elif a.cmd == "subject":
+            show_subject(api.call("GET", "/api/subjects?name=" + urllib.parse.quote(a.name))["subjects"][0], whole=True)
         elif a.cmd == "call":
             payload = {"instruction": a.instruction, "reply_thread": f"agent/{a.agent}", **({"cli": a.tool.lower()} if a.tool else {}),
                        **({"model": a.model.lower()} if a.model else {}), **({"effort": a.effort} if a.effort else {})}

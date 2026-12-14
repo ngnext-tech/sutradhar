@@ -1462,7 +1462,10 @@ def test_a_continued_turn_is_given_the_notes_of_a_first_turn_again():
     assert questions.NOTE in asked and "## You work read-only" not in asked and runner.CONVERSATION in asked
     assert runner.CONVERSATION in runner.again("Look at the gate the same way", {}, reviewer)
     # both continue branches (claude, and codex or grok) build their prompt with it
-    assert inspect.getsource(runner.handle).count("prompt = again(ask, p, pr, job)") == 2
+    # (0.9.97: each also with what his cards say of who and what the turn names, a rule of his as his standing rules are)
+    assert inspect.getsource(runner.handle).count("prompt = again(ask, p, pr, job, subjects_part(api, job))") == 2
+    carded = runner.again("Price the tiles", {}, plain, cards="## Who and what this names, from the owner's cards\n\nA rule.")
+    assert carded == "Price the tiles\n\n## Who and what this names, from the owner's cards\n\nA rule.\n\n" + runner.NOTES_AGAIN
     # a short reply bound to tickets keeps its binding and the rule to write the outcome there (0.9.84 review)
     yes = runner.again("both", {"bound": [{"id": "T-0848", "title": "One"}, {"id": "T-0849", "title": "Two"}]}, plain,
                        {"kind": "talk"})
@@ -2515,7 +2518,8 @@ def test_the_owner_opens_a_file_an_agent_named_or_attached(site, monkeypatch, tm
     assert raw.status_code == 200 and raw.content.startswith(b"# Triage part B") and "attachment" in raw.headers["content-disposition"]
     no = client.get("/file", params={"path": str(tmp_path / ".ssh" / "id_ed25519")})
     assert "never served" in no.text and "KEY" not in no.text
-    assert "no such file" in client.get("/file", params={"path": str(work / "absent.md")}).text
+    # (0.9.97: said as "not on the server", with the offer to ask one of his other machines for it)
+    assert "This file is not on the server." in client.get("/file", params={"path": str(work / "absent.md")}).text
     client.post("/logout")
     assert client.get("/file", params={"path": str(work / "part-B.md")}).status_code in (303, 401, 403)     # the owner only
     client.post("/login", data={"password": "a long password"})
@@ -10048,3 +10052,388 @@ def test_the_console_names_a_commit_from_its_own_repository(site, tmp_path, monk
     assert client.get("/commits", params={"ids": runs}, follow_redirects=False).status_code in (303, 401, 403)     # the owner only
     owner_signs_in(site)
     commits._known.clear()
+
+def test_a_draft_for_a_platform_is_two_connected_jobs_and_posts_nothing(site):
+    """0.9.97: a post for one platform is drafted by the tool its profile names and checked by another maker's, under
+    one agent's name on one ticket. The check starts only when the draft has ended; each is told its tool, the voice
+    and that nothing is posted; a caller cannot mark a job of its own as a draft's step; and a platform with no usable
+    profile drafts nothing."""
+    client, console, remote, root = site
+    helper, runner = remote["helper"], remote["runner-t"]
+    folder = root / "data" / "platforms"
+    folder.mkdir(exist_ok=True)
+    (folder / "example-network.md").write_text(
+        '---\nname: example-network\ntitle: "Posts for the example network"\ndraft: grok\ncheck: claude\ncheck_model: opus\n'
+        'looks_for: ["social judgement: how a colleague reads it", "no private detail"]\n---\nPlain, first person.\n',
+        encoding="utf-8")
+    (folder / "same-maker.md").write_text(
+        '---\nname: same-maker\ndraft: codex\ncheck: codex\nlooks_for: ["facts"]\n---\nShort.\n', encoding="utf-8")
+    try:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        _open_ticket(console, "T-9971", "A post about the new booking page")
+        got = signed(client, helper, "GET", "/api/platforms").json()
+        assert [p["name"] for p in got["platforms"]] == ["example-network"]
+        assert "another maker than the draft" in got["unreadable"]["same-maker.md"]
+        ask = {"platform": "example-network", "about": "the new booking page is open", "ticket": "T-9971"}
+        r = signed(client, helper, "POST", "/api/drafts", ask)
+        assert r.status_code == 200, r.text
+        j = r.json()
+        assert (j["agent"], j["drafts"], j["checks"]) == ("helper", "grok", "claude opus")
+        with console.S.pool.connection() as c:
+            rows = {str(x["id"]): x for x in c.execute("select id, kind, agent, ticket_id, payload, created_by, created_at "
+                                                      "from jobs where id in (%s, %s)", (j["draft"], j["check"])).fetchall()}
+        draft, check = rows[j["draft"]], rows[j["check"]]
+        assert draft["payload"]["cli"] == "grok" and "model" not in draft["payload"]
+        assert check["payload"]["cli"] == "claude" and check["payload"]["model"] == "opus"
+        assert check["payload"]["draft"] == {"platform": "example-network", "step": "check", "of": j["draft"]}
+        assert draft["created_at"] < check["created_at"] and draft["ticket_id"] == check["ticket_id"] == "T-9971"
+        for row in (draft, check):
+            assert row["created_by"] == "helper" and row["agent"] == "helper" and row["kind"] == "call"
+            assert "Nothing is posted, sent or published by you" in row["payload"]["instruction"]
+            assert "Plain, first person." in row["payload"]["instruction"]
+        assert "the new booking page is open" in draft["payload"]["instruction"]
+        assert "social judgement: how a colleague reads it" in check["payload"]["instruction"]
+        # the queue hands out the draft first, and the check not before the draft has ended
+        first = signed(client, runner, "POST", "/api/jobs/claim").json()["job"]
+        assert first["id"] == j["draft"]
+        assert signed(client, runner, "POST", "/api/jobs/claim").json()["job"] is None
+        signed(client, runner, "POST", f"/api/jobs/{j['draft']}/finish", {"state": "done", "result": {"said": "Drafted."}})
+        assert signed(client, runner, "POST", "/api/jobs/claim").json()["job"]["id"] == j["check"]
+        # what is refused, each with its reason
+        r = signed(client, helper, "POST", "/api/jobs", {"agent": "helper", "kind": "call",
+                   "payload": {"instruction": "x", "draft": {"platform": "example-network", "step": "check"}}})
+        assert r.status_code == 400 and "draft" in r.json()["detail"]
+        r = signed(client, helper, "POST", "/api/drafts", {**ask, "platform": "same-maker"})
+        assert r.status_code == 404 and "another maker than the draft" in r.json()["detail"]
+        r = signed(client, helper, "POST", "/api/drafts", {**ask, "platform": "nowhere"})
+        assert r.status_code == 404 and "example-network" in r.json()["detail"]
+        assert signed(client, helper, "POST", "/api/drafts", {**ask, "ticket": "T-0000"}).status_code == 400
+        assert signed(client, helper, "POST", "/api/drafts", {**ask, "about": " "}).status_code == 400
+        assert signed(client, runner, "POST", "/api/drafts", ask).status_code == 400          # no agent of that name
+    finally:
+        for f in folder.glob("*.md"):
+            f.unlink()
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+
+
+# ---------------------------------------------------------------- 0.9.97: the owner's cards, and a file on another machine
+
+def _cards(root, folder):
+    """Two made-up cards in the test site's data folder: a client and the one project on record for them."""
+    d = root / "data" / "subjects"
+    d.mkdir(exist_ok=True)
+    (d / "example-client.md").write_text(
+        '---\nname: example-client\ntitle: "Asha Example"\nkind: client\nnames: ["Mrs Example"]\n---\n'
+        'Never draft a chaser for her; the owner calls.\n', encoding="utf-8")
+    (d / "example-villa.md").write_text(
+        '---\nname: example-villa\ntitle: "Example villa interiors"\nkind: project\nnames: ["Example villa"]\n'
+        f'client: example-client\nfolder: {json.dumps(str(folder))}\nrunner: runner-t\nagent: helper\n---\n'
+        'Drawings are in the folder drawings.\n', encoding="utf-8")
+    return d
+
+
+def test_work_that_names_a_card_is_told_it_and_starts_where_that_work_lives(site, tmp_path):
+    """0.9.97 (docs/SUBJECTS.md). A request that names a client or a project of the owner's is marked with its card as
+    it is queued, by plain matching: the agent is told who that is, where the work lives and his standing rules, and
+    the work starts in the card's folder when its agent is on that folder's machine. More exact than a card: a folder
+    he names, a folder on the ticket. The chief is told and stays in its own folder; an agent on another machine is
+    told the folder is not there. A caller cannot mark its own job with a card."""
+    from sutradhar_agent import cli as sutcli, runner
+    from sutradhar_agent.client import Offline
+    client, console, remote, root = site
+    owner_signs_in(site)
+    villa = tmp_path / "villa"
+    villa.mkdir()
+    d = _cards(root, villa)
+    agents = root / "data" / "agents"
+    (agents / "chief97.md").write_text('---\nname: chief97\ntitle: "The chief"\ncli: claude\nrunner: runner-t\nchief: true\n---\nHands on.\n',
+                                      encoding="utf-8")
+    (agents / "afar97.md").write_text('---\nname: afar97\ntitle: "On another machine"\ncli: claude\nrunner: runner-u\n---\nAfar.\n',
+                                     encoding="utf-8")
+    helper, api = remote["helper"], Via(client, remote["runner-t"])
+    fetch = {"X-Requested-With": "fetch"}
+
+    def payload_of(jid):
+        with console.S.pool.connection() as c:
+            return c.execute("select payload from jobs where id = %s", (jid,)).fetchone()["payload"]
+    try:
+        _clear_jobs(console)
+        # (each message in a thread he opened: in an agent's first thread a short one may be bound to what waits there)
+        new = lambda agent: f"/talk/{agent}?t=" + client.post(f"/talk/{agent}/new").headers["location"].rsplit("=", 1)[1]
+        # 1. his message to the agent of that machine: the card is marked, and the work starts in its folder
+        jid = client.post(new("helper"), data={"text": "Send the plan for the Example villa today."}, headers=fetch).json()["id"]
+        p = payload_of(jid)
+        assert p["subjects"] == [{"name": "example-villa", "as": "Example villa"}] and p["subjects_placed"] == "example-villa"
+        assert p["cwd"] == str(villa) and p["cwd_why"] == "the owner's card for Example villa interiors names it"
+        job = {"id": jid, "kind": "talk", "created_by": "owner", "agent": "helper", "payload": p}
+        assert runner.job_folder(job, api, str(tmp_path)) == (str(villa), p["cwd_why"])
+        # 2. only the client is named: placed by the one project on record for them
+        p = payload_of(client.post(new("helper"), data={"text": "Mrs Example rang about the tiles."}, headers=fetch).json()["id"])
+        assert p["subjects"] == [{"name": "example-client", "as": "Mrs Example"}] and p["cwd"] == str(villa)
+        # 3. a folder he names in the message is his more exact word; the card is still told
+        p = payload_of(client.post(new("helper"), data={"text": f"Example villa: work in `{tmp_path}` this once."},
+                                   headers=fetch).json()["id"])
+        assert p["subjects"][0]["name"] == "example-villa" and "cwd" not in p
+        # 4. the chief is told the card and stays in its own folder; an agent on another machine gets no folder
+        p = payload_of(client.post(new("chief97"), data={"text": "Who does the Example villa?"}, headers=fetch).json()["id"])
+        assert p["subjects"][0]["name"] == "example-villa" and "cwd" not in p
+        r = signed(client, helper, "POST", "/api/jobs", {"agent": "afar97", "kind": "call",
+                   "payload": {"instruction": "Check the Example villa drawings."}})
+        away = r.json()["id"]
+        p = payload_of(away)
+        assert p["subjects"][0]["name"] == "example-villa" and "cwd" not in p
+        # 5. called work on a ticket that records its own folder keeps the ticket's
+        _open_ticket(console, "T-9972", "Example villa snag list")
+        with console.S.pool.connection() as c:
+            store.append(c, console.S.owner, "T-9972", "ticket.changed", {"set": {"folder": str(tmp_path)}})
+        r = signed(client, helper, "POST", "/api/jobs", {"agent": "helper", "kind": "call", "ticket": "T-9972",
+                   "payload": {"instruction": "Example villa: close the snag list."}})
+        p = payload_of(r.json()["id"])
+        assert p["subjects"][0]["name"] == "example-villa" and "cwd" not in p
+        # 6. a caller cannot mark its own job, and nothing is marked for work that names no card
+        for key in ("subjects", "subjects_placed", "subjects_unplaced"):
+            r = signed(client, helper, "POST", "/api/jobs", {"agent": "helper", "kind": "call",
+                       "payload": {"instruction": "x", key: [{"name": "example-client"}]}})
+            assert r.status_code == 400 and key in r.json()["detail"], r.text
+        r = signed(client, helper, "POST", "/api/jobs", {"agent": "helper", "kind": "call", "payload": {"instruction": "Nothing of his."}})
+        assert "subjects" not in payload_of(r.json()["id"])
+        # 7. what the agent is told, as the runner asks for it: the project, its client's rules, the earlier sessions
+        with console.S.pool.connection() as c:
+            c.execute("insert into mem_sessions (id, tool, kind, folder, title, first_at, last_at, messages) values "
+                      "('s97-villa', 'claude', 'main', %s, 'Quote for the tiles', now(), now(), 14), "
+                      "('s97-other', 'codex', 'main', %s, 'Something else', now(), now(), 3) on conflict (id) do nothing",
+                      (str(villa / "drawings"), str(tmp_path / "villa-two")))
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (jid,))
+        text = signed(client, remote["runner-t"], "GET", f"/api/subjects/told?job={jid}").json()["text"]
+        assert "### Example villa interiors (project)" in text and f"The work lives in `{villa}` on t." in text
+        assert "Usually done by: helper. That is you." in text and "> Drawings are in the folder drawings." in text
+        assert "### Asha Example (client)" in text and "> Never draft a chaser for her; the owner calls." in text
+        assert "Quote for the tiles" in text and "--session s97-villa" in text and "Something else" not in text
+        assert runner.subjects_part(api, job) == text
+        prompt, _ = runner.build_prompt(console.profiles.all_profiles()["helper"], {**job, "created_at": "2026-12-14T07:00:00+00:00"}, api)
+        assert "## Who and what this names, from the owner's cards" in prompt and "Never draft a chaser" in prompt
+        # on the other machine the agent is told the folder is not there
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-u', claimed_at = now() where id = %s", (away,))
+        far = signed(client, remote["runner-u"], "GET", f"/api/subjects/told?job={away}").json()["text"]
+        assert "You are running on u, where that folder is not" in far and 'To pass work to it: `sut call helper "..."`.' in far
+        # the console cannot be asked: the agent is told to read the card itself, never started without a word
+        api.offline = True
+        said = runner.subjects_part(api, job)
+        api.offline = False
+        assert "could not be asked" in said and "example-villa" in said and "`sut subject NAME`" in said
+        assert runner.subjects_part(api, {"id": jid, "payload": {}}) == ""
+        # a card set aside since the job was queued is said, not passed over
+        gone = d / "example-villa.md"
+        kept = gone.read_text(encoding="utf-8")
+        gone.unlink()
+        text = signed(client, remote["runner-t"], "GET", f"/api/subjects/told?job={jid}").json()
+        assert text["gone"] == ["example-villa"] and "is not there any more" in text["text"]
+        gone.write_text(kept, encoding="utf-8")
+        # 8. lookup and search show the card first; `sut subjects` and `sut subject` read it
+        got = signed(client, helper, "GET", "/api/lookup?q=" + urllib.parse.quote("the Example villa")).json()
+        assert [s["name"] for s in got["subjects"]] == ["example-villa"] and got["subjects"][0]["machine"] == "t"
+        import io
+        out = io.StringIO()
+        sutcli.show_lookup(got, out)
+        assert "card    example-villa (project): Example villa interiors" in out.getvalue() and str(villa) in out.getvalue()
+        assert "nothing on record" not in out.getvalue()
+        one = signed(client, helper, "GET", "/api/subjects?name=example-client").json()["subjects"][0]
+        assert one["projects"] == ["example-villa"] and one["kind"] == "client"
+        assert signed(client, helper, "GET", "/api/subjects?name=nobody").status_code == 404
+        every = signed(client, helper, "GET", "/api/subjects").json()
+        assert sorted(s["name"] for s in every["subjects"]) == ["example-client", "example-villa"] and every["unreadable"] == {}
+        r = client.get("/search", params={"q": "Example villa"})
+        assert r.status_code == 200 and "Your cards" in r.text and "Example villa interiors" in r.text
+        # 9. work the chief hands on that names a card starts where that work lives
+        lead = Via(client, signing.create_writer("chief97", with_login=False))
+        store.register_writer(store.default_db(), lead.w.name, lead.w.key_id, lead.w.public_bytes, "agent")
+        t = secrets.token_hex(4)
+        env = lead._envelope(lead.w, signing.make_message("chief97", "helper", f"agent/helper/{t}", "Price the Example villa tiles."))
+        handed = lead.call("POST", "/api/threads/handoff", {"agent": "helper", "t": t, "title": "Tiles", "notes": "",
+                                                            "from": "agent/chief97", "message": env})["job"]
+        p = payload_of(handed)
+        assert p["subjects"][0]["name"] == "example-villa" and p["cwd"] == str(villa) and p["handoff"]["by"] == "chief97"
+    finally:
+        for f in list(d.glob("*.md")) + [agents / "chief97.md", agents / "afar97.md"]:
+            f.unlink(missing_ok=True)
+        _clear_jobs(console)
+
+
+def test_the_owner_writes_his_cards_on_their_page(site, tmp_path):
+    """0.9.97. The page Clients and projects: he adds a card, changes it and sets it aside, signed in. What is refused
+    says why and keeps what he typed: an agent of another machine than the folder's, words that already find another
+    card, a client that still has projects. A changed card's earlier copy is kept; a card set aside is moved."""
+    client, console, remote, root = site
+    owner_signs_in(site)
+    d = root / "data" / "subjects"
+    agents = root / "data" / "agents"
+    (agents / "afar97.md").write_text('---\nname: afar97\ntitle: "On another machine"\ncli: claude\nrunner: runner-u\n---\nAfar.\n',
+                                     encoding="utf-8")
+    try:
+        r = client.get("/subjects")
+        assert r.status_code == 200 and "Clients and projects" in r.text and "No cards yet" in r.text
+        assert 'href="/subjects"' in client.get("/settings").text                  # reached from the owner's menu
+        new = {"name": "", "title": "Asha Example", "kind": "client", "names": "Mrs Example, the Examples", "notes": "Pays on the 5th."}
+        r = client.post("/subjects/save", data=new)
+        assert r.status_code == 303 and r.headers["location"] == "/subjects?saved=asha-example#card-asha-example"
+        assert "Pays on the 5th." in (d / "asha-example.md").read_text(encoding="utf-8")
+        villa = {"name": "", "title": "Example villa interiors", "kind": "project", "names": "Example villa", "client": "asha-example",
+                 "folder": str(tmp_path), "runner": "runner-t", "agent": "helper", "notes": ""}
+        assert client.post("/subjects/save", data=villa).status_code == 303
+        page_ = client.get("/subjects?saved=example-villa-interiors").text
+        assert "Saved: Example villa interiors." in page_ and "for Asha Example" in page_ and "1 project" in page_
+        # refused, each with its reason, and what he typed is still in the form
+        r = client.post("/subjects/save", data={**villa, "title": "Second villa", "names": "the Examples"})
+        assert r.status_code == 400 and "already finds the card Asha Example" in r.text and 'value="Second villa"' in r.text
+        r = client.post("/subjects/save", data={**villa, "title": "Third villa", "names": "", "agent": "afar97"})
+        assert r.status_code == 400 and "afar97 works on u and the folder is on t" in r.text
+        r = client.post("/subjects/save", data={**villa, "title": "Fourth villa", "names": "", "runner": "runner-nowhere"})
+        assert r.status_code == 400 and "not one of yours" in r.text
+        r = client.post("/subjects/save", data={**villa, "title": "Fifth villa", "names": "", "runner": ""})
+        assert r.status_code == 400 and "which machine the folder is on" in r.text
+        r = client.post("/subjects/save", data={**villa, "title": "Sixth villa", "names": "", "client": "example-villa-interiors"})
+        assert r.status_code == 400 and "not one of your client cards" in r.text
+        assert sorted(f.name for f in d.glob("*.md")) == ["asha-example.md", "example-villa-interiors.md"]
+        # a change keeps the earlier copy; the card keeps its file name whatever its title becomes
+        r = client.post("/subjects/save", data={**new, "name": "asha-example", "title": "Asha Example and family", "notes": "Pays on the 7th."})
+        assert r.status_code == 303 and "Pays on the 7th." in (d / "asha-example.md").read_text(encoding="utf-8")
+        assert any("Pays on the 5th." in f.read_text(encoding="utf-8") for f in (d / "earlier").glob("asha-example-*.md"))
+        assert client.post("/subjects/save", data={**new, "name": "no-such-card"}).status_code == 404
+        # a client with a project is not set aside, nor made a project; the project is, and its file is kept
+        r = client.post("/subjects/asha-example/aside")
+        assert r.status_code == 400 and "is the client of Example villa interiors" in r.text
+        r = client.post("/subjects/save", data={**new, "name": "asha-example", "kind": "project"})
+        assert r.status_code == 400 and "stays a client" in r.text
+        r = client.post("/subjects/example-villa-interiors/aside")
+        assert r.status_code == 303 and not (d / "example-villa-interiors.md").exists()
+        assert len(list((d / "removed").glob("example-villa-interiors-*.md"))) == 1
+        assert "Set aside." in client.get("/subjects?aside=1").text
+        # a title with no letter of a file name's alphabet still gets a card; a second of the same title, its own file
+        assert client.post("/subjects/save", data={"name": "", "title": "\u0915\u093e\u092e \u0918\u0930", "kind": "client", "notes": "x"}).status_code == 303
+        assert (d / "card.md").is_file()
+        # the owner only, and never from another site
+        r = client.post("/subjects/save", data=new, headers={"origin": "https://elsewhere.example"})
+        assert r.status_code == 403
+        client.post("/logout")
+        assert client.get("/subjects").status_code in (303, 401, 403)
+        assert client.post("/subjects/save", data=new).status_code in (303, 401, 403)
+        client.post("/login", data={"password": "a long password"})
+    finally:
+        import shutil
+        shutil.rmtree(d, ignore_errors=True)
+        (agents / "afar97.md").unlink(missing_ok=True)
+
+
+def test_a_file_on_another_machine_is_asked_of_it_and_opens(site, monkeypatch, tmp_path):
+    """0.9.97 (docs/CONSOLE.md, "A file on another machine"). A file's page that cannot show it offers to ask one of
+    his machines. The request stands for that machine's runner alone; the runner sends the file by its own rules, or
+    says why not; the copy opens like any file on the server, and an unchanged file is not sent twice."""
+    from pathlib import Path
+    from sutradhar_agent import bring
+    client, console, remote, root = site
+    owner_signs_in(site)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)             # the console's home and the runner's, in this test
+    (tmp_path / "docs").mkdir()
+    plan = tmp_path / "docs" / "plan.md"
+    plan.write_text("# The plan\n\nTiles first.\n", encoding="utf-8")
+    here, there = Via(client, remote["runner-t"]), Via(client, remote["runner-u"])
+    lines = []
+    with console.S.pool.connection() as c:
+        c.execute("update file_requests set state = 'refused', answered_at = now(), problem = 'an earlier test' "
+                  "where state = 'asked'")           # nothing asked by an earlier test still stands
+
+    # a path of another kind of machine: not shown, and each machine is offered
+    win = "D:\\work\\example-villa\\plan.pdf"
+    r = client.get("/file", params={"path": win})
+    assert r.status_code == 200 and "plan.pdf" in r.text and "ask that machine for it" in r.text
+    assert "This file is not on the server." in r.text and "give the full path" not in r.text       # said as it is
+    gone = client.get("/file", params={"path": str(tmp_path / "docs" / "absent.md")})
+    assert "This file is not on the server." in gone.text and "Get it from t" in gone.text
+    assert 'name="runner" value="runner-t"' in r.text and 'name="runner" value="runner-u"' in r.text and "Get it from t" in r.text
+    # a path that is never served is never offered either, and cannot be asked for
+    for never in ("C:\\Users\\a\\.ssh\\config", "D:\\work\\passwords.txt", "/home/a/.aws/credentials"):
+        assert "Get it from" not in client.get("/file", params={"path": never}).text
+        assert client.post("/file/bring", data={"path": never, "runner": "runner-t"}).status_code == 400
+    assert client.post("/file/bring", data={"path": win, "runner": "runner-nowhere"}).status_code == 400
+    assert client.post("/file/bring", data={"path": "plan.pdf", "runner": "runner-t"}).status_code == 400
+
+    # asked: the request stands, the page looks again by itself, and asking again is the same request
+    r = client.post("/file/bring", data={"path": win, "runner": "runner-t"})
+    assert r.status_code == 303 and r.headers["location"].startswith("/file/brought/")
+    where = r.headers["location"]
+    assert client.post("/file/bring", data={"path": win, "runner": "runner-t"}).headers["location"] == where
+    r = client.get(where)
+    assert r.status_code == 200 and r.headers.get("refresh") == "2" and "Asking t for this file" in r.text
+    # only the machine that was asked sees it
+    assert there.call("GET", "/api/files/wanted")["wanted"] == []
+    want = here.call("GET", "/api/files/wanted")["wanted"]
+    assert [(w["path"], "have" in w) for w in want] == [(win, False)]
+    assert signed(client, remote["helper"], "GET", "/api/files/wanted").status_code == 403       # a runner only
+    # this machine has no such file: it says so, and the page says it in its words and offers to ask again
+    assert bring.answer(here, "runner-t", want[0], lines.append) == "refused"
+    r = client.get(where)
+    assert r.status_code == 200 and "refresh" not in r.headers and "T did not send this file" in r.text
+    assert "Ask again, or ask another machine" in r.text and here.call("GET", "/api/files/wanted")["wanted"] == []
+
+    # a file the machine has and may send: it arrives, and opens as a file on the server
+    where = client.post("/file/bring", data={"path": str(plan), "runner": "runner-u"}).headers["location"]
+    want = there.call("GET", "/api/files/wanted")["wanted"]
+    # another runner cannot answer it, and nobody answers twice
+    from sutradhar_agent.client import ApiError
+    with pytest.raises(ApiError) as e:
+        here.call("POST", "/api/files/brought", {"id": want[0]["id"], "problem": "not mine"})
+    assert e.value.status == 404
+    assert bring.answer(there, "runner-u", want[0], lines.append) == "sent"
+    with pytest.raises(ApiError) as e:
+        there.call("POST", "/api/files/brought", {"id": want[0]["id"], "problem": "again"})
+    assert e.value.status == 409
+    r = client.get(where)
+    assert r.status_code == 303 and r.headers["location"].startswith("/file?path=")
+    stored = urllib.parse.unquote(r.headers["location"].split("=", 1)[1])
+    assert Path(stored).read_text(encoding="utf-8") == plan.read_text(encoding="utf-8") and Path(stored).name == "plan.md"
+    assert str(tmp_path / "sutradhar" / "files") in stored
+    shown = client.get(r.headers["location"])
+    assert shown.status_code == 200 and "Tiles first." in shown.text
+    # asked again, unchanged: not sent again, the same copy opens
+    where2 = client.post("/file/bring", data={"path": str(plan), "runner": "runner-u"}).headers["location"]
+    want = there.call("GET", "/api/files/wanted")["wanted"]
+    assert where2 != where and want[0]["have"]["bytes"] == plan.stat().st_size
+    assert bring.answer(there, "runner-u", want[0], lines.append) == "same"
+    assert urllib.parse.unquote(client.get(where2).headers["location"].split("=", 1)[1]) == stored
+    # changed since: sent again, as a new copy
+    plan.write_text("# The plan\n\nTiles last.\n", encoding="utf-8")
+    os.utime(plan, (time.time() + 5, time.time() + 5))
+    where3 = client.post("/file/bring", data={"path": str(plan), "runner": "runner-u"}).headers["location"]
+    assert bring.answer(there, "runner-u", there.call("GET", "/api/files/wanted")["wanted"][0], lines.append) == "sent"
+    newer = urllib.parse.unquote(client.get(where3).headers["location"].split("=", 1)[1])
+    assert newer != stored and "Tiles last." in Path(newer).read_text(encoding="utf-8")
+    # a "same" the console keeps no copy for is refused: the runner must send the file
+    where4 = client.post("/file/bring", data={"path": str(tmp_path / "docs" / "other.md"), "runner": "runner-u"}).headers["location"]
+    w4 = there.call("GET", "/api/files/wanted")["wanted"][0]
+    with pytest.raises(ApiError) as e:
+        there.call("POST", "/api/files/brought", {"id": w4["id"], "same": True, "bytes": 5, "mtime": 1.0})
+    assert e.value.status == 409
+    # a file the runner's own rules refuse is not sent, whatever the console asked
+    (tmp_path / ".keys").mkdir()
+    (tmp_path / ".keys" / "note.md").write_text("hidden", encoding="utf-8")
+    with console.S.pool.connection() as c:              # as if a request for it had been made past the page's own rule
+        c.execute("update file_requests set path = %s where id = %s", (str(tmp_path / ".keys" / "note.md"), w4["id"]))
+    assert bring.answer(there, "runner-u", there.call("GET", "/api/files/wanted")["wanted"][0], lines.append) == "refused"
+    assert "hidden folders" in client.get(where4).text and "hidden" not in [ln for ln in lines if "bytes" in ln][-1]
+    # a request nobody answered in ten minutes is over: no runner is asked for it any more, and the page says so
+    where5 = client.post("/file/bring", data={"path": win, "runner": "runner-u"}).headers["location"]
+    with console.S.pool.connection() as c:
+        c.execute("update file_requests set asked_at = now() - interval '11 minutes' where state = 'asked'")
+    assert there.call("GET", "/api/files/wanted")["wanted"] == []
+    r = client.get(where5)
+    assert "did not answer in ten minutes" in r.text and "refresh" not in r.headers and "Get it from" in r.text
+    assert client.get("/file/brought/not-an-id").status_code == 404
+    # the owner only
+    client.post("/logout")
+    assert client.post("/file/bring", data={"path": win, "runner": "runner-t"}).status_code in (303, 401, 403)
+    assert client.get(where).status_code in (303, 401, 403)
+    client.post("/login", data={"password": "a long password"})

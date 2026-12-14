@@ -16,9 +16,11 @@ What is never served, whoever asks: anything in a folder or file whose name star
 a dot (keys, logins, tool settings), and anything whose name says it holds a secret. A
 link to such a file answers that it is not served and why.
 
-A file on another machine (the laptop) is not reachable from here. An agent there
-attaches it: the file is uploaded, signed by that agent, into the console's own files
-folder, and is then a file on the server like any other.
+A file on another machine (a laptop) is not read from here. It comes one of two ways into
+the console's own files folder, and is then a file on the server like any other: an agent
+there attaches it (uploaded, signed by that agent), or the owner asks that machine for it
+on the file's page and its runner sends it, by that machine's own rules (0.9.97;
+`sutradhar_agent/bring.py`).
 """
 from __future__ import annotations
 
@@ -27,10 +29,9 @@ import re
 import uuid
 from pathlib import Path
 
-from sutradhar_agent import settings
+from sutradhar_agent import served, settings
 
-SECRET = re.compile(r"secret|credential|passw|token|private|\.pem$|\.key$|\.p12$|\.pfx$|id_rsa|id_ed25519|^keys?\.md$"
-                    r"|\.env($|\.)|mailbox_app\.json|\.kdbx$|wallet|\.ovpn$|wg\d*\.conf$|htpasswd|shadow$", re.I)
+SECRET = served.SECRET                  # one rule for a file here and a file a runner sends from its own machine
 TEXT = {".md", ".txt", ".log", ".json", ".csv", ".tsv", ".py", ".sh", ".yaml", ".yml", ".toml", ".ini", ".conf", ".sql",
         ".js", ".ts", ".css", ".html", ".xml", ".diff", ".patch", ".ps1", ".rst", ""}
 SHOW_UP_TO = 2 * 1024 * 1024            # a text file up to this size is shown in the page
@@ -65,14 +66,47 @@ def allowed(raw: str) -> Path:
         rel = p.relative_to(home())
     except (OSError, ValueError):
         raise ValueError(f"only files inside the home folder on {settings.server()} are served")
-    for part in rel.parts:
-        if part.startswith("."):
-            raise ValueError("files in hidden folders (keys, logins, tool settings) are never served")
-        if SECRET.search(part):
-            raise ValueError("this file's name says it may hold a secret; such files are never served")
+    why = served.refused(rel.parts)
+    if why:
+        raise ValueError(why)
     if not p.is_file():
-        raise ValueError(f"there is no such file on {settings.server()}. If it is on another machine, the agent must attach it")
+        raise ValueError(f"there is no such file on {settings.server()}")
     return p
+
+
+def elsewhere(raw: str) -> str:
+    """The path as another machine may be asked for it (0.9.97), or ValueError with why it is not asked at all: a full
+    path, in the way of either kind of machine, of a sane length, with nothing in its name that says it is never
+    served. Whether it may be sent is that machine's own decision, by its own rules; this only keeps a request that
+    could never be met from being made."""
+    from sutradhar_agent.threads.pathmap import is_windows
+    raw = (raw or "").strip()
+    if not raw or "\x00" in raw or "\n" in raw or "\r" in raw or len(raw) > 1000:
+        raise ValueError("no file was named")
+    if not (is_windows(raw) or raw.startswith("/")):
+        raise ValueError("give the full path of the file")
+    parts = [x for x in re.split(r"[\\/]+", raw[2:] if is_windows(raw) else raw) if x]
+    if not parts or ".." in parts:
+        raise ValueError("give the full path of the file")
+    why = served.refused(parts)
+    if why:
+        raise ValueError(why)
+    return raw
+
+
+def not_here(raw: str) -> bool:
+    """Whether this path cannot be a file the server holds, or names one it does not have: a path written the way
+    the other kind of machine writes them, or a full path here with no file at it. Such a file is "not on the server";
+    any other file the page cannot show is one the server will not serve, and the page says why."""
+    import os
+    from sutradhar_agent.threads.pathmap import is_windows
+    raw = (raw or "").strip()
+    if is_windows(raw) != (os.name == "nt"):
+        return True
+    try:
+        return not Path(raw.replace("~", str(home()), 1) if raw.startswith("~") else raw).exists()
+    except (OSError, ValueError):
+        return False
 
 
 def is_text(p: Path) -> bool:

@@ -77,7 +77,7 @@ The pinned agents are kept in `state/pins.json` in the data folder: a list of na
 - The sidebar's counts and dots follow what happens while a page stands open, as the thread and its panel do.
 - A runner's state is known from its requests for work since the console last started. Right after a restart every runner reads as asleep for a few seconds.
 - Usage per tool is what runners last reported; the record keeps it over a console restart (migration 0026). A tool no runner has reported reads "not reported".
-- Files lists paths named in the agent's last 80 messages, as links; a file on another machine is not reachable until that agent attaches it.
+- Files lists paths named in the agent's last 80 messages, as links; a file on another machine opens once that machine has sent it (0.9.97, the last section) or an agent there has attached it.
 
 ## Activity: running jobs, and Stop (0.9.86)
 
@@ -148,7 +148,7 @@ A state is said in plain words ("it is set up and has not run yet"), not a tool'
 
 What an approval is given, and what a switch moves to, is always the id itself.
 
-Not in this release: opening a file that lives on another machine than the server from the console (work for the runner, with the new abilities); tests that drive this script in a browser.
+Not in this release: tests that drive this script in a browser. (Opening a file that lives on another machine came in 0.9.97, the last section.)
 
 ## Three small things seen on a real answer (0.9.95)
 
@@ -157,3 +157,36 @@ Not in this release: opening a file that lives on another machine than the serve
 - **The version was read twice.** The chief wrote "version 0.9.94 at commit" and the id; the console shows that id as "0.9.94 · 14 Dec, 8:59 AM · running now". The brief now says not to write the version beside a commit.
 - **The owner's own message made a phone's page wider than its screen.** Under it stands the line of what was searched before answering, and one of the things searched was the whole path of the file he had given. That line now breaks at the edge. The made-up data the release had been checked against held no such line.
 - **A file's name in an answer was a download at one press, whatever its size.** The answer named two database dumps of over half a gigabyte each, as links. A file of a kind the page does not show (anything but text of up to 2 MB, the pictures, sound and video it draws, and PDF) now opens a page of its own with its name, its size, when it changed, and a Download to press.
+
+## A file on another machine (0.9.97)
+
+The console opens a file that is on the server. An answer often names one that is not: a drawing in a project folder on a laptop. Until 0.9.97 its path was text to copy, and the file opened only after an agent on that machine attached it.
+
+**What the owner sees.** A path of a file on a Windows machine, written as code in an answer, is a link like a server path is. Its page says the file is not on the server and offers each of his machines: "Get it from laptop". He presses one; the page says it is asking and looks again by itself every two seconds; when the file has arrived it opens as any file does (shown in the page, or with its size and a Download). A machine that looks asleep is offered too, and said to be asleep. If the machine does not send the file, the page says why in that machine's words and offers to ask again or to ask another.
+
+**How it travels** (`sutradhar_agent/bring.py`, migration 0030):
+1. His press makes one request: which runner, which path. The same file asked of the same machine again while a request stands is the same request.
+2. That machine's runner looks for requests every four seconds, on a thread of its own, so a runner whose places are all taken still answers.
+3. The runner decides, by its own rules, whether the file is sent. It sends it in one signed upload into the console's files folder, where a file an agent attaches goes too; or it answers with the reason.
+4. A request not answered in ten minutes is over. No runner is asked for it any more, and none keeps an order to send a file later.
+
+**What a machine sends, and never sends.** The console's asking is not enough: a path is text on a page, and an agent can write a page. Each runner applies its own rules to its own files.
+
+| Rule | What it means |
+|---|---|
+| Only what he asks for | A file is sent when the signed-in owner presses for that file. Nothing is looked for, listed or sent by itself |
+| Only from the folders this machine sends from | The setting `files_from` of that machine (`docs/SETTINGS.md`): `work` (the default) is the home folder of the user the runner runs as, the folders of the agents that work on that machine, and the folders of the owner's cards for work there (`docs/SUBJECTS.md`); `home` is the home folder only; `never` sends nothing. A drive or the top of the file system is never such a folder |
+| Links are followed first | The path is resolved with every link in it followed, and the rules are read on where it really is |
+| Never a hidden folder, never a name that says secret | The rule the console applies to files on the server, written once (`sutradhar_agent/served.py`): a folder or file whose name starts with a dot, and a name that says it holds a secret (a key, a token, a password, a wallet). Read on the path as it was asked for and as it really is |
+| At most 100 MB | One upload. A larger file is refused with the way round it: an agent there puts it on the server |
+| Not sent twice | The runner is told the size and time of the copy the console already keeps of that path from that machine; an unchanged file is answered with "the same", and the copy kept opens |
+
+The page itself offers nothing for a path whose name says it is never served, and such a request cannot be made.
+
+**Limits.**
+- Each asking of a changed file keeps a new copy in the console's files folder; copies are not cleaned up, as attached files are not.
+- A file is read into memory on the runner and sent in one request, which is why 100 MB is the most.
+- The console does not know which machine a path is on: it offers every machine, and a machine that does not have the file says so.
+- A path on a second Linux machine looks like a path on the server. Its page says there is no such file on the server and offers the machines.
+- The name rule reads names, not contents: a secret in a file with a plain name, inside a folder the machine sends from, is sent if he asks for that file.
+- A machine switched to 0.9.97 later than the console does not answer until it is switched: the page then says it did not answer.

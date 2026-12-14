@@ -107,12 +107,138 @@ def catalog_problem(got) -> str:
     if bad:
         return (f"model {bad[0] + 1} is not a model (an object with its cli and model, lists of tiers, roles and efforts, "
                 "and its efforts by kind of work as an object)")
+    said = got.get("said", {})
+    if not isinstance(said, dict) or not all(isinstance(v, dict) for v in said.values()):
+        return "what its makers said (`said`) is not an object of statements"
+    for i, r in enumerate(got["models"]):
+        by = r.get("by", {})
+        if not all(isinstance(r.get(k, []), list) and all(isinstance(x, str) for x in r.get(k, [])) for k in CAPABILITIES) \
+                or not isinstance(by, dict):
+            return f"model {i + 1}'s inputs, outputs or strengths are not lists of words, or its `by` is not an object"
+        # A capability is a maker's statement or it is not recorded: one with no statement behind it is refused here,
+        # so the picker never chooses by a word nobody can check (the owner's rule of 13 Dec 2026).
+        loose = [c for k in CAPABILITIES for c in r.get(k, []) if not statement_of(got, r, c)]
+        if loose:
+            return (f"model {i + 1} ({r['model']}) records {loose[0]!r} with no statement of its maker behind it "
+                    "(`by` names one in `said`, with the page's address and its words)")
+    needs = got.get("needs", {})
+    if not isinstance(needs, dict) or not all(isinstance(needs.get(k, {}), dict) for k in CAPABILITIES) \
+            or not all(isinstance(v, list) for k in ("inputs", "outputs") for v in needs.get(k, {}).values()) \
+            or not all(isinstance(v, dict) and isinstance(v.get("lanes", []), list) and isinstance(v.get("words", []), list)
+                       for v in needs.get("strengths", {}).values()):
+        return "how needs are read (`needs`) is not what a catalog holds"
     words = [v.get("effort") for v in got.get("tiers", {}).values() if "effort" in v]
     for r in got["models"]:
         words += list(r.get("efforts") or []) + list((r.get("effort_by_work") or {}).values())
         words += [r["default_effort"]] if "default_effort" in r else []
     bad_word = next((w for w in words if w not in EFFORTS), None)
     return f"the effort {bad_word!r} in it is not one of {', '.join(EFFORTS)}" if bad_word is not None else ""
+
+
+CAPABILITIES = ("inputs", "outputs", "strengths")
+
+
+def statement_of(cat: dict, row: dict, capability: str) -> dict | None:
+    """The maker's statement behind one capability of a model: the page's address and its words, or None. Only a
+    statement with an https address and words counts."""
+    s = (cat.get("said") or {}).get(str((row.get("by") or {}).get(capability) or ""))
+    if isinstance(s, dict) and str(s.get("url") or "").startswith("https://") and str(s.get("words") or "").strip():
+        return s
+    return None
+
+
+def needs_of(text: str = "", lane: str = "", attachments=()) -> dict:
+    """What a piece of work needs, read from its attachments, its lane and its words, as the catalog's `needs` says to
+    read them: the kinds of input it brings (a file's ending: an image, a PDF, a video, a recording), the kinds of
+    output it asks for, and the strengths its lane and words point to. Each with why. A catalog with no `needs` reads
+    none, and the picker then chooses as it did before 0.9.97."""
+    how = catalog().get("needs") or {}
+    out = {"inputs": [], "outputs": [], "strengths": [], "why": []}
+    low = " ".join(str(text or "").lower().split())
+    files = [str(a) for a in attachments] + re.findall(r"Attached: `([^`\n]+)`", str(text or ""))
+    for kind, endings in (how.get("inputs") or {}).items():
+        hit = next((f for f in files if f.lower().endswith(tuple(str(e).lower() for e in endings))), None)
+        if hit and kind not in out["inputs"]:
+            out["inputs"].append(kind)
+            out["why"].append(f"{kind} input (the attached {hit.replace(chr(92), '/').rsplit('/', 1)[-1][:60]})")
+    said = lambda w: bool(re.search(r"(?<![a-z0-9])" + re.escape(str(w).lower().strip()) + r"(?![a-z0-9])", low))
+    for kind, words in (how.get("outputs") or {}).items():
+        hit = next((w for w in words if str(w).strip() and said(w)), None)
+        if hit:
+            out["outputs"].append(kind)
+            out["why"].append(f"{kind} output (the words \"{hit}\")")
+    for kind, v in (how.get("strengths") or {}).items():
+        if lane and lane.lower() in [str(x).lower() for x in v.get("lanes") or []]:
+            out["strengths"].append(kind)
+            out["why"].append(f"{kind.replace('_', ' ')} (the lane {lane})")
+            continue
+        hit = next((w for w in v.get("words") or [] if str(w).strip() and said(w)), None)
+        if hit:
+            out["strengths"].append(kind)
+            out["why"].append(f"{kind.replace('_', ' ')} (the words \"{hit}\")")
+    return out
+
+
+def must(needs: dict | None) -> list[tuple[str, str]]:
+    """What a model has to take or give for the work to be done at all: every input but text, every output but text."""
+    n = needs or {}
+    return [(k, c) for k in ("inputs", "outputs") for c in n.get(k) or [] if c != "text"]
+
+
+def takes(row: dict, needs: dict | None) -> bool:
+    """Whether a model's makers say it takes every kind of input the work brings and gives every kind of output it
+    asks for. A capability the catalog does not record is not known, and not known does not count as yes."""
+    return all(c in (row.get(k) or []) for k, c in must(needs))
+
+
+def strong(row: dict, needs: dict | None) -> int:
+    """How many of the strengths the work points to this model's makers name."""
+    return len(set((needs or {}).get("strengths") or []) & set(row.get("strengths") or []))
+
+
+def best(cli: str, tier: int, needs: dict | None, *, role: str = "", can_run=lambda cli, model: True,
+         today: dt.date | None = None, work: str = "") -> tuple[dict | None, bool, int]:
+    """The model of one tool the picker would choose for work with these needs, whether it takes what the work brings,
+    and how many of its strengths it has. (None, False, 0) when the tool has no model that can run."""
+    first = None
+    for t in tier_walk(tier):
+        for row in candidates(cli, t, role, today, work, needs):
+            if not can_run(cli, row["model"]):
+                continue
+            if takes(row, needs):
+                return row, True, strong(row, needs)
+            first = first or row
+    return first, False, strong(first, needs) if first else 0
+
+
+def choose_maker(home: str, others, tier: int, needs: dict | None, *, by: str = "inputs", role: str = "",
+                 can_run=lambda cli, model: True, today: dt.date | None = None, work: str = "") -> tuple[str, str]:
+    """The tool that does work with these needs, and why, when nothing of the owner's fixed it: the agent's own (`home`)
+    unless another of `others` (the makers switched on that can run now, in the order given) fits the work where the
+    agent's own does not. A maker that takes what the work brings comes before one that does not; with `by` set to
+    "strengths", among equals the one whose model has more of the strengths the work points to. A tie stays at home.
+    Price plays no part."""
+    if by not in ("inputs", "strengths") or not needs or not (must(needs) or (by == "strengths" and needs.get("strengths"))):
+        return home, ""
+    kw = dict(role=role, can_run=can_run, today=today, work=work)
+    row, ok, n = best(home, tier, needs, **kw)
+    mine = (bool(row) and ok, n if by == "strengths" else 0)
+    pick_, top = home, mine
+    for cli in others:
+        if cli == home:
+            continue
+        r, ok2, n2 = best(cli, tier, needs, **kw)
+        got = (bool(r) and ok2, n2 if by == "strengths" else 0)
+        if r and got > top:
+            pick_, top, row = cli, got, r
+    if pick_ == home:
+        return home, ""
+    what = ", ".join(c for _, c in must(needs))
+    if top[0] and not mine[0]:
+        return pick_, (f"tool {pick_}: the work brings or asks for {what}, which no {home} model that can run here is "
+                       f"said by its makers to take; {row['model']} is")
+    return pick_, (f"tool {pick_}: its {row['model']} has more of the strengths the work points to "
+                   f"({', '.join(needs.get('strengths') or [])}) than {home}'s model for it, by their makers' word")
 
 
 def catalog_unreadable() -> str:
@@ -247,14 +373,18 @@ def review_effort(tier: int, row: dict | None, *, raise_by: int = 0, agent: str 
     return got, f"effort no higher than {cap}, by the owner's word: \"{str(rule.get('owner_words'))[:120]}\""
 
 
-def candidates(cli: str, tier: int, role: str = "", today: dt.date | None = None, work: str = "") -> list[dict]:
+def candidates(cli: str, tier: int, role: str = "", today: dt.date | None = None, work: str = "",
+               needs: dict | None = None) -> list[dict]:
     """The catalog's models of one tool that fit a tier (and role): first those whose makers name this kind of work
-    (`effort_by_work`), then the rest, each group in the catalog's own order. Price plays no part."""
+    (`effort_by_work`), then the rest, each group in the catalog's own order. With the needs of the work (0.9.97):
+    those that take what it brings come first, then those with more of the strengths it points to, then as before.
+    Price plays no part."""
     rows = [r for r in catalog().get("models", []) if r.get("cli") == cli and tier in (r.get("tiers") or []) and usable(r, today)]
     if role:
         fit = [r for r in rows if role in (r.get("roles") or [])]
         rows = fit or rows
-    return sorted(rows, key=lambda r: 0 if work and work in (r.get("effort_by_work") or {}) else 1)   # a stable sort
+    return sorted(rows, key=lambda r: (0 if takes(r, needs) else 1, -strong(r, needs),     # a stable sort
+                                       0 if work and work in (r.get("effort_by_work") or {}) else 1))
 
 
 def owner_rule(agent: str, kind: str, ticket: str = "", today: dt.date | None = None, names: str = "") -> dict | None:
@@ -285,24 +415,37 @@ def owner_rule(agent: str, kind: str, ticket: str = "", today: dt.date | None = 
 
 
 def pick(cli: str, tier: int, *, role: str = "", fixed_model: str = "", raise_by: int = 0,
-         can_run=lambda cli, model: True, today: dt.date | None = None, work: str = "") -> dict:
+         can_run=lambda cli, model: True, today: dt.date | None = None, work: str = "", needs: dict | None = None) -> dict:
     """Model, effort and the reason, for work on one tool. A model the agent's profile names (the owner's own
     choice) stands, with the effort for the work; otherwise the catalog model of the tier whose makers say it is good
-    at this kind of work, else the tier's first, that can run now. {"model": "" } means the tool's own default, when
-    the catalog has nothing for it."""
+    at this kind of work, else the tier's first, that can run now. With the needs of the work, a model that takes
+    what the work brings is looked for first, in the tier and then in the nearest tiers (a model of a lighter tier
+    only for a need it alone meets); when the tool has none, the choice is as without needs and the reason says so:
+    the work is never refused for a need. {"model": "" } means the tool's own default, when the catalog has nothing
+    for it."""
     if fixed_model:
         row = row_of(cli, fixed_model)
         return {"model": fixed_model, "effort": effort_for(tier, row, raise_by=raise_by, work=work),
                 "why": f"tier {tier}; the model its profile names"}
+    what = ", ".join(c for _, c in must(needs))
+    if what:
+        row, ok, _ = best(cli, tier, needs, role=role, can_run=can_run, today=today, work=work)
+        if row and ok:
+            t = tier if tier in (row.get("tiers") or []) else next(x for x in tier_walk(tier) if x in (row.get("tiers") or []))
+            near = "" if t == tier else f" (none of tier {tier} does; tier {t}'s)"
+            return {"model": row["model"], "effort": effort_for(tier, row, raise_by=raise_by, work=work), "meets": True,
+                    "why": f"tier {tier}; the {cli} model its makers say takes {what}, which this work brings or asks "
+                           f"for, that can run now{near}"}
+    unmet = f"; no {cli} model that can run here is said by its makers to take {what}" if what else ""
     for t in tier_walk(tier):
-        for row in candidates(cli, t, role, today, work):
+        for row in candidates(cli, t, role, today, work, needs):
             if can_run(cli, row["model"]):
                 near = "" if t == tier else f" (it has none for tier {tier}; tier {t}'s)"
                 fits = work and work in (row.get("effort_by_work") or {})
                 return {"model": row["model"], "effort": effort_for(tier, row, raise_by=raise_by, work=work),
                         "why": f"tier {tier}; " + (f"the {cli} model its makers name for {work.replace('_', ' ')} work"
                                                    if fits else f"the catalog's {cli} model for it")
-                               + f" that can run now{near}"}
+                               + f" that can run now{near}{unmet}"}
     if catalog_knows(cli):              # every model it lists is excluded or absent here: refuse, never the bare default
         return {"model": "", "effort": "", "refuse": True,
                 "why": f"every {cli} model the catalog lists is retired, marked never, on your never list or not offered here"}

@@ -5,9 +5,21 @@
 {% block main %}
 <p class="crumb"><a href="javascript:history.back()">Back</a></p>
 <h1 class="tt">{{ fname }}</h1>
-{% if problem %}
+{% if waiting %}
 <p class="meta">{{ path }}</p>
-<p>This file cannot be shown: {{ problem }}.</p>
+<p role="status">Asking {{ asked_of }} for this file{{ "…" }} {% if not awake %}{{ asked_of | capitalize }} looks asleep or off: the file comes when it is back on, if that is within ten minutes of your asking.{% elif waited > 20 %}Still waiting: a large file takes a while to arrive.{% endif %}</p>
+<p class="hint">This page looks again by itself. <a href="">Look now</a></p>
+{% elif problem %}
+<p class="meta">{{ path }}</p>
+<p>{% if asked_of %}{{ asked_of | capitalize }} did not send this file: {{ problem }}.{% elif not_here %}This file is not on {{ server_name }}.{% else %}This file cannot be shown: {{ problem }}.{% endif %}</p>
+{% set many = offer or again or [] %}{% if many %}
+<form method="post" action="/file/bring" class="bring">
+  <input type="hidden" name="path" value="{{ path }}">
+  <p>{% if again %}Ask again, or ask another machine:{% else %}If it is on another of your machines, ask that machine for it. It sends the file here, and it opens.{% endif %}</p>
+  <p class="acts">{% for m in many %}<button type="submit" name="runner" value="{{ m.runner }}"{{ ' class="alt"' | safe if m.state != "awake" }}>Get it from {{ m.word }}</button>{% endfor %}</p>
+  {% for m in many if m.state != "awake" %}<p class="hint">{{ m.word | capitalize }} looks asleep or off. Asked now, it sends the file when it is back on, if that is within ten minutes.</p>{% endfor %}
+</form>
+{% endif %}
 {% else %}
 <p class="meta">{{ path }} · {{ size }} · changed {{ changed }} · <a href="/file?path={{ path | urlencode }}&amp;raw=1" download="{{ fname }}">Download</a></p>
 {% if unshown %}<p>This kind of file is not shown in the page. <a class="dl" href="/file?path={{ path | urlencode }}&amp;raw=1" download="{{ fname }}">Download it ({{ size }})</a></p>

@@ -82,6 +82,14 @@ DEFAULTS: dict = {
     "review_baselines": "none",
     "model_never": "none",              # models the picker never chooses, with commas between them (docs/ROUTING.md)
     "fast_when": "never",               # "never", or "live": the faster speed when the owner waits on a message
+    # When the work itself decides the tool (docs/ROUTING.md, "What the work needs"): "inputs" moves work to another
+    # maker's tool only when it brings or asks for something (a video, a recording, a PDF) that no model of the agent's
+    # own tool is said by its makers to take and a model of the other is; "strengths" also when the other's model has
+    # more of the strengths the work points to; "never" keeps every agent on its own tool. The owner's choice for a
+    # message, a routing rule of his and a model named in a profile always come first.
+    "maker_by_need": "inputs",
+    # The makers' tools work may be moved to that way: "all", or names with commas between them ("codex, grok").
+    "makers_on": "all",
     # How many days between checks of the model catalog against the makers' own pages (the model watch routine, run
     # every day, starts its model only when this many days have passed or something changed on the machine).
     "model_catalog_every": 7,
@@ -94,10 +102,18 @@ DEFAULTS: dict = {
     # is this full, in percent, rather than start and use up the rest; no other model is chosen for it. The rest of
     # the window is the owner's. 0 (none): never waits (docs/ROUTING.md, "Whether a tool can run now").
     "window_wait_at": 90,
+    # Which files on this machine its runner sends to the console when the owner, on a file's page, asks this machine
+    # for one (docs/CONSOLE.md, "A file on another machine"): "work", from the home folder of the user the runner runs
+    # as, from the folders of the agents that work on this machine and from the folders of the owner's cards for work
+    # on it; "home", from that home folder only; "never", none. Whatever is set, a file in a hidden folder or whose
+    # name says it holds a secret is never sent. Each machine has its own file, so each has its own answer.
+    "files_from": "work",
 }
 
 COPY_ANSWERS = ("all", "none")
+FILES_FROM = ("work", "home", "never")
 HELPER_TOOLS = ("claude", "codex", "grok")
+MAKER_BY_NEED = ("inputs", "strengths", "never")
 
 _cache: dict = {"file": None, "mtime": None, "data": {}, "good": None, "error": ""}
 LAST_READABLE = "last-readable.json"     # in settings-backups/: what a restart uses while the file is broken
@@ -252,6 +268,21 @@ def helper_tool(runner: str = "") -> str:
     return tools[0] if tools else ""
 
 
+def makers_on(runner: str = "") -> list[str]:
+    """The makers' tools work may be moved to when the work itself decides the tool (`maker_by_need`), in the order
+    the tools are known; a name that is no tool is left out."""
+    said = str(get("makers_on", runner) or "").lower()
+    if said.strip() == "all":
+        return list(HELPER_TOOLS)
+    names = [n.strip() for n in said.replace(";", ",").split(",")]
+    return [t for t in HELPER_TOOLS if t in names]
+
+
+def maker_by_need(runner: str = "") -> str:
+    said = str(get("maker_by_need", runner) or "").strip().lower()
+    return said if said in MAKER_BY_NEED else "never"       # a value that cannot be read moves nothing
+
+
 def probe_minutes(runner: str = "") -> list[int]:
     """The waits between test calls to a tool that is out, in minutes; the last repeats. A value that cannot be read
     is the default's."""
@@ -263,6 +294,13 @@ def probe_minutes(runner: str = "") -> list[int]:
 
 def probes_on(runner: str = "") -> bool:
     return str(get("probe_tools", runner)).strip().lower() != "no"
+
+
+def files_from(runner: str = "") -> str:
+    """Which files this machine's runner sends to the console when the owner asks for one: "work", "home" or
+    "never". A word this code does not know sends nothing."""
+    said = str(get("files_from", runner)).strip().lower()
+    return said if said in FILES_FROM else "never"
 
 
 def copy_transcripts(runner: str = "") -> str:
@@ -324,6 +362,10 @@ def parse(key: str, text: str):
         if word not in COPY_ANSWERS + ("ask",):
             raise ValueError("all, none or ask")
         return word
+    if key == "files_from":
+        if word not in FILES_FROM:
+            raise ValueError(", ".join(FILES_FROM[:-1]) + " or " + FILES_FROM[-1])
+        return word
     if key in ("refuse_browser_name", "questions_answer_first", "answer_starts_work", "probe_tools", "handoff_wakes_chief"):
         if word not in ("yes", "no"):
             raise ValueError("yes or no")
@@ -344,6 +386,18 @@ def parse(key: str, text: str):
         if word not in ("never", "live"):
             raise ValueError("never or live")
         return word
+    if key == "maker_by_need":
+        if word not in MAKER_BY_NEED:
+            raise ValueError(", ".join(MAKER_BY_NEED[:-1]) + " or " + MAKER_BY_NEED[-1])
+        return word
+    if key == "makers_on":
+        if word == "all":
+            return word
+        names = [n.strip() for n in word.replace(";", ",").split(",") if n.strip()]
+        wrong = [n for n in names if n not in HELPER_TOOLS]
+        if not names or wrong:
+            raise ValueError("all, or names from " + ", ".join(HELPER_TOOLS) + " with commas between them")
+        return ", ".join(dict.fromkeys(names))
     if key == "review_with":
         if word not in REVIEW_WITH:
             raise ValueError("auto, or one of " + ", ".join(REVIEW_WITH[1:]))

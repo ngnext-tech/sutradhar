@@ -1,17 +1,17 @@
 # Which model does the work
 
-Status: built in 0.9.80; 0.9.81 closed its edges (another tool's model, split messages, approved steps). Code:
-- `sutradhar_agent/routing.py` (the catalog, tiers, `pick`, the owner's rules, what this machine offers);
+Status: built in 0.9.80; 0.9.81 closed its edges (another tool's model, split messages, approved steps); 0.9.97 added the maker chosen by what the work needs (section 8; built beside 0.9.89). Code:
+- `sutradhar_agent/routing.py` (the catalog, tiers, `pick`, the owner's rules, what this machine offers; `needs_of`, `choose_maker`, `statement_of` for section 8);
 - `sutradhar_agent/models.json` (the catalog shipped with the code);
 - `sutradhar_agent/modelwatch.py` and `tools/model-watch.py` (the model watch, its local half, run as often as `model_catalog_every` says);
-- `sutradhar_agent/runner.py` (`route_job`);
+- `sutradhar_agent/runner.py` (`route_job`, `job_needs`, `makers_now`);
 - `sutradhar_console/app.py` (`choose_reviewer`, `tool_can_run`, `came_back`, the test-call routes);
 - `sutradhar_console/availability.py` (the record of whether each tool can run now, `tool_state`);
 - `sutradhar_agent/adapters.py` (effort to each CLI).
 
-Settings: `model_never`, `fast_when` (`docs/SETTINGS.md`); an agent profile may name `model` and `effort`.
+Settings: `model_never`, `fast_when`, `maker_by_need`, `makers_on` (`docs/SETTINGS.md`); an agent profile may name `model` and `effort`.
 
-Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_credits_is_passed_over_until_a_run_on_it_succeeds` and `test_the_review_chooser_stops_at_high_and_reads_his_rule_for_reviews_as_a_ceiling`.
+Tests: `tests/test_routing.py` (for section 8: `test_every_capability_the_shipped_catalog_records_has_its_makers_statement`, `test_the_needs_of_a_job_are_read_from_its_attachments_its_lane_and_its_words`, `test_maker_then_model_then_effort_by_what_the_work_needs_and_his_word_still_comes_first`, `test_the_runner_moves_work_only_to_a_maker_on_record_as_able_to_run_here_and_in_window`); in `tests/test_console.py`, `test_a_tool_out_of_credits_is_passed_over_until_a_run_on_it_succeeds` and `test_the_review_chooser_stops_at_high_and_reads_his_rule_for_reviews_as_a_ceiling`.
 
 ## Why
 
@@ -93,6 +93,18 @@ Tests: `tests/test_routing.py`; in `tests/test_console.py`, `test_a_tool_out_of_
 
 7. **What the machine offers.** Each runner reads its CLIs' own model lists (Codex's model cache, `grok models`) and logs them at start. The picker uses only models the machine has. Claude's CLI has no model list: for it, and for a CLI whose list cannot be read, the catalog's word is taken, and a new Claude model is found by the watch's reading of the maker's pages.
 
+8. **What the work needs (0.9.97).** The right model is not a matter of price: it is the one that can take what the work brings and is strong at what it asks. Three things make that a choice code can make.
+
+   - **What each model takes, gives and is strong at, each with its source.** A model's row in the catalog may list `inputs` (text, image, pdf, video, audio), `outputs` and `strengths` (words such as code, writing, visual, research, analysis, extraction, agents, reasoning). Every one of them is named in the row's `by` with a statement in the catalog's `said`: the address of the maker's own page and the words on it that say so. A capability with no such statement is not a catalog the picker reads (`catalog_problem` passes the whole file over, as for any other fault), and a test holds the shipped catalog to it. What no page states is left out, and left out means not known, never no. The shipped catalog was read against the makers' pages on 2026-12-13 (`capabilities_checked`); two things often said of models were found on no page of their makers and are therefore not in it: that any of these models is strong at security work, and that any of them writes with fewer filters than the others. An owner who holds such a view says it where his own word belongs: a routing rule (section 5) or a platform profile (`docs/PLATFORMS.md`).
+   - **What a piece of work needs, from its attachments, its lane and its words.** `needs_of` reads them as the catalog's `needs` says: a file attached to the message (a line ``Attached: `PATH` ``) is an input by its ending (`.mp4` is video, `.pdf` a PDF); words in the message name an output asked for or a strength ("research", "refactor"), matched as whole words; the ticket's lane names a strength too. The lists of endings, words and lanes are the catalog's, so an installation changes them there, not in code. A catalog with no `needs` reads none, and everything is chosen as before 0.9.89: an installation that keeps its own catalog gets this when its catalog gains these parts, which the model watch proposes to the owner like any other change.
+   - **Maker, then model, then effort.** Where nothing of the owner's fixed the tool or the model (section 5: his choice for the message, a rule of his, a model named in the profile), the picker chooses in that order:
+     1. *The maker.* The agent's own tool, unless the work brings or asks for something no model of that tool that can run is said by its makers to take, and a model of another maker is (`maker_by_need = inputs`, the default). With `maker_by_need = strengths`, also when another maker's model has more of the strengths the work points to; a tie stays with the agent's own tool. `never` keeps every agent on its tool. Only makers switched on (`makers_on`) are looked at, and of those only tools the record (section 6) says can run on that machine now, with no usage window nearly full (`window_wait_at`); a tool with no record on the machine never ran there and is not moved to. When the console cannot say, nothing moves. The agent, its rules and its folder stay the same; a read-only agent stays read-only on the new tool, as for a tool chosen beside Send.
+     2. *The model.* Of that tool, a model whose makers say it takes what the work brings, from the work's tier or the nearest tier that has one; among those, more of the work's strengths first, then the model its makers name for the kind of work, then the catalog's order. When the tool has no such model the choice is as it was, and the reason says what no model takes: work is never refused for a need.
+     3. *The effort.* As before: what the makers recommend for the kind of work on that model, else the tier's.
+
+     The run's reason says it: "tool codex: the work brings or asks for video, which no claude model that can run here is said by its makers to take; gpt-6.3-astra is", then the model's reason, then "the work needs video input (the attached clip.mp4)".
+   - **Not routed this way:** a review (chosen by the console), Sutradhar's own small jobs, a session, and a step the owner approved (it runs in the session it was stopped in).
+
 ## Staying current: the model watch (weekly by default)
 
 `python -m sutradhar_agent.modelwatch` reports, with no model and changing nothing:
@@ -112,3 +124,7 @@ An installation adds it as a daily routine with the script in front, which start
 - An agent job's tool is its profile's, and the picker chooses the model and effort within it, unless the owner chose another tool for that message (beside Send, `sut call --tool`, or a carry-on, `docs/SURVIVE.md`) or a routing rule written from his words names another tool (section 5). When such a message is split into asks, every ask keeps his choice and is routed by the rules for his messages, by the same chooser, so an ask runs where the message would have. A model he chose for a message keeps its own tool: a rule naming another tool does not move it, and no tool is ever started with another tool's model: `sut call --model` with another tool's model is refused when it is asked, and one in a profile is passed over for the next source. A step he approved is routed as the message it was stopped in: the same tool, his model and effort for that message, the rules for his messages, then the profile's model.
 - A test call uses a little of the tool's allowance each time (a Codex "ok" read about 14,000 tokens); that is why the tests space out. A tool that is out of credits on one machine is tested from that machine only.
 - What a machine offers is read by the runner. The console reads its own machine's lists for reviews, which run on the server.
+- The catalog records what a maker says of its model, not whether each CLI hands a file of that kind to its model. One statement is recorded with a caution beside it (`but` in `said`): the page that announces the newest Codex model says it understands audio and video directly, while that model's own page lists text, image and audio as inputs and reads a recording through a tool, and the Codex CLI's documented attachments are images. Work with a video attached is moved to that model on the first statement; whether the CLI then gives it the recording, or the agent takes frames out as before, has not been tried on a live installation.
+- Needs are read from the words of the message or the call and from files attached in them. A file named only on the ticket, or in an earlier message of the thread, is not read as an attachment of this work.
+- A turn of a thread that is moved to another maker's tool cannot continue the thread's model session, which belongs to the first tool: it is treated as a turn that a rule or a choice beside Send moved to another tool is (`docs/THREADS.md`).
+- The check before commands must have been proven for the tool work is moved to on that machine; a tool on record there has run there, so it was. If its proof has lapsed since (a CLI update), the moved job fails with that reason, as any job on that tool would.

@@ -38,7 +38,7 @@ from sutradhar_agent import questions
 from sutradhar_agent import routing
 from sutradhar_db import export, signing, store
 
-from sutradhar_agent import about, intake, limits, settings
+from sutradhar_agent import about, intake, limits, platforms, settings, subjects
 from sutradhar_memory import load as memload, search as memsearch
 from . import access, archive, auth, availability, commits, decisions, files, proof, push, routines
 from sutradhar_agent import gittree, review
@@ -2461,6 +2461,8 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
             store.say(c, S.console, "owner", thread, intake.bound_text(text, items))
             # Each with the number of his answer's event there: the runner acts on it only if nobody changed it after.
             payload["bound"] = [{"id": p["id"], "title": p["title"], "seq": seqs[p["id"]]} for p in items]
+        # the cards his message names (docs/SUBJECTS.md): who and what it is about, and where that work lives
+        payload = name_subjects(c, text, payload, pr)
         store.enqueue_job(c, "owner", "talk", agent=agent, runner=pr.runner or None, payload=payload, job_id=mid)
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"id": str(mid)})
@@ -2931,8 +2933,12 @@ def api_lookup(q: str, ctx=Depends(signed)):
     the rule files. Plain matching; no model. So that nobody asks him what he already said."""
     import re as _re
     words = list(dict.fromkeys(w for w in _re.findall(r"[a-z0-9][a-z0-9.@_-]{3,}", q.lower()) if w not in STOP_WORDS))[:10]
+    # the owner's cards the words name come first: who that is and where the work lives (0.9.97, docs/SUBJECTS.md).
+    # Matched on what was asked as written, so a name of two short words is found too.
+    cards = subjects.all_subjects()
+    named = [{**subjects.as_dict(s), "as": said} for s, said in subjects.match(q, cards)]
     if not words:
-        return {"words": [], "tickets": [], "said": [], "rules": []}
+        return {"words": [], "tickets": [], "said": [], "rules": [], "subjects": named}
     like = [f"%{w}%" for w in words]
     score = " + ".join(["(case when hay ilike %s then 1 else 0 end)"] * len(words))
     need = 1 if len(words) < 3 else 2
@@ -2960,7 +2966,7 @@ def api_lookup(q: str, ctx=Depends(signed)):
             "tickets": [{"id": t["id"], "status": t["status"], "title": t["title"]} for t in tickets],
             "said": [{"where": s["thread"], "at": s["at"].isoformat()[:16], "text": " ".join(s["body"].split())[:240]} for s in said]
                     + [{"where": n["ticket_id"], "at": n["at"].isoformat()[:16], "text": " ".join(n["txt"].split())[:240]} for n in notes],
-            "rules": rules[:6]}
+            "rules": rules[:6], "subjects": named}
 
 
 def run_search(c, who: str, q: str, where: str = "all", limit: int = 8, since: str = "", until: str = "", tool: str = "",
@@ -3016,7 +3022,8 @@ def search_page(request: Request, q: str = "", where: str = "all", digests: int 
     else:
         with S.pool.connection() as c:
             held = c.execute("select count(*) as n, max(at) as newest from mem_messages").fetchone()
-    return page(request, "search.html", q=q, where=where, digests=digests, res=res, held=held)
+    named = [{**subjects.as_dict(x), "as": said} for x, said in subjects.match(q)] if q.strip() else []
+    return page(request, "search.html", q=q, where=where, digests=digests, res=res, held=held, named=named)
 
 
 @app.get("/search/open", response_class=HTMLResponse)
@@ -3047,7 +3054,14 @@ def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(o
     try:
         f = files.allowed(path)
     except ValueError as e:
-        return page(request, "file.html", fname=path.replace(chr(92), "/").rsplit("/", 1)[-1] or "file", path=path, problem=str(e))
+        # Not a file the server has, or serves. If its path could be a file on another machine, that machine can be
+        # asked for it (0.9.97): the page offers each, and the machine decides by its own rules whether it is sent.
+        try:
+            offer = bring_from() if files.elsewhere(path) else []
+        except ValueError:
+            offer = []
+        return page(request, "file.html", fname=path.replace(chr(92), "/").rsplit("/", 1)[-1] or "file", path=path,
+                    problem=str(e), offer=offer, not_here=bool(offer) and files.not_here(path))
     if raw or not files.is_text(f):
         # Shown in the page only when it is a kind that cannot carry a script: a picture of one of these kinds, sound,
         # video, a PDF. An SVG is a document that can; shown in place it would run with his sign-in, whoever made
@@ -3069,6 +3083,146 @@ def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(o
     return page(request, "file.html", fname=f.name, path=str(f), problem="", markdown=f.suffix.lower() == ".md",
                 text=f.read_text(encoding="utf-8", errors="replace"), size=files.human(st.st_size),
                 changed=dt.datetime.fromtimestamp(st.st_mtime, routines.zone()).strftime("%d %b %Y %H:%M"))
+
+
+# ---------------------------------------------------------------- a file on another machine
+# docs/CONSOLE.md, "A file on another machine". He asks a machine for a file from the file's page; its runner sends it
+# to the console's files folder (sutradhar_agent/bring.py), where it opens like any other. One row per request
+# (migration 0030).
+BRING_FOR = 600                 # seconds a request stands: after that nobody is asked to send it any more
+
+
+def bring_from() -> list[dict]:
+    """The machines he can ask for a file: each runner, as he calls its machine, awake ones first."""
+    rows = [{"runner": r, "word": word, "state": runner_state(r)} for r, word in card_machines()]
+    return sorted(rows, key=lambda m: (m["state"] != "awake", m["word"]))
+
+
+@app.post("/file/bring")
+def file_bring(request: Request, path: str = Form(""), runner: str = Form(""), _: str = Depends(owner)):
+    """He asks one of his machines for a file. The request stands for ten minutes; the same file asked of the same
+    machine again within that time is the same request."""
+    try:
+        path = files.elsewhere(path)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if runner not in {m["runner"] for m in bring_from()}:
+        raise HTTPException(400, "that machine is not one of yours")
+    with S.pool.connection() as c:
+        got = c.execute("select id from file_requests where runner = %s and path = %s and state = 'asked' "
+                        "and asked_at > now() - make_interval(secs => %s) order by asked_at desc limit 1",
+                        (runner, path, BRING_FOR)).fetchone()
+        rid = got["id"] if got else uuid.uuid4()
+        if not got:
+            c.execute("insert into file_requests (id, runner, path) values (%s, %s, %s)", (rid, runner, path))
+    return RedirectResponse(f"/file/brought/{rid}", status_code=303)
+
+
+@app.get("/file/brought/{rid}")
+def file_brought(request: Request, rid: str, _: str = Depends(owner)):
+    """Where a request stands: still asked (the page looks again by itself), here (it opens), or why not."""
+    if not UUID_TEXT.fullmatch(rid):
+        raise HTTPException(404, "no such request")
+    with S.pool.connection() as c:
+        r = c.execute("select *, extract(epoch from now() - asked_at) as waited from file_requests where id = %s", (rid,)).fetchone()
+    if not r:
+        raise HTTPException(404, "no such request")
+    if r["state"] == "here":
+        return RedirectResponse("/file?path=" + urllib.parse.quote(r["stored"], safe=""), status_code=303)
+    word = short_runner(r["runner"])
+    fname = r["path"].replace(chr(92), "/").rsplit("/", 1)[-1] or "file"
+    over = r["state"] == "asked" and r["waited"] > BRING_FOR
+    problem = (r["problem"] or "it was not sent") if r["state"] == "refused" else (
+        f"{word} did not answer in ten minutes: it is asleep, off, or runs an older Sutradhar. Ask again when it is on" if over else "")
+    out = page(request, "file.html", fname=fname, path=r["path"], problem=problem, offer=[], asked_of=word,
+               waiting=r["state"] == "asked" and not over, waited=int(r["waited"]), awake=runner_state(r["runner"]) == "awake",
+               again=bring_from() if problem else [])
+    if r["state"] == "asked" and not over:
+        out.headers["Refresh"] = "2"            # the page looks again by itself, with or without its script
+    return out
+
+
+@app.get("/api/files/wanted")
+def api_files_wanted(ctx=Depends(signed)):
+    """The files the owner asks this runner's machine for now. With each, the copy of it the console already keeps
+    (its size and time), so that an unchanged file is not sent twice."""
+    who = runner_only(ctx[0])
+    out = []
+    with S.pool.connection() as c:
+        for r in c.execute("select id, path from file_requests where runner = %s and state = 'asked' "
+                           "and asked_at > now() - make_interval(secs => %s) order by asked_at limit 5", (who, BRING_FOR)).fetchall():
+            have = None
+            for k in c.execute("select stored, bytes, mtime from file_requests where runner = %s and path = %s and state = 'here' "
+                               "and bytes is not null and mtime is not null order by answered_at desc limit 3", (who, r["path"])).fetchall():
+                try:
+                    if files.in_store(k["stored"]).stat().st_size == k["bytes"]:
+                        have = {"bytes": k["bytes"], "mtime": k["mtime"]}
+                        break
+                except (ValueError, OSError):
+                    continue
+            out.append({"id": str(r["id"]), "path": r["path"], **({"have": have} if have else {})})
+    return {"wanted": out}
+
+
+def file_request_of(c, who: str, rid: str) -> dict:
+    """The request a runner answers: its own, and still asked. Anything else is refused: a runner answers only what
+    it was asked, once."""
+    if not UUID_TEXT.fullmatch(rid or ""):
+        raise HTTPException(400, "id must be a request's id")
+    r = c.execute("select * from file_requests where id = %s for update", (rid,)).fetchone()
+    if not r or r["runner"] != who:
+        raise HTTPException(404, "no such request of this runner")
+    if r["state"] != "asked":
+        raise HTTPException(409, "that request is answered already")
+    return r
+
+
+@app.post("/api/files/brought")
+def api_files_brought(ctx=Depends(signed)):
+    """A runner answers a request without sending: why the file is not sent, or that the copy the console keeps is
+    the file as it is now."""
+    who, d = runner_only(ctx[0]), ctx[1] if isinstance(ctx[1], dict) else {}
+    with S.pool.connection() as c:
+        r = file_request_of(c, who, str(d.get("id") or ""))
+        if d.get("same") is True:
+            for k in c.execute("select stored, bytes, mtime from file_requests where runner = %s and path = %s and state = 'here' "
+                               "and bytes is not null and mtime is not null order by answered_at desc limit 3", (who, r["path"])).fetchall():
+                try:
+                    kept = files.in_store(k["stored"])
+                except ValueError:
+                    continue
+                if kept.stat().st_size == k["bytes"] == d.get("bytes") and abs(float(d.get("mtime") or 0) - k["mtime"]) < 0.001:
+                    c.execute("update file_requests set state = 'here', answered_at = now(), stored = %s, bytes = %s, mtime = %s "
+                              "where id = %s", (k["stored"], k["bytes"], k["mtime"], r["id"]))
+                    return {"ok": True, "stored": k["stored"]}
+            raise HTTPException(409, "the console keeps no such copy: send the file")
+        why = " ".join(str(d.get("problem") or "").split())[:400] or "it was not sent"
+        c.execute("update file_requests set state = 'refused', answered_at = now(), problem = %s where id = %s", (why, r["id"]))
+    return {"ok": True}
+
+
+@app.post("/api/files/brought/file")
+async def api_files_brought_file(request: Request, id: str = "", name: str = "", mtime: str = ""):
+    """A runner sends the file it was asked for. Kept in the console's files folder, as a file an agent attaches is."""
+    who, body = await signed_raw(request)
+    who = runner_only(who)
+    try:
+        at = float(mtime)
+    except ValueError:
+        raise HTTPException(400, "mtime must be the file's time")
+    with S.pool.connection() as c:
+        r = file_request_of(c, who, id)
+        try:
+            f = files.save(name or r["path"].replace(chr(92), "/").rsplit("/", 1)[-1], body)
+        except ValueError as e:
+            c.execute("update file_requests set state = 'refused', answered_at = now(), problem = %s where id = %s",
+                      (str(e)[:400], r["id"]))
+            return {"ok": False, "problem": str(e)}
+        c.execute("update file_requests set state = 'here', answered_at = now(), stored = %s, bytes = %s, mtime = %s where id = %s",
+                  (str(f), len(body), at, r["id"]))
+    print(f"files: {who} sent {len(body)} bytes of {r['path'][:200]} at the owner's asking", flush=True)
+    return {"ok": True, "stored": str(f), "bytes": len(body)}
+
 
 
 @app.post("/give")
@@ -3246,9 +3400,11 @@ def api_handoff(ctx=Depends(signed)):
             msg = store.post_message(c, env["body"], base64.b64decode(env.get("sig") or ""), str(env.get("key_id") or ""))
         except psycopg.Error as err:
             raise db_error(err)
-        store.enqueue_job(c, who, "talk", agent=target.name, runner=target.runner or None,
-                          payload={"thread": thread, "message": str(msg["id"]), "handoff": {"by": who, "from": src},
-                                   **({"for_ticket": tid} if tid else {})},
+        # work handed on that names a card of his starts where that work lives, when this agent is on that machine
+        handed = name_subjects(c, "\n".join([title, str(body.get("text") or ""), notes]),
+                               {"thread": thread, "message": str(msg["id"]), "handoff": {"by": who, "from": src},
+                                **({"for_ticket": tid} if tid else {})}, target, tid)
+        store.enqueue_job(c, who, "talk", agent=target.name, runner=target.runner or None, payload=handed,
                           job_id=uuid.UUID(str(msg["id"])))
     # The console's lines after the chief's message, not in the same moment: a thread reads in order.
     with S.pool.connection() as c:
@@ -4147,18 +4303,23 @@ SETTING_ROWS = {
                                   "number", "minutes"),
     "model_never": ("Models never to use", "text", ""),
     "fast_when": ("The faster, dearer speed", "choice", ("never", "live")),
+    "maker_by_need": ("Move work to another maker's tool when the work needs what the agent's own lacks", "choice",
+                      ("inputs", "strengths", "never")),
+    "makers_on": ("Tools work may be moved to that way (all, or names with commas)", "text", ""),
     "model_catalog_every": ("Check the model catalog against the makers' own pages every", "number", "days"),
     "probe_tools": ("Test a tool that is out, to know when it can run again", "choice", ("yes", "no")),
     "probe_minutes": ("Minutes between those tests (the last repeats)", "text", ""),
     "window_wait_at": ("Work you are not waiting on waits for a usage window to reset once it is this full (0: never)",
                        "number", "percent"),
     "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
+    "files_from": ("When I ask this machine for a file from a file's page, it sends one from", "choice", ("work", "home", "never")),
     "review_with": ("Who reviews a release", "choice", ("auto", "claude", "codex", "grok")),
     "review_small_lines": ("A change smaller than this gets one question, unless it is a hard change", "number", "lines"),
     "code_reviewer": ("The agent a review runs under", "agent", ""),
 }
 CHOICE_LABELS = {"auto": "Sutradhar picks (another tool if one is free)", "claude": "Claude", "codex": "Codex", "grok": "Grok",
-                 "all": "Copy all of them", "none": "Copy none", "ask": "Ask first"}
+                 "all": "Copy all of them", "none": "Copy none", "ask": "Ask first",
+                 "work": "Its home folder and the folders work lives in", "home": "Its home folder only"}
 SETTING_SECTIONS = (
     ("general", "General", (("Names and links", ("server_name", "source_url")),)),
     ("machines", "Machines", (("Work at once", ("parallel", "per_agent")),
@@ -4167,10 +4328,12 @@ SETTING_SECTIONS = (
     ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),
                         ("Your questions and answers", ("questions_answer_first", "answer_starts_work", "handoff_wakes_chief",
                                                         "called_work_waits_minutes")),
-                        ("Which model does the work", ("model_never", "fast_when", "model_catalog_every", "window_wait_at")),
+                        ("Which model does the work", ("model_never", "fast_when", "maker_by_need", "makers_on",
+                                                       "model_catalog_every", "window_wait_at")),
                         ("Whether a tool can run now", ("probe_tools", "probe_minutes")))),
     ("permissions", "Permissions", (("What runners may reach", ("blocked_sites", "refuse_browser_name")),
-                                    ("Session transcripts", ("copy_transcripts",)))),
+                                    ("Session transcripts", ("copy_transcripts",)),
+                                    ("Files on another machine", ("files_from",)))),
     ("review", "Review", (("A release is read by a second model before it ships", ("review_with", "review_small_lines", "code_reviewer")),)),
 )
 
@@ -4192,7 +4355,7 @@ TIME_UNITS = {"seconds": (("seconds", 1), ("minutes", 60), ("hours", 3600)), "mi
 # The settings a runner reads for itself (settings.get with its name, or an accessor that takes one). Only these are
 # offered on a runner's view: a value for a runner of anything else would be kept and never read.
 RUNNER_KEYS = ("parallel", "job_timeout_seconds", "poll_seconds", "blocked_sites", "refuse_browser_name", "helper_tool",
-               "copy_transcripts", "probe_tools", "window_wait_at")
+               "copy_transcripts", "probe_tools", "window_wait_at", "files_from")
 
 
 def label_of(key: str) -> str:
@@ -4649,7 +4812,7 @@ def api_enqueue(ctx=Depends(signed)):
         except HTTPException:
             raise HTTPException(400, "route_as is set only by a runner, for an ask split from the owner's message")
     reserved = sorted({"approval", "resume_session", "beside", "keep_model", "script", "routine", "found", "handed_back",
-                       "for_ticket"} & set(payload))
+                       "for_ticket", "draft", *SUBJECT_KEYS} & set(payload))
     if reserved:            # only the console queues these, for a step the owner approved (docs/GATE.md)
         raise HTTPException(400, f"{', '.join(reserved)} is set only by the console or a runner, not by a caller")
     if "answer" in payload:  # the job made for his Answer on a ticket, and only that one, carries it (docs/INTAKE.md)
@@ -4678,10 +4841,306 @@ def api_enqueue(ctx=Depends(signed)):
             raise HTTPException(400, str(e))
         payload = {**payload, "set_by": who, "due": when.strftime("%Y-%m-%d %H:%M %Z")}
     with S.pool.connection() as c:
+        if d.get("kind", "call") == "call" and str(payload.get("instruction") or "").strip():
+            # called work that names a card of his is told it, and starts where that work lives (docs/SUBJECTS.md)
+            payload = name_subjects(c, str(payload["instruction"]), payload, pr, str(d.get("ticket") or ""))
         jid = store.enqueue_job(c, who, d.get("kind", "call"), agent=pr.name, ticket=d.get("ticket") or None,
                                 runner=runner, payload=payload,
                                 job_id=uuid.UUID(d["id"]) if d.get("id") else None, not_before=when)
     return {"id": str(jid), **({"due": payload["due"]} if when else {})}
+
+
+# ---------------------------------------------------------------- the owner's cards for clients and projects
+# docs/SUBJECTS.md. A request that names a client or a project is marked with its card as it is queued, by plain
+# matching: the agent is then told who that is, where the work lives and his standing rules for it, and the work
+# starts in the card's folder when the agent it goes to is on the machine that folder is on.
+SUBJECT_KEYS = ("subjects", "subjects_placed", "subjects_unplaced")
+
+
+def name_subjects(c, text: str, payload: dict, pr, ticket: str = "") -> dict:
+    """The payload of a job being queued, with the cards its request names (`subjects`, each with the words it was
+    named by) and, where the cards give one place and nothing more exact does, the folder the work starts in. More
+    exact than a card: a folder he names in the message, one the caller gave, one recorded on the ticket. The chief
+    is told the cards and stays in its own folder: it hands work on. A broken card folder never stops a message."""
+    payload = {k: v for k, v in payload.items() if k not in SUBJECT_KEYS}
+    try:
+        cards = subjects.all_subjects()
+        found = subjects.match(text, cards) if cards else []
+    except Exception as e:
+        print(f"cards: not read for a request ({type(e).__name__}: {e})", flush=True)
+        return payload
+    if not found:
+        return payload
+    payload["subjects"] = [{"name": s.name, "as": said} for s, said in found]
+    place, why = subjects.placing([s for s, _ in found], cards)
+    if place is None:
+        if why:
+            payload["subjects_unplaced"] = why
+        return payload
+    payload["subjects_placed"] = place.name
+    if payload.get("cwd") or getattr(pr, "chief", False) or intake.named_folders(text):
+        return payload
+    if not place.runner or place.runner != (getattr(pr, "runner", "") or ""):
+        return payload                  # the folder is on another machine than the one this agent works on
+    if ticket:
+        t = c.execute("select fields->>'folder' as f from tickets where id = %s", (ticket,)).fetchone()
+        if t and (t["f"] or "").strip():
+            return payload
+    return {**payload, "cwd": place.folder, "cwd_why": f"the owner's card for {place.title} names it"}
+
+
+def sessions_in(c, folder: str, limit: int = 3) -> list[dict]:
+    """The latest sessions in the archive that ran in this folder or under it, newest first."""
+    key = subjects._where(folder)
+    if not key:
+        return []
+    under = key.replace("%", r"\%").replace("_", r"\_") + "/%"
+    norm = "rtrim(lower(replace(folder, chr(92), '/')), '/')"
+    return c.execute(f"select id, tool, title, last_at, messages from mem_sessions where kind = 'main' and "
+                     f"({norm} = %s or {norm} like %s) order by last_at desc nulls last limit %s",
+                     (key, under, max(1, min(int(limit), 10)))).fetchall()
+
+
+def history_lines(c, s) -> list[str]:
+    """What an agent is told of the earlier work in a card's folder: how to search all of it, and its latest sessions."""
+    if not s.folder:
+        return []
+    try:
+        rows = sessions_in(c, s.folder)
+    except psycopg.Error:
+        return []
+    how = f"`sut search \"words\" --folder \"{s.folder}\"` searches every session that ran there"
+    if not rows:
+        return [f"- Earlier work: no session in the archive ran in that folder yet ({how}, once there are some)."]
+    return [f"- Earlier work, from the session archive: {how}. The latest there, newest first:"] + [
+        f"  - {r['last_at'].astimezone(routines.zone()).strftime('%Y-%m-%d') if r['last_at'] else 'no date'}, {r['tool']}, "
+        f"{r['messages']} messages: {(' '.join((r['title'] or '').split()) or 'no title')[:120]} "
+        f"(`sut search \"words\" --session {r['id']}`)" for r in rows]
+
+
+def subjects_told(c, job: dict) -> dict:
+    """What the job's agent is told of the cards its request names, from the cards as they are now. `gone`: cards the
+    job was marked with that are not there any more (set aside since, or their file cannot be read)."""
+    p = job.get("payload") or {}
+    named = [x for x in (p.get("subjects") or []) if isinstance(x, dict) and isinstance(x.get("name"), str)][:subjects.NAMED_UP_TO]
+    if not named:
+        return {"text": "", "gone": []}
+    cards = subjects.all_subjects()
+    found = [(cards[x["name"]], str(x.get("as") or cards[x["name"]].title)[:120]) for x in named if x["name"] in cards]
+    gone = [x["name"][:60] for x in named if x["name"] not in cards]
+    placed = cards.get(str(p.get("subjects_placed") or ""))
+    shown = subjects.with_clients([s for s, _ in found] + ([placed] if placed else []), cards)
+    history = {s.name: history_lines(c, s) for s in shown}
+    text = subjects.told(found, cards, here=str(job.get("claimed_by") or job.get("runner") or ""), agent=str(job.get("agent") or ""),
+                         history=history, why_unplaced=str(p.get("subjects_unplaced") or "")[:300], placed=placed)
+    if gone:
+        text += ("\n\n" if text else "## Who and what this names, from the owner's cards\n\n") + (
+            "A card this request was marked with is not there any more, or its file cannot be read: "
+            + ", ".join(gone) + ". Say so in your answer; `sut subjects` lists the cards there are.")
+    return {"text": text, "gone": gone}
+
+
+@app.get("/api/subjects")
+def api_subjects(q: str = "", name: str = "", ctx=Depends(signed)):
+    """The owner's cards for his clients and projects (docs/SUBJECTS.md): all of them, the ones a text names (`q`),
+    or one by its name; and the files that cannot be used, each with the reason."""
+    cards = subjects.all_subjects()
+    if name:
+        s = cards.get(name.strip().lower())
+        if not s:
+            bad = subjects.unreadable().get(f"{name.strip().lower()}.md")
+            raise HTTPException(404, f"that card cannot be used: {bad}" if bad else
+                                "no card of that name; there are: " + (", ".join(sorted(cards)) or "none"))
+        with S.pool.connection() as c:
+            return {"subjects": [{**subjects.as_dict(s), "history": history_lines(c, s),
+                                  "projects": [p.name for p in subjects.projects_of(s, cards)]}], "unreadable": {}}
+    rows = [{**subjects.as_dict(s), "as": said} for s, said in subjects.match(q, cards)] if q.strip() else \
+        [subjects.as_dict(s) for s in cards.values()]
+    return {"subjects": rows, "unreadable": subjects.unreadable()}
+
+
+@app.get("/api/subjects/told")
+def api_subjects_told(job: str, ctx=Depends(signed)):
+    """What a job's agent is told of the cards its request names. Asked by the runner as the job starts."""
+    if not UUID_TEXT.fullmatch(job or ""):
+        raise HTTPException(400, "job must be a job's id")
+    with S.pool.connection() as c:
+        j = c.execute("select agent, runner, claimed_by, payload from jobs where id = %s", (job,)).fetchone()
+        if not j:
+            raise HTTPException(404, "no such job")
+        return subjects_told(c, j)
+
+
+
+# The page: the owner writes his cards himself, signed in. No agent writes one: what a card says is given to every
+# agent as his word, so only he may say it.
+def card_machines() -> list[tuple[str, str]]:
+    """Each runner with the name the owner uses for its machine, for the page's list."""
+    words: dict[str, str] = {}
+    for word, r in sorted(machines().items()):
+        if word != r or r not in words:
+            words[r] = word if word != r else r.removeprefix("runner-")
+    return sorted(words.items(), key=lambda x: x[1])
+
+
+def card_slug(title: str, taken) -> str:
+    """A file name for a new card from its title; a title with no letter of the file names' alphabet gets a plain one."""
+    base = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:50].strip("-") or "card"
+    name, n = base, 1
+    while name in taken or not subjects.NAME.match(name):
+        n += 1
+        name = f"{base}-{n}"
+    return name
+
+
+def cards_view(c, cards: dict) -> list[dict]:
+    rows = []
+    for s in sorted(cards.values(), key=lambda s: s.title.lower()):
+        try:
+            sess = sessions_in(c, s.folder) if s.folder else []
+        except psycopg.Error:
+            sess = []
+        rows.append({**subjects.as_dict(s), "client_title": cards[s.client].title if s.client in cards else s.client,
+                     "projects": [p.name for p in subjects.projects_of(s, cards)],
+                     "sessions": [{"day": r["last_at"].astimezone(routines.zone()).strftime("%d %b %Y") if r["last_at"] else "no date",
+                                   "tool": r["tool"], "title": (" ".join((r["title"] or "").split()) or "no title")[:80]} for r in sess]})
+    return rows
+
+
+def cards_page(request: Request, problem: str = "", said: str = "", open_: str = "", draft=None, edited=None, status: int = 200):
+    cards = subjects.all_subjects()
+    with S.pool.connection() as c:
+        rows = cards_view(c, cards)
+    agents = [{"name": a.name, "machine": short_runner(a.runner)} for a in profiles.all_profiles().values()]
+    r = page(request, "subjects.html", cards=rows, unreadable=subjects.unreadable(), problem=problem, said=said, open=open_,
+             draft=draft, edited=edited, blank=subjects.as_dict(subjects.Subject(name="")), machines=card_machines(),
+             agents=sorted(agents, key=lambda a: a["name"]), clients=[r for r in rows if r["kind"] == "client"])
+    r.status_code = status
+    return r
+
+
+@app.get("/subjects", response_class=HTMLResponse)
+def subjects_page(request: Request, saved: str = "", aside: str = "", _: str = Depends(owner)):
+    cards = subjects.all_subjects()
+    said = (f"Saved: {cards[saved].title}." if saved in cards else
+            "Set aside. Its file is kept in the folder removed, beside the cards." if aside else "")
+    return cards_page(request, said=said, open_=saved if saved in cards else "")
+
+
+@app.post("/subjects/save")
+def subjects_save(request: Request, name: str = Form(""), title: str = Form(""), kind: str = Form("project"),
+                  names: str = Form(""), client: str = Form(""), folder: str = Form(""), runner: str = Form(""),
+                  agent: str = Form(""), notes: str = Form(""), _: str = Depends(owner)):
+    """The owner adds a card or changes one. Refused, with the reason and what he typed kept: a card that could not be
+    read back, a machine or agent that is not there, an agent of another machine than the folder's, and a name that
+    already finds another card (one request would then name both)."""
+    cards = subjects.all_subjects()
+    name = name.strip().lower()
+    new = not name
+    if not new and name not in cards:
+        raise HTTPException(404, "no such card")
+    s = subjects.Subject(name=name or card_slug(title, set(cards) | {f[:-3] for f in subjects.unreadable()}),
+                         title=" ".join(title.split()), kind=kind.strip().lower(),
+                         names=list(dict.fromkeys(" ".join(x.split()) for x in names.replace("\n", ",").split(",") if x.strip())),
+                         client=client.strip().lower(), folder=folder.strip().strip('"'), runner=runner.strip().lower(),
+                         agent=agent.strip().lower(), notes=notes.replace("\r\n", "\n").strip())
+    def no(why: str):
+        d = subjects.as_dict(s)
+        return cards_page(request, problem=why, open_="" if new else s.name, draft=d if new else None,
+                          edited=None if new else d, status=400)
+    try:
+        subjects.check(s)
+    except ValueError as e:
+        return no(f"Not saved: {e}.")
+    if s.runner and s.runner not in set(machines().values()):
+        return no("Not saved: that machine is not one of yours.")
+    pr = profiles.all_profiles().get(s.agent) if s.agent else None
+    if s.agent and not pr:
+        return no(f"Not saved: there is no agent named {s.agent}.")
+    if pr and s.runner and pr.runner and pr.runner != s.runner:
+        return no(f"Not saved: {s.agent} works on {short_runner(pr.runner)} and the folder is on {short_runner(s.runner)}. "
+                  f"Choose an agent of {short_runner(s.runner)}, or nobody in particular.")
+    if s.client and (s.client not in cards or cards[s.client].kind != "client"):
+        return no("Not saved: the client is not one of your client cards.")
+    if s.kind == "project" and not new and subjects.projects_of(cards[s.name], cards):
+        return no("Not saved: this card is the client of other cards, so it stays a client.")
+    others = subjects.answers_to({k: v for k, v in cards.items() if k != s.name})
+    for said_as in s.called():
+        if subjects._plain(said_as) in others:
+            return no(f"Not saved: \"{said_as}\" already finds the card {cards[others[subjects._plain(said_as)][0]].title}. "
+                      "One message would then name both; give this one other words.")
+    try:
+        subjects.save(s)
+    except (OSError, ValueError) as e:
+        return no(f"Not saved: {e}.")
+    print(f"cards: {s.name} {'added' if new else 'changed'} by the owner", flush=True)
+    return RedirectResponse(f"/subjects?saved={s.name}#card-{s.name}", status_code=303)
+
+
+@app.post("/subjects/{name}/aside")
+def subjects_aside(request: Request, name: str, _: str = Depends(owner)):
+    """A card is taken out of use, never destroyed: its file moves to `removed` beside the cards."""
+    cards = subjects.all_subjects()
+    if name not in cards:
+        raise HTTPException(404, "no such card")
+    theirs = subjects.projects_of(cards[name], cards)
+    if theirs:
+        return cards_page(request, problem=f"Not set aside: {cards[name].title} is the client of "
+                                           + ", ".join(p.title for p in theirs) + ". Change those first.", open_=name, status=400)
+    try:
+        subjects.set_aside(name)
+    except (OSError, ValueError) as e:
+        return cards_page(request, problem=f"Not set aside: {e}.", open_=name, status=400)
+    print(f"cards: {name} set aside by the owner", flush=True)
+    return RedirectResponse("/subjects?aside=1", status_code=303)
+
+
+
+@app.get("/api/platforms")
+def api_platforms(ctx=Depends(signed)):
+    """The platform profiles (docs/PLATFORMS.md): who drafts a post for each place, who checks it, what the check
+    looks for; and the files that cannot be used, each with the reason."""
+    return {"platforms": [{"name": p.name, "title": p.title, "draft": p.draft, "draft_model": p.draft_model,
+                           "check": p.check, "check_model": p.check_model, "looks_for": p.looks_for}
+                          for p in platforms.all_platforms().values()],
+            "unreadable": platforms.unreadable()}
+
+
+@app.post("/api/drafts")
+def api_draft(ctx=Depends(signed)):
+    """A draft post for one platform, by its profile: two connected jobs under one agent's name on one ticket. The
+    first writes the draft on the platform's drafting tool; the second, which starts when the first has ended, reads
+    it on another maker's tool for what the profile says to look for and puts the ticket in the owner's hands with
+    the draft and the verdict. Nothing is posted by either: posting is a step of its own, held at the check before
+    commands for his approval, as any post is."""
+    who, d = ctx
+    pf = platforms.all_platforms().get(str(d.get("platform") or "").strip().lower())
+    if not pf:
+        bad = platforms.unreadable().get(f"{str(d.get('platform') or '').strip().lower()}.md")
+        raise HTTPException(404, f"that platform's profile cannot be used: {bad}" if bad else
+                            "no profile for that platform; there are: " + (", ".join(sorted(platforms.all_platforms())) or "none"))
+    pr = profiles.all_profiles().get(str(d.get("agent") or who))
+    if not pr:
+        raise HTTPException(400, "say which agent drafts it (--as NAME): a draft is written under a named agent")
+    about, tid = str(d.get("about") or "").strip(), str(d.get("ticket") or "").strip()
+    if not about:
+        raise HTTPException(400, "say what the post is about")
+    with S.pool.connection() as c:
+        t = c.execute("select status from tickets where id = %s", (tid,)).fetchone()
+    if not t or t["status"] in ("done", "dropped"):
+        raise HTTPException(400, "a draft needs an open ticket (--ticket): the draft and its check are written on it")
+    mark = {"platform": pf.name}
+    jobs = []
+    for step, tool, model, brief in (("draft", pf.draft, pf.draft_model, platforms.draft_brief(pf, about, tid)),
+                                     ("check", pf.check, pf.check_model, platforms.check_brief(pf, tid))):
+        payload = {"instruction": brief, "reply_thread": f"agent/{pr.name}", "cli": tool,
+                   **({"model": model} if model else {}), "draft": {**mark, "step": step, **({"of": jobs[0]} if jobs else {})}}
+        # one transaction each: the check is the younger job, so it starts only when the draft has ended
+        with S.pool.connection() as c:
+            jobs.append(str(store.enqueue_job(c, who, "call", agent=pr.name, ticket=tid, runner=pr.runner or None,
+                                              payload=payload)))
+    return {"draft": jobs[0], "check": jobs[1], "agent": pr.name, "platform": pf.name,
+            "drafts": tool_words(pf.draft, pf.draft_model), "checks": tool_words(pf.check, pf.check_model)}
 
 
 @app.get("/api/reminders")

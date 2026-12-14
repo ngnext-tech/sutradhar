@@ -531,3 +531,186 @@ def test_a_write_to_the_owners_files_by_a_relative_path_is_asked(monkeypatch):
     assert asked("cat routines/a.md", data) is None
     assert asked("cp a.md work/b.md", data) is None
     assert asked("cp -n work/a.md routines/a.md", "/home/someone/project") is None
+
+
+# ---------------------------------------------------------------- the maker chosen by what the work needs (0.9.97)
+
+def test_every_capability_the_shipped_catalog_records_has_its_makers_statement(data):
+    """The owner's rule of 13 Dec 2026: a capability is confirmed in the makers' own documents before it is recorded,
+    each with its source, none from memory. So the shipped catalog names, for every input, output and strength of
+    every model, a statement with the page's address and its words; and a catalog that records one without is not a
+    catalog the picker reads."""
+    import copy
+    from urllib.parse import urlparse
+    from sutradhar_agent import routing
+    cat = json.loads(routing.PACKAGE_CATALOG.read_text(encoding="utf-8"))
+    assert not routing.catalog_problem(cat)
+    hosts = {urlparse(u).netloc for us in cat["sources"].values() for u in us}
+    seen = 0
+    for r in cat["models"]:
+        for kind in routing.CAPABILITIES:
+            for c in r.get(kind, []):
+                s = routing.statement_of(cat, r, c)
+                assert s, f"{r['model']} records {c} with no statement of its maker"
+                assert urlparse(s["url"]).netloc in hosts, f"{r['model']}: {s['url']} is not one of its makers' pages"
+                seen += 1
+    assert seen > 40
+    # a word in a model's row with no statement behind it: the whole catalog is passed over, never half-read
+    loose = copy.deepcopy(cat)
+    loose["models"][0]["strengths"] = loose["models"][0]["strengths"] + ["security"]
+    assert "'security' with no statement" in routing.catalog_problem(loose)
+    loose = copy.deepcopy(cat)
+    loose["said"]["a1"] = {"url": "from memory", "words": "it reads images"}
+    assert routing.catalog_problem(loose)
+    # what no page states is not recorded: nothing here says a model is strong at security, or makes images or video
+    assert not any("security" in r.get("strengths", []) for r in cat["models"])
+    assert all(r.get("outputs", ["text"]) == ["text"] for r in cat["models"])
+
+
+def test_the_needs_of_a_job_are_read_from_its_attachments_its_lane_and_its_words(data):
+    from sutradhar_agent import routing
+    n = routing.needs_of("Look at this clip and tell me what breaks.\nAttached: `/files/2026/run one.MP4` (4 MB)")
+    assert n["inputs"] == ["video"] and "run one.MP4" in n["why"][0]
+    n = routing.needs_of("Attached: `C:\\files\\scan.pdf` (1 MB)\nAttached: `/files/shot.png` (9 KB)\nsummarise both")
+    assert set(n["inputs"]) == {"pdf", "image"} and n["strengths"] == ["extraction"]
+    assert routing.needs_of("fix the login bug", lane="")["strengths"] == ["code"]
+    assert routing.needs_of("look at the queue", lane="engineering")["strengths"] == ["code"]          # the lane says it
+    assert routing.needs_of("please generate an image of the stall")["outputs"] == ["image"]
+    assert routing.needs_of("the decoder ring", attachments=["notes.txt"])["why"] == []                 # 'code' is a word, not a part of one
+    assert routing.must(routing.needs_of("Attached: `a.png`")) == [("inputs", "image")]
+    # a catalog that says nothing of needs reads none: the picker then chooses as before 0.9.97
+    (data / "models.json").write_text(json.dumps({"models": [{"cli": "claude", "model": "sonnet", "tiers": [2]}]}), encoding="utf-8")
+    assert routing.needs_of("Attached: `a.mp4`", lane="engineering")["why"] == []
+
+
+def test_maker_then_model_then_effort_by_what_the_work_needs_and_his_word_still_comes_first(data):
+    """An agent on one maker's tool is given a recording. No model of its tool is said by its makers to take
+    video; one of another maker is. The work goes there, on that model, at that model's effort for the work, when
+    that maker is switched on and can run now; and never past the owner's own choice, rule or profile."""
+    from sutradhar_agent import profiles, routing, runner, settings
+    pr = profiles.Profile(name="helper", cli="claude")
+    job = {"kind": "call", "agent": "helper", "created_by": "helper", "attempts": 1}
+    clip = routing.needs_of("What goes wrong in this clip?\nAttached: `/files/run.mp4` (4 MB)")
+    got, why = runner.route_job(job, pr, {}, clip, ["codex", "grok"])
+    assert (got.cli, got.model, got.effort) == ("codex", "gpt-6.3-astra", "medium")
+    assert "no claude model that can run here is said by its makers to take" in why and "video input (the attached run.mp4)" in why
+    # with no other maker that can run now, the agent's own tool does it, and the reason says what is missing
+    got, why = runner.route_job(job, pr, {}, clip, [])
+    assert (got.cli, got.model) == ("claude", "sonnet") and "no claude model that can run here is said by its makers to take video" in why
+    # the other maker's model that takes it is out by itself: the work stays
+    got, _ = runner.route_job(job, pr, {}, clip, ["codex"], {("codex", "gpt-6.3-astra")})
+    assert got.cli == "claude"
+    # a PDF given to an agent on codex goes to claude, whose makers say every model of theirs reads one
+    scan = routing.needs_of("Attached: `/files/scan.pdf`")
+    got, why = runner.route_job(job, dataclasses.replace(pr, cli="codex"), {}, scan, ["claude", "grok"])
+    assert (got.cli, got.model) == ("claude", "sonnet") and "takes pdf" in why
+    # an image is taken by the agent's own tool: nothing moves, and the reason still says what the work brought
+    shot = routing.needs_of("Attached: `/files/shot.png`")
+    got, why = runner.route_job(job, pr, {}, shot, ["codex", "grok"])
+    assert (got.cli, got.model) == ("claude", "sonnet") and "its makers say takes image" in why
+    # his own word comes first: a tool or a model for the message, a rule of his, a model his profile names
+    got, _ = runner.route_job(job, dataclasses.replace(pr, cli="grok"), {"cli": "grok"}, clip, ["codex"])
+    assert got.cli == "grok"
+    got, _ = runner.route_job(job, pr, {"model": "opus"}, clip, ["codex"])
+    assert (got.cli, got.model) == ("claude", "opus")
+    got, _ = runner.route_job(job, dataclasses.replace(pr, model="fable"), {}, clip, ["codex"])
+    assert (got.cli, got.model) == ("claude", "fable")
+    (data / "routing-rules.json").write_text(json.dumps(
+        [{"scope": {"agent": "helper"}, "use": {"cli": "grok"}, "owner_words": "helper stays on grok"}]), encoding="utf-8")
+    got, _ = runner.route_job(job, pr, {}, clip, ["codex"])
+    assert got.cli == "grok"
+    (data / "routing-rules.json").unlink()
+    # the setting: never keeps every agent on its own tool; strengths also moves work for the stronger fit
+    (data / "settings.json").write_text(json.dumps({"maker_by_need": "never"}), encoding="utf-8")
+    settings._cache.update(file=None, mtime=None, data={})
+    assert runner.route_job(job, pr, {}, clip, ["codex"])[0].cli == "claude"
+    words = routing.needs_of("research this and find sources")
+    assert words["strengths"] == ["research"] and not routing.must(words)
+    assert runner.route_job(job, pr, {}, words, ["codex"])[0].cli == "claude"
+    (data / "settings.json").write_text(json.dumps({"maker_by_need": "strengths"}), encoding="utf-8")
+    settings._cache.update(file=None, mtime=None, data={})
+    hard = {**job, "kind": "call"}
+    chief = dataclasses.replace(pr, chief=True)                         # tier 3: fable against gpt-6.3-astra
+    got, why = runner.route_job(hard, chief, {}, words, ["codex"])
+    assert (got.cli, got.model) == ("codex", "gpt-6.3-astra") and "more of the strengths" in why
+    assert runner.route_job(hard, chief, {}, routing.needs_of("plan the week"), ["codex"])[0].cli == "claude"   # a tie stays home
+    assert settings.parse("maker_by_need", " Inputs ") == "inputs" and settings.parse("makers_on", "Codex; grok") == "codex, grok"
+    for key, bad in (("maker_by_need", "always"), ("makers_on", "gemini")):
+        with pytest.raises(ValueError):
+            settings.parse(key, bad)
+    (data / "settings.json").write_text(json.dumps({"makers_on": "grok"}), encoding="utf-8")
+    settings._cache.update(file=None, mtime=None, data={})
+    assert settings.makers_on() == ["grok"] and settings.maker_by_need() == "inputs"
+
+
+def test_the_runner_moves_work_only_to_a_maker_on_record_as_able_to_run_here_and_in_window(data):
+    """Which other makers work may go to is read from the record of what each tool can do (`sut tools`) and from the
+    usage windows, never guessed: a tool with no record on this machine, one out of credits, and one whose window is
+    nearly full are not moved to; and when the console cannot say, nothing moves."""
+    from sutradhar_agent import runner
+    from sutradhar_agent.client import Offline
+
+    class Api:
+        full = set()
+        rows = [{"runner": "runner-t", "cli": "claude", "model": "", "state": "usable", "acts_as": "usable"},
+                {"runner": "runner-t", "cli": "codex", "model": "", "state": "usable", "acts_as": "usable"},
+                {"runner": "runner-t", "cli": "codex", "model": "gpt-6.2-sol", "state": "limited", "acts_as": "limited"},
+                {"runner": "runner-u", "cli": "grok", "model": "", "state": "usable", "acts_as": "usable"}]
+
+        def call(self, method, path, data=None, timeout=30):
+            if path == "/api/tools":
+                return {"tools": self.rows}
+            if path.startswith("/api/limits/window"):
+                return {"full": {"until": 1, "window": "5-hour", "used": 0.95} if path.split("cli=")[1].split("&")[0] in self.full else None}
+            if path.startswith("/api/tickets/"):
+                return {"fields": {"lane": "engineering"}}
+            if path.startswith("/api/threads"):
+                return {"messages": [{"id": "m1", "text": "see this\nAttached: `/files/a.mov` (1 MB)"}]}
+            raise AssertionError(path)
+
+    api = Api()
+    assert runner.makers_now(api, "runner-t", "claude") == (["codex"], {("codex", "gpt-6.2-sol")})    # grok never ran here
+    api.full = {"codex"}
+    assert runner.makers_now(api, "runner-t", "claude") == ([], {("codex", "gpt-6.2-sol")})           # its window is nearly full
+    api.full, api.rows = set(), [{**api.rows[1], "state": "credits", "acts_as": "credits"}]
+    assert runner.makers_now(api, "runner-t", "claude")[0] == []                                          # out of credits
+    def down(*a, **k):
+        raise Offline("unplugged")
+    api.call = down
+    assert runner.makers_now(api, "runner-t", "claude") == ([], set())
+    # the needs of a turn of a thread are read from the message it was made for, and the ticket's lane
+    api = Api()
+    n = runner.job_needs(api, {"kind": "talk", "ticket_id": "T-0001"}, {"thread": "agent/helper", "message": "m1"})
+    assert n["inputs"] == ["video"] and n["strengths"] == ["code"]
+    assert runner.job_needs(api, {"kind": "codereview"}, {"instruction": "Attached: `a.mov`"}) is None   # a review is not routed so
+    assert runner.job_needs(api, {"kind": "call"}, {"instruction": "say hello"}) is None                # nothing needed
+
+
+def test_a_platform_profile_names_a_drafter_and_a_checker_of_another_maker(data):
+    """The platform and its context decide who drafts and who checks (the owner's word of 13 Dec 2026). A check by the maker that drafted, or
+    one that looks for nothing, is a check in name only: such a profile is not used, and is not passed over silently."""
+    from sutradhar_agent import platforms
+    d = data / "platforms"
+    d.mkdir()
+    head = lambda **kw: "---\n" + "\n".join(f"{k}: {json.dumps(v)}" for k, v in kw.items()) + "\n---\n"
+    (d / "example-network.md").write_text(head(name="example-network", title="Posts for the example network", draft="grok",
+                                               check="claude", check_model="opus",
+                                               looks_for=["social judgement: how it reads to a colleague", "no private detail"])
+                                          + "Plain, first person, no slogans.\n", encoding="utf-8")
+    (d / "same-maker.md").write_text(head(name="same-maker", draft="grok", check="Grok", looks_for=["facts"]) + "Short.\n", encoding="utf-8")
+    (d / "no-check.md").write_text(head(name="no-check", draft="grok", check="claude", looks_for=[]) + "Short.\n", encoding="utf-8")
+    (d / "wrong-model.md").write_text(head(name="wrong-model", draft="codex", draft_model="opus", check="claude",
+                                           looks_for=["facts"]) + "Short.\n", encoding="utf-8")
+    got = platforms.all_platforms()
+    assert list(got) == ["example-network"]
+    pf = got["example-network"]
+    assert (pf.draft, pf.check, pf.check_model) == ("grok", "claude", "opus")
+    bad = platforms.unreadable()
+    assert "another maker than the draft" in bad["same-maker.md"] and "looks_for" in bad["no-check.md"]
+    assert "model of another tool" in bad["wrong-model.md"]
+    draft, check = platforms.draft_brief(pf, "the new booking page", "T-0001"), platforms.check_brief(pf, "T-0001")
+    for brief in (draft, check):
+        assert "Nothing is posted, sent or published by you" in brief and "Plain, first person, no slogans." in brief
+    assert "DRAFT (example-network):" in draft and "status=waiting-outside" in draft and "the new booking page" in draft
+    assert "social judgement: how it reads to a colleague" in check and "status=waiting-owner" in check
+    assert "you do not rewrite it" in check and "the new booking page" not in check       # it reads the draft, not the ask

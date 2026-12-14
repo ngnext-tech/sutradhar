@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.96 (`VERSION`; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+0.9.97 (`VERSION`; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -34,6 +34,7 @@ The state of a particular installation (what runs where, since when, what waits 
 | Thread sync | A `claude` session run on one machine can be opened on the other, in the matching folder. The same for `grok` sessions when a pass names them (`--tools claude,grok`) | `sutradhar_agent/threads/` |
 | Nightly dump and export | A checked dump, 14 kept; every ticket as a file in a local git repository | `deploy/nightly.sh` |
 | Settings | One file in the data folder; every key has a default | `docs/SETTINGS.md` |
+| Maker by need, platform profiles | The work's attachments, lane and words say what it needs; the maker, model and effort are chosen by what the makers' own pages say each model takes and is strong at. A post is drafted by one maker's model and checked by another's, by the platform's profile; nothing posts without the owner | `docs/ROUTING.md`, `docs/PLATFORMS.md` |
 
 ## In flight
 
@@ -63,6 +64,12 @@ The state of a particular installation (what runs where, since when, what waits 
   - The check asks for a write to the owner's files by a relative path; a session an agent queues trusts a new folder only on his approval (`trust.folder`); a routine without a script is held to its day's limit.
 - **Not built yet, next in the planned order:** outbound routes (mail, posts), each send carrying a key so a retry cannot act twice; a container or operating-system sandbox around unattended runs.
 - **Thread sync** covers `claude` threads, and since 0.9.52 `grok` sessions when a pass names them (written by Grok's own agent against version 1.0.104; its CLI listed and exported a session installed from the three archived files; a resume inside its own screen is not shown, and no pass against a real machine's Grok folder has run). Nothing in this repository syncs `codex` threads.
+- **0.9.97: new abilities** (the third of three releases split by kind; the check before commands and the search masking are left alone).
+  - **The maker chosen by what the work needs** (built beside 0.9.89, released here; `docs/ROUTING.md`, section 8). The catalog records what each model takes (image, PDF, video, audio), gives and is strong at, each with its maker's page and words; one with no statement is refused. Read against the makers' pages on 2026-12-13: no page states a strength at security work or fewer filters for any model, so neither is recorded. A job's needs are read from the files attached to it, its ticket's lane and its words; the maker, then the model, then the effort are chosen by fit among makers switched on that the record says can run on that machine now. His choice for a message, a rule of his and a model named in a profile come first (`maker_by_need`, `makers_on`).
+  - **Platform profiles for posts** (`docs/PLATFORMS.md`): for each place he posts to, the voice, the tool that drafts, a tool of another maker that checks and what the check looks for. `sut draft` queues the draft and then the check on one ticket; nothing posts without his approval.
+  - **Clients and projects** (`docs/SUBJECTS.md`): a card per client and per project, written by the owner on the console's page: who they are, where the work lives, on which machine, who usually does it, his standing rules. A request that names one is found by plain matching (whole words, no model), the agent is told the card and its client's before it starts and on every continued turn, and the work starts in the card's folder when its agent is on that folder's machine. `sut lookup`, `sut subjects`, `sut subject`, and the Search page show the cards.
+  - **A file on another machine** (`docs/CONSOLE.md`, the last section; migration 0030): a file's page that cannot show it asks one of his machines; that machine's runner sends it by its own rules (`files_from`: its home folder and the folders work lives in; never a hidden folder or a name that says secret; at most 100 MB; an unchanged file is not sent twice), and it opens like any file on the server. The rule for what is never served is written once, for the server and for a runner (`sutradhar_agent/served.py`).
+  - Not tried on a live installation before release: a job moved to another maker by its needs, and a draft and its check run by real models. An installation that keeps its own catalog gets the needs only when its catalog gains the new parts.
 - **0.9.96: the guards** (the second of three releases split by kind; it leaves the pages and their script alone).
   - The check before commands reads quotes as a POSIX shell does: the words of a note are not commands, a command between backticks or on a later line inside `$( )` is judged, and a relative path is read from the folder the command is in by then, quoted folders with spaces included; a program that runs its own words (`awk`) and a folder in PowerShell or cmd are read as before (`docs/GATE.md`).
   - The programs that only read were gone through one by one for what an option makes them do (write a file with no redirect, run a command handed to them), with variables that name a program to run, what PowerShell runs in brackets, and an unquoted here-document; the released check is kept beside the tests, and a test requires that nothing it stopped is passed (`docs/GATE.md`, `tests/test_check_reading.py`).
@@ -87,6 +94,7 @@ The state of a particular installation (what runs where, since when, what waits 
   - A switch asks the runner of its machine to take no new job and waits for the jobs it runs (`quiet.json`, `running.json`): the Windows script now waits, and the server script no longer loses a job claimed just before the runner stops. One thing either script can still stop: a code review the quiet runner takes in the instant after it said it runs nothing; it is put back and runs again, or, the third time its job is cut off, is given up and must be asked for again with `sut review` (`docs/INSTALL.md`, section 10, known limits; `docs/SURVIVE.md`).
   - A group approval carries out every ticked ticket (no ceiling of 200), an urgent proposed ticket counts as urgent, and a hand-back's next step is never cut (refused over 4,000 characters when proposed) (`docs/CONSOLE.md`).
   - Not so yet, each stated as a known limit where the behaviour is described. (The limits of work the chief handed on, and of the approved step of a reply bound to a ticket, were lifted in 0.9.96.) The Windows switch does not renew its request during a fetch longer than its wait and four minutes (`docs/INSTALL.md`, section 10). A quiet runner's next look for a review is ten seconds after the answer to the last, not after its sending (`docs/SURVIVE.md`). The outbound reader's four cases (`docs/PROOF.md`, Limits).
+
 ## Known limits
 
 Each part's document has its own "Limits" section. The ones a contributor should know first:
@@ -97,6 +105,8 @@ Each part's document has its own "Limits" section. The ones a contributor should
 | Check, codex | A codex hook that errors lets the call run; everything rests on the hook ending with exit code 2 and a reason on standard error (codex 0.177.3 runs a call whose hook exits 2 silently). No full interactive codex session | `docs/GATE.md`, `docs/SESSIONS.md` |
 | Queue | Carrying on after a cut-off works for `claude` only. A plan's limit is recognised from the CLI's wording. Two jobs on one machine share its files. Two messages in one chat thread wait for each other | `docs/SURVIVE.md` |
 | Intake | The split uses a model and can miss a boundary. Lookup matches words, not meaning. Splitting runs for `claude` agents only. The folder choice is a judgement | `docs/INTAKE.md` |
+| Clients and projects | A card is found only by its words, as whole words; a request that describes a client without naming them finds nothing. One folder and one machine per card. The usual agent is told, not enforced | `docs/SUBJECTS.md` |
+| A file on another machine | Each asking of a changed file keeps a new copy on the server. 100 MB at most. The name rule reads names, not contents. Every machine is offered: the console does not know which one a path is on | `docs/CONSOLE.md` |
 | Proof | "Answers" is not "is right". A file's existence is checked, not its content | `docs/PROOF.md` |
 | Routines | A minute that passes while the console is down is skipped. The Routines page lists them; it does not edit them | `docs/ROUTINES.md` |
 | Copying transcripts | All sessions of the supported CLIs for a user, or none; nothing in between. No command removes what was copied | `docs/SETTINGS.md`, `docs/INSTALL.md` |
