@@ -4889,8 +4889,9 @@ def accept_card(c, name: str) -> None:
 def name_subjects(c, text: str, payload: dict, pr, ticket: str = "") -> dict:
     """The payload of a job being queued, with the cards its request names (`subjects`, each with the words it was
     named by) and, where the cards give one place and nothing more exact does, the folder the work starts in. More
-    exact than a card: a folder he names in the message, one the caller gave, one recorded on the ticket. The chief
-    is told the cards and stays in its own folder: it hands work on. A broken card folder never stops a message."""
+    exact than a card: a folder he names in the message, one the caller gave, one recorded on the ticket the work is
+    on or on a ticket his reply was bound to. The chief is told the cards and stays in its own folder: it hands work
+    on. A broken card folder never stops a message."""
     payload = {k: v for k, v in payload.items() if k not in SUBJECT_KEYS}
     try:
         cards = saved_cards(c)
@@ -4911,8 +4912,9 @@ def name_subjects(c, text: str, payload: dict, pr, ticket: str = "") -> dict:
         return payload
     if not place.runner or place.runner != (getattr(pr, "runner", "") or ""):
         return payload                  # the folder is on another machine than the one this agent works on
-    if ticket:
-        t = c.execute("select fields->>'folder' as f from tickets where id = %s", (ticket,)).fetchone()
+    on = [ticket] + [str(b.get("id") or "") for b in (payload.get("bound") or []) if isinstance(b, dict)]
+    for tid in (t for t in on if t):
+        t = c.execute("select fields->>'folder' as f from tickets where id = %s", (tid,)).fetchone()
         if t and (t["f"] or "").strip():
             return payload
     return {**payload, "cwd": place.folder, "cwd_why": f"the owner's card for {place.title} names it"}
@@ -5006,12 +5008,10 @@ def api_subjects_told(job: str, ctx=Depends(signed)):
 # The page: the owner writes his cards himself, signed in. No agent writes one: what a card says is given to every
 # agent as his word, so only he may say it.
 def card_machines() -> list[tuple[str, str]]:
-    """Each runner with the name the owner uses for its machine, for the page's list."""
-    words: dict[str, str] = {}
-    for word, r in sorted(machines().items()):
-        if word != r or r not in words:
-            words[r] = word if word != r else r.removeprefix("runner-")
-    return sorted(words.items(), key=lambda x: x[1])
+    """Each runner with the word for its machine, for the page's lists: the word every other page uses for it (the
+    runner's name without `runner-`), as agents are told it too. One word per machine, whatever other names the
+    owner's `machines` setting gives it: those are for his commands."""
+    return sorted(((r, short_runner(r)) for r in set(machines().values())), key=lambda x: x[1])
 
 
 def card_slug(title: str, taken) -> str:

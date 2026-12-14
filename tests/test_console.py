@@ -10197,6 +10197,13 @@ def test_work_that_names_a_card_is_told_it_and_starts_where_that_work_lives(site
                    "payload": {"instruction": "Example villa: close the snag list."}})
         p = payload_of(r.json()["id"])
         assert p["subjects"][0]["name"] == "example-villa" and "cwd" not in p
+        # a reply of his bound to that ticket keeps the ticket's folder too
+        with console.S.pool.connection() as c:
+            bound = console.name_subjects(c, "yes, the Example villa one", {"bound": [{"id": "T-9972", "title": "x", "seq": 1}]},
+                                          console.profiles.all_profiles()["helper"])
+            free = console.name_subjects(c, "yes, the Example villa one", {"bound": [{"id": "T-0001", "title": "x", "seq": 1}]},
+                                         console.profiles.all_profiles()["helper"])
+        assert bound["subjects"][0]["name"] == "example-villa" and "cwd" not in bound and free["cwd"] == str(villa)
         # 6. a caller cannot mark its own job, and nothing is marked for work that names no card
         for key in ("subjects", "subjects_placed", "subjects_unplaced"):
             r = signed(client, helper, "POST", "/api/jobs", {"agent": "helper", "kind": "call",
