@@ -98,6 +98,25 @@
     }
     a.append(label); return a;
   }
+  // A whole commit id (40 characters) is shown by its first 12, and a press copies all of it: in a phone's column the
+  // whole of it ran to the edge and left a piece on the next line, and he needs the whole only to paste it somewhere.
+  var SHA = /^[0-9a-f]{40}$/;
+  function shaChip(full) {
+    var b = document.createElement("button"); b.type = "button"; b.className = "sha"; b.dataset.full = full;
+    b.title = full + " (press to copy all of it)"; b.setAttribute("aria-label", "Commit " + full.slice(0, 12) + ", press to copy the whole id");
+    var c = document.createElement("code"); c.textContent = full.slice(0, 12); b.append(c); return b;
+  }
+  document.addEventListener("click", function (ev) {
+    var b = ev.target.closest ? ev.target.closest("button.sha") : null; if (!b) { return; }
+    ev.preventDefault();
+    var done = function (ok) {
+      var c = b.querySelector("code"), was = b.dataset.full.slice(0, 12);
+      c.textContent = ok ? "copied" : b.dataset.full; b.classList.toggle("whole", !ok);       // it cannot be copied here: show it whole to select
+      if (ok) { setTimeout(function () { c.textContent = was; }, 1200); }
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(b.dataset.full).then(function () { done(true); }, function () { done(false); }); }
+    else { done(false); }
+  });
   function inline(parent, text) {
     var re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^()\s]+\)|\bT-\d{4,}\b)/g, last = 0, m, el;
     while ((m = re.exec(text))) {
@@ -107,7 +126,10 @@
         var lk = LINK.exec(m[0]); el = linked(lk[1], lk[2]);
       } else if (m[0].charAt(0) === "`") {
         el = document.createElement("code"); el.textContent = m[0].slice(1, -1);
+        // a long path or address goes on from where the words before it stop, instead of dropping whole to a line of its own
+        if (el.textContent.length > 22 && !/\s/.test(el.textContent)) { el.className = "long"; }
         if (FILE.test(el.textContent)) { el = fileLink(el.textContent, el); }       // a file he can open
+        else if (SHA.test(el.textContent)) { el = shaChip(el.textContent); }        // a whole commit id: short to read, whole to copy
       }
       else { el = document.createElement("strong"); inline(el, m[0].slice(2, -2)); }
       parent.append(el); last = re.lastIndex;

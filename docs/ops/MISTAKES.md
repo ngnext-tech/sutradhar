@@ -1195,3 +1195,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the control to give a file asked the device for any file. The document said that on a phone this offers the photo library, the camera and files. That is what one maker's phones do. On the owner's phone, of the other maker, the same ask offered the camera, the camcorder and the file manager, and no gallery. He found it on the first try after the release. The release had been looked at in a desktop browser narrowed to a phone's width, which shows the page's layout and nothing of what a phone does when a control is pressed.
 - Wrong model: "a phone" is one thing, and a narrow window is a phone.
 - Rule: what a device does when a control is pressed (a picker, a keyboard, a share sheet) is not checked by a narrow window. Either it is tried on the kind of device the owner uses, or the release note says it was not, by name. An input that is meant for pictures says so to the device (`accept`), and one meant for anything stands beside it.
+
+## 2026-12-14: the page was looked at with made-up short messages, never with an agent's real answer
+
+- Expected: an agent's answer reads well on the owner's phone.
+- Happened: a release about how the console looks was checked at a phone's width against made-up tickets and two-line messages. The first real answer he read there held a 40-character commit id, a path and a local address: the id ran to the edge and left a piece on the next line, and each long piece dropped to a line of its own. He sent a screenshot of it to the chief, which named the faults in a minute.
+- Wrong model: "made-up content shows the layout". It shows the layout of made-up content. What agents actually write is long unbroken things.
+- Rule: a screen is checked with the content it really carries: for a thread, a real answer of an agent with ids, paths, addresses, a table and a list, at a phone's width. The made-up data of a test console holds one such answer.

@@ -9303,3 +9303,26 @@ def test_an_approval_that_needs_two_says_so_before_and_after_the_first(site):
                 "type": typ2, "summary": summary2, "detail": detail2, "fingerprint": fingerprint(typ2, detail2)})["approval"]
         client.post(f"/approval/{aid}", data={"action": "refuse", "text": "", "treat": "never ask", **unticked})
         assert rule() == before
+
+
+def test_an_answer_read_on_a_phone(site):
+    """His screenshot of the chief's answer on his phone (0.9.93): the header cut the thread's title, and what an agent
+    writes was written for a desk. The page gives the title the header's room and names a thread by his words; every
+    agent's brief says how an answer read on a phone is written. (What the page's script does with a long id or path
+    is looked at in a browser; this suite has none.)"""
+    client, console, _, _ = site
+    owner_signs_in(site)
+    t = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
+    assert client.post(f"/talk/helper?t={t}", data={"text": "Look at this screen\n\nAttached: `/home/x/files/ab12/shot.png` (12 KB)"}).status_code == 303
+    page = client.get(f"/talk/helper?t={t}").text
+    assert '<span class="pillname"><b>helper</b>' in page                    # left out on a narrow screen, by the stylesheet
+    assert '<span id="ttitle">Look at this screen</span>' in page            # his words, without the line of the file
+    only = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
+    client.post(f"/talk/helper?t={only}", data={"text": "Attached: `/home/x/files/ab13/shot.png` (12 KB)"})
+    assert '<span id="ttitle">A file you gave</span>' in client.get(f"/talk/helper?t={only}").text
+    _clear_jobs(console)
+    from sutradhar_agent import runner, sessions
+    for brief in (runner.HOW, sessions.HOW if hasattr(sessions, "HOW") else open(sessions.__file__, encoding="utf-8").read()):
+        assert "He reads your answer on a phone as often as on a PC" in brief and "first 12 characters" in brief
+    css = (pathlib.Path(console.__file__).parent / "static" / "app.css").read_text(encoding="utf-8")
+    assert ".pill .pillname { display: none; }" in css and ".md code.long, .md a.filelink code.long { word-break: break-all; }" in css

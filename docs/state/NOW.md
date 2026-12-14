@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-0.9.92 (`VERSION`; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+0.9.93 (`VERSION`; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -63,6 +63,7 @@ The state of a particular installation (what runs where, since when, what waits 
   - The check asks for a write to the owner's files by a relative path; a session an agent queues trusts a new folder only on his approval (`trust.folder`); a routine without a script is held to its day's limit.
 - **Not built yet, next in the planned order:** outbound routes (mail, posts), each send carrying a key so a retry cannot act twice; a container or operating-system sandbox around unattended runs.
 - **Thread sync** covers `claude` threads, and since 0.9.52 `grok` sessions when a pass names them (written by Grok's own agent against version 1.0.104; its CLI listed and exported a session installed from the three archived files; a resume inside its own screen is not shown, and no pass against a real machine's Grok folder has run). Nothing in this repository syncs `codex` threads.
+- **0.9.93: an agent's answer reads well in a phone's column.** A long path or address goes on from where the words before it stop and breaks at the edge, so a label, its chip and the sentence after it are one flowing line; a whole commit id is shown by its first 12 characters and a press copies all of it; on a narrow screen the thread's title has the header's room, and what scrolls under the header fades out; a thread is named by his words, not by the line of a file given with them. Agents are told that their answer is read on a phone: a commit short and once, no address or name that only the machine can use (`docs/CONSOLE.md`).
 - **0.9.92: a photo is given from the phone's gallery.** Two controls where there was one: "Photo" asks the device for pictures and video, which opens a phone's gallery; "File" asks for any file. With the one control of 0.9.90, an Android phone offered its camera and its file manager and no gallery (`docs/CONSOLE.md`, `docs/ops/MISTAKES.md`). Not tried on an Android phone or an iPhone before it went out: what "Photo" opens there is checked by the owner on his own phone.
 - **0.9.90: the console as a person uses it, on a phone and at a desk** (`docs/CONSOLE.md`, the last section).
   - A photo or a file is given wherever he writes (a thread, a ticket, a row of the waiting list; not an approval, whose words do not go to the step), by the control, by paste or by dropping it on the page; a picture is shown as the picture before and after it is sent.

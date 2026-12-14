@@ -549,3 +549,18 @@ main .card { scroll-margin-top: calc(var(--barh, 0px) + 5rem); }     /* a card a
 .gives { display: inline-flex; gap: 0.35rem; flex: 0 0 auto; } .acts .gives { margin-left: auto; } .acts .gives .give { margin-left: 0; }
 .say .gives { gap: 0; } .say .gives .give { width: 2.4rem; height: 2.6rem; flex: 0 0 2.4rem; }
 .give:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* 0.9.93: an agent's answer in a phone's column. A long id, path or address breaks where the line ends and goes on,
+   so a label, its chip and the words after it read as one flowing line; a whole commit id is short until pressed. */
+.md code, .md a.filelink, .md a.filelink code { overflow-wrap: anywhere; word-break: break-word; }
+.md code { -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+button.sha { display: inline; min-height: 0; padding: 0; margin: 0; border: 0; background: none; color: inherit; font: inherit; cursor: copy; border-radius: 4px; }
+button.sha code { text-decoration: underline dotted; text-underline-offset: 2px; }
+button.sha.whole code { text-decoration: none; }
+button.sha:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* the bar of a thread: what scrolls under it fades out instead of being cut mid-letter */
+.bar::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 0.7rem; pointer-events: none;
+              background: linear-gradient(var(--paper), transparent); }
+@media (max-width: 640px) {
+  .pill .pillname { display: none; }      /* the round sign beside it already says whose thread it is: the title has the room */
+}
+.md code.long, .md a.filelink code.long { word-break: break-all; }

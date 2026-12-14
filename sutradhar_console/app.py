@@ -1951,7 +1951,8 @@ def agent_threads(c: psycopg.Connection, agent: str) -> list[dict]:
     out = []
     for r in rows:
         t = r["name"][len(first) + 1:] if r["name"] != first else ""
-        said = " ".join((r["first_said"] or "").split())
+        # a thread named by its first message is named by his words, not by the line of a file he gave with them
+        said = " ".join((r["first_said"] or "").split("Attached: `")[0].split()) or ("A file you gave" if r["first_said"] else "")
         out.append({**r, "t": t, "title": r["given"] or (said[:60] + ("…" if len(said) > 60 else "")) or
                     ("First thread" if not t else "Nothing said yet")})
     return out

@@ -115,3 +115,12 @@ The owner said there was no way to give a screenshot, that what waits on him cou
 - The page is called "Waiting on you" everywhere (its heading said "Waiting on me" while the sidebar said "you").
 
 **On a phone.** Nothing is wider than the screen (the Settings page was). A field is never smaller than the size below which a phone enlarges the page when it is touched. The bar at the top stays in view, with the menu and the search.
+
+## An agent's answer in a phone's column (0.9.93)
+
+The owner sent the chief a screenshot of one of its own answers on his phone and asked what was wrong with it. Five things, and what each became:
+
+- **A whole commit id ran to the edge and left a piece on the next line.** A commit id of 40 characters, written as code, is shown by its first 12 with a dotted line under it; a press copies all of it (where the device does not let the page copy, the press shows it whole to be selected). The whole id is in the title too.
+- **A label, its chip and the sentence after it stood on three lines.** A piece of code longer than a short word (a path, an address) dropped whole to a line of its own because it did not fit after the label. It now goes on from where the words before it stop and breaks where the line ends. A short piece (`review_baselines`) is kept whole.
+- **The header cut the thread's title, and text scrolled under it cut mid-letter.** On a narrow screen the agent's name is left out of the header (the round sign beside it says whose thread it is) and the title has the room; what scrolls under the header fades out. A thread is named by the first words he said in it, without the line of a file he gave with them.
+- **The same commit written short and whole in one answer; an address only the machine can open; a setting's internal name.** These are in how an answer is written. Every agent's brief now says that the answer is read on a phone as often as on a PC: a commit as its first 12 characters and once, the whole id only where he must copy it; no address or name that only the machine can use; a setting named as its row on the Settings page names it (`sutradhar_agent/runner.py`, `sessions.py`).
