@@ -260,7 +260,7 @@ def _only_reads(prog: str, args: list[str]) -> bool:
     if pat and any(re.match(pat, a) for a in (args[1:] if prog == "git" else args)):
         return False
     if prog == "uniq":                  # its second file is the one it writes
-        return sum(1 for a in args if not a.startswith("-")) < 2
+        return sum(1 for a in args if a == "-" or not a.startswith("-")) < 2        # "-" is its input: standard input
     if prog == "awk":
         return not AWK_RUNS.search(" ".join(a for a in args if not a.startswith("-")))
     if prog == "git" and args[:1] == ["remote"]:

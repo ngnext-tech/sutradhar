@@ -131,6 +131,13 @@ def _around(t: str, a: int, b: int, width: int) -> str:
     return ("… " if lo else "") + s + (" …" if hi < len(t) else "")
 
 
+def shown(texts: list, parts: list[dict]) -> str:
+    """The line shown for a hit. Each text is masked whole before the line is cut from it, so a cut that falls between
+    a name and its value cannot leave the value in view with nothing before it to say what it is (0.9.96); and the
+    line is masked once more as it stands, as every release has done."""
+    return mask(excerpt([mask(t or "") for t in texts], parts))
+
+
 def when(at) -> str:
     return at.astimezone().strftime("%Y-%m-%d %H:%M") if isinstance(at, dt.datetime) else (str(at)[:16] if at else "")
 
@@ -172,14 +179,14 @@ def chats(c, parts, tq, limit, since=None, until=None, tool="", folder="", sessi
     out.sort(key=lambda r: r["score"], reverse=True)
     best = []
     for r in out:
-        line = excerpt([r["said"], r["command"], r["output"]], parts)
+        line = shown([r["said"], r["command"], r["output"]], parts)
         sig = " ".join(line.lower().split())[:160]
         if sig in same or per.get(r["session"], 0) >= 2:
             continue
         same.add(sig)
         per[r["session"]] = per.get(r["session"], 0) + 1
         best.append({"kind": "chat", "ref": "c:" + r["key"], "at": when(r["at"]), "who": r["role"], "tool": r["tool"],
-                     "session": r["session"], "folder": r["folder"], "title": r["title"], "line": mask(line),
+                     "session": r["session"], "folder": r["folder"], "title": mask(r["title"] or ""), "line": line,
                      "note": "from the corpus, not an original transcript" if r["origin"] == "corpus"
                              else "the prompt only; the thread itself is lost" if r["origin"] == "prompt" else ""})
         if len(best) >= limit:
@@ -193,18 +200,18 @@ def ledger(c, parts, tq, limit) -> list[dict]:
     for t in c.execute(
             "select id, status, title, fields::text as body from tickets "
             f"where to_tsvector('simple', mem_words(id || ' ' || title || ' ' || fields::text)) @@ {q} order by id desc limit %s", (tq, limit)):
-        out.append({"kind": "ticket", "ref": t["id"], "at": "", "who": t["status"], "title": t["title"],
-                    "line": mask(excerpt([t["title"], t["body"]], parts))})
+        out.append({"kind": "ticket", "ref": t["id"], "at": "", "who": t["status"], "title": mask(t["title"] or ""),
+                    "line": shown([t["title"], t["body"]], parts)})
     for e in c.execute(
             "select ticket_id, writer, at, coalesce(payload->>'text', payload->>'note', payload::text) as body from events "
             f"where kind <> 'ticket.imported' and to_tsvector('simple', mem_words(left(payload::text, 200000))) @@ {q} order by at desc limit %s", (tq, limit)):
         out.append({"kind": "note", "ref": e["ticket_id"], "at": when(e["at"]), "who": e["writer"], "title": "",
-                    "line": mask(excerpt([e["body"]], parts))})
+                    "line": shown([e["body"]], parts)})
     for m in c.execute(
             "select thread, sender, at, body from messages "
             f"where to_tsvector('simple', mem_words(left(body, 200000))) @@ {q} order by at desc limit %s", (tq, limit)):
         out.append({"kind": "talk", "ref": m["thread"], "at": when(m["at"]), "who": m["sender"], "title": "",
-                    "line": mask(excerpt([m["body"]], parts))})
+                    "line": shown([m["body"]], parts)})
     return out
 
 
@@ -217,7 +224,7 @@ def docs(c, parts, tq, limit) -> list[dict]:
             continue
         per[r["path"]] = per.get(r["path"], 0) + 1
         out.append({"kind": "file", "ref": r["path"], "at": when(r["changed"]), "who": "", "title": r["path"].rsplit("/", 1)[-1],
-                    "line": mask(excerpt([r["body"]], parts))})
+                    "line": shown([r["body"]], parts)})
         if len(out) >= limit:
             break
     return out

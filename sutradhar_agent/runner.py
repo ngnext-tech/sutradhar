@@ -1749,6 +1749,12 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     handed_for = p.get("for_ticket")
     if isinstance(handed_for, str) and handed_for and handed_for not in noted:
         unnoted |= not note_answer(api, me, jid, handed_for, said, uuid.uuid5(uuid.UUID(jid), f"note:{handed_for}"))
+    # ... and on the tickets a step was made for (for_tickets: a step he approved for a reply of his bound to them;
+    # 0.9.96). Without it the console put only the first 1,500 characters there for the fresh reader.
+    for made_for in (p.get("for_tickets") if isinstance(p.get("for_tickets"), list) else []):
+        if isinstance(made_for, str) and made_for and made_for not in noted and made_for != handed_for:
+            noted.add(made_for)
+            unnoted |= not note_answer(api, me, jid, made_for, said, uuid.uuid5(uuid.UUID(jid), f"note:{made_for}"))
     nothing = job.get("kind") == "routine" and said.strip().strip(".").upper() == "NOTHING"
     if thread and not nothing:
         api.message(to, thread, said, job.get("ticket_id") or "", signer=me,

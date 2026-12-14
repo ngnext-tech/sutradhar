@@ -1258,3 +1258,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the rule that such work counts on the ticket was added where the ticket is brought back to the owner, as one condition shared by those queries. Six other places each had their own condition, written earlier, that looked only at the ticket a job carries: the refusal of an agent's closing while a step waits, the setting aside of a step on his closing, the withdrawal of a request when its ticket closes, the tools that worked a ticket, the routing rule for a ticket, and the ticket a handoff is for. Each was found one review at a time and written down as a limit.
 - Wrong model: "I have taught the console that handed work is the ticket's"; one query had been taught. The others never asked the shared condition.
 - Rule: a rule about what belongs to something is written once, as one named condition, and every place that asks "is this the ticket's" uses it. When such a rule is widened, search for every query that reads the old column directly; each one is either moved to the shared condition or named as deliberately narrower, in the same change.
+
+## 2026-12-14: a check made in one transaction, and the act it guards in the next
+
+- Expected: a step is never made for a request whose ticket is closed, and a closing always sees the steps of its ticket.
+- Happened: the approval asked "is the work this belongs to over" in a transaction of its own, then counted the press and made the step in another. A closing of the ticket between the two found no step to set aside and no step to be refused for; the step was then made, and ran on the closed ticket. Beside it, the closing check left out the job the writer named as its own before that job was checked to be the writer's running one, so an agent that named the waiting step closed over it.
+- Wrong model: "I checked just before"; between two transactions anything the check read can change. And "the caller says which job it is"; what a caller says about itself is a claim until the record agrees.
+- Rule: a check and the act it guards share one transaction and one lock, the lock every other writer of that thing takes. An exemption granted on what the caller says is granted only after the record has confirmed it.
+
+## 2026-12-14: a new key was read by one side and not by the others
+
+- Expected: a step marked as work on tickets (a new key on the job) behaves as a job on those tickets everywhere.
+- Happened: the key was read where a ticket's work is counted and where its end is told. It was not read where jobs are connected (the database makes those links from other fields, so the step could run beside other work on the ticket), nor by the runner that puts a job's whole answer on its tickets (so a draft far down a long answer was not on the ticket), nor at upgrade (a job queued before the version could carry the key from any caller). And it copied every ticket of the reply, closed ones included.
+- Wrong model: "the key means the same as the two it stands beside"; each of those two had been taught to five readers over several releases, and the new one to two.
+- Rule: a new field that stands for an existing notion is added by listing every reader of the existing fields (the queries, the database's own functions, the other program that reads the same record) and deciding each one; and a field that becomes the program's own word is cleared from records made before it was.

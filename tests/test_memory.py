@@ -256,6 +256,32 @@ def test_the_masking_hides_everything_the_released_masking_hid():
         assert values[1] not in search.mask(text) and values[2] not in search.mask(text) and values[3] not in search.mask(text), text
 
 
+def test_a_line_is_masked_before_it_is_cut_and_a_title_is_masked_too():
+    """0.9.96, from its review. The line shown for a hit was cut from the text first and masked after: a hit far
+    inside a long value was shown with the name cut off, so nothing said it was a secret. And a ticket's title was
+    returned as stored."""
+    value = "Zq7" * 60 + "needle" + "Kx9" * 30
+    text = "notes of the day. " * 30 + f"access_token={value} and the rest of the note"
+    parts = search.read_query("needle")
+    assert "needle" in search.mask(search.excerpt([text], parts))            # as it was: the value's middle, unmasked
+    line = search.shown([text], parts)
+    assert "needle" not in line and "Zq7Zq7" not in line and "Kx9Kx9" not in line, line
+    assert "day" in search.shown([text], search.read_query("day"))           # an ordinary hit is still shown
+
+    class Rows:                                                             # the three reads of the ledger, in order
+        def __init__(self):
+            self.n = 0
+
+        def execute(self, sql, args=()):
+            self.n += 1
+            return [{"id": "T-0001", "status": "open", "title": "Rotate access_token=abcd1234efgh5678 today",
+                     "body": "{}"}] if self.n == 1 else []
+
+    hit = search.ledger(Rows(), search.read_query("rotate"), "rotate", 5)[0]
+    assert "abcd1234efgh5678" not in hit["title"] and "abcd1234efgh5678" not in hit["line"], hit
+    assert hit["title"] == "Rotate access_token=[masked] today"
+
+
 def test_the_exact_things_in_a_message_are_found_without_a_model():
     got = intake.exact_things('look at T-0043 and `host_memory_watch.py` in /home/x/data/routines, also "started a session on" for sutra.example.tech from 192.0.2.31')
     assert got == ["T-0043", "host_memory_watch.py", "/home/x/data/routines", '"started a session on"', "sutra.example.tech", "192.0.2.31"]

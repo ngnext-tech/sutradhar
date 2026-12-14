@@ -8764,6 +8764,157 @@ def test_a_step_of_a_reply_bound_to_a_ticket_is_work_on_that_ticket(site):
         _clear_jobs(console)
 
 
+def test_a_closing_and_an_approval_do_not_cross_and_a_step_is_not_named_away(site, monkeypatch):
+    """0.9.96, from its review. (1) An agent that named the waiting step as its own job in its closing was let through:
+    the step was left out of the search before the job was checked to be the writer's own running one. (2) An approval
+    asked whether the work was over in a transaction of its own; a closing between that question and the step found
+    no step to set aside, and the step ran on the closed ticket. It is asked again with the ticket locked."""
+    from sutradhar_agent.client import ApiError
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    fetch = {"X-Requested-With": "fetch"}
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+
+    def asks(tid, branch):
+        _open_ticket(console, tid, "Publish the build")
+        with console.S.pool.connection() as c:
+            job = _running(c, "owner", tid)
+        typ, summary, detail = classify("Bash", {"command": f"git push origin {branch}"})
+        aid = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                       "fingerprint": fingerprint(typ, detail), "job": str(job)})["approval"]
+        api.call("POST", f"/api/jobs/{job}/finish", {"state": "done", "result": {"said": "The push waits for him."}})
+        return aid
+
+    try:
+        aid = asks("T-9631", "rel-9631")
+        for _ in range(2):
+            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
+        with console.S.pool.connection() as c:
+            step = c.execute("select id from jobs where payload->>'approval' = %s and state = 'queued'", (aid,)).fetchone()["id"]
+        for named in (str(step), ""):
+            try:
+                helper.event("T-9631", "ticket.changed", {"set": {"status": "done", "evidence": ["Pushed by hand."]},
+                                                           **({"job": named} if named else {})})
+                raise AssertionError(f"closed over the waiting step, naming job {named or 'none'}")
+            except ApiError as e:
+                assert e.status == 409 and "approved waits to run" in str(e), e
+        # the step itself, running, may close the ticket
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (step,))
+        helper.event("T-9631", "ticket.changed", {"set": {"status": "done", "evidence": ["Pushed: rel-9631."]}, "job": str(step)})
+        assert _status(console, "T-9631") == "done"
+        _clear_jobs(console)
+        # (2) the closing comes between the first question and the press being counted
+        aid = asks("T-9632", "rel-9632")
+        real, calls = console.stale_approvals, []
+
+        def closed_in_between(c, one=None):
+            calls.append(one)
+            if len(calls) == 1:                 # the question before the transaction: not over yet; then he closes it
+                with console.S.pool.connection() as other:
+                    store.append(other, console.S.owner, "T-9632", "ticket.changed",
+                                 {"set": {"status": "dropped", "evidence": ["not needed"]}})
+                return 0
+            return real(c, one)
+
+        monkeypatch.setattr(console, "stale_approvals", closed_in_between)
+        r = client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)}, headers=fetch)
+        monkeypatch.setattr(console, "stale_approvals", real)
+        assert r.status_code == 409 and "T-9632 was closed" in r.json()["detail"], r.text
+        with console.S.pool.connection() as c:
+            assert c.execute("select state from approvals where id = %s", (aid,)).fetchone()["state"] == "withdrawn"
+            assert not c.execute("select 1 from jobs where payload->>'approval' = %s", (aid,)).fetchone()
+    finally:
+        _clear_jobs(console)
+
+
+def test_a_step_of_a_reply_about_two_tickets_follows_each_of_them(site, monkeypatch):
+    """0.9.96, from its review of the step made for a reply bound to tickets. A ticket closed before he approves is not
+    worked again by the step; closing one of two takes that one off the step, and it is set aside only when none is
+    left, with its card saying so; the step is connected to its tickets, so other work on one of them waits for it; and
+    the runner puts the step's whole answer on them, so a draft far down is on the ticket the fresh reader reads."""
+    from sutradhar_agent import adapters, runner
+    from sutradhar_agent.gate import classify, fingerprint
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    fetch = {"X-Requested-With": "fetch"}
+    helper, api = Via(client, remote["helper"]), Via(client, remote["runner-t"])
+
+    def reply_asks(tids, branch):
+        for tid in tids:
+            _open_ticket(console, tid, f"Part {tid}")
+        with console.S.pool.connection() as c:
+            turn = store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={
+                "thread": console.thread_of("helper"), "text": "yes to both", "bound": [{"id": t, "title": f"Part {t}"} for t in tids]})
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (turn,))
+        typ, summary, detail = classify("Bash", {"command": f"git push origin {branch}"})
+        aid = helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                       "fingerprint": fingerprint(typ, detail), "job": str(turn)})["approval"]
+        api.call("POST", f"/api/jobs/{turn}/finish", {"state": "done", "result": {"said": "The push waits for him."}})
+        return aid
+
+    def approve(aid):
+        for _ in range(2):
+            client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": shown_count(aid)})
+        with console.S.pool.connection() as c:
+            return c.execute("select id, state, payload, links from jobs where payload->>'approval' = %s", (aid,)).fetchone()
+
+    def drop(tid):
+        r = client.post(f"/ticket/{tid}/answer", data={"action": "drop", "text": "not needed any more"}, headers=fetch)
+        assert r.status_code == 200, r.text
+
+    try:
+        # one of the two closed before he approves: the request stands for the other, and the step is for that one only
+        aid = reply_asks(["T-9633", "T-9634"], "rel-9633")
+        drop("T-9633")
+        with console.S.pool.connection() as c:
+            assert c.execute("select state from approvals where id = %s", (aid,)).fetchone()["state"] == "pending"
+        step = approve(aid)
+        assert step["payload"]["for_tickets"] == ["T-9634"]
+        assert "ticket:T-9634" in step["links"] and "ticket:T-9633" not in step["links"]
+        # other work on that ticket waits for the step, as it waited for the reply
+        with console.S.pool.connection() as c:
+            other = store.enqueue_job(c, "owner", "call", agent="reviewer", ticket="T-9634", runner="runner-t", payload={"instruction": "x"})
+        assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(step["id"])
+        assert api.call("POST", "/api/jobs/claim")["job"] is None
+        _clear_jobs(console)
+        # both open when he approves; then one is closed, then the other
+        aid = reply_asks(["T-9635", "T-9636"], "rel-9635")
+        step = approve(aid)
+        assert step["payload"]["for_tickets"] == ["T-9635", "T-9636"] and {"ticket:T-9635", "ticket:T-9636"} <= set(step["links"])
+        drop("T-9635")
+        with console.S.pool.connection() as c:
+            now = c.execute("select state, payload, links from jobs where id = %s", (step["id"],)).fetchone()
+            assert now["state"] == "queued" and now["payload"]["for_tickets"] == ["T-9636"] and "ticket:T-9635" not in now["links"]
+            said = c.execute("select payload->>'text' as t from events where ticket_id = 'T-9635' and kind = 'ticket.note' "
+                             "and writer = 'console' order by seq desc limit 1").fetchone()["t"]
+            assert "no longer counts for this one" in said and "T-9636" in said, said
+            assert c.execute("select state from approvals where id = %s", (aid,)).fetchone()["state"] == "approved"
+        drop("T-9636")
+        with console.S.pool.connection() as c:
+            assert c.execute("select state from jobs where id = %s", (step["id"],)).fetchone()["state"] == "cancelled"
+            a = c.execute("select state, answer from approvals where id = %s", (aid,)).fetchone()
+            assert a["state"] == "withdrawn" and "approved, then set aside: T-9636 was closed" in a["answer"], a
+        _clear_jobs(console)
+        # the runner puts the step's whole answer on the ticket it was made for
+        draft = "Email this draft to the customer: Dear team, the figures are attached."
+        long_answer = ("Background of the quarter, line by line. " * 40).strip() + " " + draft
+        monkeypatch.setitem(adapters.ADAPTERS, "claude",
+                            lambda profile, prompt, cwd, env, timeout: adapters.Result(True, long_answer, 0, "session-9"))
+        aid = reply_asks(["T-9637"], "rel-9637")
+        step = approve(aid)
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        assert job["id"] == str(step["id"]) and job["payload"]["for_tickets"] == ["T-9637"]
+        runner.handle(job, api, "runner-t", 60)
+        with console.S.pool.connection() as c:
+            noted = c.execute("select payload->>'text' as text from events where ticket_id = 'T-9637' and writer = 'helper' "
+                              "and kind = 'ticket.note' and payload->>'job' = %s", (str(step["id"]),)).fetchone()
+        assert noted and draft in noted["text"], "the step's whole answer is not on the ticket it was made for"
+    finally:
+        _clear_jobs(console)
+
+
 def _last_change(console, tid):
     with console.S.pool.connection() as c:
         return c.execute("select payload from events where ticket_id = %s and writer = 'console' and kind = 'ticket.changed' "
@@ -9182,7 +9333,7 @@ def test_a_ticket_is_not_brought_back_over_an_outcome_still_to_be_written(site, 
     not read by the fresh reader with the others. The second job's outcome now waits for the first one's second try,
     which brings the ticket back with both named. An outcome that is never written holds the ticket for ten minutes."""
     import time
-    client, console, remote, _ = site
+    client, console, remote, root = site
     real, fails = console.outcome_back, set()
 
     def not_written(c, jid, *a, **k):
@@ -9217,6 +9368,27 @@ def test_a_ticket_is_not_brought_back_over_an_outcome_still_to_be_written(site, 
         note = _last_change(console, "T-9627")["note"]
         assert f"Job {str(first)[:8]} (helper)" in note and f"Job {str(second)[:8]} (helper)" in note, note
         assert "Dear Sir, we accept the offer" in note and "Nothing to add from me." in note, note
+        # the second job puts the ticket in his hands itself, in neutral words, before the second try: the first
+        # job's answer is still read for something outbound (from the review of 0.9.96: it was read by nobody, since
+        # the first job had not made that change)
+        (root / "data" / "agents" / "reviewer.md").write_text(
+            '---\nname: reviewer\ntitle: "Checks work"\ncli: claude\nrunner: runner-t\n---\nYou check.\n', encoding="utf-8")
+        _open_ticket(console, "T-9630", "Write to the customer")
+        with console.S.pool.connection() as c:
+            first = _running(c, "owner", "T-9630")
+            second = _running(c, "owner", "T-9630")
+        fails.add(str(first))
+        ends(first, "Email this draft to the customer: Dear team, the figures are attached.")
+        Via(client, remote["helper"]).event("T-9630", "ticket.changed", {
+            "set": {"status": "waiting-owner", "waiting_on": "owner"}, "note": "Please check the result.", "job": str(second)})
+        ends(second, "Nothing to add from me.")
+        fails.clear()
+        with console.S.pool.connection() as c:
+            assert not c.execute("select 1 from jobs where ticket_id = 'T-9630' and payload->>'review' = 'true'").fetchone()
+            console.sweep(c, time.time())
+            asked = c.execute("select agent from jobs where ticket_id = 'T-9630' and payload->>'review' = 'true'").fetchall()
+        assert [r["agent"] for r in asked] == ["reviewer"], "the draft of the job whose outcome was written late went unread"
+        _clear_jobs(console)
         # an outcome that still cannot be written ten minutes on no longer keeps the ticket from him
         _open_ticket(console, "T-9628", "Write to the printer")
         with console.S.pool.connection() as c:
@@ -9231,6 +9403,7 @@ def test_a_ticket_is_not_brought_back_over_an_outcome_still_to_be_written(site, 
         assert _status(console, "T-9628") == "waiting-owner"
     finally:
         fails.clear()
+        (root / "data" / "agents" / "reviewer.md").unlink(missing_ok=True)
         with console.S.pool.connection() as c:
             c.execute("update jobs set result = result - 'outcome_due' where result ? 'outcome_due'")
         _clear_jobs(console)
@@ -9581,6 +9754,11 @@ def test_an_answer_read_on_a_phone(site):
     only = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
     client.post(f"/talk/helper?t={only}", data={"text": "Attached: `/home/x/files/ab13/shot.png` (12 KB)"})
     assert '<span id="ttitle">A file you gave</span>' in client.get(f"/talk/helper?t={only}").text
+    # a line of his that only looks like the line of a file is left out of the title; what he wrote after it is not
+    # (0.9.96: everything after such a line was dropped, and the thread was named "A file you gave")
+    manual = client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
+    client.post(f"/talk/helper?t={manual}", data={"text": "Attached: `/etc/hosts`\nExplain this example from the manual."})
+    assert '<span id="ttitle">Explain this example from the manual.</span>' in client.get(f"/talk/helper?t={manual}").text
     # his own sentence that begins with the word is his sentence; a long one with a file after it is cut clean
     for said, title in (("Attached: `false` is the wrong default", "Attached: `false` is the wrong default"),
                         ("Attached: `/etc/hosts` is the example in the manual", "Attached: `/etc/hosts` is the example in the manual"),

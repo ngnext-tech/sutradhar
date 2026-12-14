@@ -138,6 +138,8 @@ def test_a_program_that_only_reads_writes_a_file_when_told_where():
                 f"sort notes.md --output={RULES}",
                 f"sort -uo {RULES} notes.md",
                 f"uniq notes.md {RULES}",                                   # uniq's second file is its output
+                f"sort notes.md | uniq - {RULES}",                          # "-" is its input; the next word is written
+                f"sort notes.md | uniq -c - {RULES}",
                 f"tree -o {RULES}",
                 f"less -o {RULES} notes.md",
                 f"git diff --output={RULES}",
@@ -251,6 +253,7 @@ def test_reads_that_are_still_reads():
                 "ip -br a; ip route get 192.0.2.1; ip link show; ip -4 addr show dev eth0; ip netns list",
                 "git remote -v; git remote show origin; git remote get-url origin",
                 "uniq -c names.txt | sort -rn | head -5",
+                "sort names.txt | uniq -c - | head -5",
                 "sort -k2,2n -t, table.csv | uniq",
                 "rg --pre-glob '*.pdf' needle; rg -n 'rm -rf' docs",
                 "less -N notes.md; date -Is; tree -L 2",
