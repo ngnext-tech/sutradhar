@@ -9401,6 +9401,7 @@ def test_the_console_names_a_commit_from_its_own_repository(site, tmp_path, monk
     monkeypatch.setattr(commits, "REPO", repo)
     monkeypatch.setattr(commits.about, "commit", lambda: runs)
     commits._known.clear()
+    commits._missed.clear()
     asked = [runs[:12], first, second[:10], apart, tag, "f" * 40, "0123456789", "zz", "abc", runs[:12] + ";rm"]
     got = client.get("/commits", params={"ids": ",".join(asked)}).json()["commits"]
     assert set(got) == {runs[:12], first, second[:10], apart}          # no tag's id, no id it does not hold, nothing else
@@ -9427,6 +9428,9 @@ def test_the_console_names_a_commit_from_its_own_repository(site, tmp_path, monk
     gone.unlink()
     assert client.get("/commits", params={"ids": later}).json() == {"commits": {}}
     gone.write_bytes(held)
+    # within the minute it is not asked of git again (a page full of ids that are no commits must not start git for each)
+    assert client.get("/commits", params={"ids": later}).json() == {"commits": {}}
+    commits._missed.clear()                               # the minute has passed
     assert client.get("/commits", params={"ids": later}).json()["commits"][later]["state"] == "apart"
     client.post("/logout")
     assert client.get("/commits", params={"ids": runs}, follow_redirects=False).status_code in (303, 401, 403)     # the owner only

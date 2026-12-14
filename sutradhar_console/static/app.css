@@ -571,3 +571,4 @@ time.exacttime { color: inherit; font-size: inherit; margin: 0; text-decoration:
 /* 0.9.95: the line of what was searched before an answer holds whole paths: it breaks at the edge like any other */
 .searched, .searched a { overflow-wrap: anywhere; word-break: break-word; }
 a.dl { font-weight: 600; }
+h1.tt, .meta, .crumb { overflow-wrap: anywhere; }       /* a file's long name and path, on its page */

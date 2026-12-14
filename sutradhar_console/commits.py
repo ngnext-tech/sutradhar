@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from sutradhar_agent import about
@@ -29,7 +30,11 @@ REPO = Path(__file__).resolve().parent.parent
 ID = re.compile(r"[0-9a-f]{10,40}")
 UP_TO = 30                       # ids in one question
 _lock = threading.Lock()
-_known: dict = {}                # (the commit that runs, id as asked) -> the answer, or None
+_known: dict = {}                # (the commit that runs, id as asked) -> the answer
+_missed: dict = {}               # (the commit that runs, id as asked) -> when it was last found not to be here
+MISSED_FOR = 60                  # seconds an id that is not here is not asked of git again: a page of thousands of
+                                 # ids that are no commits (a report full of checksums) must not start git for each,
+                                 # at every opening
 
 
 def _git(*args: str) -> tuple[int | None, str]:
@@ -55,14 +60,18 @@ def named(asked: list[str]) -> dict[str, dict]:
             continue
         with _lock:
             got = _known.get((runs, short))
-            if got is None:
+            if got is None and time.monotonic() - _missed.get((runs, short), -MISSED_FOR) >= MISSED_FOR:
                 got = _one(runs, short)
-                # kept only when it is whole: a commit not here yet may arrive, and a question git did not answer
-                # is asked again
-                if got and got["state"]:
+                # kept only when it is whole (its version read, its place known): a question git did not answer is
+                # asked again. One that is not here is asked for again after a minute: it may arrive.
+                if got and got["state"] and got["version"]:
                     if len(_known) > 4000:
                         _known.clear()
                     _known[(runs, short)] = got
+                elif not got:
+                    if len(_missed) > 8000:
+                        _missed.clear()
+                    _missed[(runs, short)] = time.monotonic()
         if got:
             out[short] = got
     return out

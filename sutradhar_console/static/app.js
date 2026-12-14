@@ -159,7 +159,8 @@
     var chips = Array.prototype.slice.call((root || document).querySelectorAll(".exact.hex:not([data-asked])"));
     if (!chips.length || document.body.classList.contains("standby")) { return; }
     var ids = [];
-    chips.forEach(function (c) { c.dataset.asked = "1"; if (ids.indexOf(c.dataset.full) < 0) { ids.push(c.dataset.full); } });
+    // at most 120 ids of one page are asked for: a report full of checksums is not a reason to ask for thousands
+    chips.forEach(function (c) { c.dataset.asked = "1"; if (ids.indexOf(c.dataset.full) < 0 && ids.length < 120) { ids.push(c.dataset.full); } });
     var asks = [];
     for (var i = 0; i < ids.length; i += 30) {            // thirty to a question, as many questions as it takes
       asks.push(fetch("/commits?ids=" + ids.slice(i, i + 30).join(","), { credentials: "same-origin" })
@@ -186,7 +187,7 @@
         var group = same[label], distinct = {};
         group.forEach(function (c) { distinct[c.dataset.full] = 1; });
         if (Object.keys(distinct).length < 2) { return; }
-        group.forEach(function (c) { if (!c.querySelector("small.tail")) { var x = small(" · " + c.dataset.full.slice(0, 7)); x.className = "tail"; c.append(x); } });
+        group.forEach(function (c) { if (!c.querySelector("small.tail")) { var x = small(" · " + c.dataset.full.slice(0, 12)); x.className = "tail"; c.append(x); } });
       });
     });
   }
