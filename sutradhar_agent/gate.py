@@ -157,12 +157,21 @@ def _cd_folders(cmd: str, posix: bool = True) -> list[str]:
     def as_read(m: re.Match) -> str:
         # In single quotes the shell fills nothing in, and after a backslash a $ is the character: such a $ is set
         # aside (KEPT) so that no variable is written out there (1.0.3; `cd '$DIR'` is the folder named $DIR).
+        # ... and a ~ in quotes, or after a backslash, is the character: `cd '~/x'` is the folder named ~ (TILDE).
+        def tilde(s: str) -> str:
+            return TILDE + s[1:] if s.startswith("~") else s
         if m.group(2) is not None:
-            return m.group(2).replace("$", KEPT)
+            return tilde(m.group(2)).replace("$", KEPT)
         if m.group(1) is not None:
-            return m.group(1).replace("\\$", KEPT)
-        return re.sub(r"\\(.)", r"\1", (m.group(3) or "").replace("\\$", KEPT))
+            return tilde(m.group(1)).replace("\\$", KEPT)
+        bare = (m.group(3) or "").replace("\\$", KEPT)
+        return re.sub(r"\\(.)", r"\1", TILDE + bare[2:] if bare.startswith("\\~") else bare)
     return [as_read(m) for m in CD.finditer(cmd)]
+
+
+def _home(folder: str) -> str:
+    """A folder as the shell reads a leading ~: the home folder, unless the ~ stood in quotes (TILDE)."""
+    return folder.replace(TILDE, "~") if TILDE in folder else os.path.expanduser(folder)
 
 
 def relative_protected(texts: list[str], cmd: str, cwd: str, posix: bool = True) -> bool:
@@ -176,7 +185,7 @@ def relative_protected(texts: list[str], cmd: str, cwd: str, posix: bool = True)
     base = cwd or os.getcwd()
     places, at = [], base
     for d in dirs:
-        forms = [os.path.expanduser(x) for x in (_filled(d, at) if posix else [d])]
+        forms = [_home(x) for x in (_filled(d, at) if posix else [d])]
         for extra in forms[1:]:         # a variable the command sets more than once: each folder it can mean
             places.append(extra if os.path.isabs(extra) or re.match(r"[A-Za-z]:", extra) else os.path.join(at, extra))
         d = forms[0]
@@ -690,6 +699,8 @@ def _sent_files(cmd: str) -> list[str]:
         return []
     out: list[str] = []
 
+    alone: set = set()          # words that stand in the command on their own
+
     def add(w: str) -> None:
         w = w.strip().strip("'\"").rstrip(";")
         m = re.match(r"[A-Za-z_][A-Za-z0-9_]*=(.+)", w, re.S)
@@ -697,6 +708,14 @@ def _sent_files(cmd: str) -> list[str]:
             w = m.group(1).strip("'\"")
         if not w or len(w) > 400 or "\n" in w or w.startswith("-"):
             return
+        only = _VALUES.get()
+        if only is not None:
+            # a word that is only ever the value given to a variable names a place, and is not thereby copied
+            if not m:
+                alone.add(w)
+                only.discard(w)
+            elif w not in alone:
+                only.add(w)
         if ":" in w and not re.match(r"[A-Za-z]:[\\/]", w):          # host:/path, user@host:path, an address
             return
         cut: list = []
@@ -833,6 +852,8 @@ VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
 _VARS = contextvars.ContextVar("gate_vars", default=None)       # NAME -> the values the command sets it to
 _UNREAD = contextvars.ContextVar("gate_unread", default=0)      # files a copying command names that were not read
 _GUESSED = contextvars.ContextVar("gate_guessed", default=None)  # patterns made from braces that were written out in full
+_VALUES = contextvars.ContextVar("gate_values", default=None)    # words that stand in a command only as the value of a variable
+TILDE = "\x04"           # stands for a ~ that the shell leaves alone (in quotes)
 _UNSEEN = contextvars.ContextVar("gate_unseen", default=None)    # why something a command names was not read to the end
 VALUES_MOST = 64         # values of one variable that are kept
 FORMS_MOST = 2048        # combinations of its variables' values that one word is tried in
@@ -862,8 +883,9 @@ def _set_in(cmd: str) -> dict:
         # elsewhere, and is left as written
         value = re.sub(r"\$\{?" + name + r"\}?(?![A-Za-z0-9_])", lambda m: m.group(0).replace("$", KEPT), value)
         seen = out.setdefault(name, [])
-        if value not in seen:
-            seen.append(value)
+        if value in seen:
+            seen.remove(value)          # given again: it is now the latest, and the latest are the ones kept
+        seen.append(value)
     for name, seen in out.items():
         if len(seen) > VALUES_MOST:
             out[name] = seen[:VALUES_MOST // 2] + seen[-(VALUES_MOST // 2):]
@@ -988,17 +1010,20 @@ def _sent_texts(ran: list[str], cmd: str = "") -> list[str]:
 
     guessed = _GUESSED.get() or ()
 
-    sampled: set = set()                # files found by looking through a folder the command names
+    sampled: set = set()                # files found by looking through a folder that is only a variable's value
+    within: set = set()                 # files found by looking through any folder
 
     def some(pattern: str, most: int, word: str = "", inside: bool = False) -> list[str]:
         """The files a pattern finds, `most` at most. What it finds beyond that is counted as copied and not read,
-        unless the pattern is the check's own guess or looks through a folder: of a folder the check reads a sample
-        (its shell scripts by their ending, the names the command writes, three levels down), since a folder that is
-        only named, as the value of a variable or a place to stand in, is not thereby copied. Counted so, an ordinary
-        copy of three files out of a large folder was asked about (found on a session's real commands)."""
+        unless the pattern is the check's own guess, or looks through a folder that stands in the command only as
+        the value of a variable (`N=/work/big; scp "$N/a.py" host:`): such a folder is named, not copied. Counted, an
+        ordinary copy of three files out of a large folder was asked about (found on a session's real commands). A
+        folder that stands in the command as a word of its own (`scp -r pack host:`) is counted."""
         nonlocal over
         got = sorted(glob.glob(pattern))
         if inside:
+            within.update(got[:most])
+        if inside and word in (_VALUES.get() or ()):
             sampled.update(got[:most])
         elif word not in guessed:
             over += max(0, len(got) - most)
@@ -1029,10 +1054,10 @@ def _sent_texts(ran: list[str], cmd: str = "") -> list[str]:
 
     def rank(i: int) -> tuple:
         path, word = files[i]
-        if not any(ch in word for ch in "*?"):
-            return (0, i)
+        if not any(ch in word for ch in "*?") and path not in within:
+            return (0, i)               # a file named outright
         if re.split(r"[\\/]", path)[-1] in wanted:
-            return (1, i)
+            return (1, i)               # found by a pattern or in a folder, under a name the command writes
         return (3 if word in guessed else 2, i)
     for path, word in (files[i] for i in sorted(range(len(files)), key=rank)):
         key = os.path.normcase(os.path.realpath(path))
@@ -1162,13 +1187,6 @@ def _not_an_edit(body: str) -> str:
                 if a.name not in EDIT_ATTRS and a.name not in EDIT_CALLS:
                     return f"from {n.module} import {a.name}"
                 made.add(a.asname or a.name)
-    # Python fed a script on standard input looks for a module in the folder it stands in first: a file there named
-    # like one of the six modules would be run in its place, and what that file does is not known here.
-    for n in nodes:
-        for a in (n.names if isinstance(n, ast.Import) else [ast.alias(name=n.module)] if isinstance(n, ast.ImportFrom) else []):
-            for base in _CWD.get() or ():
-                if base and (os.path.exists(os.path.join(base, a.name + ".py")) or os.path.isdir(os.path.join(base, a.name))):
-                    return f"{a.name} is also a file in the folder of the run"
     for n in nodes:
         if not isinstance(n, EDIT_NODES):
             return type(n).__name__
@@ -1192,10 +1210,11 @@ def _not_an_edit(body: str) -> str:
 
 
 # The owner's own files as a script may name them in pieces (`Path(root) / "rules" / "team.md"`): a piece that names a
-# folder they lie in, and a piece that begins with one of their names or holds it after a slash. A name ends where
-# the rule for a path in one piece ends it (PROTECTED): settings.json.bak is still the settings file's.
-ROOTS = re.compile(r"sutradhar-data|NG_NEXT_SUTRADHAR_(DATA|WORKING_COPY)", re.I)
-OWNED = re.compile(r"(?:^|[\\/])(?:(?:rules|agents|routines|tickets|settings-backups)(?![\w.-])|settings\.json|models\.json)", re.I)
+# folder they lie in, and a piece that names one of them. Each is read as the rule for a path in one piece reads the
+# two halves (PROTECTED): the folder's name ends its piece, the owner's name begins the other (a file of the same name
+# deeper down is not the owner's), and a name ends where that rule ends it (settings.json.bak is the settings file's).
+ROOTS = re.compile(r"(?:sutradhar-data|NG_NEXT_SUTRADHAR_(?:DATA|WORKING_COPY)[})%]?)[\\/]*$", re.I)
+OWNED = re.compile(r"^[\\/]*(?:working-copy[\\/]+)?(?:(?:rules|agents|routines|tickets|settings-backups)(?![\w.-])|settings\.json|models\.json)", re.I)
 STATE_ROOTS = re.compile(r"AppData|\.config|\.local|LOCALAPPDATA|XDG_STATE_HOME|XDG_CONFIG_HOME", re.I)
 OURS = re.compile(r"(?:^|[\\/])sutradhar(?:$|[\\/])", re.I)
 
@@ -1209,7 +1228,7 @@ def _named_in_pieces(words: list[str]) -> bool:
              for d in (os.environ.get("NG_NEXT_SUTRADHAR_DATA", ""), os.environ.get("NG_NEXT_SUTRADHAR_WORKING_COPY", "")) if d.strip()]
 
     def data_folder(w: str) -> bool:
-        return bool(ROOTS.search(w)) or any(n and n in [x.lower() for x in re.split(r"[\\/\s\"']+", w)] for n in named)
+        return bool(ROOTS.search(w)) or any(n and re.split(r"[\\/]+", w.rstrip("\\/"))[-1].lower() == n for n in named)
     def two(first, second) -> bool:
         """One piece is the first thing and another piece the second: a single piece that is both is a path in one
         piece, which the rule for every text judges (a file named models.json somewhere else under the data folder
@@ -1241,12 +1260,9 @@ def _pieces_protected(body: str) -> bool:
 MODULE_FILE = re.compile(r"(?<![\w.-])(?:pathlib|re|json|textwrap|io|sys)(?:\.py|[\\/]+__init__\.py)(?!\w)")
 
 
-def _shadows(body: str) -> list[str]:
-    """The text of each file, in a folder the command stands in, that Python would run in place of one of the six
-    modules a script fed on standard input imports (pathlib.py, json/__init__.py). It is opened and matched whole,
-    as the script is (1.0.3: it was noticed, and not read). One that cannot be read is asked about."""
-    if not _OPEN.get():
-        return []
+def _stand_ins(body: str) -> list[tuple[str, str]]:
+    """(module, path) of each file, in a folder the command stands in, that Python would run in place of one of the
+    six modules this script imports."""
     try:
         tree = ast.parse(body)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
@@ -1257,16 +1273,23 @@ def _shadows(body: str) -> list[str]:
             top = a.name.split(".")[0]
             if top in EDIT_MODULES and top not in names:
                 names.append(top)
+    return [(name, path) for name in names for base in _CWD.get() or () if base
+            for path in (os.path.join(base, name + ".py"), os.path.join(base, name, "__init__.py")) if os.path.exists(path)]
+
+
+def _shadows(body: str) -> list[str]:
+    """The text of each file, in a folder the command stands in, that Python would run in place of one of the six
+    modules a script fed on standard input imports (pathlib.py, json/__init__.py). It is opened and matched whole,
+    as the script is (1.0.3: it was noticed, and not read). One that cannot be read is asked about."""
+    if not _OPEN.get():
+        return []
     out = []
-    for name in names:
-        for base in _CWD.get() or ():
-            for path in (os.path.join(base, name + ".py"), os.path.join(base, name, "__init__.py")) if base else ():
-                if os.path.exists(path):
-                    text = _read_script(path, "/".join(re.split(r"[\\/]", path)[-2:]) if path.endswith("__init__.py") else name + ".py")
-                    if text:
-                        out.append(text)
-                    else:
-                        _unseen(f"imports {name}, and the file of that name in its folder cannot be read")
+    for name, path in _stand_ins(body):
+        text = _read_script(path, "/".join(re.split(r"[\\/]", path)[-2:]) if path.endswith("__init__.py") else name + ".py")
+        if text:
+            out.append(text)
+        else:
+            _unseen(f"imports {name}, and the file of that name in its folder cannot be read")
     return out
 
 
@@ -1487,9 +1510,12 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
             out += [mark + text for text in _shadows(body)]
         if quiet and PYTHON.fullmatch(prog):
             # What it writes is file content, as with `cat > file`: not matched as commands. It is still looked
-            # through for the names of the owner's own files.
+            # through for the names of the owner's own files, whole and in pieces.
             out.append(QUIET + body)
-            continue
+            if not _stand_ins(body):
+                continue
+            # ... unless a file in the folder of the run would be run in place of a module it imports: then the script
+            # is matched whole as well, as before, beside that file's own text (above).
         out += _texts(body, depth + 1, inside, posix) if prog in SHELLS and depth < 4 else [mark + body]
     return out
 
@@ -1525,7 +1551,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
         stands, here = [cwd], cwd
         for f in _cd_folders(cmd, posix):
             # (a folder named through a variable the command sets is that folder: `DIR=sub; cd "$DIR"`, 1.0.3)
-            forms = [os.path.expanduser(x) for x in _filled(f, here)]
+            forms = [_home(x) for x in _filled(f, here)]
             for other in forms[1:]:     # a variable the command sets more than once: each folder it can mean
                 stands += [os.path.normpath(os.path.join(here, other)), os.path.normpath(os.path.join(cwd, other))]
             f = forms[0]
@@ -1534,6 +1560,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
         _CWD.set(tuple(dict.fromkeys(stands)))
         _INNER.set(set())
         _GUESSED.set(set())
+        _VALUES.set(set())
         _SENT.set(_sent_files(cmd))
         said = " ".join(cmd.split())[:200]
 
@@ -1622,10 +1649,12 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
         if read:
             second = judged(texts, read, plain)
             if second and (not first or second[0] not in ("delete.temp", "delete.container")):
-                return second           # a lighter kind in the command does not hide a heavier one in its script
-            if not first and not second and any(names_protected(t) for t in texts if t not in plain):
-                return ("protect.rules", f"{said[:120]} [in {re.split(r'[/]', read[0][0].replace(chr(92), '/'))[-1]}]"[:200],
-                        {"tool": tool, "command": cmd, "script": read[0][0]})
+                first = second          # a lighter kind in the command does not hide a heavier one in its script
+            elif not first and not second and any(names_protected(t) for t in texts if t not in plain):
+                first = ("protect.rules", f"{said[:120]} [in {re.split(r'[/]', read[0][0].replace(chr(92), '/'))[-1]}]"[:200],
+                         {"tool": tool, "command": cmd, "script": read[0][0]})
+        # (after the scripts are judged, and before a lighter kind found in one of them is answered with: what was read
+        # may be the mild script, and the one left unread the other)
         unread, unseen = _UNREAD.get(), list(_UNSEEN.get() or ())
         if (unread or unseen) and (not first or first[0] in ("delete.temp", "delete.container")):
             # More files are copied than are read, and something runs where they go: it may be one of the unread. Or

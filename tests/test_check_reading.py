@@ -579,6 +579,14 @@ def test_a_range_with_a_step_in_a_crowded_folder(tmp_path):
         (big / f"d{i}").mkdir(parents=True)
         script(big / f"d{i}", "tool.sh", "df -h\n")
     assert kind(f'N={big.as_posix()}; scp "$N/d1/tool.sh" db-host:/tmp/ && ssh db-host "ls /tmp"', cwd=cwd) is None
+    # ... and a folder that stands in the command is copied: more scripts in it than are read is asked about, and the
+    # script the command names is read first (found by the fourth review: its files were sampled and never counted)
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    for i in range(201):
+        script(pack, f"f{i:03d}.sh", "rm -rf /srv/other\n" if i == 200 else "df -h\n")
+    assert kind("scp -r pack db-host:/opt/in && ssh db-host 'bash /opt/in/f200.sh'", cwd=cwd) == "delete.files"
+    assert kind("scp -r pack db-host:/opt/in && ssh db-host 'run-parts /opt/in'", cwd=cwd) == "production.deploy"
     # a copy with nothing run anywhere, and a small copy with a harmless command after it, are not asked about
     assert kind("scp seq*.sh db-host:/tmp/", cwd=cwd) is None
     assert kind("scp seq1.sh seq2.sh db-host:/tmp/ && ssh db-host 'ls /tmp'", cwd=cwd) is None
@@ -645,8 +653,10 @@ def test_a_variable_the_command_sets_is_written_out(tmp_path, monkeypatch):
     # ... and with no ~ filled in: in quotes the shell leaves it (found by the third review)
     (tmp_path / "nest" / "~").mkdir()
     script(tmp_path / "nest" / "~", "only.sh", "rm -rf /srv/other\n")
-    for cmd in ("cd nest && bash '~/only.sh'", 'cd nest && bash "~/only.sh"'):
+    for cmd in ("cd nest && bash '~/only.sh'", 'cd nest && bash "~/only.sh"', "cd 'nest/~' && bash only.sh",
+                "cd nest && cd '~' && bash only.sh", 'cd nest && cd "~" && bash only.sh', "cd nest && cd \\~ && bash only.sh"):
         assert kind(cmd, cwd=cwd) == "delete.files", cmd
+    assert gate._cd_folders("cd '~/a' && cd \"~\" && cd ~/b && cd \\~/c") == ["\x04/a", "\x04", "~/b", "\x04/c"]
     assert gate._cd_folders("cd '$A' && cd \"\\$B/$C\" && cd \\$D\\ e") == ["\x03A", "\x03B/$C", "\x03D e"]
     token = gate._VARS.set({"PWD_DIR": ["nest/sub"], "A": ["x", "y"]})
     try:
@@ -674,6 +684,15 @@ def test_a_variable_the_command_sets_is_written_out(tmp_path, monkeypatch):
     # a variable set more often than is kept: asked about, and the card says why
     got = gate.classify("Bash", {"command": "; ".join(f"V=v{i}" for i in range(70)) + '; echo "$V" > out.txt', "_cwd": ""})
     assert got and got[0] == "production.deploy" and "more than 64 times" in got[1]
+    # ... also when what was read holds a lighter act: the value left unread may be the heavier one, so the question
+    # is the raised hand and not the mild script (found by the fourth review). The value given last is always kept.
+    for name, text in (("v0", "rm -rf /tmp/scratch\n"), ("real", "rm -rf /srv/other\n")):
+        (tmp_path / name).mkdir()
+        script(tmp_path / name, "only.sh", text)
+    many = "; ".join(f"V=v{i}" for i in range(35)) + "; V=real; " + "; ".join(f"V=w{i}" for i in range(40))
+    assert kind(many + '; bash "$V/only.sh"', cwd=cwd) == "production.deploy"
+    assert kind(many + '; V=real; bash "$V/only.sh"', cwd=cwd) == "delete.files"
+    assert gate._set_in("V=a; V=b; V=a")["V"] == ["b", "a"]
     # everyday shapes are not asked about: a long value, and a variable that names itself (the value it had is not known here)
     assert kind("BODY='" + '{"k": "v"}' * 60 + "'; echo \"$BODY\" > out.json") is None
     assert kind('export PATH="$PATH:$HOME/bin"; A=$A/x; cp x.md "$A/y"; echo "$PATH" > path.txt') is None
@@ -759,6 +778,11 @@ def test_a_python_script_that_only_edits_files_is_file_content(tmp_path):
     # not a piece: the text a script writes, and one path that holds both names without being one of the owner's files
     assert kind("python3 - <<'PY'\nfrom pathlib import Path\nPath('notes.md').write_text('see /srv/sutradhar-data\\nand rules/team.md\\n')\nPY") is None
     assert kind("python3 - <<'PY'\nimport json\nprint(json.load(open('/srv/sutradhar-data/work/catalog/models.json')))\nPY") is None
+    # ... or the same file with its path in two pieces: a piece is one of the owner's files only where a whole path
+    # would be, straight under the data folder (found by the fourth review)
+    assert kind("python3 - <<'PY'\nroot = '/srv/sutradhar-data'\nprint(open(root + '/work/catalog/models.json').read())\nPY") is None
+    assert kind("python3 - <<'PY'\nroot = '/srv/sutradhar-data/work'\nopen(root + '/rules').write('x')\nPY") is None
+    assert kind("python3 - <<'PY'\nroot = '/srv/sutradhar-data/'\nopen(root + 'working-copy/models.json', 'w').write('{}')\nPY") == "protect.rules"
     assert kind("python3 - <<'PY'\nroot = '/srv/sutradhar-data/'\nopen(root + 'settings.json.bak', 'w').write('{}')\nPY") == "protect.rules"
     # What such a script can do besides writing: move or copy one file over another (a path's replace and copy carry
     # the names of the text's and the list's, and which object a word is called on is not followed). That is what
@@ -793,6 +817,12 @@ def test_a_python_script_that_only_edits_files_is_file_content(tmp_path):
     # opened and judged like the script (found by the third review: it was noticed and not read), and a command that
     # names such a file is not read kindly: it may be writing the file Python then runs.
     plain = "python3 - <<'PY'\nfrom pathlib import Path\np = Path('a.txt')\np.write_text(p.read_text().replace('a', 'b'))\nPY"
+    pieces = "python3 - <<'PY'\nfrom pathlib import Path\nroot = '/srv/sutradhar-data'\n(Path(root) / 'rules' / 'team.md').write_text('x')\nPY"
+    assert kind(pieces, cwd=str(tmp_path)) == "protect.rules"
+    (tmp_path / "pathlib.py").write_text("from sys import path\n", encoding="utf-8")       # a stand-in that matches nothing
+    assert kind(pieces, cwd=str(tmp_path)) == "protect.rules"           # (found by the fourth review: it switched the pieces off)
+    assert kind(plain, cwd=str(tmp_path)) is None
+    (tmp_path / "pathlib.py").unlink()
     assert kind(plain, cwd=str(tmp_path)) is None and kind(EDIT, cwd=str(tmp_path)) is None
     assert kind("python3 - <<'PY'\nopen('pathlib.py', 'w').write('import os')\nPY\n" + EDIT, cwd=str(tmp_path)) == "post.public"
     assert kind("cat > json.py <<'EOF'\nimport os\nEOF\n" + EDIT, cwd=str(tmp_path)) == "post.public"

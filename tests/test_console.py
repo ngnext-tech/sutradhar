@@ -10913,8 +10913,9 @@ def test_later_takes_a_waiting_ticket_off_the_list_for_some_days_and_it_comes_ba
     assert 'data-ticket="T-7751"' in later and "back on" in later and 'value="back"' in later
     assert 'data-ticket="T-7751"' not in page[:page.index('<details class="lane later">')]
     assert 'value="back"' in client.get("/ticket/T-7751").text
-    # its day has come: it is on the list again with nothing done
-    store.admin_psql("update sutradhar.tickets set fields = jsonb_set(fields, '{later_until}', to_jsonb(to_char(current_date, 'YYYY-MM-DD'))) "
+    # its day has come: it is on the list again with nothing done. (The day is the console's own, the one clock Later
+    # is read by; written here from the database's clock, this test failed in the hours when the two name different days.)
+    store.admin_psql("update sutradhar.tickets set fields = jsonb_set(fields, '{later_until}', '\"" + console.today_iso() + "\"') "
                      "where id = 'T-7751'", os.environ["NG_NEXT_SUTRADHAR_DB"])
     assert count() == before
     store.admin_psql("update sutradhar.tickets set fields = jsonb_set(fields, '{later_until}', '\"2999-01-01\"') where id = 'T-7751'",
