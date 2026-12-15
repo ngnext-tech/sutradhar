@@ -544,3 +544,154 @@ def test_a_shell_given_its_command_among_other_options_is_read():
     for cmd in ('bash -lc "ls -la /srv/data"', 'sh -ec "df -h"', "ssh db-host \"bash -lc 'uptime'\""):
         assert kind(cmd) is None, cmd
 
+
+def test_a_range_with_a_step_in_a_crowded_folder(tmp_path):
+    """1.0.3. Two reviews in a row named the same miss: the step of a brace range was dropped, the first 64 numbers
+    were written out, and in a folder that already held hundreds of files of the pattern the 200 files read ran out
+    before the one that is run. The test written the first time passed, because its folder held only the two files it
+    needed. Here the folder is crowded. The step is counted as bash counts it; a file the command names is read before
+    the crowd a pattern finds; and a command that leaves files unread, with something run where they go, is asked
+    about, where before the rest were passed over in silence."""
+    cwd = str(tmp_path)
+    for i in range(1, 301):
+        script(tmp_path, f"seq{i}.sh", "rm -rf /srv/data\n" if i == 79 else "df -h\n")
+    assert gate._braces("seq{1..9..2}.sh")[1:] == ["seq1.sh", "seq3.sh", "seq5.sh", "seq7.sh", "seq9.sh", "seq*.sh"]
+    assert gate._braces("p{08..12..2}")[1:] == ["p08", "p10", "p12", "p*"]
+    assert gate._braces("x{e..a..2}")[1:] == ["xe", "xc", "xa", "x*"]
+    assert gate._braces("n{10..1..-3}")[1:] == ["n10", "n7", "n4", "n1", "n*"]          # the sign of a step is not used
+    assert gate._braces("z{1..3..0}")[1:] == ["z1", "z2", "z3", "z*"]                    # and a step of 0 counts as 1
+    assert len(gate._braces("seq{1..80..2}.sh")) == 42 and "seq79.sh" in gate._braces("seq{1..80..2}.sh")
+    began = time.time()
+    for cmd in ("scp seq{1..80..2}.sh db-host:/tmp/ && ssh db-host 'bash /tmp/seq79.sh'",
+                "scp seq{1..80..2}.sh db-host:/tmp/ && ssh db-host 'for f in /tmp/seq*.sh; do bash $f; done'",
+                "scp seq{1..300..2}.sh db-host:/tmp/ && ssh db-host 'bash /tmp/seq79.sh'",
+                "scp seq*.sh db-host:/tmp/ && ssh db-host 'bash /tmp/seq79.sh'",
+                "rsync -a seq*.sh db-host:/opt/jobs/ ; ssh db-host sh /opt/jobs/seq79.sh"):
+        assert kind(cmd, cwd=cwd) == "delete.files", cmd
+    # more files than are read, and something runs there: asked about, and the card says why
+    got = gate.classify("Bash", {"command": "scp seq*.sh db-host:/tmp/ && ssh db-host 'ls /tmp'", "_cwd": cwd})
+    assert got and got[0] == "production.deploy" and "100 not read" in got[1] and got[2]["unread"] == 100
+    assert time.time() - began < 30
+    # a copy with nothing run anywhere, and a small copy with a harmless command after it, are not asked about
+    assert kind("scp seq*.sh db-host:/tmp/", cwd=cwd) is None
+    assert kind("scp seq1.sh seq2.sh db-host:/tmp/ && ssh db-host 'ls /tmp'", cwd=cwd) is None
+    # braces written out in full: the shell copies those names and no others, however many files fit the pattern
+    assert kind("scp seq{1..9..2}.sh db-host:/tmp/ && ssh db-host 'ls /tmp'", cwd=cwd) is None
+    assert kind("scp seq{1,2,3}.sh db-host:/tmp/ && ssh db-host 'ls /tmp'", cwd=cwd) is None
+    # ... unless the command writes the pattern itself, or the braces are too long to write out
+    assert kind("scp seq{1..9..2}.sh seq*.sh db-host:/tmp/ && ssh db-host 'ls /tmp'", cwd=cwd) == "production.deploy"
+    assert kind("scp seq{1..5000}.sh db-host:/tmp/ && ssh db-host 'ls /tmp'", cwd=cwd) == "delete.files"       # seq79.sh is among the first read
+    assert kind("scp seq{80..5000}.sh db-host:/tmp/ && ssh db-host 'ls /tmp'", cwd=cwd) == "production.deploy"
+    cut, full = [], []
+    assert len(gate._braces("seq{1..5000}.sh", cut=cut)) == 258 and cut
+    assert len(gate._braces("seq{1..80..2}.sh", cut=full)) == 42 and not full
+
+
+def test_a_variable_the_command_sets_is_written_out(tmp_path):
+    """1.0.3. `DIR=sub; cd "$DIR" && bash only.sh` was looked for in a folder named $DIR, and the letters $PWD were
+    replaced inside a longer name, so "$PWD_DIR/only.sh" became "<folder>_DIR/only.sh": in both the shell ran a script
+    the check never opened. A variable the command itself sets to a plain value is written out wherever a folder or
+    a file is named, and $PWD is that variable only. A variable set somewhere else is still not known here."""
+    cwd = str(tmp_path)
+    (tmp_path / "nest" / "sub").mkdir(parents=True)
+    script(tmp_path / "nest", "only.sh", "df -h\n")
+    script(tmp_path / "nest" / "sub", "only.sh", "rm -rf /srv/data\n")
+    for cmd in ('DIR=sub; cd nest && cd "$DIR" && bash only.sh',
+                "DIR=sub; cd nest && cd ${DIR} && bash only.sh",
+                'export DIR=nest/sub; cd "$DIR" && bash only.sh',
+                "DIR='nest/sub'\ncd $DIR && bash only.sh",
+                'PWD_DIR=nest/sub; cd "$PWD_DIR" && bash only.sh',
+                'PWD_DIR=nest/sub; bash "$PWD_DIR/only.sh"',
+                'PWD_DIR=nest/sub; scp "$PWD_DIR/only.sh" db-host:/tmp/run.sh && ssh db-host bash /tmp/run.sh',
+                'A=nest; B=$A/sub; bash "$B/only.sh"',
+                'cd nest/sub && bash "$PWD/only.sh"', 'cd nest/sub && bash "${PWD}/only.sh"'):
+        assert kind(cmd, cwd=cwd) == "delete.files", cmd
+    for cmd in ("cd nest && bash only.sh", 'DIR=nest; cd "$DIR" && bash only.sh', 'PWD_DIR=nest; bash "$PWD_DIR/only.sh"',
+                'cd "$ELSEWHERE" && bash only.sh'):
+        assert kind(cmd, cwd=cwd) is None, cmd
+    assert gate._set_in("A=1; export B='two $x'; C=\"three\"\ncat <<EOF\nD=4\nEOF") == {"A": ["1"], "B": ["two \x03x"], "C": ["three"]}
+    token = gate._VARS.set({"PWD_DIR": ["nest/sub"], "A": ["x", "y"]})
+    try:
+        assert gate._filled("$PWD_DIR/only.sh", "/here") == ["nest/sub/only.sh"]
+        assert gate._filled("$PWD/$A.sh", "/here") == ["/here/x.sh", "/here/y.sh"]
+        assert gate._filled("${PWD}_DIR/$OTHER", "/here") == ["/here_DIR/$OTHER"]
+    finally:
+        gate._VARS.reset(token)
+    # the owner's own files, named through a variable the command sets
+    assert kind('D=/srv/sutradhar-data; cp x.md "$D/rules/team.md"') == "protect.rules"
+    assert kind('D=/srv/sutradhar-data; cd "$D" && cp x.md routines/x.md') == "protect.rules"
+    assert kind('D=/srv/other; cp x.md "$D/rules/team.md"') is None
+
+
+def test_a_dns_change_whose_address_and_verb_stand_apart_is_seen():
+    """15 Dec 2026: an agent changed DNS records with curl behind a shell function and the service's address in a
+    variable. The rule looks for the address and the verb together, each piece of the command held one of them, and
+    the change was asked about only by accident, under another name and with one tap where DNS takes two."""
+    wrapped = ('API=https://api.cloudflare.com/client/v4/zones/0123abcd\n'
+               'cf(){ curl -sS -H "Authorization: Bearer $TOKEN" "$@"; }\n'
+               'cf "$API/dns_records?per_page=50" | jq .result\n'
+               "cf -X PATCH \"$API/dns_records/1\" --data '{\"content\":\"192.0.2.1\"}'")
+    assert kind(wrapped) == "production.dns"
+    assert kind('API=https://api.cloudflare.com/client/v4; curl -X PUT "$API/zones/1/rulesets" --data @r.json') == "production.dns"
+    assert kind("curl -X DELETE https://api.cloudflare.com/client/v4/zones/1/dns_records/2") == "production.dns"   # as before
+    # a read of the same service is not a change, and words of a note are not a call
+    assert kind('API=https://api.cloudflare.com/client/v4; curl -s "$API/zones/1/dns_records" | jq .result') is None
+    assert kind('sut note T-0001 "ran curl -X PUT against api.cloudflare.com"') is None
+
+
+EDIT = ("python3 - <<'PY'\nfrom pathlib import Path\np = Path('lib/mail.mjs')\ns = p.read_text()\n"
+        "p.write_text(s.replace('// send', '''await deps.sendMail(lead)\n'''))\nPY")
+WORDY = EDIT.replace("await deps.sendMail(lead)", "// then: git push origin main; rm -rf build; systemctl restart example")
+
+
+def test_a_python_script_that_only_edits_files_is_file_content():
+    """15 Dec 2026: a coding agent changed a source file with a small Python script fed on standard input. One line
+    of the source it wrote calls a function named sendMail; the script's whole text was matched as commands, as every
+    text fed to an interpreter is, and the owner was asked to approve "a post to other people" for an edit. What such
+    a script writes is file content, as with `cat > file`. Read so only when the script can do nothing but read and
+    write files and work on text, under a quoted delimiter, in a command that runs nothing but writes and reads; in
+    every other case the text is matched whole, as before. This is the third reading that is kinder on purpose
+    (after the words of a note, and a process substitution inside double quotes), and it holds no act."""
+    assert kind(EDIT) is None and kind(WORDY) is None
+    assert kind(WORDY + "\nnpm test") == "delete.files"
+    assert kind("set -euo pipefail\ncd repo\nmkdir -p lib\n" + EDIT
+                + "\ncat > lib/x.mjs <<'EOF'\nawait sendMail(x)\nEOF\ngit diff --stat | tail -3") is None
+    # with anything more in the command, the file just written may be run by it: read as before
+    for more in ("\nnpm test", "\nnode lib/mail.mjs", "\nbash run.sh", " && git add -A", "\necho $(date)", " | tee log"):
+        assert kind(EDIT + more) == "post.public", more
+    assert kind("PYTHONPATH=. " + EDIT) == "post.public"
+    assert kind("f(){ true; }\n" + EDIT) == "post.public"                   # a function may change what a word means
+    assert kind(EDIT.replace("<<'PY'", "<<PY")) == "post.public"            # the shell fills the text in before Python reads it
+    assert kind(EDIT.replace("python3 -", "python3 - a b")) == "post.public"
+    assert kind(EDIT + "\n" + EDIT.replace("from pathlib import Path", "import os\nfrom pathlib import Path")) == "post.public"
+    # a script that can do more than edit is matched whole, as before
+    for line, typ in (("import os\nos.remove('x')", "delete.files"), ("import shutil\nshutil.rmtree('build')", "delete.files"),
+                      ("from pathlib import Path\nPath('x').unlink()", "delete.files"),
+                      ("import subprocess\nsubprocess.run('git push origin main', shell=True)", "post.code"),
+                      ("import os\nos.system('systemctl restart example')", "production.service")):
+        assert kind(f"python3 - <<'PY'\n{line}\nPY") == typ, line
+    # and mail that is really sent is asked about as before: the program, and Python's own sender in a script
+    assert kind("sendmail -t < message.txt") == "post.public"
+    assert kind("python3 - <<'PY'\nimport smtplib\nsmtplib.SMTP('mail.example').sendmail('a@example.com', ['b@example.com'], 'x')\nPY") == "post.public"
+    # the owner's own files are still seen in it
+    assert kind("python3 - <<'PY'\nfrom pathlib import Path\nPath('/srv/sutradhar-data/rules/team.md').write_text('x')\nPY") == "protect.rules"
+    assert kind("python3 - <<'PY'\nfrom pathlib import Path\nPath('routines/x.md').write_text('x')\nPY", cwd="/srv/sutradhar-data") == "protect.rules"
+    # the rule is closed: only what the script makes itself and a fixed set of words
+    for body in ("import os", "import subprocess", "from os import remove", "import os.path", "from sys import modules",
+                 "getattr(p, 'unlink')()", "p = 1\np.unlink()", "eval('1')", "exec('x')", "__import__('os')",
+                 "open('x').__class__", "class A: pass", "import sys\nsys.modules['os'].system('x')",
+                 "sorted(['x'], key=exec)", "def d(f): return f\n@d\ndef f(): pass", "import pathlib\npathlib.os.remove('x')",
+                 "print(globals())", "import re as r\nr.sys", "import io\nio.open_code('x')", "def f():\n    yield 1",
+                 "x = compile('1', 'a', 'eval')", "import sys\nsys.path.insert(0, '.')", "del x", "this is not python",
+                 # a name Python provides, made the script's own in one place and meant as Python's in another
+                 "x = [eval for eval in [1]]\neval('1')", "def f(exec): pass\nexec('x')", "import re as getattr",
+                 "try:\n    pass\nexcept ValueError as vars:\n    pass", "def globals(): pass", "type = 1"):
+        assert gate._not_an_edit(body), body
+    for body in ("from pathlib import Path\np = Path('a.txt')\np.write_text(p.read_text().replace('a', 'b'))",
+                 "import re, json, sys\ns = open('a').read()\ns = re.sub(r'x+', lambda m: m.group(0).upper(), s, flags=re.S)\n"
+                 "open('a', 'w').write(s)\nprint(json.dumps({'ok': True}))\nsys.exit(0)",
+                 "def fix(t):\n    return t.strip() + '\\n'\nw = open('a', 'w').write\nw(fix('x'))",
+                 "from pathlib import Path\nfor f in Path('docs').glob('*.md'):\n    t = f.read_text()\n    if 'old' in t:\n"
+                 "        f.write_text(t.replace('old', 'new'))",
+                 "import pathlib as pl\ni = (s := pl.Path('a').read_text()).index('x')\npl.Path('a').write_text(s[:i] + 'y' + s[i:])"):
+        assert gate._not_an_edit(body) == "", body
