@@ -9,6 +9,7 @@
     <input type="hidden" name="seen" value="{{ r.seen if r.seen is not none else '' }}">
     <input type="hidden" name="sub" value="{{ new_sub() }}">
     {% if r.choices %}<div class="acts picks" role="group" aria-label="Answer with one tap">{% for ch in r.choices %}<button name="action" value="answer" type="submit" data-say="{{ ch }}">{{ ch }}</button>{% endfor %}</div>{% endif %}
+    {% if r.choices %}<details class="else"><summary>Something else</summary>{% endif %}
     <textarea name="text" rows="2" placeholder="{{ 'Or say it in your words' if r.choices else 'Your answer, in your words' }}" aria-label="Answer for {{ r.id }}"></textarea>
     <ul class="given" hidden></ul>
     <div class="acts">
@@ -20,6 +21,7 @@
       {% if not standby %}{% include "_give.html" %}{% endif %}{# the standby console keeps words until the server is back; it takes no files #}
     </div>
     <p class="does">Sending starts work on your answer. Closing needs no words. A note changes nothing.</p>
+    {% if r.choices %}</details>{% endif %}
     <p class="result" role="status" hidden></p>
     <p class="open"><a href="/ticket/{{ r.id }}">Open {{ r.id }} in full</a></p>
   </form>
