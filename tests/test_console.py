@@ -10750,13 +10750,17 @@ def test_fixed_answers_an_agent_gives_are_buttons_and_one_tap_answers(site):
     page = client.get("/waiting").text
     tap = page[page.index('<details class="lane tap" open>'):]
     tap = tap[:tap.index("</details>\n</details>") + 10] if "</details>\n</details>" in tap else tap[:6000]
-    assert 'data-ticket="T-7721"' in tap and 'data-say="Do it myself">Do it myself</button>' in tap
-    assert 'data-say="Use the agency">Use the agency</button>' in tap and "Or say it in your words" in tap
-    assert 'data-say="Use the agency"' in client.get("/ticket/T-7721").text
+    assert 'data-ticket="T-7721"' in tap and '<button name="choice" value="Do it myself" type="submit">Do it myself</button>' in tap
+    assert '<button name="choice" value="Use the agency" type="submit">Use the agency</button>' in tap and "Or say it in your words" in tap
+    assert 'name="choice" value="Use the agency"' in client.get("/ticket/T-7721").text
+    # the button itself carries the answer, so a tap answers with the page's script off; an answer that is not one of
+    # the ticket's own is refused (a review of 1.0.1: the answer was copied in by the script alone)
+    assert client.post("/ticket/T-7721/answer", data={"choice": "Something not offered", "seen": seen},
+                       headers={"X-Requested-With": "fetch"}).status_code == 409
     from sutradhar_agent import settings
     settings.change("answer_starts_work", "no")           # this installation of the tests has no agent to send it to
     try:
-        r = client.post("/ticket/T-7721/answer", data={"action": "answer", "text": "Use the agency", "seen": seen},
+        r = client.post("/ticket/T-7721/answer", data={"choice": "Use the agency", "text": "", "seen": seen},
                         headers={"X-Requested-With": "fetch"})
     finally:
         settings.change("answer_starts_work", None)
@@ -10770,7 +10774,7 @@ def test_fixed_answers_an_agent_gives_are_buttons_and_one_tap_answers(site):
         assert last["note"] == "Use the agency" and last["via"] == "answer"
         store.append(c, console.S.owner, "T-7721", "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
                                                                         "note": "made for a test"})
-    assert 'data-say=' not in client.get("/ticket/T-7721").text
+    assert 'name="choice"' not in client.get("/ticket/T-7721").text
 
 
 def test_his_words_on_finished_work_open_a_new_ticket_and_the_old_one_stays_closed(site):
@@ -10822,8 +10826,8 @@ def test_a_ticket_that_names_its_commit_closes_itself_when_that_commit_runs_ever
     """15 Dec 2026: twenty tickets of finished work stood open because nothing closes a ticket when its release goes
     out, and four releases waited on the owner's list for a look. A ticket that names the commit it is finished at
     is closed by the console when that commit runs on the console and on every runner. Not while one machine runs
-    something else, not with a stage still open, and not past a review that says fix first, unless the owner has
-    named that commit as trusted: his word for it is the closing evidence."""
+    something else, not with a stage still open, and not past a review that says fix first: naming a commit as trusted
+    starts reviews from it and clears none (docs/REVIEW.md), whatever the evidence says."""
     client, console, remote, _ = site
     from sutradhar_agent import settings
     sha, other = "ab12" * 10, "cd34" * 10
@@ -10853,16 +10857,21 @@ def test_a_ticket_that_names_its_commit_closes_itself_when_that_commit_runs_ever
             assert last["writer"] == console.S.console.name and "Closed by itself" in last["note"]
             assert console.close_what_runs_everywhere(c) == []
             assert console.review_blocks_closing(c, "T-7745", [f"commit {sha} runs"]) != ""
-        settings.change("review_baselines", sha)                             # the owner names the commit he trusts
+        # A commit he has named as trusted clears no review, whatever the evidence says (a review of 1.0.1: a first
+        # form let twelve characters of a trusted commit anywhere in the evidence clear the review).
+        for named in (other, sha, f"{sha}, {other}"):
+            settings.change("review_baselines", named)
+            with console.S.pool.connection() as c:
+                for said in ([f"commit {sha} runs"], [f"commit {other[:12]}"], [f"commit {sha} runs", f"base {other[:12]}"]):
+                    assert console.review_blocks_closing(c, "T-7745", said) != "", (named, said)
+                assert console.close_what_runs_everywhere(c) == []
         with console.S.pool.connection() as c:
-            assert console.review_blocks_closing(c, "T-7745", [f"commit {sha} runs"]) == ""
-            assert console.review_blocks_closing(c, "T-7745", [f"commit {other} runs"]) != ""    # only for the commit he named
-            assert console.close_what_runs_everywhere(c) == ["T-7745"]
             assert console.sweep(c, 0)["closed"] == []                       # the sweep runs it once a minute
+            assert c.execute("select status from tickets where id = 'T-7745'").fetchone()["status"] == "open"
     finally:
         settings.change("review_baselines", None)
         with console.S.pool.connection() as c:
-            for tid in ("T-7742", "T-7743", "T-7744"):
+            for tid in ("T-7742", "T-7743", "T-7744", "T-7745"):
                 store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"], "stages": []},
                                                                            "note": "made for a test"})
     assert "Release row T-7741" in client.get("/finished").text

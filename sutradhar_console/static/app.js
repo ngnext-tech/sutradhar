@@ -475,7 +475,9 @@
     var given = giverOf(form);
     form.addEventListener("submit", function (ev) {
       ev.preventDefault();
-      var action = ev.submitter ? ev.submitter.value : "answer";
+      // a fixed answer the agent offered is a button named "choice": its value is the answer, and it is an answer
+      var picked = ev.submitter && ev.submitter.name === "choice" ? ev.submitter.value : "";
+      var action = picked ? "answer" : ev.submitter ? ev.submitter.value : "answer";
       var card = form.closest(".card"), out = form.querySelector(".result"), text = form.elements.text;
       if (given.busy()) { out.hidden = false; out.classList.add("bad"); out.textContent = "A file is still being sent. Wait for it, then press again."; return; }
       if (given.failed()) { out.hidden = false; out.classList.add("bad"); out.textContent = "A file was not sent. Take it off (the cross on it), then press again; give it again if you want it sent."; return; }
@@ -484,16 +486,15 @@
       // One id per submission, kept until it is saved: pressing again after a lost response sends the same one, and
       // the server then starts nothing new, even when the work the first one started has ended.
       // a fixed answer the agent offered is sent as his words, with anything he typed under it (1.0.1)
-      var say = ev.submitter && ev.submitter.dataset ? ev.submitter.dataset.say || "" : "", typed = withFiles(text.value, given);
-      var words_now = say ? (typed ? say + "\n\n" + typed : say) : typed;
-      if (!form.dataset.sub || form.dataset.subText !== action + "\n" + words_now) {
+      var typed = withFiles(text.value, given), words_now = typed;
+      if (!form.dataset.sub || form.dataset.subText !== action + "\n" + picked + "\n" + words_now) {
         form.dataset.sub = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
           : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
-        form.dataset.subText = action + "\n" + words_now;
+        form.dataset.subText = action + "\n" + picked + "\n" + words_now;
       }
       // seen: the ticket as this page showed it; an Answer to a question changed since is refused, and he reloads.
       post(form.getAttribute("action"), { action: action, text: words_now, sub: form.dataset.sub,
-                                          seen: form.dataset.seen || "" }).then(function (j) {
+                                          seen: form.dataset.seen || "", choice: picked }).then(function (j) {
         delete form.dataset.sub; delete form.dataset.subText;
         given.clear();
         out.hidden = false; out.classList.remove("bad");

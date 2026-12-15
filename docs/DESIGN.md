@@ -104,7 +104,7 @@ Any intake step has to handle these, because they are normal, not errors:
 | An agent asked who a client was, or started in the wrong folder | The owner writes a card for each client and project; work that names one is told the card and starts in its folder (`docs/SUBJECTS.md`) |
 | Work an agent held could not be seen, and every ticket's page said it waited on the owner | Three views hold every ticket: what is his to answer, what the agents hold (stuck first, by area), what is finished (what he asked for first); a ticket's page leads back to the place it is in and opens with what matters there (`docs/CONSOLE.md`) |
 | A tap that closes a ticket asked for words first, and no button said what it would do | A control is named by its result; closing needs no words, and the record says which button it was (`docs/CONSOLE.md`) |
-| Finished work left its ticket open, and a release that was out waited on the owner for a look | A ticket that names the commit it is finished at is closed by the console when that commit runs everywhere; a commit the owner named as trusted is closing evidence; finished work is read, and his word on it opens a new ticket (`docs/CONSOLE.md`) |
+| Finished work left its ticket open, and a release that was out waited on the owner for a look | A ticket that names the commit it is finished at is closed by the console when that commit runs everywhere, unless a review stands in the way; finished work is never put in his hands, is read, and his word on it opens a new ticket (`docs/CONSOLE.md`) |
 | An answer of the owner's sat for days with no work started on it | Work an agent holds whose last word is his, and that has not moved, is shown as stuck with one tap that sends his words on (`docs/CONSOLE.md`). Not built: it going to the chief by itself, and coming back to him within a day |
 | A question with two possible answers gave him an empty box | An agent gives its fixed answers with the ticket and each is a button (`docs/CONSOLE.md`) |
 
@@ -175,5 +175,6 @@ Why a wiki was ruled out as the ledger: where every agent and script writes thro
 - Decided 2026-12-03: the owner's view of what waits on him ("Waiting on you") is a screen of the console (`docs/ARCHITECTURE.md`).
 - Which routines carried over from an earlier system become pure scripts, script-plus-model-on-exception, or model-every-time.
 - Work is called stuck after `stuck_after_days` without movement (5; `docs/SETTINGS.md`), one number for every area. Whether an area should have its own is open.
+- When the owner ships a commit on his own word past a review that said fix first, should naming that commit also close its ticket? Today it does not: a named commit starts reviews and clears none, and the ticket stays with the agents.
 - More than one subscription of the same maker for one owner: allowed by that maker's terms, or not? Nothing is built until it is read.
 - The open questions about the system's shape (a sandbox for unattended runs, more than two machines, a copy off site) are kept in `docs/state/NOW.md`.

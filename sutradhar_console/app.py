@@ -436,7 +436,7 @@ def owner(request: Request) -> str:
 
 def page(request: Request, name: str, **ctx) -> HTMLResponse:
     with S.pool.connection() as c:
-        n = c.execute("select (select count(*) from tickets where status = 'waiting-owner' and (coalesce(fields->>'later_until', '') = '' or fields->>'later_until' <= to_char(current_date, 'YYYY-MM-DD'))) + "
+        n = c.execute("select (select count(*) from tickets where status = 'waiting-owner' and " + not_later() + ") + "
                       "(select count(*) from approvals where state = 'pending') as n").fetchone()["n"]
         held = limits_now(c)
         side = sidebar(c)
@@ -566,7 +566,16 @@ def due_words(day: dt.date | None, today: dt.date) -> tuple[str, bool, bool]:
 
 
 # A ticket he put off with "Later" is not on his list, and not in its count, until its day has come (1.0.1).
-NOT_LATER = "(coalesce(fields->>'later_until', '') = '' or fields->>'later_until' <= to_char(current_date, 'YYYY-MM-DD'))"
+def today_iso() -> str:
+    """Today in the installation's time zone (`timezone` in the settings): the one clock a day is read by."""
+    return dt.datetime.now(routines.zone()).date().isoformat()
+
+
+def not_later() -> str:
+    """SQL that is true of a ticket not put off, or whose day has come, by the installation's own day. Until a
+    review of 1.0.1 the day was written by the console's clock and read by the database's and by the settings', three
+    clocks that can differ for hours around midnight."""
+    return "(coalesce(fields->>'later_until', '') = '' or fields->>'later_until' <= '" + today_iso() + "')"
 
 
 def choices_of(v) -> list[str]:
@@ -824,7 +833,7 @@ def steps_left(c: psycopg.Connection, agents: dict | None = None) -> int:
 def side_counts(_: str = Depends(owner)):
     """The sidebar's counts as they are now, so an open page follows them without a reload."""
     with S.pool.connection() as c:
-        n = c.execute("select (select count(*) from tickets where status = 'waiting-owner' and (coalesce(fields->>'later_until', '') = '' or fields->>'later_until' <= to_char(current_date, 'YYYY-MM-DD'))) + "
+        n = c.execute("select (select count(*) from tickets where status = 'waiting-owner' and " + not_later() + ") + "
                       "(select count(*) from approvals where state = 'pending') as n").fetchone()["n"]
         side = sidebar(c)
     return {"waiting": n, "agents": {name: {"waits": r["waits"], "busy": r["busy"], "state": r["state"]}
@@ -1043,7 +1052,7 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
         if stale:
             raise HTTPException(409, stale)
     try:
-        kind, payload = decisions.owner_change(t["fields"], action, text, later_days=settings.get("later_days"))
+        kind, payload = decisions.owner_change(t["fields"], action, text, today=today_iso(), later_days=settings.get("later_days"))
     except ValueError as err:
         raise HTTPException(400, str(err))
     if payload.get("set") is not None and (t["fields"].get("proposal") or {}):
@@ -1932,10 +1941,23 @@ def repeated_answer(c: psycopg.Connection, tid: str, text: str) -> tuple[dict, d
 
 
 @app.post("/ticket/{tid}/answer")
-def answer(request: Request, tid: str, action: str = Form(...), text: str = Form(""), sub: str = Form(""),
-           seen: str = Form(""), _: str = Depends(owner)):
+def answer(request: Request, tid: str, action: str = Form(""), text: str = Form(""), sub: str = Form(""),
+           seen: str = Form(""), choice: str = Form(""), _: str = Depends(owner)):
     sent = {}
+    if choice.strip():
+        # One of the fixed answers an agent gave (1.0.1): the button itself carries it, so the tap answers with or
+        # without the page's script. It is his answer, with anything he typed under it. Only an answer offered on
+        # the ticket is taken: the form's word for it is checked against the ticket's own choices below.
+        action = "answer"
+    if not action:
+        raise HTTPException(400, "nothing was chosen")
     with S.pool.connection() as c:      # his answer and the work it starts are stored together, or neither is
+        if choice.strip():
+            offered = c.execute("select fields->'choices' as ch, status from tickets where id = %s", (tid,)).fetchone()
+            said = " ".join(choice.split())
+            if not offered or offered["status"] != "waiting-owner" or said not in choices_of(offered["ch"]):
+                raise HTTPException(409, f"That answer is not offered on {tid} any more. Reload the page.")
+            text = said + ("\n\n" + text.strip() if text.strip() and text.strip() != said else "")
         try:
             if SUBMISSION.fullmatch(sub or ""):
                 # the same submission is the same action and words: the same form sent with other words is new
@@ -3979,13 +4001,6 @@ def fix_check_since(c: psycopg.Connection, tid: str, base: str) -> str:
 def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None = None) -> str:
     """Why an agent may not close this ticket because of its review; "" if nothing stands in the way. A review of
     documents only never clears an earlier verdict. "Ship" holds for the commit it reviewed: the closing names it."""
-    # The owner's own word for a commit is the closing evidence (1.0.1): when the closing names a commit he has set as
-    # trusted in the settings (review_baselines), no review stands in its way. He shipped on that word; until this the
-    # ticket of such a release could be closed by nobody but him, and waited on his list for it.
-    trusted = [b for b in re.findall(r"[0-9a-f]{40}", str(settings.get("review_baselines")).lower())]
-    said = {m.lower() for e in (evidence or []) for m in COMMIT.findall(str(e)) if len(m) >= 12}
-    if any(b.startswith(n) for n in said for b in trusted):
-        return ""
     # Any review still waiting or running blocks, whatever was asked after it; of the finished ones, the one that
     # finished last stands (found by the product's own review of 0.9.78: a ship asked later but finished first
     # cleared a fix first that came in after it).
@@ -4026,7 +4041,10 @@ def close_what_runs_everywhere(c) -> list[str]:
     when that commit runs on the console and on every runner (1.0.1). Nobody has to remember to close it, and it never
     waits on the owner for a look: finished work is read, and his word on it opens a new ticket. Not closed here: a
     ticket with a stage still open, and one whose review stands in the way of a closing (an agent's closing would be
-    refused for the same reason). Returns the tickets it closed."""
+    refused for the same reason: the rule of docs/REVIEW.md is not loosened here. A first form let a commit the owner
+    named as trusted clear a review; it broke the rule that a named commit starts reviews and clears nothing, which
+    the suite holds, and was taken out). Such a ticket stays with the agents, in sight on the Work page, until a
+    review says ship or the owner closes it. Returns the tickets it closed."""
     live = (about.commit() or "").lower()
     names = runner_names()
     same = lambda x: len(x) >= 12 and (live.startswith(x) or x.startswith(live))
@@ -6051,7 +6069,7 @@ def api_now(ctx=Depends(signed)):
                           "and not (state = 'limited' and coalesce(until, now()) <= now()) order by runner, cli, model").fetchall()
         approvals = c.execute("select id, requested_by, summary from approvals where state = 'pending' "
                               "order by requested_at").fetchall()
-        waiting = c.execute("select count(*) as n from tickets where status = 'waiting-owner' and " + NOT_LATER).fetchone()["n"]
+        waiting = c.execute("select count(*) as n from tickets where status = 'waiting-owner' and " + not_later()).fetchone()["n"]
         recent = c.execute("select id, title from tickets where status = 'waiting-owner' and updated_at > now() - "
                            "interval '7 days' order by updated_at desc limit 25").fetchall()
         recent_total = c.execute("select count(*) as n from tickets where status = 'waiting-owner' and updated_at > now() - "
