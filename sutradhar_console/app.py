@@ -2008,19 +2008,21 @@ def work(request: Request, _: str = Depends(owner)):
             "from tickets t where t.status in ('open', 'waiting-outside') order by t.updated_at").fetchall()
     now = dt.datetime.now(dt.timezone.utc)
     today = dt.datetime.now(routines.zone()).date()
+    agents = set(profiles.all_profiles())
     areas: dict[str, list] = {}
     for r in rows:
         quiet = (now - r["updated_at"]).days
         r["stuck"] = quiet >= days
         when = ago_words(r["updated_at"].astimezone(routines.zone()).date(), today)
-        who = "You" if r["last_writer"] == S.owner.name else str(r["last_writer"] or "").capitalize()
+        # an agent is named; a machine's own writer (the console, a runner) is not a "who"
+        who = "You" if r["last_writer"] == S.owner.name else str(r["last_writer"]).capitalize() if r["last_writer"] in agents else ""
         if r["status"] == "waiting-outside":
             r["stuck"] = False
             r["why"] = "Waiting on " + (" ".join(str(r["waiting_on"] or "someone else").split())[:120]) + f". Last moved {when}."
         elif r["stuck"] and r["last_writer"] == S.owner.name:
             r["why"] = f"Stuck. You wrote on it {when} and nobody has picked it up."
         elif r["stuck"]:
-            r["why"] = f"Stuck: nothing has moved for {quiet} days. {who} touched it last."
+            r["why"] = f"Stuck: nothing has moved for {quiet} days." + (f" {who} touched it last." if who else "")
         else:
             r["why"] = f"{who} moved it {when}." if who else f"Moved {when}."
         r["title"] = str(r["title"] or r["id"])

@@ -11,7 +11,8 @@
 {% if not total %}<p class="empty">Your agents hold nothing just now.</p>{% else %}
 <p class="hint">What your agents hold, by area. Stuck means nothing has moved for {{ days }} day{{ "s" if days != 1 }} or more.</p>
 {% for lane, rows, stuck in areas %}
-<details class="lane"{% if stuck %} open{% endif %}>
+{# a short list is shown whole; a long one opens only the areas that hold something stuck #}
+<details class="lane"{% if stuck or total <= 12 %} open{% endif %}>
   <summary><h2>{{ lane | capitalize or "Other" }}</h2><b class="lcount">{{ rows | length }}</b>{% if stuck %}<span class="chip warm">{{ stuck }} stuck</span>{% endif %}</summary>
   {% for r in rows %}
   <a class="card wk{{ ' stuck' if r.stuck }}" href="/ticket/{{ r.id }}">

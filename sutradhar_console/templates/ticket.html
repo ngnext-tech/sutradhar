@@ -30,6 +30,8 @@
       <button name="action" value="note" type="submit" class="quiet">Note only</button>
       {% include "_give.html" %}
     </div>
+    {% if t.status == "waiting-owner" %}<p class="does">Sending starts work on your answer. Closing needs no words.</p>
+    {% elif t.status not in ("done", "dropped") %}<p class="does">Closing needs no words. A note changes nothing.</p>{% endif %}
     <p class="result" role="status" hidden></p>
   </form>
 </article>

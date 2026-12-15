@@ -1,0 +1,170 @@
+# Copyright 2026 NG-NeXT Tech Private Limited
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""The console's pages driven in a real browser. Every review from 0.9.90 on found that no test ran the page's
+script: a line of it could be taken out and the suite still passed. These tests press what a person presses.
+
+They need the `playwright` package and its Chromium (`requirements-dev.txt`; `python -m playwright install chromium`).
+Where either is missing the tests are skipped, and they say so."""
+import os
+import secrets
+import socket
+import threading
+import time
+
+import pytest
+
+sync_api = pytest.importorskip("playwright.sync_api", reason="the browser tests need the playwright package")
+
+from sutradhar_db import signing, store   # noqa: E402
+
+FIELDS = {"status": "waiting-owner", "lane": "web", "asked": "2026-12-03", "source": "test", "ask": "A question",
+          "done_means": "It is answered", "next_step": "The owner says which", "waiting_on": "owner", "due": "", "evidence": []}
+PASSWORD = "a long password"
+ROWS = (("T-8001", "web", "waiting-owner", "Choose the paper for the brochure"),
+        ("T-8002", "web", "waiting-owner", "Name the launch day"),
+        ("T-8003", "money", "waiting-owner", "Approve the quarter's budget"),
+        ("T-8004", "ops", "open", "Renew the storage plan"))
+
+
+@pytest.fixture(scope="module")
+def live(tmp_path_factory):
+    """A console that listens on this machine, with its own database, an owner who has signed up and a few tickets."""
+    import httpx
+    import uvicorn
+    tag = secrets.token_hex(4)
+    db = f"sutradhar_test_{tag}"
+    root = tmp_path_factory.mktemp("browser")
+    (root / "data" / "agents").mkdir(parents=True)
+    (root / "data" / "agents" / "helper.md").write_text(
+        '---\nname: helper\ntitle: "A test agent"\ncli: claude\nrunner: runner-t\n---\nYou help.\n', encoding="utf-8")
+    os.environ.update(NG_NEXT_SUTRADHAR_KEYS=str(root / "keys"), NG_NEXT_SUTRADHAR_CONF=str(root / "conf"),
+                      NG_NEXT_SUTRADHAR_DATA=str(root / "data"), NG_NEXT_SUTRADHAR_DB=db, NG_NEXT_SUTRADHAR_MEMORY="0")
+    store.init_db(db)
+    store.migrate(db)
+    signing.db_role = lambda name: f"sut_t{tag}_" + name.replace("-", "_")
+    made = []
+    for name, kind, relay in (("console", "script", True), ("owner", "owner", False)):
+        w = signing.create_writer(name)
+        store.register_writer(db, w.name, w.key_id, w.public_bytes, kind, w.role, w.password, True, relay)
+        made.append(w)
+    helper = signing.create_writer("helper", with_login=False)
+    store.register_writer(db, helper.name, helper.key_id, helper.public_bytes, "agent")
+    from sutradhar_console import app as console
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    server = uvicorn.Server(uvicorn.Config(console.app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(200):
+        if server.started:
+            break
+        time.sleep(0.05)
+    assert server.started, "the console did not start"
+    base = f"http://127.0.0.1:{port}"
+    with console.S.pool.connection() as c:
+        for tid, lane, status, title in ROWS:
+            store.append(c, made[1], tid, "ticket.created",
+                         {"fields": {**FIELDS, "id": tid, "lane": lane, "status": status, "title": title,
+                                     "waiting_on": "owner" if status == "waiting-owner" else ""}})
+    code = (root / "conf" / "console-setup-code").read_text().strip()
+    assert httpx.post(base + "/setup", data={"code": code, "password": PASSWORD}).status_code in (200, 303)
+    yield base, console
+    server.should_exit = True
+    thread.join(15)
+    store.admin_psql(f'drop database "{db}" with (force)', "postgres")
+    for w in made:
+        store.admin_psql(f'drop role "{w.role}"', "postgres")
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_api.sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except Exception as e:                                   # the package is here and its browser is not
+            pytest.skip(f"no Chromium for playwright on this machine: {str(e).splitlines()[0]}")
+        yield b
+        b.close()
+
+
+@pytest.fixture()
+def page(live, browser):
+    base, _ = live
+    ctx = browser.new_context(viewport={"width": 390, "height": 844}, base_url=base)
+    pg = ctx.new_page()
+    pg.goto("/login")
+    pg.fill("input[type=password]", PASSWORD)
+    pg.press("input[type=password]", "Enter")
+    pg.wait_for_url("**/waiting")
+    yield pg
+    ctx.close()
+
+
+def status_of(console, tid):
+    with console.S.pool.connection() as c:
+        return c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"]
+
+
+def no_sideways_scroll(pg):
+    return pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def test_sending_needs_words_and_a_close_needs_one_tap(live, page):
+    """What the owner met on 15 Dec 2026: a tap on "Already done" answered "Say something first". An answer is his
+    words, so an empty one is refused and nothing changes; a close is one tap, the row says what became of it and
+    how many are left, and the counts at the top and in the sidebar go down by one."""
+    _, console = live
+    left = int(page.inner_text("#left"))
+    row = page.locator('details.wrow[data-ticket="T-8001"]')
+    page.locator("details.lane", has=row).evaluate("d => { d.open = true; }")
+    row.locator("summary").click()
+    row.get_by_role("button", name="Send answer").click()
+    result = row.locator(".result")
+    result.wait_for(state="visible")
+    assert "Say something first" in result.inner_text()
+    assert int(page.inner_text("#left")) == left and status_of(console, "T-8001") == "waiting-owner"
+    row.get_by_role("button", name="Done, close it").click()
+    page.wait_for_function("(n) => parseInt(document.getElementById('left').textContent, 10) === n", arg=left - 1)
+    said = result.inner_text()
+    assert "Closed as done." in said and f"{left - 1} left for you." in said
+    assert status_of(console, "T-8001") == "done"
+    assert not row.get_by_role("button", name="Done, close it").is_visible()       # a row that was answered offers nothing more
+
+
+def test_the_find_box_shows_the_one_row_and_opens_its_group(live, page):
+    """The marks and the sort are gone (0.9.99); the find box is how one item is reached among many. It takes a word
+    or a ticket's number, opens the group the row is in, and hides the groups that hold no match."""
+    budget = page.locator('details.wrow[data-ticket="T-8003"]')
+    other = page.locator('details.wrow[data-ticket="T-8002"]')
+    page.fill("#filter", "budget")
+    budget.wait_for(state="visible")
+    assert not other.is_visible() and "Showing 1 of" in page.inner_text("#wshown")
+    page.fill("#filter", "8002")
+    other.wait_for(state="visible")
+    assert not budget.is_visible()
+    page.fill("#filter", "no such words here")
+    page.locator("#wnone").wait_for(state="visible")
+    page.get_by_role("button", name="Show everything").click()
+    page.wait_for_function("document.getElementById('wshown').hidden")
+    assert no_sideways_scroll(page)
+
+
+def test_a_ticket_leads_back_to_the_place_it_is_in(live, page):
+    """15 Dec 2026: every ticket's page read "Waiting on you" at the top. A ticket an agent holds is reached from
+    the Work page, opens with where it stands, and leads back to Work."""
+    page.get_by_role("link", name="Work").first.click()
+    page.wait_for_url("**/work")
+    assert no_sideways_scroll(page)
+    page.get_by_role("link", name="Renew the storage plan").click()
+    page.wait_for_url("**/ticket/T-8004")
+    assert "Where it stands" in page.inner_text("main") and no_sideways_scroll(page)
+    assert page.locator('button[value="answer"]').count() == 0
+    page.locator(".crumb a").click()
+    page.wait_for_url("**/work")
+    page.get_by_role("link", name="Finished").click()
+    page.wait_for_url("**/finished")
+    assert "Choose the paper for the brochure" in page.inner_text("main") or "Finished" in page.inner_text("h1")
+    assert no_sideways_scroll(page)
