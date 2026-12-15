@@ -655,49 +655,37 @@ SCRIPT_SHELLS = ("bash", "sh", "zsh", "dash", "ksh")
 SCRIPT_NAME = re.compile(r"\.(?:sh|bash|zsh|ksh)$", re.I)
 SHEBANG = re.compile(r"#!\s*\S*?(?:env\s+)?(?:\S*/)?(?:bash|sh|zsh|dash|ksh)\b")
 STDIN_FILE = re.compile(r"(?<![<0-9&])<\s*(?![<(&])(\"[^\"]+\"|'[^']+'|[^\s;&|<>()]+)")
-SENDS = re.compile(r"(?:^|[;&|(\n]\s*)(?:sudo\s+)?(?:[^\s;&|()]*[\\/])?(?:scp|rsync)(?:\.exe)?\s+([^;&|\n]+)")
+COPIES = re.compile(r"(?<![\w.-])(?:scp|rsync|sftp)(?:\.exe)?(?![\w-])")
+NAMED = re.compile(r"\"([^\"\n]*)\"|'([^'\n]*)'|([^\s;&|<>()'\"`]+)")
+KEYLIKE = re.compile(r"id_(?:rsa|ed25519|ecdsa|dsa)|\.(?:pem|key|p12|pfx|env|ppk|kdbx)\b|secret|token|passw|credential", re.I)
 _CWD = contextvars.ContextVar("gate_cwd", default=())            # the folders a relative script name is tried in
-_SENT = contextvars.ContextVar("gate_sent", default={})         # file name there -> the local files this command copies away
+_SENT = contextvars.ContextVar("gate_sent", default=())         # the local files a command that copies to another machine names
 _READ = contextvars.ContextVar("gate_read", default=None)       # (the word as written, the text) of each script read
 _OPEN = contextvars.ContextVar("gate_open", default=True)       # False: no script file is opened (the command alone is read)
 
 
-def _sent_files(cmd: str) -> dict:
-    """The local files this command copies to another machine, by the name each has there: `scp x.sh host:/tmp/ &&
-    ssh host 'bash /tmp/x.sh'` runs x.sh there, and its text is here to be read. A file copied under another name
-    (`scp x.sh host:/tmp/run.sh`) is kept under both names, and two files that get one name are both kept: whichever
-    runs there, every file it can be is read (a review of 0.9.98: only the file's own name was kept, and the later
-    of two took the earlier one's place)."""
-    out: dict[str, list[str]] = {}
-
-    def here(w: str) -> bool:
-        return ":" not in w or bool(re.match(r"[A-Za-z]:[\\/]", w))
-    for m in SENDS.finditer(cmd):
-        try:
-            tokens = shlex.split(m.group(1))
-        except ValueError:
-            continue
-        # A redirection is no word of the copy: `scp x.sh host:/tmp/x.sh 2>/dev/null` (the fix-check of 0.9.98: the
-        # word after the destination was taken for the destination, it was a local one, and nothing was kept)
-        words, k = [], 0
-        while k < len(tokens):
-            t = tokens[k]
-            if re.match(r"\d*[<>]", t) or t in ("&>", "&>>"):
-                k += 1 if t.lstrip("0123456789<>&") else 2      # `2>/dev/null` is one word, `>` `file` are two
+def _sent_files(cmd: str) -> list[str]:
+    """The local files a command names, when it copies files to another machine: `scp`, `rsync` or `sftp` stands in it
+    anywhere. `scp x.sh host:/tmp/run.sh && ssh host 'bash /tmp/run.sh'` runs x.sh there, and its text is here to be
+    read. The copy's own words are not taken apart. Three passes of review of 0.9.98 each found a spelling that hid
+    the file from a reading of them: another name at the destination, an option or a redirection after it, a word
+    with a colon in an option, a comment, a launcher in front. Every word of the whole command that can be a local
+    file is kept instead, and whichever script runs there, each file it can be is read. Not kept: a word that names a
+    place on another machine, an option, and a file whose name says it holds a key or a secret (it is no script, and
+    the check has no business reading it)."""
+    if not COPIES.search(cmd):
+        return []
+    out = []
+    for quoted, single, bare in NAMED.findall(cmd):
+        for w in ([bare] if bare else (quoted or single).split()):
+            w = w.strip("'\"")
+            if not w or len(w) > 300 or w.startswith("-") or KEYLIKE.search(w):
                 continue
-            if not t.startswith("-"):
-                words.append(t)
-            k += 1
-        there_at = max((i for i, w in enumerate(words) if not here(w)), default=-1)
-        if there_at < 1:                                        # nothing is sent away, or nothing local is named
-            continue
-        words = words[:there_at + 1]                            # the destination is the last word that names a host
-        there = re.split(r"[\\/:]", words[-1])[-1]              # host:/tmp/run.sh -> run.sh; host:/tmp/ -> ""
-        for w in filter(here, words[:-1]):
-            for name in {re.split(r"[\\/]", w)[-1], there} - {""}:
-                if w not in out.setdefault(name, []):
-                    out[name].append(w)
-    return out
+            if ":" in w and not re.match(r"[A-Za-z]:[\\/]", w):      # host:/path, user@host:path, an address
+                continue
+            if w not in out:
+                out.append(w)
+    return out[:40]
 
 
 def _script_text(word: str) -> str:
@@ -735,8 +723,9 @@ def _script_text(word: str) -> str:
             return text
         return ""
     found = [first(tries, word)]
-    # ... and every local file this command copies away under that name: the path named is a path on the other machine
-    for sent in _SENT.get().get(re.split(r"[\\/]", word)[-1], []):
+    # ... and every local file a command that copies to another machine names: the path a shell is given there is a
+    # path on that machine, and any of them can be the file that lies at it
+    for sent in _SENT.get():
         if sent != word:
             found.append(first([os.path.expanduser(sent)] + [os.path.join(base, sent) for base in _CWD.get()
                                                              if base and not os.path.isabs(sent)], sent))

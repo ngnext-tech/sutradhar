@@ -4929,7 +4929,11 @@ def cards_out(found: list, cards: dict, text: str = "", broken: list | None = No
                     out.setdefault(p.name, "")
     # A card that cannot be read comes first, and when more are out of use than can be named, the last place says how
     # many more: the fix-check of 0.9.98 found the seventh unreadable card left off, and its client's work unwarned.
-    rows = [{"name": n, "as": ""} for n in (broken or ()) if n not in out] + [{"name": n, "as": said} for n, said in out.items()]
+    # (the next pass: put first, they pushed the card a request names off the mark, and a Save of that card before
+    # the work started no longer told it. A card the request names keeps its place; what bears on it without being
+    # named follows; the unreadable ones last, and the count says how many are not named here.)
+    rows = sorted(({"name": n, "as": said} for n, said in out.items()), key=lambda r: not r["as"]) \
+        + [{"name": n, "as": ""} for n in (broken or ()) if n not in out]
     if len(rows) > subjects.NAMED_UP_TO:
         more = len(rows) - (subjects.NAMED_UP_TO - 1)
         rows = rows[:subjects.NAMED_UP_TO - 1] + [{"name": f"and {more} more cards (the page Clients and projects lists them)", "as": ""}]

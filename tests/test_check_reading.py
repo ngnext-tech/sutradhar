@@ -367,7 +367,17 @@ def test_a_script_file_a_command_runs_or_sends_is_opened_and_its_lines_are_judge
                 f"scp {bad} db-host:/tmp/{bad} > /tmp/scp-out && ssh db-host 'bash /tmp/{bad}'",
                 f"scp {bad} db-host:/tmp/run.sh 2>/dev/null && ssh db-host 'bash /tmp/run.sh'",
                 f"scp {bad} db-host:/tmp/run.sh >> copy.log 2>&1 ; ssh db-host 'bash /tmp/run.sh'",
-                f"rsync -a {bad} db-host:/tmp/run.sh &> /dev/null ; ssh db-host 'bash /tmp/run.sh'"):
+                f"rsync -a {bad} db-host:/tmp/run.sh &> /dev/null ; ssh db-host 'bash /tmp/run.sh'",
+                # ... and with a word after the destination that holds a colon, a comment, a redirection before the
+                # files, a launcher in front (the next pass: the copy's words are no longer taken apart at all)
+                f"rsync -a {bad} db-host:/tmp/run.sh --chown root:root ; ssh db-host 'bash /tmp/run.sh'",
+                f"rsync -az {bad} db-host:/tmp/run.sh -e 'ssh -o ProxyJump=ops@jump:2222' && ssh -J ops@jump:2222 db-host 'bash /tmp/run.sh'",
+                f"scp {bad} db-host:/tmp/run.sh  # step 1: copy it\nssh db-host 'bash /tmp/run.sh'",
+                f"scp >/dev/null 2>&1 {bad} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                f"nohup scp {bad} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                f"env X=1 scp {bad} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                f"timeout 30 scp {bad} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                f"sftp db-host <<< 'put {bad} /tmp/run.sh' ; ssh db-host 'bash /tmp/run.sh'"):
         assert kind(cmd, cwd=cwd) == "delete.files", cmd
     assert kind(f"scp {good} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'", cwd=cwd) is None
     # two files that get one name there: whichever is run, both are read
@@ -377,6 +387,13 @@ def test_a_script_file_a_command_runs_or_sends_is_opened_and_its_lines_are_judge
     assert kind("scp ./a/twin.sh db-host:/tmp/twin.sh && scp ./b/twin.sh db-host:/opt/twin.sh && ssh db-host 'bash /tmp/twin.sh'",
                 cwd=cwd) == "delete.files"
     assert kind("scp ./b/twin.sh db-host:/opt/twin.sh && ssh db-host 'bash /opt/twin.sh'", cwd=cwd) is None
+    # a copy and a harmless command there: a file that is only copied is not a script that runs
+    assert kind(f"scp {bad} db-host:/tmp/ && ssh db-host 'ls -la /tmp'", cwd=cwd) is None
+    # a key named for the copy is not read: it is no script (and the file is not opened)
+    script(tmp_path, "id_ed25519", "rm -rf /srv/data\n")
+    named = gate._sent_files(f"scp -i id_ed25519 {good} db-host:/tmp/run.sh")
+    assert good in named and "id_ed25519" not in named and not any(":" in w for w in named)
+    assert kind(f"scp -i id_ed25519 {good} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'", cwd=cwd) is None
     # the card says where: the file and the line, since the command alone shows neither
     typ, said, detail = gate.classify("Bash", {"command": f"ssh db-host 'bash -s' < {bad}", "_cwd": cwd})
     assert "cleanup.sh" in said and "rm -rf /var/lib/example/old" in said

@@ -10625,6 +10625,21 @@ def test_a_saved_card_whose_file_no_longer_reads_is_told_to_every_request_as_mis
         pr = console.profiles.all_profiles()["helper"]
         payload = console.name_subjects(c, "send the quote", {}, pr)
         assert any(x["name"] == name for x in payload.get("subjects_out", []))
+    # a card the request names keeps its place ahead of the unreadable ones (the next pass: put first, they pushed
+    # the named card off the mark, and a Save of it before the work started no longer told it to the agent)
+    yard = {**card, "title": "Named example yard", "names": "the example yard", "notes": "I send the quotes myself."}
+    assert client.post("/subjects/save", data=yard).status_code == 303
+    with console.S.pool.connection() as c:
+        yname = next(n for n, s in console.saved_cards(c).items() if s.title == "Named example yard")
+        ypath = subjects.folder() / f"{yname}.md"
+        ypath.write_text(ypath.read_text(encoding="utf-8").replace("I send the quotes myself.", "Send the quotes."), encoding="utf-8")
+        cards = console.saved_cards(c)
+        assert yname not in cards and yname in subjects.all_subjects()          # changed outside the page: readable, not in use
+        rows = console.cards_out([], cards, "send the drawings to the example yard", [f"card-{k}" for k in range(7)])
+        assert rows[0]["name"] == yname and rows[0]["as"] and len(rows) == subjects.NAMED_UP_TO
+        assert rows[-1]["name"].startswith("and 3 more cards")
+    ypath.unlink()
+    store.admin_psql(f"update sutradhar.subject_cards set sha256 = '' where name = '{yname}'", os.environ["NG_NEXT_SUTRADHAR_DB"])
     path.unlink()                                           # gone altogether: missing in the same way
     with console.S.pool.connection() as c:
         assert name in console.broken_cards(c, console.saved_cards(c))
