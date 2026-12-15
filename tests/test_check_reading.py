@@ -432,6 +432,26 @@ def test_a_script_file_a_command_runs_or_sends_is_opened_and_its_lines_are_judge
                 "cd aftercd && scp \"$PWD/gone.sh\" db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
                 "scp {bracewipe,other}.sh db-host:/tmp/ && ssh db-host 'bash /tmp/bracewipe.sh'"):
         assert kind(cmd, cwd=cwd) == "delete.files", cmd
+    # The sixth pass. A copied script run there by its path, under a name that says nothing (the fix before this one
+    # stopped counting it); a range in braces; a second `cd`, which starts from where the first led.
+    script(tmp_path, "runme", "#!/bin/bash\nrm -rf /srv/data\n")
+    for name in ("seq2.sh", "pad02.sh"):
+        script(tmp_path, name, "rm -rf /srv/data\n")
+    (tmp_path / "letters").mkdir()
+    script(tmp_path / "letters", "b.sh", "rm -rf /srv/data\n")
+    (tmp_path / "nest" / "sub").mkdir(parents=True)
+    script(tmp_path / "nest", "only.sh", "echo ok\n")
+    script(tmp_path / "nest" / "sub", "only.sh", "rm -rf /srv/data\n")
+    for cmd in (f"scp {bad} db-host:/tmp/run && ssh db-host 'chmod +x /tmp/run && /tmp/run'",
+                "chmod +x runme && scp runme db-host:/tmp/run && ssh db-host /tmp/run",
+                "scp seq{1..3}.sh db-host:/tmp/ && ssh db-host 'bash /tmp/seq2.sh'",
+                "scp pad{01..03}.sh db-host:/tmp/ && ssh db-host 'bash /tmp/pad02.sh'",
+                "scp letters/{a..c}.sh db-host:/tmp/ && ssh db-host 'bash /tmp/b.sh'",
+                "cd nest && cd sub && scp \"$PWD/only.sh\" db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                "cd nest && cd \"$PWD/sub\" && scp \"$PWD/only.sh\" db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'"):
+        assert kind(cmd, cwd=cwd) == "delete.files", cmd
+    assert gate._braces("seq{1..3}.sh")[1:] == ["seq1.sh", "seq2.sh", "seq3.sh"] and gate._braces("p{01..03}")[1:] == ["p01", "p02", "p03"]
+    assert gate._braces("l/{a..c}.sh")[1:] == ["l/a.sh", "l/b.sh", "l/c.sh"] and gate._braces("plain.sh") == ["plain.sh"]
     # a file that is only copied is not asked about, whichever way the copying program is named (the last pass asked
     # about it when scp was named by its path: looking at that program's first line counted as a script being run)
     for cmd in (f"/usr/bin/scp {bad} db-host:/tmp/", f"/usr/bin/rsync -a {bad} db-host:/tmp/", f"scp {bad} db-host:/tmp/"):

@@ -710,6 +710,23 @@ def _braces(word: str, most: int = 64) -> list[str]:
     while todo and len(out) < most:
         one = todo.pop(0)
         m = re.search(r"\{([^{}]*,[^{}]*)\}", one)
+        rng = re.search(r"\{(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.-?\d+)?\}", one)
+        if rng and (not m or rng.start() < m.start()):          # {1..3}, {01..03}, {a..c}: each name of the range
+            lo, hi = rng.group(1), rng.group(2)
+            if lo.lstrip("-").isdigit() and hi.lstrip("-").isdigit():
+                width = max(len(lo), len(hi)) if (lo.lstrip("-").startswith("0") and len(lo.lstrip("-")) > 1) or (hi.lstrip("-").startswith("0") and len(hi.lstrip("-")) > 1) else 0
+                a, b = int(lo), int(hi)
+                parts = [str(n).zfill(width) for n in range(min(a, b), max(a, b) + 1)][:most]
+            elif not lo.isdigit() and not hi.isdigit() and len(lo) == 1 and len(hi) == 1:
+                parts = [chr(n) for n in range(min(ord(lo), ord(hi)), max(ord(lo), ord(hi)) + 1)]
+            else:
+                parts = []
+            for part in parts:
+                made = one[:rng.start()] + part + one[rng.end():]
+                if made not in out and len(out) < most * 4:
+                    out.append(made)
+                    todo.append(made)
+            continue
         if not m:
             continue
         for part in m.group(1).split(","):
@@ -831,14 +848,22 @@ def _script_word(prog: str, args: list[str], written: str) -> str:
         return ""
     if prog in ("source", "."):
         return next((a for a in args if not re.match(r"\d*[<>]", a)), "")
-    try:
-        first = next((t for t in shlex.split(written, posix=True)
-                      if re.split(r"[\\/]", t)[-1].lower().removesuffix(".exe") == prog and re.search(r"[\\/]", t)), "")
-    except ValueError:
-        return ""
+    first = _by_path(prog, written)
     if first and (SCRIPT_NAME.search(first) or SHEBANG.match(_script_text(first)[:200])):
         return first
     return ""
+
+
+CARRIERS = ("scp", "rsync", "sftp", "ssh")      # the programs that copy or connect: never the script that was copied
+
+
+def _by_path(prog: str, written: str) -> str:
+    """The word a command names its program by, when that is a path (`/tmp/run`, `./x.sh`); "" for a bare name."""
+    try:
+        return next((t for t in shlex.split(written, posix=True)
+                     if re.split(r"[\\/]", t)[-1].lower().removesuffix(".exe") == prog and re.search(r"[\\/]", t)), "")
+    except ValueError:
+        return ""
 
 
 def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -> list[str]:
@@ -940,10 +965,14 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
                 bodies += [_script_text(w) for w in STDIN_FILE.findall(pipe[-1])]
             for text, (prog, args) in zip(pipe, parts):         # bash x.sh, source x.sh, ./x.sh
                 word = _script_word(prog, args, text)
+                # What may be a copied script being run: a file a shell is given, and any program named by a path
+                # (`ssh host /tmp/run` runs what was copied to /tmp/run, whatever it is called there). Not the
+                # programs that do the copying, named by a path or not: a file that is only copied is not run.
+                ran = _RAN.get()
+                for one in (word, "" if prog in CARRIERS else _by_path(prog, text)):
+                    if one and ran is not None and one not in ran:
+                        ran.append(one)
                 if word:
-                    ran = _RAN.get()
-                    if ran is not None and word not in ran:
-                        ran.append(word)                        # a shell is given this file, read here or not
                     bodies.append(_script_text(word))
             for body in bodies:
                 if body:
@@ -1020,8 +1049,14 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
         # PowerShell or cmd, whose quotes mean other things, and nothing is read from them).
         posix = name == "bash" or (os.name != "nt" and name != "powershell")
         cwd = str(tool_input.get("_cwd") or "")
-        _CWD.set(tuple(dict.fromkeys([cwd] + [os.path.normpath(os.path.join(cwd, os.path.expanduser(f)))
-                                                for f in _cd_folders(cmd, posix)])))
+        # the folders the command stands in, in turn: each `cd` starts from where the one before it led ($PWD in it
+        # is that folder), and, as before, from the folder of the run
+        stands, here = [cwd], cwd
+        for f in _cd_folders(cmd, posix):
+            f = os.path.expanduser(f.replace("${PWD}", here).replace("$PWD", here))
+            here = os.path.normpath(os.path.join(here, f))
+            stands += [here, os.path.normpath(os.path.join(cwd, f))]
+        _CWD.set(tuple(dict.fromkeys(stands)))
         _SENT.set(_sent_files(cmd))
         said = " ".join(cmd.split())[:200]
 
