@@ -674,11 +674,24 @@ def _sent_files(cmd: str) -> dict:
         return ":" not in w or bool(re.match(r"[A-Za-z]:[\\/]", w))
     for m in SENDS.finditer(cmd):
         try:
-            words = [t for t in shlex.split(m.group(1)) if not t.startswith("-")]
+            tokens = shlex.split(m.group(1))
         except ValueError:
             continue
-        if len(words) < 2 or here(words[-1]):                   # nothing is sent away
+        # A redirection is no word of the copy: `scp x.sh host:/tmp/x.sh 2>/dev/null` (the fix-check of 0.9.98: the
+        # word after the destination was taken for the destination, it was a local one, and nothing was kept)
+        words, k = [], 0
+        while k < len(tokens):
+            t = tokens[k]
+            if re.match(r"\d*[<>]", t) or t in ("&>", "&>>"):
+                k += 1 if t.lstrip("0123456789<>&") else 2      # `2>/dev/null` is one word, `>` `file` are two
+                continue
+            if not t.startswith("-"):
+                words.append(t)
+            k += 1
+        there_at = max((i for i, w in enumerate(words) if not here(w)), default=-1)
+        if there_at < 1:                                        # nothing is sent away, or nothing local is named
             continue
+        words = words[:there_at + 1]                            # the destination is the last word that names a host
         there = re.split(r"[\\/:]", words[-1])[-1]              # host:/tmp/run.sh -> run.sh; host:/tmp/ -> ""
         for w in filter(here, words[:-1]):
             for name in {re.split(r"[\\/]", w)[-1], there} - {""}:

@@ -10618,6 +10618,10 @@ def test_a_saved_card_whose_file_no_longer_reads_is_told_to_every_request_as_mis
         assert set(console.broken_cards(c, cards)) == before | {name}
         out = console.cards_out([], cards, "send the quote for something else", console.broken_cards(c, cards))
         assert {"name": name, "as": ""} in out
+        # more unreadable cards than can be named: none is dropped without a word (the fix-check of 0.9.98)
+        many = console.cards_out([], {}, "", [f"card-{k}" for k in range(9)])
+        assert len(many) == subjects.NAMED_UP_TO and [x["name"] for x in many[:-1]] == [f"card-{k}" for k in range(subjects.NAMED_UP_TO - 1)]
+        assert many[-1]["name"].startswith(f"and {9 - (subjects.NAMED_UP_TO - 1)} more cards")
         pr = console.profiles.all_profiles()["helper"]
         payload = console.name_subjects(c, "send the quote", {}, pr)
         assert any(x["name"] == name for x in payload.get("subjects_out", []))

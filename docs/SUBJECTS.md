@@ -55,6 +55,8 @@ A card is named when its title or one of its names stands in the request **as wh
 
 When several of a card's names stand in the request, the longest is the one it is said to be named by. A request is given at most six cards.
 
+**A card he saved whose file is gone or no longer reads as a card** cannot be matched to any words, so nobody can tell which request names it. Each request queued while it is so is told that the card is missing, and takes no folder from the cards, until he saves it again or sets it aside. Such cards are named first; when more cards are out of use than six, the sixth place says how many more there are. Limits: a job queued before the card became unreadable is not told, and work a routine starts is not matched to cards at all, in use or not.
+
 Two cards never answer to the same words. The page refuses to save a card whose title or name already finds another: one request would then name both.
 
 No model takes part. Matching is in `subjects.match`, and its test lists what is and is not a match.

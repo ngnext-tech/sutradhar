@@ -360,7 +360,14 @@ def test_a_script_file_a_command_runs_or_sends_is_opened_and_its_lines_are_judge
     for cmd in (f"scp {bad} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
                 f"rsync -a {bad} db-host:/opt/jobs/nightly.sh ; ssh db-host sh /opt/jobs/nightly.sh",
                 f"/usr/bin/scp {bad} db-host:/tmp/{bad} && ssh db-host 'bash /tmp/{bad}'",
-                f"scp -P 2222 -i ~/.ssh/id {bad} db-host:run2.sh && ssh -p 2222 db-host 'sh run2.sh'"):
+                f"scp -P 2222 -i ~/.ssh/id {bad} db-host:run2.sh && ssh -p 2222 db-host 'sh run2.sh'",
+                # ... and with a redirection after the copy (the fix-check of 0.9.98: the fix for a renamed copy
+                # took the word after the destination for the destination)
+                f"scp {bad} db-host:/tmp/{bad} 2>/dev/null && ssh db-host 'bash /tmp/{bad}'",
+                f"scp {bad} db-host:/tmp/{bad} > /tmp/scp-out && ssh db-host 'bash /tmp/{bad}'",
+                f"scp {bad} db-host:/tmp/run.sh 2>/dev/null && ssh db-host 'bash /tmp/run.sh'",
+                f"scp {bad} db-host:/tmp/run.sh >> copy.log 2>&1 ; ssh db-host 'bash /tmp/run.sh'",
+                f"rsync -a {bad} db-host:/tmp/run.sh &> /dev/null ; ssh db-host 'bash /tmp/run.sh'"):
         assert kind(cmd, cwd=cwd) == "delete.files", cmd
     assert kind(f"scp {good} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'", cwd=cwd) is None
     # two files that get one name there: whichever is run, both are read
