@@ -355,6 +355,21 @@ def test_a_script_file_a_command_runs_or_sends_is_opened_and_its_lines_are_judge
     # a script that runs another script
     script(tmp_path, "outer.sh", f"echo first\nbash {bad}\n")
     assert kind("bash outer.sh", cwd=cwd) == "delete.files"
+    # copied away under another name, by a path to the program, with options that take a value (a review of 0.9.98:
+    # only `scp x host:/tmp/ && ... /tmp/x` was read, the one spelling the test used)
+    for cmd in (f"scp {bad} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                f"rsync -a {bad} db-host:/opt/jobs/nightly.sh ; ssh db-host sh /opt/jobs/nightly.sh",
+                f"/usr/bin/scp {bad} db-host:/tmp/{bad} && ssh db-host 'bash /tmp/{bad}'",
+                f"scp -P 2222 -i ~/.ssh/id {bad} db-host:run2.sh && ssh -p 2222 db-host 'sh run2.sh'"):
+        assert kind(cmd, cwd=cwd) == "delete.files", cmd
+    assert kind(f"scp {good} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'", cwd=cwd) is None
+    # two files that get one name there: whichever is run, both are read
+    for folder, text in (("a", "rm -rf /srv/data\n"), ("b", "echo safe\n")):
+        (tmp_path / folder).mkdir()
+        script(tmp_path / folder, "twin.sh", text)
+    assert kind("scp ./a/twin.sh db-host:/tmp/twin.sh && scp ./b/twin.sh db-host:/opt/twin.sh && ssh db-host 'bash /tmp/twin.sh'",
+                cwd=cwd) == "delete.files"
+    assert kind("scp ./b/twin.sh db-host:/opt/twin.sh && ssh db-host 'bash /opt/twin.sh'", cwd=cwd) is None
     # the card says where: the file and the line, since the command alone shows neither
     typ, said, detail = gate.classify("Bash", {"command": f"ssh db-host 'bash -s' < {bad}", "_cwd": cwd})
     assert "cleanup.sh" in said and "rm -rf /var/lib/example/old" in said

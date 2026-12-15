@@ -655,25 +655,35 @@ SCRIPT_SHELLS = ("bash", "sh", "zsh", "dash", "ksh")
 SCRIPT_NAME = re.compile(r"\.(?:sh|bash|zsh|ksh)$", re.I)
 SHEBANG = re.compile(r"#!\s*\S*?(?:env\s+)?(?:\S*/)?(?:bash|sh|zsh|dash|ksh)\b")
 STDIN_FILE = re.compile(r"(?<![<0-9&])<\s*(?![<(&])(\"[^\"]+\"|'[^']+'|[^\s;&|<>()]+)")
-SENDS = re.compile(r"(?:^|[;&|(\n]\s*)(?:sudo\s+)?(?:scp|rsync)\s+([^;&|\n]+)")
+SENDS = re.compile(r"(?:^|[;&|(\n]\s*)(?:sudo\s+)?(?:[^\s;&|()]*[\\/])?(?:scp|rsync)(?:\.exe)?\s+([^;&|\n]+)")
 _CWD = contextvars.ContextVar("gate_cwd", default=())            # the folders a relative script name is tried in
-_SENT = contextvars.ContextVar("gate_sent", default={})         # file name -> the local file this command copies away
+_SENT = contextvars.ContextVar("gate_sent", default={})         # file name there -> the local files this command copies away
 _READ = contextvars.ContextVar("gate_read", default=None)       # (the word as written, the text) of each script read
 _OPEN = contextvars.ContextVar("gate_open", default=True)       # False: no script file is opened (the command alone is read)
 
 
 def _sent_files(cmd: str) -> dict:
-    """The local files this command copies to another machine, by file name: `scp x.sh host:/tmp/ && ssh host
-    'bash /tmp/x.sh'` runs x.sh there, and its text is here to be read."""
-    out = {}
+    """The local files this command copies to another machine, by the name each has there: `scp x.sh host:/tmp/ &&
+    ssh host 'bash /tmp/x.sh'` runs x.sh there, and its text is here to be read. A file copied under another name
+    (`scp x.sh host:/tmp/run.sh`) is kept under both names, and two files that get one name are both kept: whichever
+    runs there, every file it can be is read (a review of 0.9.98: only the file's own name was kept, and the later
+    of two took the earlier one's place)."""
+    out: dict[str, list[str]] = {}
+
+    def here(w: str) -> bool:
+        return ":" not in w or bool(re.match(r"[A-Za-z]:[\\/]", w))
     for m in SENDS.finditer(cmd):
         try:
             words = [t for t in shlex.split(m.group(1)) if not t.startswith("-")]
         except ValueError:
             continue
-        for w in words[:-1]:
-            if ":" not in w or re.match(r"[A-Za-z]:[\\/]", w):
-                out[re.split(r"[\\/]", w)[-1]] = w
+        if len(words) < 2 or here(words[-1]):                   # nothing is sent away
+            continue
+        there = re.split(r"[\\/:]", words[-1])[-1]              # host:/tmp/run.sh -> run.sh; host:/tmp/ -> ""
+        for w in filter(here, words[:-1]):
+            for name in {re.split(r"[\\/]", w)[-1], there} - {""}:
+                if w not in out.setdefault(name, []):
+                    out[name].append(w)
     return out
 
 
@@ -693,26 +703,31 @@ def _script_text(word: str) -> str:
             tries.append(os.path.join(tempfile.gettempdir(), tries[0][5:]))
     if not os.path.isabs(tries[0]) and not re.match(r"[A-Za-z]:[\\/]", tries[0]):
         tries += [os.path.join(base, tries[0]) for base in _CWD.get() if base]
-    sent = _SENT.get().get(re.split(r"[\\/]", word)[-1])
-    if sent and sent != word:
-        tries.append(sent)
-        tries += [os.path.join(base, sent) for base in _CWD.get() if base and not os.path.isabs(sent)]
-    for path in tries:
-        try:
-            if not os.path.isfile(path):
+
+    def first(paths: list[str], named: str) -> str:
+        for path in paths:
+            try:
+                if not os.path.isfile(path):
+                    continue
+                with open(path, "rb") as f:
+                    data = f.read(SCRIPT_MAX)
+            except OSError:
                 continue
-            with open(path, "rb") as f:
-                data = f.read(SCRIPT_MAX)
-        except OSError:
-            continue
-        if b"\0" in data:
-            return ""
-        text = data.decode("utf-8", "replace").replace("\r\n", "\n")
-        seen = _READ.get()
-        if seen is not None and (word, text) not in seen:
-            seen.append((word, text))
-        return text
-    return ""
+            if b"\0" in data:
+                return ""
+            text = data.decode("utf-8", "replace").replace("\r\n", "\n")
+            seen = _READ.get()
+            if seen is not None and (named, text) not in seen:
+                seen.append((named, text))
+            return text
+        return ""
+    found = [first(tries, word)]
+    # ... and every local file this command copies away under that name: the path named is a path on the other machine
+    for sent in _SENT.get().get(re.split(r"[\\/]", word)[-1], []):
+        if sent != word:
+            found.append(first([os.path.expanduser(sent)] + [os.path.join(base, sent) for base in _CWD.get()
+                                                             if base and not os.path.isabs(sent)], sent))
+    return "\n".join(dict.fromkeys(t for t in found if t))
 
 
 def _script_word(prog: str, args: list[str], written: str) -> str:

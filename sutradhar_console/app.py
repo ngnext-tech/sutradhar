@@ -4901,7 +4901,18 @@ def accept_card(c, s) -> None:
               "set sha256 = excluded.sha256, saved_at = now()", (s.name, subjects.sha_of(s)))
 
 
-def cards_out(found: list, cards: dict, text: str = "") -> list[dict]:
+def broken_cards(c, cards: dict) -> list[str]:
+    """Cards he saved whose file is gone or no longer reads as a card. No word of a request can be matched to such a
+    card, so nobody can tell which request names it: each bears on every request until he saves it again or sets it
+    aside. A review of 0.9.98 found one passed over in silence: a line of three hyphens added to a saved card's notes
+    made the file unreadable, and work for that client went on without its rules and without a word that they were
+    missing."""
+    readable = subjects.all_subjects()
+    return [r["name"] for r in c.execute("select name from subject_cards where sha256 <> '' order by name").fetchall()
+            if r["name"] not in cards and r["name"] not in readable]
+
+
+def cards_out(found: list, cards: dict, text: str = "", broken: list | None = None) -> list[dict]:
     """Cards that bear on a request and are not in use: a file that reads as a card and is not as he saved it (or is
     not there at all) which the text names, which is the client of a card that is named, or which is a project of a
     client that is named. Their rules may hold for the work and cannot be given: the agent is told that much. Each
@@ -4916,6 +4927,8 @@ def cards_out(found: list, cards: dict, text: str = "") -> list[dict]:
             for p in off.values():
                 if p.kind == "project" and p.client == s.name:
                     out.setdefault(p.name, "")
+    for n in broken or ():
+        out.setdefault(n, "")
     return [{"name": n, "as": said} for n, said in out.items()][:subjects.NAMED_UP_TO]
 
 
@@ -4933,7 +4946,7 @@ def name_subjects(c, text: str, payload: dict, pr, ticket: str = "") -> dict:
         print(f"cards: not read for a request ({type(e).__name__}: {e})", flush=True)
         return payload
     try:
-        out = cards_out([s for s, _ in found], cards, text)
+        out = cards_out([s for s, _ in found], cards, text, broken_cards(c, cards))
     except Exception:
         out = []
     if out:                             # said to the agent, never passed over: a card that bears on this is not in use
@@ -5008,7 +5021,7 @@ def subjects_told(c, job: dict) -> dict:
     also = [cards[x["name"]] for x in back if not x.get("as")]
     gone = [x["name"][:60] for x in named + marked_out if x["name"] not in cards]
     # and what bears on it now without being in use: marked so when it was queued (if still so), or so since
-    gone = list(dict.fromkeys(gone + [x["name"] for x in cards_out([s for s, _ in found], cards)]))
+    gone = list(dict.fromkeys(gone + [x["name"] for x in cards_out([s for s, _ in found], cards, "", broken_cards(c, cards))]))
     placed = cards.get(str(p.get("subjects_placed") or ""))
     shown = subjects.with_clients([s for s, _ in found] + ([placed] if placed else []) + also, cards)
     history = {s.name: history_lines(c, s) for s in shown}
@@ -5019,7 +5032,8 @@ def subjects_told(c, job: dict) -> dict:
     if gone:
         text += ("\n\n" if text else "## Who and what this names, from the owner's cards\n\n") + (
             "Not in use, and so not given to you: " + ", ".join(gone) + ". Each is a card that bears on this request (it "
-            "is named in it, or is the client or a project of a card that is) and is not there any more, cannot be read, "
+            "is named in it, or is the client or a project of a card that is) or one whose file cannot be read, so that "
+            "nobody can tell whether this request names it. It is not there any more, cannot be read, "
             "or was written or changed outside the owner's page. Its rules may hold for this work and you do not have "
             "them. Say so at the top of your answer, and until he has said, do nothing that goes out to that client or "
             "commits him. `sut subjects` lists the cards in use.")

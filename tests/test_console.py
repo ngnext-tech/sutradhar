@@ -10594,3 +10594,37 @@ def test_a_file_on_another_machine_is_asked_of_it_and_opens(site, monkeypatch, t
     assert client.post("/file/bring", data={"path": win, "runner": "runner-t"}).status_code in (303, 401, 403)
     assert client.get(where).status_code in (303, 401, 403)
     client.post("/login", data={"password": "a long password"})
+
+
+def test_a_saved_card_whose_file_no_longer_reads_is_told_to_every_request_as_missing(site):
+    """A review of 0.9.98: a line of three hyphens added to a saved card's notes made its file unreadable. The card
+    was then matched to nothing, and work for that client went on without its rules and without a word that they
+    were missing. No words can be matched to a file that cannot be read, so it bears on every request."""
+    client, console, _, root = site
+    owner_signs_in(site)
+    from sutradhar_agent import subjects
+    card = {"name": "", "title": "Broken example house", "kind": "client", "names": "the broken house", "client": "",
+            "folder": "", "runner": "", "agent": "", "notes": "Never name a price."}
+    assert client.post("/subjects/save", data=card).status_code == 303
+    with console.S.pool.connection() as c:
+        cards = console.saved_cards(c)
+        name = next(n for n, s in cards.items() if s.title == "Broken example house")
+        before = set(console.broken_cards(c, cards))           # cards earlier tests saved and then removed by hand
+        assert name not in before
+        path = subjects.folder() / f"{name}.md"
+        path.write_text(path.read_text(encoding="utf-8") + "\n---\nmore\n", encoding="utf-8")
+        cards = console.saved_cards(c)
+        assert name not in cards and name not in subjects.all_subjects()
+        assert set(console.broken_cards(c, cards)) == before | {name}
+        out = console.cards_out([], cards, "send the quote for something else", console.broken_cards(c, cards))
+        assert {"name": name, "as": ""} in out
+        pr = console.profiles.all_profiles()["helper"]
+        payload = console.name_subjects(c, "send the quote", {}, pr)
+        assert any(x["name"] == name for x in payload.get("subjects_out", []))
+    path.unlink()                                           # gone altogether: missing in the same way
+    with console.S.pool.connection() as c:
+        assert name in console.broken_cards(c, console.saved_cards(c))
+    store.admin_psql(f"update sutradhar.subject_cards set sha256 = '' where name = '{name}'", os.environ["NG_NEXT_SUTRADHAR_DB"])
+    with console.S.pool.connection() as c:                  # set aside: it bears on nothing
+        assert name not in console.broken_cards(c, console.saved_cards(c))
+
