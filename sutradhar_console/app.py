@@ -1047,7 +1047,7 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
         if open_stage:
             raise HTTPException(409, f"{tid} is not closed as done: its stage {open_stage} is not done. Close it as not needed instead, "
                                      "or let the stages finish.")
-    if action == "answer" and seen is not None:
+    if action in ("answer", "start") and seen is not None:
         stale = changed_since(c, tid, seen)
         if stale:
             raise HTTPException(409, stale)
@@ -1344,6 +1344,14 @@ ANSWER_ASK = (
     "Read the ticket and its log with `sut ticket {tid}`, then do what his answer says, for this ticket only and "
     "nothing wider. His words are his approval for what they say; the check before commands still holds, and a step "
     "it stops waits for his own tap. Do not ask him what he meant unless his words truly allow two readings.{others}")
+START_ASK = (
+    "The owner tapped Start it now on ticket {tid} ({title}) and added no words. Read the ticket and its log with "
+    "`sut ticket {tid}`, then do its next step, for this ticket only and nothing wider. His tap asks for the work to "
+    "start. It approves nothing the ticket does not already record him as approving: where the next step needs a yes "
+    "of his that the ticket does not hold in his own words, do not act on it; put the ticket to him with one clear "
+    "question (status=waiting-owner, with choices where the answer is one of a few). The check before commands "
+    "still holds, and a step it stops waits for his own tap. When the work is done, close the ticket with evidence."
+    "{others}")
 ANSWER_OTHERS = (" Act only on the answer quoted above: another answer of his on this ticket is being acted on by a job of "
                  "its own now.")
 
@@ -1482,7 +1490,7 @@ def called_work_waits(c: psycopg.Connection, j: dict) -> int:
     return wait if wait > 0 and asked_by(c, j) not in ("owner", "console", "") else 0
 
 
-def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str, go: bool = False) -> dict:
+def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str, go: bool = False, started: bool = False) -> dict:
     """His answer on a ticket is sent on to an agent who acts on it, as one job that carries the ticket; the ticket's
     log says to whom. What the page tells him is in "said". Nothing is sent when the setting says no. When work on the
     ticket is already waiting to start (the same answer sent twice, a second tab), that work reads his words in the
@@ -1544,7 +1552,9 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str, go:
         said_text = ANSWERS_HEAD + "\n\n".join(
             f"{n}. ({'a question: answer it, never act on it' if a.get('question') else 'to act on'}) {a.get('text', '')}"
             for n, a in enumerate(answers, 1))
-    payload = {"instruction": ANSWER_ASK.format(tid=tid, title=t["title"], text=said_text, others=ANSWER_OTHERS if before else ""),
+    # A start with no words (1.0.2) says so to the agent and approves nothing: it is never given as words of his.
+    ask = START_ASK if started and len(answers) == 1 else ANSWER_ASK
+    payload = {"instruction": ask.format(tid=tid, title=t["title"], text=said_text, others=ANSWER_OTHERS if before else ""),
                "reply_thread": thread_of(agent), "for_owner": True, "answer": {"ticket": tid, "seq": seq},
                "answers": answers, "stands_from": min(int(a.get("seq") or seq) for a in answers),
                **({"answer_only": True} if all(a.get("question") for a in answers) else {})}
@@ -1553,7 +1563,7 @@ def answer_starts_work(c: psycopg.Connection, tid: str, seq: int, text: str, go:
         # The id was already taken by a job that is not this answer's (a writer may choose its jobs' ids): this answer
         # gets a fresh id, so it is never reported sent with no job of its own behind it.
         jid = store.enqueue_job(c, "owner", "call", agent=agent, ticket=tid, runner=pr.runner or None, payload=payload)
-    store.append(c, S.console, tid, "ticket.note", {"text": f"Answer sent to {agent}, job {str(jid)[:8]}. "
+    store.append(c, S.console, tid, "ticket.note", {"text": f"{'Started: sent' if started else 'Answer sent'} to {agent}, job {str(jid)[:8]}. "
                                                             "The outcome comes back to this ticket.", "job": str(jid)})
     return {"sent_to": agent, "job": str(jid), "said": f"Sent to {agent}" + (
         ", with your earlier answer, which had not started; each is given as you wrote it" if merged else
@@ -1965,18 +1975,27 @@ def answer(request: Request, tid: str, action: str = Form(""), text: str = Form(
             # A form with a submission id says itself whether it was sent before; the words are compared only
             # for a form without one (a page from before 0.9.84): the same "Yes" to a new question is a new answer.
             again = (resubmitted(c, tid, sub) or (None if SUBMISSION.fullmatch(sub or "") else repeated_answer(c, tid, text))
-                     ) if action == "answer" else None
+                     ) if action in ("answer", "start") else None
             if again:
                 e, sent = again
             else:
                 # An Answer is his approval of what he read: the page says which version of the ticket that was.
                 shown = seen_of(seen)
-                if action == "answer" and shown is None:
+                # His words on a ticket his agents hold (1.0.2) are his approval of what he read, as an Answer is;
+                # a start with no words approves nothing and needs no page.
+                worded = action == "answer" or (action == "start" and bool(text.strip()))
+                if worded and shown is None:
                     raise HTTPException(409, NO_SEEN.format(tid=tid))
+                if action == "start":
+                    lock_ticket(c, tid)
+                    may_start(c, tid, bool(text.strip()))
                 e = owner_decision(c, tid, action, text, sub if SUBMISSION.fullmatch(sub or "") else "",
-                                   seen=shown if action == "answer" else None)
+                                   seen=shown if worded else None)
                 if action == "answer":
                     sent = answer_starts_work(c, tid, e["seq"], text)
+                elif action == "start":
+                    sent = answer_starts_work(c, tid, e["seq"], text.strip() or decisions.START_WORDS,
+                                              go=not text.strip(), started=not text.strip())
         except psycopg.Error as err:
             raise db_error(err)
         status = c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"]
@@ -1987,7 +2006,13 @@ def answer(request: Request, tid: str, action: str = Form(""), text: str = Form(
 
 @app.post("/ticket/{tid}/start")
 def start_now(request: Request, tid: str, _: str = Depends(owner)):
-    """His last word on a ticket an agent holds is sent on now (1.0.1). On 15 Dec 2026 four tickets were found on
+    """A ticket his agents hold is started with one tap. Since 1.0.2 this is so for any such ticket on which no work
+    waits or runs: where his own words are the last on it they are sent on, as below; where they are not (nobody
+    ever worked it, or an agent wrote last and it stopped), the tap is recorded as a start with no words and the
+    agent is told to do the ticket's next step, with no approval beyond what the ticket already holds. On 15 Dec
+    2026 the first ticket he opened was one that had never been started, and its page had no button for his words.
+
+    His last word on a ticket an agent holds is sent on now (1.0.1). On 15 Dec 2026 four tickets were found on
     which the owner had answered days before and nobody had acted: an answer given in a chat or before answers
     started work, with nothing behind it. The Work page shows such a ticket as stuck with "Start it now"; this sends
     his own last words on it to whoever worked it (else the chief), as an answer is sent, and starts nothing when
@@ -2000,17 +2025,57 @@ def start_now(request: Request, tid: str, _: str = Depends(owner)):
         if t["status"] != "open":
             raise HTTPException(409, f"{tid} is not with your agents now. Open it to see where it stands.")
         last = c.execute("select seq, writer, payload from events where ticket_id = %s order by seq desc limit 1", (tid,)).fetchone()
-        said = str((last["payload"] or {}).get("note") or (last["payload"] or {}).get("text") or "").strip() if last else ""
-        if not last or last["writer"] != S.owner.name or not said:
-            raise HTTPException(409, f"The last word on {tid} is not yours, so there is nothing of yours to start. Open it to see.")
-        if work_waiting(c, tid, running=True):
-            raise HTTPException(409, f"Work on {tid} is already waiting to start or running.")
-        if not settings.answer_starts_work():
-            raise HTTPException(409, "Answers do not start work in this installation (Settings); say it to an agent on Talk.")
-        sent = answer_starts_work(c, tid, last["seq"], said, go=True)
+        p = (last["payload"] or {}) if last else {}
+        said = str(p.get("note") or p.get("text") or "").strip()
+        may_start(c, tid, False)
+        if last and last["writer"] == S.owner.name and said and not p.get("start"):
+            sent = answer_starts_work(c, tid, last["seq"], said, go=True)
+        else:
+            # nothing of his waits on it: a start and nothing more, recorded as his tap
+            e = owner_decision(c, tid, "start", "")
+            sent = answer_starts_work(c, tid, e["seq"], decisions.START_WORDS, go=True, started=True)
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"ticket": tid, **sent})
     return RedirectResponse(f"/ticket/{tid}", status_code=303)
+
+
+def may_start(c: psycopg.Connection, tid: str, worded: bool) -> None:
+    """Refuses, in words fit to show, a start that would do nothing or do it twice: where answers start no work in
+    this installation, and (for a start with no words) where work on the ticket already waits or runs. His words on
+    a ticket that is being worked are taken: they get a job of their own, as a second answer does."""
+    if not settings.answer_starts_work():
+        raise HTTPException(409, "Answers do not start work in this installation (Settings); say it to an agent on Talk.")
+    if not worded and work_waiting(c, tid, running=True):
+        raise HTTPException(409, f"Work on {tid} is already waiting to start or running. Write what they should know, "
+                                 "then tell them.")
+
+
+def never_worked(c: psycopg.Connection, tid: str) -> bool:
+    """True when no agent ever took work on this ticket: no job on it was ever taken by a runner."""
+    return not c.execute("select 1 from jobs j where j.claimed_at is not null and j.kind = any(%(kinds)s) and "
+                         "coalesce(j.payload->>'review', '') <> 'true' and " + ON_TICKET + " limit 1",
+                         on_ticket(tid, kinds=list(WORK_KINDS))).fetchone()
+
+
+def how_it_stands(status: str, quiet: int, stuck: bool, untouched: bool, last_his: bool, last_start: bool, who: str,
+                  when: str, on: str) -> tuple[str, str]:
+    """(what the Work page and the ticket's page say of a ticket his agents hold, what Start it now does there or "").
+    One wording in both places (1.0.2)."""
+    if status == "waiting-outside":
+        # waiting on someone else is no reason to lose sight of it: unmoved for as long, it is stuck too
+        return (f"Stuck: waiting on {on} for {quiet} days, with nothing moved." if stuck
+                else f"Waiting on {on}. Last moved {when}."), ""
+    if stuck and last_his and not last_start:
+        return (f"Stuck. You wrote on it {when} and nobody has picked it up.",
+                "Sends your last words on it to the agent who worked it, or to the chief.")
+    starts = "Starts its next step with the agent who worked it, or the chief."
+    if stuck and last_his:
+        return f"Stuck. You started it {when} and nobody has picked it up.", starts
+    if stuck and untouched:
+        return f"Never started. It has been on the list for {quiet} days and no agent has worked on it.", starts
+    if stuck:
+        return f"Stuck: nothing has moved for {quiet} days." + (f" {who} touched it last." if who else ""), starts
+    return (f"{who} moved it {when}." if who else f"Moved {when}."), ""
 
 
 NOT_RIGHT_ASK = (
@@ -2095,6 +2160,9 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
             raise HTTPException(404, "no such ticket")
         events = c.execute("select seq, at, writer, kind, payload from events "
                            "where ticket_id = %s order by seq", (tid,)).fetchall()
+        held = t["status"] in ("open", "waiting-outside")
+        busy = work_waiting(c, tid, running=True) if held else None
+        untouched = held and len(events) <= 1 and never_worked(c, tid)
     old_log = ""
     for e in events:
         e["what"] = describe(e)
@@ -2107,9 +2175,28 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
     evidence = [str(x) for x in (t["fields"].get("evidence") or []) if str(x).strip()]
     # what a finished ticket shows first: the proof it was closed on, else the last words said on it
     result = evidence[-1] if evidence else next((e["said"] for e in reversed(events) if e.get("said")), "")
+    # A ticket his agents hold (1.0.2): its page says how it stands in the words of the Work page, shows what was
+    # asked, his own earlier words in it included, and takes his word: sent on to an agent, or a start with a tap.
+    stands, asked = "", ""
+    if held:
+        quiet = (dt.datetime.now(dt.timezone.utc) - t["updated_at"]).days
+        last = events[-1] if events else {"writer": "", "payload": {}}
+        who = ("You" if last["writer"] == S.owner.name else str(last["writer"]).capitalize()
+               if last["writer"] in set(profiles.all_profiles()) else "")
+        if busy:
+            stands = f"{str(busy['agent']).capitalize()} has it now: work on it is waiting to start or running."
+        else:
+            stands = how_it_stands(t["status"], quiet, quiet >= max(1, int(settings.get("stuck_after_days") or 5)), untouched,
+                                   last["writer"] == S.owner.name and bool(str((last["payload"] or {}).get("note")
+                                                                                or (last["payload"] or {}).get("text") or "").strip()),
+                                   bool((last["payload"] or {}).get("start")), who, moved,
+                                   " ".join(str(t["fields"].get("waiting_on") or "someone else").split())[:120])[0]
+        asked, title = str(t["fields"].get("ask") or "").strip(), str(t["title"] or "").strip()
+        if title and asked.startswith(title):
+            asked = asked[len(title):].lstrip(" \n.:")      # an imported ask opens with its own title: said once
     return page(request, "ticket.html", t=t, f=t["fields"], events=events, old_log=old_log, reviews=reviews, review_now=review_now,
                 asked_words=ago_words(day_of(t["fields"].get("asked")), today), due_said=due_said, due_late=due_late,
-                moved=moved, result=result, choices=choices_of(t["fields"].get("choices")) if t["status"] == "waiting-owner" else [],
+                moved=moved, result=result, stands=stands, asked=asked, busy=bool(busy), choices=choices_of(t["fields"].get("choices")) if t["status"] == "waiting-owner" else [],
                 later=str(t["fields"].get("later_until") or "") if str(t["fields"].get("later_until") or "") > today.isoformat() else "")
 
 
@@ -2121,8 +2208,17 @@ def work(request: Request, _: str = Depends(owner)):
     with S.pool.connection() as c:
         rows = c.execute(
             "select t.id, t.title, t.lane, t.status, t.updated_at, t.fields->>'waiting_on' as waiting_on, "
-            "(select e.writer from events e where e.ticket_id = t.id order by e.seq desc limit 1) as last_writer "
-            "from tickets t where t.status in ('open', 'waiting-outside') order by t.updated_at").fetchall()
+            "(select e.writer from events e where e.ticket_id = t.id order by e.seq desc limit 1) as last_writer, "
+            "(select e.payload ? 'start' from events e where e.ticket_id = t.id order by e.seq desc limit 1) as last_start, "
+            "(select coalesce(e.payload->>'note', e.payload->>'text', '') from events e where e.ticket_id = t.id "
+            "order by e.seq desc limit 1) as last_said, "
+            "(select count(*) from events e where e.ticket_id = t.id) as n_events, "
+            "exists (select 1 from jobs j where j.claimed_at is not null and j.kind = any(%(kinds)s) and "
+            "coalesce(j.payload->>'review', '') <> 'true' and (j.ticket_id = t.id or j.payload->>'for_ticket' = t.id "
+            "or (j.kind = 'talk' and j.created_by = 'owner' and j.payload->'bound' @> jsonb_build_array("
+            "jsonb_build_object('id', t.id))))) as worked "
+            "from tickets t where t.status in ('open', 'waiting-outside') order by t.updated_at",
+            {"kinds": list(WORK_KINDS)}).fetchall()
     now = dt.datetime.now(dt.timezone.utc)
     today = dt.datetime.now(routines.zone()).date()
     agents = set(profiles.all_profiles())
@@ -2133,18 +2229,13 @@ def work(request: Request, _: str = Depends(owner)):
         when = ago_words(r["updated_at"].astimezone(routines.zone()).date(), today)
         # an agent is named; a machine's own writer (the console, a runner) is not a "who"
         who = "You" if r["last_writer"] == S.owner.name else str(r["last_writer"]).capitalize() if r["last_writer"] in agents else ""
-        if r["status"] == "waiting-outside":
-            # waiting on someone else is no reason to lose sight of it: unmoved for as long, it is stuck too
-            on = " ".join(str(r["waiting_on"] or "someone else").split())[:120]
-            r["why"] = (f"Stuck: waiting on {on} for {quiet} days, with nothing moved." if r["stuck"]
-                        else f"Waiting on {on}. Last moved {when}.")
-        elif r["stuck"] and r["last_writer"] == S.owner.name:
-            r["why"] = f"Stuck. You wrote on it {when} and nobody has picked it up."
-            r["start"] = True               # his own last word can be sent on with one tap
-        elif r["stuck"]:
-            r["why"] = f"Stuck: nothing has moved for {quiet} days." + (f" {who} touched it last." if who else "")
-        else:
-            r["why"] = f"{who} moved it {when}." if who else f"Moved {when}."
+        # one tap starts anything of his agents' that is stuck (1.0.2): his last words where they are the last on it,
+        # else its next step and nothing more
+        r["why"], r["start"] = how_it_stands(
+            r["status"], quiet, r["stuck"], r["n_events"] <= 1 and not r["worked"],
+            # his words, not his name on the event that opened the ticket: only words can be sent on
+            r["last_writer"] == S.owner.name and bool(str(r["last_said"] or "").strip()),
+            bool(r["last_start"]), who, when, " ".join(str(r["waiting_on"] or "someone else").split())[:120])
         r["title"] = str(r["title"] or r["id"])
         areas.setdefault(str(r["lane"] or ""), []).append(r)
     shown = []

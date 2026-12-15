@@ -1315,6 +1315,13 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: "the file I just wrote is the file I am about to read"; and "the reviewer's example is the hole". The hole was "anything after the ending", and one example of it had been named.
 - Rule: a fingerprint of what someone approved is worked out from what they approved, in memory, before anything is read back; a check and a use of one file are one read. A fix for a "never" is written from the rule's sentence, not from the example that showed it broken, and its test holds names the fix was not written with: every kind of character that can follow, before and after.
 
+## 2026-12-15: a button offered by the state a ticket is filed under, not by what the person came to do
+
+- Expected: on any ticket that is not closed, the owner can say what he wants done and it is acted on.
+- Happened: the first ticket he opened after a release about exactly this had no way to send his words. The page chose its buttons by the ticket's status: Send answer for one that waits on him, and for one the agents hold only two ways to close it and a note "that changes nothing". The ticket was held by agents in name only: it had been brought in from an older list and never started. Its title asked for a yes, its page said nothing was asked of him, and the one-tap start looked for his words in the log while they were in the imported text.
+- Wrong model: "the status says who must act, so it says which buttons are needed". A status is what the ledger last recorded, and a ledger filled by import, or left by a worker that stopped, records a holder where there is none. And the pages were tested on tickets made for the test, each in a clean state, never on the oldest real ones.
+- Rule: every page of an open item has a way to say "do this" that reaches a worker, whatever state the item is filed under; the state changes the wording, never whether the way exists. A sentence that says nothing is needed is only shown when something is in fact moving. Before a release of pages goes out, open the oldest items in a real ledger, not only the ones made for the test.
+
 ## 2026-12-15: a ticket's life left to whoever remembered it
 
 - Expected: a ticket is closed when its work is done, and an answer of the owner's is acted on.

@@ -10,6 +10,8 @@ import datetime as dt
 
 # What the record holds when he closes a ticket with a tap and no words of his own.
 CLOSING_WORDS = {"done": "Closed as done, with no words added.", "drop": "Closed as not needed, with no words added."}
+# What the record holds when he starts a ticket his agents hold with a tap and no words of his own (1.0.2).
+START_WORDS = "Start it now: tapped, with no words added."
 
 
 def owner_change(fields: dict, action: str, text: str, today: str | None = None, later_days: int = 7) -> tuple[str, dict]:
@@ -26,6 +28,19 @@ def owner_change(fields: dict, action: str, text: str, today: str | None = None,
         day = (dt.date.fromisoformat(today) if today else dt.date.today()) + dt.timedelta(days=max(1, int(later_days or 7)))
         return "ticket.changed", {"set": {"later_until": day.isoformat()},
                                   "note": text or f"Put off until {day.isoformat()}; it comes back to the list by itself then."}
+    if action == "start":
+        # His word on a ticket his agents hold (1.0.2): it is sent on to an agent as an answer is. The next step
+        # stays as written: it is what he asks to have done. With no words it is a start and nothing more, and
+        # the record says so.
+        if fields.get("status") not in ("open", "waiting-outside"):
+            raise ValueError("Only a ticket your agents hold can be started. This one is not with them now: reload the page.")
+        # The day he started it is what changes (`started`; a change must set something); the status and who it waits
+        # on are set only where they change, so on a ticket that is already theirs the record shows his words and the day.
+        change = {"started": today or dt.date.today().isoformat(),
+                  **({"status": "open"} if fields.get("status") != "open" else {}),
+                  **({"waiting_on": ""} if fields.get("waiting_on") else {})}
+        return "ticket.changed", {"set": change, "note": text or START_WORDS, "via": "answer",
+                                  **({} if text else {"start": True})}
     if not text and action in CLOSING_WORDS:
         text = CLOSING_WORDS[action]            # closing needs no words (0.9.99): the record says which button it was
     if not text:

@@ -468,7 +468,7 @@
   }
 
   // Answer boxes: save in place, say what happened, keep the reader's position.
-  var words = { answer: "Sent. Work starts on your answer.", done: "Closed as done.", drop: "Closed as not needed.", note: "Note added.",
+  var words = { answer: "Sent. Work starts on your answer.", done: "Closed as done.", drop: "Closed as not needed.", note: "Note added.", start: "Started. Your agents have it.",
                 later: "Put off. It comes back to this list by itself.", back: "Back on your list." };
   // The buttons are named "action", so form.action is a button, not the URL: read the attribute.
   document.querySelectorAll("form.answer").forEach(function (form) {

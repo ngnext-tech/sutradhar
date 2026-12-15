@@ -10697,6 +10697,8 @@ def test_every_ticket_is_in_one_of_three_places_and_its_page_says_which(site):
                  "waiting_on": "the supplier" if status == "waiting-outside" else "", "next_step": f"Step of {tid}",
                  "evidence": ["It runs on both machines"] if status == "done" else ["not needed any more"] if status == "dropped" else []}
             store.append(c, remote["helper"], tid, "ticket.created", {"fields": f})
+        # an agent wrote on it and then it stopped (one nobody ever touched reads "Never started", since 1.0.2)
+        store.append(c, remote["helper"], "T-7712", "ticket.note", {"text": "Looked at it; the supplier's price is in."})
     store.admin_psql("update sutradhar.tickets set updated_at = now() - interval '9 days' where id = 'T-7712'", os.environ["NG_NEXT_SUTRADHAR_DB"])
     work = client.get("/work")
     assert work.status_code == 200 and 'class="tabs3"' in work.text
@@ -10928,8 +10930,9 @@ def test_later_takes_a_waiting_ticket_off_the_list_for_some_days_and_it_comes_ba
 def test_his_word_that_nobody_acted_on_is_shown_as_stuck_and_started_with_one_tap(site):
     """15 Dec 2026: four tickets were found on which the owner had answered days before and nobody had acted. The
     Work page shows such a ticket as stuck, with "Start it now": his own last words go to whoever worked the ticket
-    (else the chief) as an answer does. Nothing is started when someone wrote on it after him, when it is not with
-    his agents, or when work on it already waits."""
+    (else the chief) as an answer does. His words are never sent on when someone wrote on the ticket after him:
+    since 1.0.2 a tap there starts the ticket's next step and says so, with no words of his given as approval.
+    Nothing is started when the ticket is not with his agents, or when work on it already waits."""
     client, console, remote, root = site
     owner_signs_in(site)
     chief = root / "data" / "agents" / "chief102.md"
@@ -10946,12 +10949,22 @@ def test_his_word_that_nobody_acted_on_is_shown_as_stuck_and_started_with_one_ta
         store.admin_psql("update sutradhar.tickets set updated_at = now() - interval '11 days' where id in ('T-7761', 'T-7762')",
                          os.environ["NG_NEXT_SUTRADHAR_DB"])
         work = client.get("/work").text
-        mine = work[work.index("The early exit T-7761") - 200:]
+        mine = work[work.index("The early exit T-7761"):]
         mine = mine[:mine.index("</div>")]
         assert "nobody has picked it up" in mine and 'action="/ticket/T-7761/start"' in mine and "Start it now</button>" in mine
-        assert 'action="/ticket/T-7762/start"' not in work                           # the agent wrote last: nothing of his waits
-        assert client.post("/ticket/T-7762/start").status_code == 409
-        assert client.post("/ticket/T-0001/start").status_code == 409                 # not with his agents
+        # the agent wrote last: nothing of his waits, so his "yes" is not sent on; a tap starts the next step only
+        other = work[work.index("The early exit T-7762"):]
+        other = other[:other.index("</div>")]
+        assert 'action="/ticket/T-7762/start"' in other and "Starts its next step" in other and "nobody has picked it up" not in other
+        r = client.post("/ticket/T-7762/start", headers={"X-Requested-With": "fetch"})
+        assert r.status_code == 200 and r.json()["sent_to"] == "chief102"
+        with console.S.pool.connection() as c:
+            said = c.execute("select payload from jobs where ticket_id = 'T-7762' and state = 'queued'").fetchone()["payload"]["instruction"]
+            assert "tapped Start it now" in said and "The owner answered" not in said
+        with console.S.pool.connection() as c:
+            store.append(c, remote["helper"], "T-7763", "ticket.created", {"fields": {
+                **FIELDS, "id": "T-7763", "title": "The early exit T-7763", "lane": "ux-start"}})
+        assert client.post("/ticket/T-7763/start").status_code == 409                 # it waits on him: not with his agents
         r = client.post("/ticket/T-7761/start", headers={"X-Requested-With": "fetch"})
         assert r.status_code == 200 and r.json()["sent_to"] == "chief102"
         with console.S.pool.connection() as c:
@@ -10959,10 +10972,93 @@ def test_his_word_that_nobody_acted_on_is_shown_as_stuck_and_started_with_one_ta
             assert job["agent"] == "chief102" and "yes, fix it" in job["payload"]["instruction"]
         assert client.post("/ticket/T-7761/start").status_code == 409                 # already waiting to start
         with console.S.pool.connection() as c:
-            c.execute("update jobs set state = 'cancelled', finished_at = now() where ticket_id = 'T-7761'")
-            for tid in ("T-7761", "T-7762"):
+            c.execute("update jobs set state = 'cancelled', finished_at = now() where ticket_id in ('T-7761', 'T-7762')")
+            for tid in ("T-7761", "T-7762", "T-7763"):
                 store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
                                                                            "note": "made for a test"})
     finally:
         chief.unlink()
 
+
+def test_a_ticket_his_agents_hold_is_told_or_started_from_its_own_page(site):
+    """15 Dec 2026: the first ticket he opened after 1.0.1 had been brought in twelve days before and never started.
+    Its title asked him to type yes, its page said nothing was asked of him, and it had no button for the words he
+    typed. Since 1.0.2 the page of a ticket his agents hold says how it stands, shows what was asked, and takes his
+    word: with words it is sent on as an answer is, the next step kept; with none it is a start that approves nothing."""
+    client, console, remote, root = site
+    owner_signs_in(site)
+    fetch = {"X-Requested-With": "fetch"}
+    chief = root / "data" / "agents" / "chief103.md"
+    chief.write_text('---\nname: chief103\ntitle: "The chief"\ncli: claude\nrunner: runner-t\nchief: true\n---\nYou lead.\n',
+                     encoding="utf-8")
+    ids = ("T-7771", "T-7772", "T-7773", "T-7774")
+    try:
+        with console.S.pool.connection() as c:
+            for tid in ids[:3]:
+                store.append(c, remote["helper"], tid, "ticket.created", {"fields": {
+                    **FIELDS, "id": tid, "title": f"Type yes, release the site {tid}", "lane": "ux-tell", "status": "open",
+                    "waiting_on": "", "next_step": "Verify what is live first",
+                    "ask": f"Type yes, release the site {tid}\n\nStaged and checked. On 1 Dec he typed: Yes, do it if not done."}})
+            # one he opened himself and said nothing more on: his name is on its first entry, and no words of his wait
+            store.append(c, console.S.owner, "T-7774", "ticket.created", {"fields": {
+                **FIELDS, "id": "T-7774", "title": "Move the price page T-7774", "lane": "ux-tell", "status": "open", "waiting_on": ""}})
+        store.admin_psql("update sutradhar.tickets set updated_at = now() - interval '12 days' where id in ('T-7771', 'T-7772', 'T-7774')",
+                         os.environ["NG_NEXT_SUTRADHAR_DB"])
+        own = client.get("/work").text
+        own = own[own.index("Move the price page T-7774"):]
+        assert "Never started." in own[:own.index("</div>")] and "You wrote on it" not in own[:own.index("</div>")]
+        page = client.get("/ticket/T-7771").text
+        assert "Never started. It has been on the list for 12 days and no agent has worked on it." in page
+        assert "Nothing is asked of you" not in page
+        assert "What was asked" in page and "On 1 Dec he typed: Yes, do it if not done." in page
+        assert 'value="start" type="submit">Start it now</button>' in page and "Send answer" not in page
+        work = client.get("/work").text
+        row = work[work.index("Type yes, release the site T-7771"):]
+        row = row[:row.index("</div>")]
+        assert "Never started." in row and 'action="/ticket/T-7771/start"' in row and "Starts its next step" in row
+
+        # his words are his approval of the page he read: without it they are not taken
+        said = {"action": "start", "text": "yes make it live"}
+        assert client.post("/ticket/T-7771/answer", data=said, headers=fetch).status_code == 409
+        r = client.post("/ticket/T-7771/answer", data={**said, "seen": seen_now(console, "T-7771")}, headers=fetch)
+        assert r.status_code == 200 and r.json()["sent_to"] == "chief103", r.text
+        with console.S.pool.connection() as c:
+            job = c.execute("select agent, payload from jobs where ticket_id = 'T-7771' and state = 'queued'").fetchone()
+            assert job["agent"] == "chief103" and "yes make it live" in job["payload"]["instruction"]
+            assert "The owner answered" in job["payload"]["instruction"]
+            t = c.execute("select status, fields from tickets where id = 'T-7771'").fetchone()
+            assert t["status"] == "open" and t["fields"]["next_step"] == "Verify what is live first"      # what he asks to have done
+        page = client.get("/ticket/T-7771").text
+        assert "Chief103 has it now" in page and 'value="start" type="submit">Tell the agents</button>' in page
+        # work on it waits: a tap with no words would start it twice, and is refused in words he can act on
+        r = client.post("/ticket/T-7771/answer", data={"action": "start", "text": ""}, headers=fetch)
+        assert r.status_code == 409 and "already waiting to start or running" in r.text
+        assert client.post("/ticket/T-7771/start").status_code == 409
+
+        # no words: a start, said as one to the agent, and recorded as his tap
+        r = client.post("/ticket/T-7772/answer", data={"action": "start", "text": ""}, headers=fetch)
+        assert r.status_code == 200 and r.json()["sent_to"] == "chief103", r.text
+        with console.S.pool.connection() as c:
+            job = c.execute("select payload from jobs where ticket_id = 'T-7772' and state = 'queued'").fetchone()
+            assert "tapped Start it now" in job["payload"]["instruction"] and "The owner answered" not in job["payload"]["instruction"]
+            last = c.execute("select writer, payload from events where ticket_id = 'T-7772' and kind = 'ticket.changed' "
+                             "order by seq desc limit 1").fetchone()
+            assert last["writer"] == console.S.owner.name and last["payload"]["start"] is True
+            assert last["payload"]["note"] == "Start it now: tapped, with no words added." and list(last["payload"]["set"]) == ["started"]
+            assert c.execute("select fields->>'next_step' as n from tickets where id = 'T-7772'").fetchone()["n"] == "Verify what is live first"
+
+        # a ticket that moved today and that nobody is working can be started too; one that waits on him cannot
+        page = client.get("/ticket/T-7773").text
+        assert "Helper moved it today." in page and 'value="start" type="submit">Start it now</button>' in page
+        with console.S.pool.connection() as c:
+            store.append(c, remote["helper"], "T-7773", "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner"},
+                                                                         "note": "Which day"})
+        assert client.post("/ticket/T-7773/answer", data={"action": "start", "text": ""}, headers=fetch).status_code == 400
+        assert client.post("/ticket/T-7773/start").status_code == 409
+    finally:
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled', finished_at = now() where ticket_id = any(%s) and state = 'queued'", (list(ids),))
+            for tid in ids:
+                store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
+                                                                           "note": "made for a test"})
+        chief.unlink()

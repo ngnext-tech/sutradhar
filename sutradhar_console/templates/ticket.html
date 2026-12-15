@@ -14,7 +14,9 @@
 {% elif t.status in ("done", "dropped") %}<h2 class="first">{{ "The result" if t.status == "done" else "Why it was closed" }}</h2>
 <p class="pre first">{{ result or "Nothing was written when it was closed." }}</p>
 {% else %}<h2 class="first">Where it stands</h2>
-<p class="first">Your agents have this. Nothing is asked of you.</p>
+<p class="first">{{ stands }}</p>
+{% if asked %}<h2>What was asked</h2>
+<p class="pre">{{ asked }}</p>{% endif %}
 <p class="pre first"><span class="nextfor">Next for them:</span> {{ f.next_step or "(no next step is written)" }}</p>
 {% endif %}
 <article class="card" data-ticket="{{ t.id }}">
@@ -22,10 +24,11 @@
     <input type="hidden" name="seen" value="{{ t.last_seq }}">
     <input type="hidden" name="sub" value="{{ new_sub() }}">
     {% if choices %}<div class="acts picks" role="group" aria-label="Answer with one tap">{% for ch in choices %}<button name="choice" value="{{ ch }}" type="submit">{{ ch }}</button>{% endfor %}</div>{% endif %}
-    <textarea name="text" rows="3" placeholder="{{ 'Or say it in your words' if choices else 'Your answer or note, in your words' }}" aria-label="Answer"></textarea>
+    <textarea name="text" rows="3" placeholder="{{ 'Or say it in your words' if choices else ('What they should know or do, in your words' if t.status in ("open", "waiting-outside") else 'Your answer or note, in your words') }}" aria-label="Answer"></textarea>
     <ul class="given" hidden></ul>
     <div class="acts">
-      {% if t.status == "waiting-owner" %}<button name="action" value="answer" type="submit">Send answer</button>{% endif %}
+      {% if t.status == "waiting-owner" %}<button name="action" value="answer" type="submit">Send answer</button>
+      {% elif t.status in ("open", "waiting-outside") %}<button name="action" value="start" type="submit">{{ "Tell the agents" if busy else "Start it now" }}</button>{% endif %}
       {% if t.status not in ("done", "dropped") %}
       <button name="action" value="done" type="submit" class="alt">Already done, close it</button>
       <button name="action" value="drop" type="submit" class="alt">Not needed, close it</button>{% endif %}
@@ -34,7 +37,8 @@
       {% include "_give.html" %}
     </div>
     {% if t.status == "waiting-owner" %}<p class="does">Sending starts work on your answer. Closing needs no words. A note changes nothing.</p>
-    {% elif t.status not in ("done", "dropped") %}<p class="does">Closing needs no words. A note changes nothing.</p>{% endif %}
+    {% elif busy %}<p class="does">Telling the agents starts work on your words. Closing needs no words. A note changes nothing.</p>
+    {% elif t.status not in ("done", "dropped") %}<p class="does">Start it now sends it to your agents, with anything you write. Closing needs no words. A note changes nothing.</p>{% endif %}
     <p class="result" role="status" hidden></p>
   </form>
 </article>

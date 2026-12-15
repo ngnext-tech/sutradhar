@@ -20,7 +20,7 @@
     <a href="/ticket/{{ r.id }}"><h3>{{ r.title }}</h3></a>
     <p class="needs">{{ r.why }}</p>
     <form method="post" action="/ticket/{{ r.id }}/start" class="acts"><button type="submit">Start it now</button></form>
-    <p class="does">Sends your last words on it to the agent who worked it, or to the chief.</p>
+    <p class="does">{{ r.start }}</p>
   </div>
   {% else %}
   <a class="card wk{{ ' stuck' if r.stuck }}" href="/ticket/{{ r.id }}">

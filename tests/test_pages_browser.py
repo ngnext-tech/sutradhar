@@ -211,3 +211,18 @@ def test_later_is_one_tap_and_the_row_goes_under_later(live, page):
     later.locator('details.wrow[data-ticket="T-8002"]').get_by_role("button", name="Bring back").click()
     page.wait_for_function("(n) => parseInt(document.getElementById('left').textContent, 10) === n", arg=left)
 
+
+def test_his_words_on_a_ticket_his_agents_hold_are_sent_from_its_page(live, page):
+    """15 Dec 2026: he typed "yes make it live" on a ticket his agents held and the page had no button that sent it.
+    The page's first button sends his words to an agent; the page then says who has it."""
+    base, console = live
+    page.goto(base + "/ticket/T-8004")
+    assert "Nothing is asked of you" not in page.inner_text("main")
+    page.locator('textarea[name="text"]').fill("yes, renew it")
+    page.get_by_role("button", name="Start it now").click()
+    page.wait_for_function("() => document.querySelector('main').innerText.includes('Lead has it now')")
+    assert page.get_by_role("button", name="Tell the agents").count() == 1 and no_sideways_scroll(page)
+    with console.S.pool.connection() as c:
+        job = c.execute("select agent, payload->>'instruction' as said from jobs where ticket_id = 'T-8004' and state = 'queued'").fetchone()
+        assert job["agent"] == "lead" and "yes, renew it" in job["said"] and status_of(console, "T-8004") == "open"
+

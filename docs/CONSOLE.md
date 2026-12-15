@@ -232,3 +232,15 @@ Not built in 0.9.99 (most of it is built in 1.0.1, the next section), and kept t
 Checked in a browser by the suite as well: a tap on a fixed answer.
 
 Not built: an Undo after a tap; stuck work going to the chief by itself; a busy service told apart from a usage limit in the notice; the check of a draft kept behind a draft that is held. Talk, Search, Activity, Routines and Settings are as they were.
+
+## A ticket the agents hold takes his word, or a start, from its own page (1.0.2)
+
+On the day 1.0.1 went out the owner opened the first ticket on the Work page. It had been brought in twelve days before and nobody had started it. Its title asked him to type yes; its page said "Nothing is asked of you"; the words he typed had no button, because Send answer stood only on a ticket that waits on him; and Start it now was offered only where his own words were the last entry in the log, while his yes was inside the text the ticket was brought in with.
+
+**The page says how it stands.** For a ticket the agents hold, the first line is the one the Work page gives for it: "Never started. It has been on the list for 12 days and no agent has worked on it.", "Stuck: nothing has moved for 9 days. Vidur touched it last.", "Vidur moved it today.", or, while work on it waits or runs, who has it now. "Nothing is asked of you" is gone. Under it stands **What was asked**: the ticket's ask, whole, with what he said in it before (an ask that opens with its own title says it once), and then the agents' next step.
+
+**One main button.** On such a page the first button is **Start it now**, or **Tell the agents** while work on the ticket waits or runs. With words in the box they are recorded as his and sent on as an answer is, to whoever last worked the ticket, else the chief; they are his approval of the page he read, so the form says which version that was, and a ticket someone changed since is refused as an Answer is. The ticket's next step is left as written: it is what he asks to have done; the day is kept on the ticket (`started`). With no words it is a start and nothing more: the record says "Start it now: tapped, with no words added.", and the agent is told that he tapped, to do the next step, and that the tap approves nothing the ticket does not already hold in his own words; where the next step needs a yes it does not hold, the agent puts the ticket to him with one question. A start with no words is refused while work on the ticket already waits or runs. The two closing buttons and Note only are as before.
+
+**Start it now on every stuck ticket of the agents'.** The Work page offers the button on each ticket an agent holds that is stuck, not only where his words were last. Where they were last, they are sent on, as in 1.0.1. Where someone wrote after him, or nobody ever wrote, his earlier words are not sent again as approval: the tap starts the next step, as above, and the row says which of the two a tap does. A ticket that waits on someone outside is shown as before, with no button on the row.
+
+Not built: stuck work going to the chief by itself, so that he need not tap at all.
