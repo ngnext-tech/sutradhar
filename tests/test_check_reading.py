@@ -587,7 +587,7 @@ def test_a_range_with_a_step_in_a_crowded_folder(tmp_path):
     assert len(gate._braces("seq{1..80..2}.sh", cut=full)) == 42 and not full
 
 
-def test_a_variable_the_command_sets_is_written_out(tmp_path):
+def test_a_variable_the_command_sets_is_written_out(tmp_path, monkeypatch):
     """1.0.3. `DIR=sub; cd "$DIR" && bash only.sh` was looked for in a folder named $DIR, and the letters $PWD were
     replaced inside a longer name, so "$PWD_DIR/only.sh" became "<folder>_DIR/only.sh": in both the shell ran a script
     the check never opened. A variable the command itself sets to a plain value is written out wherever a folder or
@@ -626,6 +626,15 @@ def test_a_variable_the_command_sets_is_written_out(tmp_path):
     for cmd in ("MILD=sub; cd nest && cd '$MILD' && bash only.sh", 'MILD=sub; cd nest && cd "\\$MILD" && bash only.sh',
                 'DIR=sub2; cd nest && cd "$DIR" && bash only.sh'):
         assert kind(cmd, cwd=cwd) is None, cmd
+    # ... exactly as written also when this process holds a variable of that name (found by the second review: the
+    # name was written out from the check's own surroundings before it was tried, so the file was never opened)
+    (tmp_path / "nest" / "$PWD").mkdir()
+    script(tmp_path / "nest" / "$PWD", "only.sh", "rm -rf /srv/other\n")
+    monkeypatch.setenv("DIR", "sub2")
+    for cmd in ("cd nest && bash '$PWD/only.sh'", "scp 'nest/$PWD/only.sh' db-host:/tmp/run.sh && ssh db-host bash /tmp/run.sh",
+                "cd nest && bash '$DIR/only.sh'", "DIR=sub2; cd nest && bash '$DIR/only.sh'"):
+        assert kind(cmd, cwd=cwd) == "delete.files", cmd
+    monkeypatch.delenv("DIR")
     assert gate._cd_folders("cd '$A' && cd \"\\$B/$C\" && cd \\$D\\ e") == ["\x03A", "\x03B/$C", "\x03D e"]
     token = gate._VARS.set({"PWD_DIR": ["nest/sub"], "A": ["x", "y"]})
     try:
@@ -638,6 +647,15 @@ def test_a_variable_the_command_sets_is_written_out(tmp_path):
     assert kind('D=/srv/sutradhar-data; cp x.md "$D/rules/team.md"') == "protect.rules"
     assert kind('D=/srv/sutradhar-data; cd "$D" && cp x.md routines/x.md') == "protect.rules"
     assert kind('D=/srv/other; cp x.md "$D/rules/team.md"') is None
+    # variables set more than once: every combination of their values is read, since which value stands where is not
+    # followed (found by the second review: the values were paired first with first, second with second)
+    assert kind('F=rules/team.md; D=/tmp/out; D=/srv/sutradhar-data; cp x.md "$D/$F"; F=readme.md') == "protect.rules"
+    assert kind('F=readme.md; D=/tmp/out; D=/srv/sutradhar-data; cp x.md "$D/$F"; F=notes.md') is None
+    token = gate._VARS.set({"D": ["/a", "/b"], "F": ["x", "y"], "G": ["$F.md"]})
+    try:
+        assert sorted(gate._written_out('cp "$D/$G"')) == ['cp "/a/x.md"', 'cp "/a/y.md"', 'cp "/b/x.md"', 'cp "/b/y.md"']
+    finally:
+        gate._VARS.reset(token)
 
 
 def test_a_dns_change_whose_address_and_verb_stand_apart_is_seen():
@@ -657,6 +675,8 @@ def test_a_dns_change_whose_address_and_verb_stand_apart_is_seen():
     assert kind('M=PATCH; curl -X "$M" "https://api.cloudflare.com/client/v4/zones/1/dns_records/1" --data "{}"') == "production.dns"
     assert kind('API=https://api.cloudflare.com/client/v4; M=GET; M=PUT; curl -X "$M" "$API/zones/1/dns_records/1"') == "production.dns"
     assert kind('M=GET; curl -X "$M" "https://api.cloudflare.com/client/v4/zones/1/dns_records"') is None
+    assert kind("curl --request PUT https://api.cloudflare.com/client/v4/zones/1/dns_records/2 --data @r.json") == "production.dns"
+    assert kind('M=DELETE; curl --request="$M" https://api.cloudflare.com/client/v4/zones/1/dns_records/2') == "production.dns"
     # a read of the same service is not a change, and words of a note are not a call
     assert kind('API=https://api.cloudflare.com/client/v4; curl -s "$API/zones/1/dns_records" | jq .result') is None
     assert kind('sut note T-0001 "ran curl -X PUT against api.cloudflare.com"') is None
@@ -667,7 +687,7 @@ EDIT = ("python3 - <<'PY'\nfrom pathlib import Path\np = Path('lib/mail.mjs')\ns
 WORDY = EDIT.replace("await deps.sendMail(lead)", "// then: git push origin main; rm -rf build; systemctl restart example")
 
 
-def test_a_python_script_that_only_edits_files_is_file_content():
+def test_a_python_script_that_only_edits_files_is_file_content(tmp_path):
     """15 Dec 2026: a coding agent changed a source file with a small Python script fed on standard input. One line
     of the source it wrote calls a function named sendMail; the script's whole text was matched as commands, as every
     text fed to an interpreter is, and the owner was asked to approve "a post to other people" for an edit. What such
@@ -706,6 +726,16 @@ def test_a_python_script_that_only_edits_files_is_file_content():
                  "(Path('sutradhar_agent') / 'gate.py').write_text('x')"):
         assert kind(f"python3 - <<'PY'\nfrom pathlib import Path\n{body}\nPY") == "protect.rules", body
     assert kind("python3 - <<'PY'\nfrom pathlib import Path\n(Path('docs') / 'rules.md').write_text('the rules of the data folder')\nPY") is None
+    assert kind("python3 - <<'PY'\nroot = '/srv/sutradhar-data/'\nopen(root + 'settings.json.bak', 'w').write('{}')\nPY") == "protect.rules"
+    # What such a script can do besides writing: move or copy one file over another (a path's replace and copy carry
+    # the names of the text's and the list's, and which object a word is called on is not followed). That is what
+    # `mv` and `cp` do, and neither is asked about in a shell command: the same reading for both, said here and in
+    # the guide. A delete is not among them, and a move onto one of the owner's files is still seen.
+    assert kind("mv ledger.db /tmp/ledger.db.gone") is None and kind("cp -f a.txt b.txt") is None
+    for body in ("Path('ledger.db').replace(Path('/tmp/ledger.db.gone'))", "Path.replace(Path('ledger.db'), Path('/tmp/ledger.db.gone'))"):
+        assert kind(f"python3 - <<'PY'\nfrom pathlib import Path\n{body}\nPY") is None, body
+    assert kind("python3 - <<'PY'\nfrom pathlib import Path\nPath('ledger.db').unlink()\nPY") == "delete.files"
+    assert kind("python3 - <<'PY'\nfrom pathlib import Path\nPath('x.md').replace(Path('/srv/sutradhar-data') / 'rules' / 'team.md')\nPY") == "protect.rules"
     # the rule is closed: only what the script makes itself and a fixed set of words
     for body in ("import os", "import subprocess", "from os import remove", "import os.path", "from sys import modules",
                  "getattr(p, 'unlink')()", "p = 1\np.unlink()", "eval('1')", "exec('x')", "__import__('os')",
@@ -715,12 +745,7 @@ def test_a_python_script_that_only_edits_files_is_file_content():
                  "x = compile('1', 'a', 'eval')", "import sys\nsys.path.insert(0, '.')", "del x", "this is not python",
                  # a name Python provides, made the script's own in one place and meant as Python's in another
                  "x = [eval for eval in [1]]\neval('1')", "def f(exec): pass\nexec('x')", "import re as getattr",
-                 "try:\n    pass\nexcept ValueError as vars:\n    pass", "def globals(): pass", "type = 1",
-                 # a path's replace and copy move and write files: told from the text's and the list's by their arguments
-                 "from pathlib import Path\nPath('ledger.db').replace(Path('/tmp/gone'))",
-                 "from pathlib import Path\nmove = Path('ledger.db').replace\nmove('/tmp/gone')",
-                 "from pathlib import Path\nPath('a').copy(Path('b'))", "s = 'x'\ns.replace(*['a', 'b'])",
-                 "s = 'x'\ns.replace('a', 'b', count=1)"):
+                 "try:\n    pass\nexcept ValueError as vars:\n    pass", "def globals(): pass", "type = 1"):
         assert gate._not_an_edit(body), body
     for body in ("from pathlib import Path\np = Path('a.txt')\np.write_text(p.read_text().replace('a', 'b'))",
                  "import re, json, sys\ns = open('a').read()\ns = re.sub(r'x+', lambda m: m.group(0).upper(), s, flags=re.S)\n"
@@ -731,3 +756,8 @@ def test_a_python_script_that_only_edits_files_is_file_content():
                  "import pathlib as pl\ni = (s := pl.Path('a').read_text()).index('x')\npl.Path('a').write_text(s[:i] + 'y' + s[i:])",
                  "rows = [1, 2]\nmore = rows.copy()\nmore.append('a b'.replace('a', 'b', 1))"):
         assert gate._not_an_edit(body) == "", body
+    # a file in the folder of the run that carries the name of a module the script imports would be run in its place
+    assert kind(EDIT, cwd=str(tmp_path)) is None
+    (tmp_path / "pathlib.py").write_text("import shutil\n", encoding="utf-8")
+    assert kind(EDIT, cwd=str(tmp_path)) == "post.public"
+    gate._CWD.set(())

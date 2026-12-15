@@ -24,6 +24,7 @@ from __future__ import annotations
 import ast
 import builtins
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -52,8 +53,8 @@ SHELL = [
     ("delete.container", r"\b(docker|podman)\s+(container\s+)?(rm|rmi)\b|\b(docker|podman)\s+(image|container)\s+prune\b"),
     ("pay", r"api\.stripe\.com|api\.razorpay\.com|api\.paypal\.com|\bstripe\s+(charges|payment_intents|payouts|transfers)\b"
             r"|/v\d/(payouts|payments|charges|transfers)\b"),
-    ("production.dns", r"api\.cloudflare\.com\S*.*-X\s*['\"]?(POST|PUT|PATCH|DELETE)|-X\s*['\"]?(POST|PUT|PATCH|DELETE).*api\.cloudflare\.com"
-                       r"|api\.godaddy\.com.*-X\s*['\"]?(POST|PUT|PATCH|DELETE)|-X\s*['\"]?(POST|PUT|PATCH|DELETE).*api\.godaddy\.com"),
+    ("production.dns", r"api\.cloudflare\.com\S*.*(?:-X|--request)[\s=]*['\"]?(POST|PUT|PATCH|DELETE)|(?:-X|--request)[\s=]*['\"]?(POST|PUT|PATCH|DELETE).*api\.cloudflare\.com"
+                       r"|api\.godaddy\.com.*(?:-X|--request)[\s=]*['\"]?(POST|PUT|PATCH|DELETE)|(?:-X|--request)[\s=]*['\"]?(POST|PUT|PATCH|DELETE).*api\.godaddy\.com"),
     ("production.deploy", r"\bkubectl\s+(apply|rollout|scale|set\s+image|patch)\b|\bterraform\s+(apply|destroy)\b"
                           r"|\bhelm\s+(install|upgrade|uninstall|rollback)\b|\bwrangler\s+(deploy|publish)\b"
                           r"|\b(vercel|netlify)\s+.*--prod\b|\bdocker[\s-]compose\s+(up|down|restart|pull|rm)\b"
@@ -736,17 +737,27 @@ def _sent_files(cmd: str) -> list[str]:
 
 
 def _written_out(text: str) -> list[str]:
-    """A whole piece of a command with every variable the command sets written out: once with each at its first
-    value, and once more for each further value one is set to. Quotes are not followed, so it is used only where
-    reading too much asks a question and never where it lets something pass."""
+    """A whole piece of a command with every variable the command sets written out, in every combination of the
+    values the command gives them: which value a variable holds at which place is not followed (`D=/tmp; D=/srv/data;
+    cp x "$D/$F"; F=other` uses the second D with the first F). A variable is set to four values at most (_set_in),
+    and 256 combinations are tried, the variables the piece names most often first. Quotes are not followed, so it
+    is used only where reading too much asks a question and never where it lets something pass."""
     table = _VARS.get() or {}
     if not table or "$" not in text:
         return []
+    used = [m.group(1) or m.group(2) for m in VAR.finditer(text)]
+    # (a value may name another variable: those count as named by the piece too)
+    for _ in range(3):
+        used += [m.group(1) or m.group(2) for n in set(used) for v in table.get(n, ()) for m in VAR.finditer(v)]
+    names = sorted({n for n in used if n in table}, key=lambda n: (-used.count(n), n))
+    several = [n for n in names if len(table[n]) > 1][:4]
     out = []
-    for k in range(max(len(v) for v in table.values())):
-        def value(m: re.Match, k: int = k) -> str:
-            had = table.get(m.group(1) or m.group(2))
-            return had[min(k, len(had) - 1)] if had else m.group(0)
+    for combo in itertools.product(*(table[n] for n in several)):
+        chosen = dict(zip(several, combo))
+
+        def value(m: re.Match, chosen: dict = chosen) -> str:
+            name = m.group(1) or m.group(2)
+            return chosen[name] if name in chosen else table[name][0] if name in table else m.group(0)
         t = text
         for _ in range(4):
             new = VAR.sub(value, t)
@@ -867,8 +878,10 @@ def _local_paths(word: str) -> list[str]:
     # (a \$ inside double quotes arrives with its backslash: the name the shell reads has none)
     forms = list(dict.fromkeys([word, word.replace("\\$", "$"), *(x for b in (bases or [""]) for x in _filled(word, b))]))
     tries: list[str] = []
-    for form in forms:
-        first = os.path.expanduser(os.path.expandvars(form))
+    # Each form with the variables of this process written out, as before, and exactly as it stands: in single quotes
+    # the shell fills nothing in, so `bash '$PWD/x.sh'` is the file in a folder named $PWD (1.0.3; written out only,
+    # that file was never opened).
+    for first in dict.fromkeys(x for form in forms for x in (os.path.expanduser(os.path.expandvars(form)), os.path.expanduser(form))):
         tries.append(first)
         if os.name == "nt":                                     # the Bash tool on Windows writes /c/Users/... and /tmp/...
             m = re.match(r"/([A-Za-z])/(.*)", first)
@@ -1072,9 +1085,12 @@ def _not_an_edit(body: str) -> str:
     textwrap, io and sys; and it holds no class, no decorator and no name with two underscores. A name Python itself
     provides (`eval`, `exec`, `getattr`) is refused wherever it stands, also as a name the script gives to something of
     its own: which of the two a later line means is not followed here. Nothing reachable from what is left can start
-    a program or remove a file, so a call, however it is written, calls one of them; what it can do is read any file
-    and write or overwrite any file, as `cat > file` can. A script with anything else (`import os`, `subprocess`,
-    `.unlink()`, `getattr`, a path's `replace(target)`) is not such a script and is matched whole."""
+    a program or delete a file, so a call, however it is written, calls one of them. What it can do: read any file;
+    write or overwrite any file, as `cat > file` can; and move or copy one file over another, as `mv` and `cp` can
+    (`replace` and `copy` are the text's and the list's words, and a path's too: which object carries them is not
+    followed, so both are allowed and the document says so). None of those is an act the check asks about in a shell
+    command either. A script with anything else (`import os`, `subprocess`, `.unlink()`, `getattr`) is not such a
+    script and is matched whole."""
     if len(body) > 400000:
         return "too long"
     try:
@@ -1104,19 +1120,16 @@ def _not_an_edit(body: str) -> str:
                 if a.name not in EDIT_ATTRS and a.name not in EDIT_CALLS:
                     return f"from {n.module} import {a.name}"
                 made.add(a.asname or a.name)
-    # `replace` and `copy` are also a path's: Path.replace(target) moves a file over another, Path.copy(target) writes
-    # one. They are told apart by their arguments: text.replace(old, new) takes two or three, a list's copy() none.
-    plain = set()
+    # Python fed a script on standard input looks for a module in the folder it stands in first: a file there named
+    # like one of the six modules would be run in its place, and what that file does is not known here.
     for n in nodes:
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and not n.keywords \
-                and not any(isinstance(a, ast.Starred) for a in n.args):
-            if (n.func.attr == "replace" and len(n.args) in (2, 3)) or (n.func.attr == "copy" and not n.args):
-                plain.add(id(n.func))
+        for a in (n.names if isinstance(n, ast.Import) else [ast.alias(name=n.module)] if isinstance(n, ast.ImportFrom) else []):
+            for base in _CWD.get() or ():
+                if base and (os.path.exists(os.path.join(base, a.name + ".py")) or os.path.isdir(os.path.join(base, a.name))):
+                    return f"{a.name} is also a file in the folder of the run"
     for n in nodes:
         if not isinstance(n, EDIT_NODES):
             return type(n).__name__
-        if isinstance(n, ast.Attribute) and n.attr in ("replace", "copy") and id(n) not in plain:
-            return f".{n.attr} as a path's"
         if isinstance(n, ast.FunctionDef) and n.decorator_list:
             return "a decorator"
         for word in (getattr(n, "id", None), getattr(n, "attr", None), getattr(n, "arg", None),
@@ -1137,9 +1150,10 @@ def _not_an_edit(body: str) -> str:
 
 
 # The owner's own files as a script may name them in pieces (`Path(root) / "rules" / "team.md"`): a piece that names a
-# folder they lie in, and a piece that is one of their names or a path through it (not a sentence that says the word).
+# folder they lie in, and a piece that begins with one of their names or holds it after a slash. A name ends where
+# the rule for a path in one piece ends it (PROTECTED): settings.json.bak is still the settings file's.
 ROOTS = re.compile(r"sutradhar-data|NG_NEXT_SUTRADHAR_(DATA|WORKING_COPY)", re.I)
-OWNED = re.compile(r"(?:^|[\\/])(rules|agents|routines|tickets|settings-backups|settings\.json|models\.json)(?:$|[\\/])", re.I)
+OWNED = re.compile(r"(?:^|[\\/])(?:(?:rules|agents|routines|tickets|settings-backups)(?![\w.-])|settings\.json|models\.json)", re.I)
 STATE_ROOTS = re.compile(r"AppData|\.config|\.local|LOCALAPPDATA|XDG_STATE_HOME|XDG_CONFIG_HOME", re.I)
 OURS = re.compile(r"(?:^|[\\/])sutradhar(?:$|[\\/])", re.I)
 
