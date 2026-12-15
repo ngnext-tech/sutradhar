@@ -415,6 +415,27 @@ def test_a_script_file_a_command_runs_or_sends_is_opened_and_its_lines_are_judge
                 f"F={bad}; scp $F db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'"):
         assert kind(cmd, cwd=cwd) == "delete.files", cmd
     assert kind("rsync -a jobs/ db-host:/opt/jobs/ && ssh db-host 'bash /opt/jobs/tidy.sh'", cwd=cwd) is None
+    # And the pass after: a bracket in a name is a name before it is a pattern; every file of one name in a copied
+    # folder is read, not the first twenty; $PWD is the folder the command has moved to; braces are several names.
+    (tmp_path / "Client [old]").mkdir()
+    script(tmp_path / "Client [old]", "wipe.sh", "rm -rf /srv/data\n")
+    script(tmp_path, "wipe[1].sh", "rm -rf /srv/data\n")
+    for k in range(21):
+        (tmp_path / "many" / f"d{k:02d}").mkdir(parents=True)
+        script(tmp_path / "many" / f"d{k:02d}", "purge.sh", "rm -rf /srv/data\n" if k == 20 else "echo ok\n")
+    (tmp_path / "aftercd").mkdir()
+    script(tmp_path / "aftercd", "gone.sh", "rm -rf /srv/data\n")
+    script(tmp_path, "bracewipe.sh", "rm -rf /srv/data\n")
+    for cmd in ("scp \"Client [old]/wipe.sh\" db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                "scp 'wipe[1].sh' db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                "rsync -a many/ db-host:/opt/many/ && ssh db-host 'bash /opt/many/d20/purge.sh'",
+                "cd aftercd && scp \"$PWD/gone.sh\" db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                "scp {bracewipe,other}.sh db-host:/tmp/ && ssh db-host 'bash /tmp/bracewipe.sh'"):
+        assert kind(cmd, cwd=cwd) == "delete.files", cmd
+    # a file that is only copied is not asked about, whichever way the copying program is named (the last pass asked
+    # about it when scp was named by its path: looking at that program's first line counted as a script being run)
+    for cmd in (f"/usr/bin/scp {bad} db-host:/tmp/", f"/usr/bin/rsync -a {bad} db-host:/tmp/", f"scp {bad} db-host:/tmp/"):
+        assert kind(cmd, cwd=cwd) is None, cmd
     # the files a copying command names are read once for the command, not once for each script it runs: read for
     # each, a script of twenty-five lines beside a copy took a minute to judge, and the check gave up on harmless work
     script(tmp_path, "nightly.sh", "#!/bin/bash\n" + "".join(f"/opt/app/bin/tool --step {k}\n" for k in range(40)))

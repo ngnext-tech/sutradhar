@@ -685,8 +685,9 @@ def _sent_files(cmd: str) -> list[str]:
             return
         if ":" in w and not re.match(r"[A-Za-z]:[\\/]", w):          # host:/path, user@host:path, an address
             return
-        if w not in out:
-            out.append(w)
+        for form in _braces(w):                                 # {a,b}.sh is two names to the shell
+            if form not in out:
+                out.append(form)
     for quoted, single, bare in NAMED.findall(cmd):
         if bare:
             add(bare)
@@ -702,24 +703,42 @@ def _sent_files(cmd: str) -> list[str]:
     return out
 
 
+def _braces(word: str, most: int = 64) -> list[str]:
+    """A word as the shell writes it out when it holds braces: `{a,b}.sh` is a.sh and b.sh. The word itself comes
+    first (a file may be named with braces in it)."""
+    out, todo = [word], [word]
+    while todo and len(out) < most:
+        one = todo.pop(0)
+        m = re.search(r"\{([^{}]*,[^{}]*)\}", one)
+        if not m:
+            continue
+        for part in m.group(1).split(","):
+            made = one[:m.start()] + part + one[m.end():]
+            if made not in out:
+                out.append(made)
+                todo.append(made)
+    return out
+
+
 def _local_paths(word: str) -> list[str]:
     """Where on this machine a word of a command may lie: as written, as the Bash tool on Windows writes a drive or
     its temporary folder, and under each folder the command runs in or moves to."""
-    first = word
-    for name in ("${PWD}", "$PWD"):                             # the folder of the run, not the folder of this check
-        if (_CWD.get() or ("",))[0]:
-            first = first.replace(name, _CWD.get()[0])
-    first = os.path.expanduser(os.path.expandvars(first))
-    tries = [first]
-    if os.name == "nt":                                         # the Bash tool on Windows writes /c/Users/... and /tmp/...
-        m = re.match(r"/([A-Za-z])/(.*)", first)
-        if m:
-            tries.append(f"{m.group(1)}:/{m.group(2)}")
-        elif first.startswith("/tmp/"):
-            tries.append(os.path.join(tempfile.gettempdir(), first[5:]))
-    if not os.path.isabs(first) and not re.match(r"[A-Za-z]:[\\/]", first):
-        tries += [os.path.join(base, first) for base in _CWD.get() if base]
-    return tries
+    bases = [b for b in _CWD.get() if b]
+    # $PWD is the folder the command stands in when the word is read: the folder of the run, or one it moved to
+    forms = [word.replace("${PWD}", b).replace("$PWD", b) for b in bases] if "PWD" in word and bases else [word]
+    tries: list[str] = []
+    for form in forms:
+        first = os.path.expanduser(os.path.expandvars(form))
+        tries.append(first)
+        if os.name == "nt":                                     # the Bash tool on Windows writes /c/Users/... and /tmp/...
+            m = re.match(r"/([A-Za-z])/(.*)", first)
+            if m:
+                tries.append(f"{m.group(1)}:/{m.group(2)}")
+            elif first.startswith("/tmp/"):
+                tries.append(os.path.join(tempfile.gettempdir(), first[5:]))
+        if not os.path.isabs(first) and not re.match(r"[A-Za-z]:[\\/]", first):
+            tries += [os.path.join(base, first) for base in bases]
+    return list(dict.fromkeys(tries))
 
 
 def _read_script(path: str, named: str) -> str:
@@ -746,9 +765,6 @@ def _script_text(word: str) -> str:
     word = word.strip().strip("'\"")
     if not _OPEN.get() or not word or word.startswith("-") or "\n" in word:
         return ""
-    ran = _RAN.get()
-    if ran is not None and word not in ran:
-        ran.append(word)                                        # a shell was given this file, read here or not
     for path in _local_paths(word):
         text = _read_script(path, word)
         if text:
@@ -756,7 +772,7 @@ def _script_text(word: str) -> str:
     return ""
 
 
-SENT_FILES_MOST = 60                    # local files read for one command that copies to another machine
+SENT_FILES_MOST = 200                   # local files read for one command that copies to another machine
 
 
 def _sent_texts(ran: list[str]) -> list[str]:
@@ -769,14 +785,15 @@ def _sent_texts(ran: list[str]) -> list[str]:
     for word in _SENT.get():
         for path in _local_paths(word):
             try:
-                found = sorted(glob.glob(path))[:200] if any(ch in path for ch in "*?[") else [path]
+                # the path as written first: a folder may be named "Client [old]", which a pattern reads as a set
+                found = [path] + (sorted(glob.glob(path))[:500] if any(ch in path for ch in "*?[") else [])
                 for one in found:
                     if os.path.isfile(one):
                         files.append((one, word))
                     elif os.path.isdir(one):
                         for name in sorted(wanted):
                             for deep in ("", "*", os.path.join("*", "*")):
-                                files += [(f, word) for f in sorted(glob.glob(os.path.join(glob.escape(one), deep, glob.escape(name))))[:20]]
+                                files += [(f, word) for f in sorted(glob.glob(os.path.join(glob.escape(one), deep, glob.escape(name))))[:500]]
             except (OSError, ValueError):
                 continue
     out, seen = [], set()
@@ -924,6 +941,9 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
             for text, (prog, args) in zip(pipe, parts):         # bash x.sh, source x.sh, ./x.sh
                 word = _script_word(prog, args, text)
                 if word:
+                    ran = _RAN.get()
+                    if ran is not None and word not in ran:
+                        ran.append(word)                        # a shell is given this file, read here or not
                     bodies.append(_script_text(word))
             for body in bodies:
                 if body:
