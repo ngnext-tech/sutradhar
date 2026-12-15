@@ -207,6 +207,7 @@ def sweep(c, now: float) -> dict:
     should know about work that is not moving. Returns what it did, for tests."""
     did = {"requeued": c.execute("select requeue_stale_jobs(%s::interval) as n", (f"{min(max(1, settings.get('stale_job_minutes')), YEAR_SECONDS // 60)} minutes",)).fetchone()["n"],
            "gave_up": 0, "down": []}
+    did["closed"] = close_what_runs_everywhere(c)
     # A job that was given up after three attempts: said once, in the face's thread.
     for j in c.execute("select id, agent, ticket_id, kind, payload from jobs where state = 'failed' "
                        "and result->>'error' like 'runner stopped answering%%' and result->>'told' is null").fetchall():
@@ -3940,6 +3941,13 @@ def fix_check_since(c: psycopg.Connection, tid: str, base: str) -> str:
 def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None = None) -> str:
     """Why an agent may not close this ticket because of its review; "" if nothing stands in the way. A review of
     documents only never clears an earlier verdict. "Ship" holds for the commit it reviewed: the closing names it."""
+    # The owner's own word for a commit is the closing evidence (1.0.1): when the closing names a commit he has set as
+    # trusted in the settings (review_baselines), no review stands in its way. He shipped on that word; until this the
+    # ticket of such a release could be closed by nobody but him, and waited on his list for it.
+    trusted = [b for b in re.findall(r"[0-9a-f]{40}", str(settings.get("review_baselines")).lower())]
+    said = {m.lower() for e in (evidence or []) for m in COMMIT.findall(str(e)) if len(m) >= 12}
+    if any(b.startswith(n) for n in said for b in trusted):
+        return ""
     # Any review still waiting or running blocks, whatever was asked after it; of the finished ones, the one that
     # finished last stands (found by the product's own review of 0.9.78: a ship asked later but finished first
     # cleared a fix first that came in after it).
@@ -3973,6 +3981,40 @@ def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None
 
 DOC_FILE = re.compile(r"\.(md|markdown|rst)$|(^|/)(LICENSE|COPYING|NOTICE|CITATION\.cff)$", re.I)
 MOST_DIFF_BYTES = 5 * 2**20
+
+
+def close_what_runs_everywhere(c) -> list[str]:
+    """A ticket that names the commit it is finished at (`closes_at_commit`, the full commit) is closed by the console
+    when that commit runs on the console and on every runner (1.0.1). Nobody has to remember to close it, and it never
+    waits on the owner for a look: finished work is read, and his word on it opens a new ticket. Not closed here: a
+    ticket with a stage still open, and one whose review stands in the way of a closing (an agent's closing would be
+    refused for the same reason). Returns the tickets it closed."""
+    live = (about.commit() or "").lower()
+    names = runner_names()
+    same = lambda x: len(x) >= 12 and (live.startswith(x) or x.startswith(live))
+    if len(live) < 12 or not names or not all(same(str(RUNNER_COMMITS.get(n) or "").lower()) for n in names):
+        return []
+    closed = []
+    for t in c.execute("select id, fields from tickets where status not in ('done', 'dropped') "
+                       "and fields->>'closes_at_commit' ~ '^[0-9a-f]{40}$' order by id").fetchall():
+        f = t["fields"]
+        if not same(f["closes_at_commit"]):
+            continue
+        if any(isinstance(s, dict) and s.get("state") != "done" for s in (f.get("stages") or [])):
+            continue
+        day = dt.datetime.now(routines.zone()).date().isoformat()
+        proof = [str(x) for x in (f.get("evidence") or [])] + [
+            f"commit {f['closes_at_commit']} runs on the console and on every runner ({', '.join(sorted(names))}); "
+            f"seen by the console on {day}"]
+        if review_blocks_closing(c, t["id"], proof):
+            continue
+        lock_ticket(c, t["id"])
+        store.append(c, S.console, t["id"], "ticket.changed", {
+            "set": {"status": "done", "waiting_on": "", "evidence": proof},
+            "note": "Closed by itself: the commit it names runs on every machine. Nothing is asked of the owner; if it "
+                    "is not right, his words on it open a new ticket."})
+        closed.append(t["id"])
+    return closed
 
 
 def accepted_commit(c: psycopg.Connection, sha: str) -> bool:

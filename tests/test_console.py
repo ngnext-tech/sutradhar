@@ -10817,3 +10817,53 @@ def test_his_words_on_finished_work_open_a_new_ticket_and_the_old_one_stays_clos
     finally:
         chief.unlink()
 
+
+def test_a_ticket_that_names_its_commit_closes_itself_when_that_commit_runs_everywhere(site, monkeypatch):
+    """15 Dec 2026: twenty tickets of finished work stood open because nothing closes a ticket when its release goes
+    out, and four releases waited on the owner's list for a look. A ticket that names the commit it is finished at
+    is closed by the console when that commit runs on the console and on every runner. Not while one machine runs
+    something else, not with a stage still open, and not past a review that says fix first, unless the owner has
+    named that commit as trusted: his word for it is the closing evidence."""
+    client, console, remote, _ = site
+    from sutradhar_agent import settings
+    sha, other = "ab12" * 10, "cd34" * 10
+    monkeypatch.setattr(console.about, "commit", lambda: sha)
+    monkeypatch.setattr(console, "runner_names", lambda: ["runner-t", "runner-u"])
+    monkeypatch.setitem(console.RUNNER_COMMITS, "runner-t", sha)
+    monkeypatch.setitem(console.RUNNER_COMMITS, "runner-u", other)
+    rows = (("T-7741", "waiting-owner", {"closes_at_commit": sha}),
+            ("T-7742", "open", {"closes_at_commit": sha, "stages": [{"name": "verify", "state": "open"}]}),
+            ("T-7743", "open", {"closes_at_commit": other}), ("T-7744", "open", {}),
+            ("T-7745", "open", {"closes_at_commit": sha}))
+    with console.S.pool.connection() as c:
+        for tid, status, more in rows:
+            store.append(c, remote["helper"], tid, "ticket.created", {"fields": {
+                **FIELDS, "id": tid, "title": f"Release row {tid}", "lane": "ux-live", "status": status,
+                "waiting_on": "owner" if status == "waiting-owner" else "", **more}})
+        c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, base, created_at) values (%s, 'T-7745', 'done', "
+                  "'fix first', %s, %s, now())", (uuid.uuid4(), sha, other))
+        assert console.close_what_runs_everywhere(c) == []                  # one machine runs something else
+    monkeypatch.setitem(console.RUNNER_COMMITS, "runner-u", sha[:12])        # a runner may say its commit in short
+    try:
+        with console.S.pool.connection() as c:
+            assert console.close_what_runs_everywhere(c) == ["T-7741"]      # not the open stage, the other commit, the review
+            t = c.execute("select status, fields from tickets where id = 'T-7741'").fetchone()
+            assert t["status"] == "done" and sha in t["fields"]["evidence"][-1] and "every runner" in t["fields"]["evidence"][-1]
+            last = c.execute("select writer, payload->>'note' as note from events where ticket_id = 'T-7741' order by seq desc limit 1").fetchone()
+            assert last["writer"] == console.S.console.name and "Closed by itself" in last["note"]
+            assert console.close_what_runs_everywhere(c) == []
+            assert console.review_blocks_closing(c, "T-7745", [f"commit {sha} runs"]) != ""
+        settings.change("review_baselines", sha)                             # the owner names the commit he trusts
+        with console.S.pool.connection() as c:
+            assert console.review_blocks_closing(c, "T-7745", [f"commit {sha} runs"]) == ""
+            assert console.review_blocks_closing(c, "T-7745", [f"commit {other} runs"]) != ""    # only for the commit he named
+            assert console.close_what_runs_everywhere(c) == ["T-7745"]
+            assert console.sweep(c, 0)["closed"] == []                       # the sweep runs it once a minute
+    finally:
+        settings.change("review_baselines", None)
+        with console.S.pool.connection() as c:
+            for tid in ("T-7742", "T-7743", "T-7744"):
+                store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"], "stages": []},
+                                                                           "note": "made for a test"})
+    assert "Release row T-7741" in client.get("/finished").text
+
