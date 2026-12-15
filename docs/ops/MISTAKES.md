@@ -1315,6 +1315,13 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: "the file I just wrote is the file I am about to read"; and "the reviewer's example is the hole". The hole was "anything after the ending", and one example of it had been named.
 - Rule: a fingerprint of what someone approved is worked out from what they approved, in memory, before anything is read back; a check and a use of one file are one read. A fix for a "never" is written from the rule's sentence, not from the example that showed it broken, and its test holds names the fix was not written with: every kind of character that can follow, before and after.
 
+## 2026-12-15: the check read the call, never the file the call ran
+
+- Expected: a delete on another machine needs the owner's word, however the command that carries it is written.
+- Happened: a script was piped to a database server (`ssh host 'bash -s' < script`) and deleted many gigabytes there. The check saw "ssh ... bash -s" and passed it. The limit was written down from the first day ("a script the agent writes and then runs is not seen") with a sandbox named as the answer, and for the one case where the file lies on the machine the check runs on, nothing more was needed than to open it. While that was fixed, the forms nobody had listed were tried: `bash -lc "..."` was not read either, because only a `-c` standing alone was looked for.
+- Wrong model: "a stated limit is a handled limit"; and "the limit is as wide as its sentence". The sentence covered a case that needed a sandbox and a case that needed forty lines, and both waited for the sandbox.
+- Rule: a stated limit is cut into its cases, and each case that can be closed without the large answer is closed. A reader of commands is tested with the spellings of one act (`-c`, `-lc`, `-ec`; a file named, fed, piped, copied) and not with the one spelling that was reported. When a new reading can change the type of a command that was already asked about, the old reading is taken first and the new one only adds.
+
 ## 2026-12-14: a guard added in a hurry, tested only in the state it was written for
 
 - Expected: a card that is not in use (changed outside the owner's page) is never told as his word, and an agent whose work it bears on is always told that it is missing.

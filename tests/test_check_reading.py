@@ -321,3 +321,80 @@ def test_nothing_is_read_more_kindly_than_the_released_check_read_it():
         assert asked(gate, place.replace("{D}", "rm -rf site/build"), "Bash") == "delete.files", place
     for place in PS_PLACES:
         assert asked(gate, place.replace("{D}", PS_ACTS[0]), "PowerShell") == "delete.files", place
+
+
+def script(folder, name, text):
+    (folder / name).write_text(text, encoding="utf-8", newline="\n")
+    return name
+
+
+RUNS = ("bash {s}", "sh -e {s} one two", "bash -x -- {s}", "source {s}", ". {s}", "./{s}", "bash < {s}", "bash -s < {s}",
+        "ssh db-host 'bash -s' < {s}", "ssh db-host bash < {s}", "ssh -p 2222 db-host 'bash -s' -- a b < {s}",
+        "cat {s} | bash", "cat {s} | ssh db-host bash", "cat {s} | ssh db-host 'bash -s'",
+        "scp {s} db-host:/tmp/ && ssh db-host 'bash /tmp/{s}'", "rsync -a {s} db-host:/opt/jobs/ ; ssh db-host sh /opt/jobs/{s}",
+        "echo start && bash {s} && echo done", "sudo bash {s}", "timeout 60 bash {s}")
+
+
+def test_a_script_file_a_command_runs_or_sends_is_opened_and_its_lines_are_judged(tmp_path):
+    """13 Dec 2026: a script piped to another machine (`ssh host 'bash -s' < script`) deleted 45 GB there. The check
+    read "ssh ... bash -s" and nothing of the file, and did not ask. The file is on this machine: it is opened, and
+    what it would do is judged like the command's own words. The same for a script run here, and one copied away
+    and run there in the same command."""
+    cwd = str(tmp_path)
+    bad = script(tmp_path, "cleanup.sh", "#!/bin/bash\nset -e\ncd /var/lib/example\nrm -rf /var/lib/example/old\n")
+    good = script(tmp_path, "report.sh", "#!/bin/bash\ndf -h\nls -la /var/lib/example\necho 'rm -rf is only a word here'\n")
+    for form in RUNS:
+        assert kind(form.format(s=bad), cwd=cwd) == "delete.files", form
+        assert kind(form.format(s=good), cwd=cwd) is None, form
+    # by its full path, and from the folder the command moves to
+    assert kind(f"bash {(tmp_path / bad).as_posix()}") == "delete.files"
+    assert kind(f"cd {tmp_path.as_posix()} && bash {bad}") == "delete.files"
+    (tmp_path / "jobs").mkdir()
+    script(tmp_path / "jobs", "nightly.sh", "systemctl restart example\n")
+    assert kind("cd jobs && ./nightly.sh", cwd=cwd) == "production.service"
+    # a script that runs another script
+    script(tmp_path, "outer.sh", f"echo first\nbash {bad}\n")
+    assert kind("bash outer.sh", cwd=cwd) == "delete.files"
+    # the card says where: the file and the line, since the command alone shows neither
+    typ, said, detail = gate.classify("Bash", {"command": f"ssh db-host 'bash -s' < {bad}", "_cwd": cwd})
+    assert "cleanup.sh" in said and "rm -rf /var/lib/example/old" in said
+    assert detail["script"] == bad and detail["line"] == "rm -rf /var/lib/example/old"
+
+
+def test_what_a_script_deletes_decides_its_kind_not_where_the_script_is_kept(tmp_path):
+    """A script kept in a temporary folder can delete anything. Before the script was read, the only path in sight
+    was the script's own; read that way, `bash /tmp/x.sh` would have counted as clearing temporary files."""
+    cwd = str(tmp_path)
+    script(tmp_path, "wide.sh", "rm -rf /srv/data\n")
+    script(tmp_path, "narrow.sh", "rm -rf /tmp/build-cache \\\n   /tmp/old-build\n")
+    assert kind(f"bash {(tmp_path / 'wide.sh').as_posix()}") == "delete.files"          # pytest keeps tmp_path in a temporary folder
+    assert kind("bash wide.sh", cwd=cwd) == "delete.files"
+    assert kind("bash narrow.sh", cwd=cwd) == "delete.temp"
+    assert kind("rm -rf /tmp/x && bash wide.sh", cwd=cwd) == "delete.files"      # the command's own delete is temporary; the script's is not
+
+
+def test_a_script_that_is_not_run_or_cannot_be_read_changes_nothing(tmp_path):
+    """Reading a script, naming it in a note or checking its syntax runs nothing. A script that is only on the other
+    machine cannot be opened here: nothing is known of it, as before, and docs/GATE.md says so."""
+    cwd = str(tmp_path)
+    bad = script(tmp_path, "cleanup.sh", "rm -rf /var/lib/example/old\n")
+    for cmd in (f"cat {bad}", f"grep -n rm {bad}", f"head -5 {bad}", f"bash -n {bad}", f"wc -l < {bad}",
+                f'sut note T-0001 "then run bash {bad} on the server"', f"ls -la {bad}", f"git diff -- {bad}",
+                "ssh db-host 'bash /opt/only-there/cleanup-remote.sh'", "bash not-here.sh"):
+        assert kind(cmd, cwd=cwd) is None, cmd
+    (tmp_path / "blob.sh").write_bytes(b"\x7fELF\x00\x00rm -rf /srv/data\n")
+    assert kind("bash blob.sh", cwd=cwd) is None
+    # a long script: what stands in the part that is read is judged
+    script(tmp_path, "long.sh", "rm -rf /srv/data\n" + "echo line\n" * 40000)
+    assert kind("bash long.sh", cwd=cwd) == "delete.files"
+
+
+def test_a_shell_given_its_command_among_other_options_is_read():
+    """`bash -lc "..."` and `sh -ec "..."` hand the shell a command exactly as `-c` does. Only a `-c` standing alone was
+    seen, so the command after `bash -lc` was never read: a delete in it ran unasked, here and over ssh."""
+    for cmd in ('bash -lc "rm -rf /srv/data"', 'sh -ec "rm -rf /srv/data"', 'bash -xec "rm -rf /srv/data"',
+                "ssh db-host \"bash -lc 'rm -rf /srv/data'\"", 'sudo bash -lc "systemctl restart example"'):
+        assert kind(cmd) in ("delete.files", "production.service"), cmd
+    for cmd in ('bash -lc "ls -la /srv/data"', 'sh -ec "df -h"', "ssh db-host \"bash -lc 'uptime'\""):
+        assert kind(cmd) is None, cmd
+

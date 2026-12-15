@@ -25,8 +25,10 @@ import hashlib
 import json
 import os
 import re
+import contextvars
 import shlex
 import sys
+import tempfile
 import time
 
 # (type, pattern) for shell commands, first match wins. Case-insensitive.
@@ -396,6 +398,10 @@ def _shell_inside(args: list[str]) -> str:
         name = re.split(r"[\\/]", a)[-1].lower()
         if name in SHELLS:
             low = [x.lower() for x in args[k + 1:]]
+            if SHELLS[name] == "-c":
+                # sh and its kin take -c among other one-letter options (`bash -lc "x"`, `sh -ec "x"`): until 0.9.98
+                # only a -c standing alone was seen, and the command after `bash -lc` was never read
+                low = ["-c" if re.fullmatch(r"-[a-z]*c[a-z]*", x) else x for x in low]
             if SHELLS[name] in low and low.index(SHELLS[name]) + 1 < len(low):
                 rest = args[k + 1:][low.index(SHELLS[name]) + 1:]
                 return " ".join(rest) if name in ("pwsh", "powershell", "cmd") else rest[0]
@@ -641,6 +647,105 @@ def _substitutions(raw: str, posix: bool = True, quotes: bool | None = None) -> 
     return [s for s in out if s.strip()]
 
 
+# A script file a command runs or sends is opened and its lines are judged like the command's own (0.9.98). Until then
+# only the call was read: `ssh host 'bash -s' < cleanup.sh` showed the check "ssh ... bash -s" and nothing of the
+# delete inside the file, and the delete ran unasked.
+SCRIPT_MAX = 262144                     # bytes of a script that are read; what stands after them is not judged
+SCRIPT_SHELLS = ("bash", "sh", "zsh", "dash", "ksh")
+SCRIPT_NAME = re.compile(r"\.(?:sh|bash|zsh|ksh)$", re.I)
+SHEBANG = re.compile(r"#!\s*\S*?(?:env\s+)?(?:\S*/)?(?:bash|sh|zsh|dash|ksh)\b")
+STDIN_FILE = re.compile(r"(?<![<0-9&])<\s*(?![<(&])(\"[^\"]+\"|'[^']+'|[^\s;&|<>()]+)")
+SENDS = re.compile(r"(?:^|[;&|(\n]\s*)(?:sudo\s+)?(?:scp|rsync)\s+([^;&|\n]+)")
+_CWD = contextvars.ContextVar("gate_cwd", default=())            # the folders a relative script name is tried in
+_SENT = contextvars.ContextVar("gate_sent", default={})         # file name -> the local file this command copies away
+_READ = contextvars.ContextVar("gate_read", default=None)       # (the word as written, the text) of each script read
+_OPEN = contextvars.ContextVar("gate_open", default=True)       # False: no script file is opened (the command alone is read)
+
+
+def _sent_files(cmd: str) -> dict:
+    """The local files this command copies to another machine, by file name: `scp x.sh host:/tmp/ && ssh host
+    'bash /tmp/x.sh'` runs x.sh there, and its text is here to be read."""
+    out = {}
+    for m in SENDS.finditer(cmd):
+        try:
+            words = [t for t in shlex.split(m.group(1)) if not t.startswith("-")]
+        except ValueError:
+            continue
+        for w in words[:-1]:
+            if ":" not in w or re.match(r"[A-Za-z]:[\\/]", w):
+                out[re.split(r"[\\/]", w)[-1]] = w
+    return out
+
+
+def _script_text(word: str) -> str:
+    """The text of the script file a command names, or "" when it cannot be read on this machine (it is on another
+    machine, or does not exist yet): then nothing is known of it, as before 0.9.98, and docs/GATE.md says so. Only the
+    first SCRIPT_MAX bytes are read; a file with a zero byte in them is not a script."""
+    word = word.strip().strip("'\"")
+    if not _OPEN.get() or not word or word.startswith("-") or "\n" in word:
+        return ""
+    tries = [os.path.expanduser(os.path.expandvars(word))]
+    if os.name == "nt":                                         # the Bash tool on Windows writes /c/Users/... and /tmp/...
+        m = re.match(r"/([A-Za-z])/(.*)", tries[0])
+        if m:
+            tries.append(f"{m.group(1)}:/{m.group(2)}")
+        elif tries[0].startswith("/tmp/"):
+            tries.append(os.path.join(tempfile.gettempdir(), tries[0][5:]))
+    if not os.path.isabs(tries[0]) and not re.match(r"[A-Za-z]:[\\/]", tries[0]):
+        tries += [os.path.join(base, tries[0]) for base in _CWD.get() if base]
+    sent = _SENT.get().get(re.split(r"[\\/]", word)[-1])
+    if sent and sent != word:
+        tries.append(sent)
+        tries += [os.path.join(base, sent) for base in _CWD.get() if base and not os.path.isabs(sent)]
+    for path in tries:
+        try:
+            if not os.path.isfile(path):
+                continue
+            with open(path, "rb") as f:
+                data = f.read(SCRIPT_MAX)
+        except OSError:
+            continue
+        if b"\0" in data:
+            return ""
+        text = data.decode("utf-8", "replace").replace("\r\n", "\n")
+        seen = _READ.get()
+        if seen is not None and (word, text) not in seen:
+            seen.append((word, text))
+        return text
+    return ""
+
+
+def _script_word(prog: str, args: list[str], written: str) -> str:
+    """The script file this one command runs with a POSIX shell, or "": `bash x.sh`, `sh -e x.sh arg`, `source x.sh`,
+    `. x.sh`, and a file run by its path whose name or first line says it is a shell script (`./x.sh`)."""
+    if prog in SCRIPT_SHELLS:
+        k = 0
+        while k < len(args):
+            a = args[k]
+            if re.match(r"\d*[<>]", a):                         # a redirection is not the script
+                k += 1 if len(a.lstrip("0123456789<>&")) else 2
+                continue
+            if a == "--":
+                return args[k + 1] if k + 1 < len(args) else ""
+            if re.fullmatch(r"-[A-Za-z]*[csn][A-Za-z]*", a):    # -c: its command is read elsewhere; -s: from standard
+                return ""                                       # input; -n: the script is only checked, not run
+            if a.startswith(("-", "+")):
+                k += 2 if a in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") else 1
+                continue
+            return a
+        return ""
+    if prog in ("source", "."):
+        return next((a for a in args if not re.match(r"\d*[<>]", a)), "")
+    try:
+        first = next((t for t in shlex.split(written, posix=True)
+                      if re.split(r"[\\/]", t)[-1].lower().removesuffix(".exe") == prog and re.search(r"[\\/]", t)), "")
+    except ValueError:
+        return ""
+    if first and (SCRIPT_NAME.search(first) or SHEBANG.match(_script_text(first)[:200])):
+        return first
+    return ""
+
+
 def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -> list[str]:
     """Every piece of the command that must be judged. `posix`: the command is for a POSIX shell (sh, bash), whose
     quoting is known; for any other shell nothing is read from its quotes."""
@@ -729,6 +834,22 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
             for prog, args in parts[:-1]:
                 if prog in ("echo", "printf", "cat"):
                     out += _texts(" ".join(args), depth + 1, boxed, posix and last_prog not in ("pwsh", "powershell", "cmd"))
+                if prog == "cat":                               # cat x.sh | bash: the file's lines are the commands
+                    for a in args:
+                        body = _script_text(a)
+                        if body:
+                            out += _texts(body, depth + 1, boxed, True)
+        if posix and depth < 4:
+            bodies = []
+            if fed:                                             # bash < x.sh, ssh host 'bash -s' < x.sh
+                bodies += [_script_text(w) for w in STDIN_FILE.findall(pipe[-1])]
+            for text, (prog, args) in zip(pipe, parts):         # bash x.sh, source x.sh, ./x.sh
+                word = _script_word(prog, args, text)
+                if word:
+                    bodies.append(_script_text(word))
+            for body in bodies:
+                if body:
+                    out += _texts(body, depth + 1, boxed, True)
         if any(inners) and depth < 4:
             # The command carried inside is read by itself, as commands. The carrier is judged
             # without it, so that words inside the carried command's own arguments (a search
@@ -800,24 +921,69 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
         # The Bash tool is a POSIX shell on every machine; another shell tool is one only off Windows (there it may be
         # PowerShell or cmd, whose quotes mean other things, and nothing is read from them).
         posix = name == "bash" or (os.name != "nt" and name != "powershell")
-        texts = _texts(cmd, posix=posix)
-        for typ, pat in SHELL:
-            hits = [t for t in texts if re.search(pat, t.lstrip(INSIDE), re.I | re.S)]
-            if not hits:
-                continue
-            if all(t.startswith(INSIDE) for t in hits):      # it happens inside a container only
-                if typ.startswith("production."):
+        cwd = str(tool_input.get("_cwd") or "")
+        _CWD.set(tuple(dict.fromkeys([cwd] + [os.path.normpath(os.path.join(cwd, os.path.expanduser(f)))
+                                                for f in _cd_folders(cmd, posix)])))
+        _SENT.set(_sent_files(cmd))
+        said = " ".join(cmd.split())[:200]
+
+        def judged(texts: list[str], read: list, known: list[str]):
+            """The first high-risk type among these pieces. With scripts read, only what the scripts add counts: a
+            type the command already shows by itself (`known`, its pieces read without opening any file) was judged
+            before."""
+            for typ, pat in SHELL:
+                hits = [t for t in texts if re.search(pat, t.lstrip(INSIDE), re.I | re.S)]
+                lines = [(word, line.strip()) for word, body in read for line in body.replace("\\\n", " ").splitlines()
+                         if re.search(pat, line.strip(), re.I)]
+                shown_before = read and any(re.search(pat, t.lstrip(INSIDE), re.I | re.S) for t in known)
+                # (a delete the command shows may be of temporary files only, and the script's of anything: the
+                # script's deleting lines are judged for themselves)
+                if not hits or (shown_before and not (typ == "delete.files" and lines)):
                     continue
+                if all(t.startswith(INSIDE) for t in hits):      # it happens inside a container only
+                    if typ.startswith("production."):
+                        continue
+                    if typ == "delete.files":
+                        typ = "delete.container"
                 if typ == "delete.files":
-                    typ = "delete.container"
-            if typ == "delete.files":
-                paths = [a or b or c for a, b, c in PATHISH.findall(_heredocs(cmd)[0])]
-                if paths and all(TEMP.search(" " + p) for p in paths):
-                    typ = "delete.temp"
-            return typ, " ".join(cmd.split())[:200], {"tool": tool, "command": cmd}
-        if any(protected(t) for t in texts) or relative_protected(texts, cmd, tool_input.get("_cwd") or "", posix):
-            return "protect.rules", " ".join(cmd.split())[:200], {"tool": tool, "command": cmd}
-        return None
+                    # in a script the paths that count are the ones on its deleting lines, not the script's own
+                    # place: a script kept in a temporary folder can delete anything
+                    shown = "\n".join(line for _, line in lines) if read else _heredocs(cmd)[0]
+                    paths = [x or y or z for x, y, z in PATHISH.findall(shown)]
+                    if paths and all(TEMP.search(" " + p) for p in paths):
+                        typ = "delete.temp"
+                if not read:
+                    return typ, said, {"tool": tool, "command": cmd}
+                # what stands in a script file is not in the command: the card names the file and the line
+                word, line = lines[0] if lines else (read[0][0], "")
+                return (typ, f"{said[:90]} [in {re.split(r'[/]', word.replace(chr(92), '/'))[-1]}: {line[:80] or 'see the script'}]"[:200],
+                        {"tool": tool, "command": cmd, "script": word, "line": line[:400]})
+            return None
+
+        # The command is read by itself first, as before 0.9.98: what it shows decides, and a deploy script that also
+        # clears a folder is still asked about as a deploy. Only then are the script files it runs or sends opened.
+        _OPEN.set(False)
+        plain = _texts(cmd, posix=posix)
+        first = judged(plain, [], plain)
+        if not first and (any(protected(t) for t in plain) or relative_protected(plain, cmd, cwd, posix)):
+            first = ("protect.rules", said, {"tool": tool, "command": cmd})
+        if first and first[0] not in ("delete.temp", "delete.container"):
+            return first
+        read = []
+        _READ.set(read)
+        _OPEN.set(True)
+        try:
+            texts = _texts(cmd, posix=posix)
+        finally:
+            _READ.set(None)
+        if read:
+            second = judged(texts, read, plain)
+            if second and (not first or second[0] not in ("delete.temp", "delete.container")):
+                return second           # a lighter kind in the command does not hide a heavier one in its script
+            if not first and not second and any(protected(t) for t in texts if t not in plain):
+                return ("protect.rules", f"{said[:120]} [in {re.split(r'[/]', read[0][0].replace(chr(92), '/'))[-1]}]"[:200],
+                        {"tool": tool, "command": cmd, "script": read[0][0]})
+        return first
     if name in EDIT_TOOLS and isinstance(tool_input, dict):
         path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or "")
         full = os.path.normpath(os.path.join(tool_input.get("_cwd") or "", path)) if path else ""
