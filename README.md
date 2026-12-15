@@ -6,9 +6,9 @@ Sutradhar ("the one who holds the thread") keeps one person's work moving across
 
 It runs only the official command-line tools (Claude Code, Codex and Grok Build), each signed in with your own subscription. A run that reaches a usage limit is held and tried again after the limit resets (a job the owner's Answer started that already changed its ticket comes back to him instead; `docs/SURVIVE.md`). Sutradhar does not pool accounts, rotate between accounts or get around any plan's limits, and it never reads a tool's sign-in.
 
-Status: 0.9.98, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
+Status: 0.9.99, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
 
-<img src="docs/img/console-waiting.png" alt="The console on a phone: the list of what waits on the owner, with marks to narrow it and a sort above; one row is open, with its answer box and the controls to give a photo or a file" width="320">
+<img src="docs/img/console-waiting.png" alt="The console on a phone: the tabs For you, Work and Finished over the list of what waits on the owner; one row is open, with its answer box, buttons named by what they do, and the controls to give a photo or a file" width="320">
 
 ## Install it with your agent
 
@@ -51,7 +51,7 @@ Sutradhar is built from those findings. It began as a ticket system and has grow
 | What | In short | Read |
 |---|---|---|
 | The ledger | Every change to a ticket is an event signed by the writer that made it; the tickets are what the events add up to | `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md` |
-| The console | The agents down the side (pinned first, then by activity, each with its machine's state and what waits on the owner), the thread in the middle, the agent's panel beside it; "Waiting on you", search, activity; works on a phone; notifications | `docs/CONSOLE.md`, `docs/ARCHITECTURE.md` |
+| The console | The agents down the side (pinned first, then by activity, each with its machine's state and what waits on the owner), the thread in the middle, the agent's panel beside it; three places that hold every ticket (what waits on the owner, what the agents hold with what is stuck first, what is finished); search, activity; works on a phone; notifications | `docs/CONSOLE.md`, `docs/ARCHITECTURE.md` |
 | Runners | One on each machine. They take jobs from the queue and start the official CLI for the named agent | `docs/SURVIVE.md` |
 | Intake | A short reply is bound to what is pending by rule; a message with several asks becomes one ticket each; work starts in the folder of its subject. **Answer** on a ticket starts the work by default (sent to the agent that last worked it, else the chief), refused if anyone else changed the ticket after his page showed it, and the work's outcome comes back to that ticket; the cases not yet covered are listed there | `docs/INTAKE.md` |
 | The queue | A job waits only for a job it is connected to (a ticket, a chat thread, a project folder and so on), and work nobody waits on waits for a nearly full usage window to reset; anything else starts at once | `docs/SURVIVE.md` |

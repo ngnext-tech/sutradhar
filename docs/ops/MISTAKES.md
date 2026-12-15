@@ -1315,6 +1315,13 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: "the file I just wrote is the file I am about to read"; and "the reviewer's example is the hole". The hole was "anything after the ending", and one example of it had been named.
 - Rule: a fingerprint of what someone approved is worked out from what they approved, in memory, before anything is read back; a check and a use of one file are one read. A fix for a "never" is written from the rule's sentence, not from the example that showed it broken, and its test holds names the fix was not written with: every kind of character that can follow, before and after.
 
+## 2026-12-15: a page built to show the ledger, walked only by the one who built it
+
+- Expected: the owner is sure what a tap on a ticket will do, and can see everything his agents hold.
+- Happened: four buttons stood on every waiting item with nothing saying that one starts an agent, two close the ticket and one changes nothing; all four refused a tap with no words, a close included. The top line of every ticket's page was a link written as "Waiting on you", so a ticket an agent held read as his. The tickets agents held were on no page: one was reached only by typing its number into search. Each screen had been checked at phone width by the session that built it, on a test copy with a dozen made-up tickets, where none of this shows.
+- Wrong model: "it fits the phone and nothing overflows, so the screen is done"; and "the owner knows the system". A screen is done when a person is sure what each control does. A list that reads well with a dozen rows is another page with five times as many.
+- Rule: a control is named by its result, and a label that names a place is worked out from where the thing is, never written into a template. Before a release that changes a screen, the screens are walked on a real installation with its real numbers, as the owner and as someone who has never seen it, and each control is written down beside what it does. What is found goes to the owner as before and after, numbered.
+
 ## 2026-12-15: the check read the call, never the file the call ran
 
 - Expected: a delete on another machine needs the owner's word, however the command that carries it is written.

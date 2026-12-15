@@ -46,18 +46,17 @@ Not built, and not decided: more than one subscription of the same maker for one
 | 4. Work given by talking | 0.9.66 to 0.9.74, 2026-12-09 | Threads that keep their context, the agents down the side with the thread in the centre, the chief | A person gives work in conversation, not by filling in a ticket |
 | 5. Looking after itself | 0.9.75 to 0.9.87 | A second model reads each release; a question is answered before anything is done; the model and effort are chosen by the kind of work | He should not have to read every change or pick a model |
 | 6. A product a person uses | 0.9.90 to 0.9.95 | Photos and files, the waiting list found, narrowed and sorted, a ticket by its number, answers written outcome first, exact values shown in a plain form | It has to work on a phone, for a person who is not a programmer as well as for one who is |
+| 8. The owner's picture | 0.9.98 and 0.9.99 | The check opens a script a command runs or sends; a control named by its result; three views that hold every ticket, with stuck work first | He sees the work as the owner of a business does, and is sure what a tap will do |
 | 7. Knowing his world | 0.9.96 and 0.9.97 | Tighter guards; the maker chosen by what the work needs; cards for clients and projects; a file on another machine; profiles for the places he posts | An agent should know who a client is, where the work lives and what the work needs |
 
 Each stage was right for its time. A later stage does not make an earlier one a mistake, and an earlier line of this document does not forbid a later stage. When the tool outgrows a line here, the line is rewritten here, with the date, in the same commit as the change.
 
 ## What has not caught up
 
-Stages 4 to 7 grew the workforce and the front faster than the memory layer's own face and rules. These come before new abilities, unless the owner says otherwise. None is built; the shape of each is his to confirm.
+Stages 4 to 7 grew the workforce and the front faster than the memory layer's own face and rules. These come before new abilities, unless the owner says otherwise. Neither is built. (Built in 0.9.99, and so moved to the failure table: every ticket can be seen, and a ticket's page says its own state first.)
 
-1. **Every ticket can be seen.** The console lists only what waits on the owner. What an agent holds can be reached only by someone who already knows its number. Needed: three views that hold every ticket between them. What is his to answer; the work agents hold, as moving or stuck, grouped by area and not by agent; and what is finished, with what he asked for ahead of the agents' own housekeeping.
-2. **A ticket's life runs by mechanism.** A ticket for a release stays open after the release is out and verified, an agent's own finished work waits on the owner to close it, and an answer of his can sit with no work started on it. Needed, by his decision of 2026-12-15 below: a ticket closes by itself when its evidence is in (a release's ticket when that version runs on every machine; a release he named to ship, on that word); what he has to say about finished work opens a new ticket linked to it, and the finished one stays closed; work that has not moved for some days goes to the chief, and to him as one line if it stays stuck; an answer of his starts a job, or comes back to him within a day saying why not.
-3. **A ticket says its own state first.** The top line of a ticket's page is a link named for the waiting list, whatever the ticket's state. Needed: its real state there, and the way back to the list he came from.
-4. **His work and the tool's work are told apart.** The measure in "Where it is going" has to be readable from the ledger: what was finished this week of his own work, and what of the tool's.
+1. **A ticket's life runs by mechanism.** A ticket for a release stays open after the release is out and verified, an agent's own finished work waits on the owner to close it, and an answer of his can sit with no work started on it. Needed, by his decision of 2026-12-15 below: a ticket closes by itself when its evidence is in (a release's ticket when that version runs on every machine; a release he named to ship, on that word); what he has to say about finished work opens a new ticket linked to it, and the finished one stays closed; work that has not moved for some days goes to the chief, and to him as one line if it stays stuck; an answer of his starts a job, or comes back to him within a day saying why not.
+2. **His work and the tool's work are told apart.** The measure in "Where it is going" has to be readable from the ledger: what was finished this week of his own work, and what of the tool's.
 
 ## What was measured
 
@@ -102,7 +101,9 @@ Any intake step has to handle these, because they are normal, not errors:
 | The model for a piece of work was picked by habit or by price | The model, the effort and the maker are chosen by what the work needs, from what the makers' own pages say (`docs/ROUTING.md`) |
 | An answer could not be read on a phone: long ids and paths broke the line and the outcome came last | An answer says first what happened and whether he must act; an exact value is written once by the agent and shown in a plain form by the console (`docs/CONSOLE.md`) |
 | An agent asked who a client was, or started in the wrong folder | The owner writes a card for each client and project; work that names one is told the card and starts in its folder (`docs/SUBJECTS.md`) |
-| Finished work left its ticket open; work an agent held could not be seen | Not built: items 1 and 2 of "What has not caught up" |
+| Work an agent held could not be seen, and every ticket's page said it waited on the owner | Three views hold every ticket: what is his to answer, what the agents hold (stuck first, by area), what is finished (what he asked for first); a ticket's page leads back to the place it is in and opens with what matters there (`docs/CONSOLE.md`) |
+| A tap that closes a ticket asked for words first, and no button said what it would do | A control is named by its result; closing needs no words, and the record says which button it was (`docs/CONSOLE.md`) |
+| Finished work left its ticket open | Not built: item 1 of "What has not caught up" |
 
 ## Principles
 
