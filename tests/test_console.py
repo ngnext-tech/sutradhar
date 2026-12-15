@@ -9713,8 +9713,8 @@ def test_the_waiting_list_is_in_groups_and_a_row_is_answered_in_place_with_a_pic
     assert 'id="filter"' in page and 'id="wsort"' not in page and "data-show=" not in page and 'class="tabs3"' in page
     week = page[page.index('<details class="lane week" open>'):page.index("<h2>Ux-a</h2>")]
     assert "T-7602" in week and "T-7603" in week and "T-7601" not in week        # the urgent one and the one whose day has come
-    assert "<h2>Ux-a</h2>" in page and "Send answer</button>" in page and "Done, close it</button>" in page
-    assert "Sending starts work on your answer. Closing needs no words." in page
+    assert "<h2>Ux-a</h2>" in page and "Send answer</button>" in page and "Already done, close it</button>" in page
+    assert "Sending starts work on your answer. Closing needs no words. A note changes nothing." in page
     one = page[page.index('data-ticket="T-7601"'):]
     one = one[:one.index("</details>")]
     assert 'type="file"' in one and 'class="given"' in one and 'href="/ticket/T-7601"' in one and "asked " in one

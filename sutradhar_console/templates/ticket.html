@@ -14,7 +14,8 @@
 {% elif t.status in ("done", "dropped") %}<h2 class="first">{{ "The result" if t.status == "done" else "Why it was closed" }}</h2>
 <p class="pre first">{{ result or "Nothing was written when it was closed." }}</p>
 {% else %}<h2 class="first">Where it stands</h2>
-<p class="pre first">{{ f.next_step or "(no next step is written)" }}</p>
+<p class="first">Your agents have this. Nothing is asked of you.</p>
+<p class="pre first"><span class="nextfor">Next for them:</span> {{ f.next_step or "(no next step is written)" }}</p>
 {% endif %}
 <article class="card" data-ticket="{{ t.id }}">
   <form class="answer" method="post" action="/ticket/{{ t.id }}/answer" data-seen="{{ t.last_seq }}">
@@ -25,12 +26,12 @@
     <div class="acts">
       {% if t.status == "waiting-owner" %}<button name="action" value="answer" type="submit">Send answer</button>{% endif %}
       {% if t.status not in ("done", "dropped") %}
-      <button name="action" value="done" type="submit" class="alt">Done, close it</button>
+      <button name="action" value="done" type="submit" class="alt">Already done, close it</button>
       <button name="action" value="drop" type="submit" class="alt">Not needed, close it</button>{% endif %}
       <button name="action" value="note" type="submit" class="quiet">Note only</button>
       {% include "_give.html" %}
     </div>
-    {% if t.status == "waiting-owner" %}<p class="does">Sending starts work on your answer. Closing needs no words.</p>
+    {% if t.status == "waiting-owner" %}<p class="does">Sending starts work on your answer. Closing needs no words. A note changes nothing.</p>
     {% elif t.status not in ("done", "dropped") %}<p class="does">Closing needs no words. A note changes nothing.</p>{% endif %}
     <p class="result" role="status" hidden></p>
   </form>

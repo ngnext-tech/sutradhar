@@ -6,7 +6,7 @@
 {% set at = "finished" %}{% include "_tabs.html" %}
 <div class="head">
   <h1>Finished</h1>
-  <p class="count">{% if asked or own %}<b>{{ (asked | length) + (own | length) }}</b> in the last {{ days }} days{% endif %}</p>
+  <p class="count">{% if asked or own or dropped %}<b>{{ (asked | length) + (own | length) + (dropped | length) }}</b> closed in the last {{ days }} days{% endif %}</p>
 </div>
 {% if not (asked or own or dropped) %}<p class="empty">Nothing was finished in the last {{ days }} days.</p>{% else %}
 <p class="hint">Finished work asks nothing of you. Open one to read how it went.</p>

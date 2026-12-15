@@ -12,12 +12,12 @@
     <ul class="given" hidden></ul>
     <div class="acts">
       <button name="action" value="answer" type="submit">Send answer</button>
-      <button name="action" value="done" type="submit" class="alt">Done, close it</button>
+      <button name="action" value="done" type="submit" class="alt">Already done, close it</button>
       <button name="action" value="drop" type="submit" class="alt">Not needed, close it</button>
       <button name="action" value="note" type="submit" class="quiet">Note only</button>
       {% if not standby %}{% include "_give.html" %}{% endif %}{# the standby console keeps words until the server is back; it takes no files #}
     </div>
-    <p class="does">Sending starts work on your answer. Closing needs no words.</p>
+    <p class="does">Sending starts work on your answer. Closing needs no words. A note changes nothing.</p>
     <p class="result" role="status" hidden></p>
     <p class="open"><a href="/ticket/{{ r.id }}">Open {{ r.id }} in full</a></p>
   </form>

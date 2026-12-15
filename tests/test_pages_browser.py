@@ -126,12 +126,12 @@ def test_sending_needs_words_and_a_close_needs_one_tap(live, page):
     result.wait_for(state="visible")
     assert "Say something first" in result.inner_text()
     assert int(page.inner_text("#left")) == left and status_of(console, "T-8001") == "waiting-owner"
-    row.get_by_role("button", name="Done, close it").click()
+    row.get_by_role("button", name="Already done, close it").click()
     page.wait_for_function("(n) => parseInt(document.getElementById('left').textContent, 10) === n", arg=left - 1)
     said = result.inner_text()
     assert "Closed as done." in said and f"{left - 1} left for you." in said
     assert status_of(console, "T-8001") == "done"
-    assert not row.get_by_role("button", name="Done, close it").is_visible()       # a row that was answered offers nothing more
+    assert not row.get_by_role("button", name="Already done, close it").is_visible()       # a row that was answered offers nothing more
 
 
 def test_the_find_box_shows_the_one_row_and_opens_its_group(live, page):

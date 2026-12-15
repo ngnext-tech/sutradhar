@@ -614,3 +614,4 @@ ol.log.latest { margin-bottom: 0.4rem; }
 details.record > .verdict, details.record > dl.fields { margin-top: 0.4rem; }
 @media (pointer: coarse) { .acts > button, #filter, .gives .give { min-height: 44px; } }
 @media (max-width: 640px) { .limit { font-size: 0.82rem; padding-top: 0.3rem; padding-bottom: 0.3rem; } }
+.first .nextfor { color: var(--soft); }
