@@ -1017,7 +1017,7 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
     if action == "done":
         open_stage = next((s.get("name") for s in (t["fields"].get("stages") or []) if s.get("state") != "done"), None)
         if open_stage:
-            raise HTTPException(409, f"{tid} is not closed as done: its stage {open_stage} is not done. Drop it instead, "
+            raise HTTPException(409, f"{tid} is not closed as done: its stage {open_stage} is not done. Close it as not needed instead, "
                                      "or let the stages finish.")
     if action == "answer" and seen is not None:
         stale = changed_since(c, tid, seen)
@@ -1305,7 +1305,7 @@ def closed_unbinds_replies(c: psycopg.Connection, tid: str | None = None) -> int
 
 
 NOBODY = ("Nobody can act on an answer to {tid}: no agent has worked this ticket and no chief is set. Your answer was "
-          "not taken. Send your words to an agent on Talk, or set a chief; Note only, Already done and Drop still work.")
+          "not taken. Send your words to an agent on Talk, or set a chief; a note and the two closing buttons still work.")
 ANSWER_JOBS = uuid.UUID("2f7c1e0a-84d4-4c55-9a8e-0b9840000984")      # one job per answer, whoever retries
 # The kinds of job that do work on a ticket: what an answer is sent on to, and what reports its outcome back.
 WORK_KINDS = ("talk", "call")

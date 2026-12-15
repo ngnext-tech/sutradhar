@@ -22,10 +22,10 @@
     <fieldset class="plainset" {{ "disabled" if home_up or not registered }}>
     <textarea name="text" rows="3" placeholder="Your answer or note, in your words" aria-label="Answer"></textarea>
     <div class="acts">
-      {% if t.status == "waiting-owner" %}<button name="action" value="answer" type="submit">Answer</button>{% endif %}
+      {% if t.status == "waiting-owner" %}<button name="action" value="answer" type="submit">Send answer</button>{% endif %}
       {% if t.status not in ("done", "dropped") %}
-      <button name="action" value="done" type="submit" class="alt">Already done</button>
-      <button name="action" value="drop" type="submit" class="alt">Drop</button>{% endif %}
+      <button name="action" value="done" type="submit" class="alt">Already done, close it</button>
+      <button name="action" value="drop" type="submit" class="alt">Not needed, close it</button>{% endif %}
       <button name="action" value="note" type="submit" class="quiet">Note only</button>
     </div>
     </fieldset>
