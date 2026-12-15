@@ -610,6 +610,23 @@ def test_a_variable_the_command_sets_is_written_out(tmp_path):
                 'cd "$ELSEWHERE" && bash only.sh'):
         assert kind(cmd, cwd=cwd) is None, cmd
     assert gate._set_in("A=1; export B='two $x'; C=\"three\"\ncat <<EOF\nD=4\nEOF") == {"A": ["1"], "B": ["two \x03x"], "C": ["three"]}
+    # Where the shell leaves a name as written, so does the check (found by the review of this change: `cd '$DIR'`
+    # was read as the folder the variable holds, and bash stands in the folder named $DIR). A change of folder is
+    # read exactly; for a script or a copied file both are read, the name as written and the value written out.
+    (tmp_path / "nest" / "sub2").mkdir()
+    script(tmp_path / "nest" / "sub2", "only.sh", "df -h\n")
+    for name, text in (("$DIR", "rm -rf /srv/other\n"), ("$MILD", "df -h\n")):
+        (tmp_path / "nest" / name).mkdir()
+        script(tmp_path / "nest" / name, "only.sh", text)
+    for cmd in ("DIR=sub2; cd nest && cd '$DIR' && bash only.sh", 'DIR=sub2; cd nest && cd "\\$DIR" && bash only.sh',
+                "DIR=sub2; cd nest && cd \\$DIR && bash only.sh", "DIR=sub2; cd nest && bash '$DIR/only.sh'",
+                'DIR=sub2; cd nest && bash "\\$DIR/only.sh"',
+                "DIR=sub2; scp 'nest/$DIR/only.sh' db-host:/tmp/run.sh && ssh db-host bash /tmp/run.sh"):
+        assert kind(cmd, cwd=cwd) == "delete.files", cmd
+    for cmd in ("MILD=sub; cd nest && cd '$MILD' && bash only.sh", 'MILD=sub; cd nest && cd "\\$MILD" && bash only.sh',
+                'DIR=sub2; cd nest && cd "$DIR" && bash only.sh'):
+        assert kind(cmd, cwd=cwd) is None, cmd
+    assert gate._cd_folders("cd '$A' && cd \"\\$B/$C\" && cd \\$D\\ e") == ["\x03A", "\x03B/$C", "\x03D e"]
     token = gate._VARS.set({"PWD_DIR": ["nest/sub"], "A": ["x", "y"]})
     try:
         assert gate._filled("$PWD_DIR/only.sh", "/here") == ["nest/sub/only.sh"]
@@ -634,6 +651,12 @@ def test_a_dns_change_whose_address_and_verb_stand_apart_is_seen():
     assert kind(wrapped) == "production.dns"
     assert kind('API=https://api.cloudflare.com/client/v4; curl -X PUT "$API/zones/1/rulesets" --data @r.json') == "production.dns"
     assert kind("curl -X DELETE https://api.cloudflare.com/client/v4/zones/1/dns_records/2") == "production.dns"   # as before
+    # the verb in quotes, and in a variable the command sets (found by the review of this change: the test above
+    # kept the verb written out)
+    assert kind('curl -X "DELETE" https://api.cloudflare.com/client/v4/zones/1/dns_records/2') == "production.dns"
+    assert kind('M=PATCH; curl -X "$M" "https://api.cloudflare.com/client/v4/zones/1/dns_records/1" --data "{}"') == "production.dns"
+    assert kind('API=https://api.cloudflare.com/client/v4; M=GET; M=PUT; curl -X "$M" "$API/zones/1/dns_records/1"') == "production.dns"
+    assert kind('M=GET; curl -X "$M" "https://api.cloudflare.com/client/v4/zones/1/dns_records"') is None
     # a read of the same service is not a change, and words of a note are not a call
     assert kind('API=https://api.cloudflare.com/client/v4; curl -s "$API/zones/1/dns_records" | jq .result') is None
     assert kind('sut note T-0001 "ran curl -X PUT against api.cloudflare.com"') is None
@@ -676,6 +699,13 @@ def test_a_python_script_that_only_edits_files_is_file_content():
     # the owner's own files are still seen in it
     assert kind("python3 - <<'PY'\nfrom pathlib import Path\nPath('/srv/sutradhar-data/rules/team.md').write_text('x')\nPY") == "protect.rules"
     assert kind("python3 - <<'PY'\nfrom pathlib import Path\nPath('routines/x.md').write_text('x')\nPY", cwd="/srv/sutradhar-data") == "protect.rules"
+    # ... also when the script joins the path from pieces (found by the review of this change)
+    for body in ("root = '/srv/sutradhar-data'\n(Path(root) / 'rules' / 'team.md').write_text('x')",
+                 "Path('notes.txt').write_text('x')\nopen('/srv/sutradhar-data/' + 'settings.json', 'w').write('{}')",
+                 "(Path.home() / '.config' / 'sutradhar' / 'push-key.json').write_text('x')",
+                 "(Path('sutradhar_agent') / 'gate.py').write_text('x')"):
+        assert kind(f"python3 - <<'PY'\nfrom pathlib import Path\n{body}\nPY") == "protect.rules", body
+    assert kind("python3 - <<'PY'\nfrom pathlib import Path\n(Path('docs') / 'rules.md').write_text('the rules of the data folder')\nPY") is None
     # the rule is closed: only what the script makes itself and a fixed set of words
     for body in ("import os", "import subprocess", "from os import remove", "import os.path", "from sys import modules",
                  "getattr(p, 'unlink')()", "p = 1\np.unlink()", "eval('1')", "exec('x')", "__import__('os')",
@@ -685,7 +715,12 @@ def test_a_python_script_that_only_edits_files_is_file_content():
                  "x = compile('1', 'a', 'eval')", "import sys\nsys.path.insert(0, '.')", "del x", "this is not python",
                  # a name Python provides, made the script's own in one place and meant as Python's in another
                  "x = [eval for eval in [1]]\neval('1')", "def f(exec): pass\nexec('x')", "import re as getattr",
-                 "try:\n    pass\nexcept ValueError as vars:\n    pass", "def globals(): pass", "type = 1"):
+                 "try:\n    pass\nexcept ValueError as vars:\n    pass", "def globals(): pass", "type = 1",
+                 # a path's replace and copy move and write files: told from the text's and the list's by their arguments
+                 "from pathlib import Path\nPath('ledger.db').replace(Path('/tmp/gone'))",
+                 "from pathlib import Path\nmove = Path('ledger.db').replace\nmove('/tmp/gone')",
+                 "from pathlib import Path\nPath('a').copy(Path('b'))", "s = 'x'\ns.replace(*['a', 'b'])",
+                 "s = 'x'\ns.replace('a', 'b', count=1)"):
         assert gate._not_an_edit(body), body
     for body in ("from pathlib import Path\np = Path('a.txt')\np.write_text(p.read_text().replace('a', 'b'))",
                  "import re, json, sys\ns = open('a').read()\ns = re.sub(r'x+', lambda m: m.group(0).upper(), s, flags=re.S)\n"
@@ -693,5 +728,6 @@ def test_a_python_script_that_only_edits_files_is_file_content():
                  "def fix(t):\n    return t.strip() + '\\n'\nw = open('a', 'w').write\nw(fix('x'))",
                  "from pathlib import Path\nfor f in Path('docs').glob('*.md'):\n    t = f.read_text()\n    if 'old' in t:\n"
                  "        f.write_text(t.replace('old', 'new'))",
-                 "import pathlib as pl\ni = (s := pl.Path('a').read_text()).index('x')\npl.Path('a').write_text(s[:i] + 'y' + s[i:])"):
+                 "import pathlib as pl\ni = (s := pl.Path('a').read_text()).index('x')\npl.Path('a').write_text(s[:i] + 'y' + s[i:])",
+                 "rows = [1, 2]\nmore = rows.copy()\nmore.append('a b'.replace('a', 'b', 1))"):
         assert gate._not_an_edit(body) == "", body

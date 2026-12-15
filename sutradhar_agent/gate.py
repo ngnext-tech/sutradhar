@@ -52,8 +52,8 @@ SHELL = [
     ("delete.container", r"\b(docker|podman)\s+(container\s+)?(rm|rmi)\b|\b(docker|podman)\s+(image|container)\s+prune\b"),
     ("pay", r"api\.stripe\.com|api\.razorpay\.com|api\.paypal\.com|\bstripe\s+(charges|payment_intents|payouts|transfers)\b"
             r"|/v\d/(payouts|payments|charges|transfers)\b"),
-    ("production.dns", r"api\.cloudflare\.com\S*.*-X\s*(POST|PUT|PATCH|DELETE)|-X\s*(POST|PUT|PATCH|DELETE).*api\.cloudflare\.com"
-                       r"|api\.godaddy\.com.*-X\s*(POST|PUT|PATCH|DELETE)|-X\s*(POST|PUT|PATCH|DELETE).*api\.godaddy\.com"),
+    ("production.dns", r"api\.cloudflare\.com\S*.*-X\s*['\"]?(POST|PUT|PATCH|DELETE)|-X\s*['\"]?(POST|PUT|PATCH|DELETE).*api\.cloudflare\.com"
+                       r"|api\.godaddy\.com.*-X\s*['\"]?(POST|PUT|PATCH|DELETE)|-X\s*['\"]?(POST|PUT|PATCH|DELETE).*api\.godaddy\.com"),
     ("production.deploy", r"\bkubectl\s+(apply|rollout|scale|set\s+image|patch)\b|\bterraform\s+(apply|destroy)\b"
                           r"|\bhelm\s+(install|upgrade|uninstall|rollback)\b|\bwrangler\s+(deploy|publish)\b"
                           r"|\b(vercel|netlify)\s+.*--prod\b|\bdocker[\s-]compose\s+(up|down|restart|pull|rm)\b"
@@ -154,7 +154,15 @@ def _cd_folders(cmd: str, posix: bool = True) -> list[str]:
     bare folder ("cd my\\ data"); for PowerShell and cmd "cd C:\\Work\\Store" is that folder, separators and all."""
     if not posix:
         return [m.group(1) or m.group(2) or m.group(3) or "" for m in CD_OTHER.finditer(cmd)]
-    return [m.group(1) or m.group(2) or re.sub(r"\\(.)", r"\1", m.group(3) or "") for m in CD.finditer(cmd)]
+    def as_read(m: re.Match) -> str:
+        # In single quotes the shell fills nothing in, and after a backslash a $ is the character: such a $ is set
+        # aside (KEPT) so that no variable is written out there (1.0.3; `cd '$DIR'` is the folder named $DIR).
+        if m.group(2) is not None:
+            return m.group(2).replace("$", KEPT)
+        if m.group(1) is not None:
+            return m.group(1).replace("\\$", KEPT)
+        return re.sub(r"\\(.)", r"\1", (m.group(3) or "").replace("\\$", KEPT))
+    return [as_read(m) for m in CD.finditer(cmd)]
 
 
 def relative_protected(texts: list[str], cmd: str, cwd: str, posix: bool = True) -> bool:
@@ -727,6 +735,30 @@ def _sent_files(cmd: str) -> list[str]:
     return out
 
 
+def _written_out(text: str) -> list[str]:
+    """A whole piece of a command with every variable the command sets written out: once with each at its first
+    value, and once more for each further value one is set to. Quotes are not followed, so it is used only where
+    reading too much asks a question and never where it lets something pass."""
+    table = _VARS.get() or {}
+    if not table or "$" not in text:
+        return []
+    out = []
+    for k in range(max(len(v) for v in table.values())):
+        def value(m: re.Match, k: int = k) -> str:
+            had = table.get(m.group(1) or m.group(2))
+            return had[min(k, len(had) - 1)] if had else m.group(0)
+        t = text
+        for _ in range(4):
+            new = VAR.sub(value, t)
+            if new == t:
+                break
+            t = new
+        t = t.replace(KEPT, "$")
+        if t != text and t not in out:
+            out.append(t)
+    return out
+
+
 def _braces(word: str, most: int = 256, cut: list | None = None) -> list[str]:
     """A word as the shell writes it out when it holds braces: `{a,b}.sh` is a.sh and b.sh, and `{1..9..2}.sh` is
     1.sh, 3.sh ... 9.sh. A step is counted as bash counts it (1.0.3; before, the step was dropped and every number
@@ -830,8 +862,10 @@ def _local_paths(word: str) -> list[str]:
     its temporary folder, and under each folder the command runs in or moves to."""
     bases = [b for b in _CWD.get() if b]
     # $PWD is the folder the command stands in when the word is read: the folder of the run, or one it moved to
-    # (and a variable the command sets is written out: 1.0.3)
-    forms = list(dict.fromkeys(x for b in (bases or [""]) for x in _filled(word, b)))
+    # ... and a variable the command sets is written out (1.0.3). The word as written is tried too: it reaches this
+    # place with its quotes taken off, and in single quotes or after a backslash the shell leaves the name as it is.
+    # (a \$ inside double quotes arrives with its backslash: the name the shell reads has none)
+    forms = list(dict.fromkeys([word, word.replace("\\$", "$"), *(x for b in (bases or [""]) for x in _filled(word, b))]))
     tries: list[str] = []
     for form in forms:
         first = os.path.expanduser(os.path.expandvars(form))
@@ -1038,8 +1072,9 @@ def _not_an_edit(body: str) -> str:
     textwrap, io and sys; and it holds no class, no decorator and no name with two underscores. A name Python itself
     provides (`eval`, `exec`, `getattr`) is refused wherever it stands, also as a name the script gives to something of
     its own: which of the two a later line means is not followed here. Nothing reachable from what is left can start
-    a program or delete a file, so a call, however it is written, calls one of them. A script with anything else
-    (`import os`, `subprocess`, `.unlink()`, `getattr`) is not such a script and is matched whole."""
+    a program or remove a file, so a call, however it is written, calls one of them; what it can do is read any file
+    and write or overwrite any file, as `cat > file` can. A script with anything else (`import os`, `subprocess`,
+    `.unlink()`, `getattr`, a path's `replace(target)`) is not such a script and is matched whole."""
     if len(body) > 400000:
         return "too long"
     try:
@@ -1069,9 +1104,19 @@ def _not_an_edit(body: str) -> str:
                 if a.name not in EDIT_ATTRS and a.name not in EDIT_CALLS:
                     return f"from {n.module} import {a.name}"
                 made.add(a.asname or a.name)
+    # `replace` and `copy` are also a path's: Path.replace(target) moves a file over another, Path.copy(target) writes
+    # one. They are told apart by their arguments: text.replace(old, new) takes two or three, a list's copy() none.
+    plain = set()
+    for n in nodes:
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and not n.keywords \
+                and not any(isinstance(a, ast.Starred) for a in n.args):
+            if (n.func.attr == "replace" and len(n.args) in (2, 3)) or (n.func.attr == "copy" and not n.args):
+                plain.add(id(n.func))
     for n in nodes:
         if not isinstance(n, EDIT_NODES):
             return type(n).__name__
+        if isinstance(n, ast.Attribute) and n.attr in ("replace", "copy") and id(n) not in plain:
+            return f".{n.attr} as a path's"
         if isinstance(n, ast.FunctionDef) and n.decorator_list:
             return "a decorator"
         for word in (getattr(n, "id", None), getattr(n, "attr", None), getattr(n, "arg", None),
@@ -1089,6 +1134,39 @@ def _not_an_edit(body: str) -> str:
             if isinstance(word, str) and word in BUILT_IN and word not in EDIT_CALLS:
                 return word
     return ""
+
+
+# The owner's own files as a script may name them in pieces (`Path(root) / "rules" / "team.md"`): a piece that names a
+# folder they lie in, and a piece that is one of their names or a path through it (not a sentence that says the word).
+ROOTS = re.compile(r"sutradhar-data|NG_NEXT_SUTRADHAR_(DATA|WORKING_COPY)", re.I)
+OWNED = re.compile(r"(?:^|[\\/])(rules|agents|routines|tickets|settings-backups|settings\.json|models\.json)(?:$|[\\/])", re.I)
+STATE_ROOTS = re.compile(r"AppData|\.config|\.local|LOCALAPPDATA|XDG_STATE_HOME|XDG_CONFIG_HOME", re.I)
+OURS = re.compile(r"(?:^|[\\/])sutradhar(?:$|[\\/])", re.I)
+
+
+def _pieces_protected(body: str) -> bool:
+    """Whether a Python script that only edits files names one of the owner's own files in pieces. A path in one
+    piece is found by the rule for every text (protected()). Joined from pieces it is found here when one piece names
+    the data folder and another one of the owner's folders or files in it, or one names where a machine keeps the
+    tool's state or settings and another the tool's folder there, or the pieces name this check's own file. Which
+    pieces the script joins is not followed: both standing anywhere in it is enough. Not found: a name the script
+    works out another way (parts of a word joined, a name read from a file), in this reading or any other."""
+    try:
+        words = [n.value.decode("utf-8", "replace") if isinstance(n.value, bytes) else n.value
+                 for n in ast.walk(ast.parse(body)) if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes))]
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return True
+    named = [re.split(r"[\\/]+", d.strip().rstrip("\\/"))[-1].lower()
+             for d in (os.environ.get("NG_NEXT_SUTRADHAR_DATA", ""), os.environ.get("NG_NEXT_SUTRADHAR_WORKING_COPY", "")) if d.strip()]
+
+    def data_folder(w: str) -> bool:
+        return bool(ROOTS.search(w)) or any(n and n in [x.lower() for x in re.split(r"[\\/]+", w)] for n in named)
+    if any(data_folder(w) for w in words) and any(OWNED.search(w) for w in words):
+        return True
+    if any(STATE_ROOTS.search(w) for w in words) and any(OURS.search(w) for w in words):
+        return True
+    return (any("sutradhar_agent" in w for w in words) and any(re.search(r"gate\.py", w) for w in words)) or (
+        any(".grok" in w for w in words) and any("sutradhar-gate" in w for w in words))
 
 
 def _writes_and_reads_only(cmd: str, pipelines: list) -> bool:
@@ -1363,8 +1441,9 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
                     # The service's address and the word that makes the call a change may stand in different pieces:
                     # the address in a variable, the call behind a function (`cf(){ curl ... "$@"; }; cf -X PUT
                     # "$API/dns_records/x"`). On 15 Dec 2026 a change of DNS records written so was not seen as one.
+                    # The command's own variables are written out first: the verb may be in one (`M=PATCH; curl -X "$M"`).
                     whole = " ; ".join(t for t in texts if not t.startswith((INSIDE, QUIET)))
-                    if re.search(pat, whole, re.I | re.S):
+                    if any(re.search(pat, x, re.I | re.S) for x in (whole, *_written_out(whole))):
                         hits = [whole]
                 lines = [(word, line.strip()) for word, body in read for line in body.replace("\\\n", " ").splitlines()
                          if re.search(pat, line.strip(), re.I)]
@@ -1400,7 +1479,9 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
         first = judged(plain, [], plain)
         def names_protected(t: str) -> bool:
             """(also through a variable the command sets: `D=/srv/sutradhar-data; cp x.md "$D/rules/x.md"`, 1.0.3)"""
-            return any(protected(x) for x in dict.fromkeys([t, *_filled(t)]))
+            if t.startswith(QUIET) and _pieces_protected(t[len(QUIET):]):
+                return True
+            return any(protected(x) for x in (t, *_written_out(t)))
         if not first and (any(names_protected(t) for t in plain) or relative_protected(plain, cmd, cwd, posix)):
             first = ("protect.rules", said, {"tool": tool, "command": cmd})
         if first and first[0] not in ("delete.temp", "delete.container"):
