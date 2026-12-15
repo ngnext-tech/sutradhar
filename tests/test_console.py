@@ -10908,3 +10908,45 @@ def test_later_takes_a_waiting_ticket_off_the_list_for_some_days_and_it_comes_ba
         store.append(c, console.S.owner, "T-7751", "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
                                                                         "note": "made for a test"})
 
+
+def test_his_word_that_nobody_acted_on_is_shown_as_stuck_and_started_with_one_tap(site):
+    """15 Dec 2026: four tickets were found on which the owner had answered days before and nobody had acted. The
+    Work page shows such a ticket as stuck, with "Start it now": his own last words go to whoever worked the ticket
+    (else the chief) as an answer does. Nothing is started when someone wrote on it after him, when it is not with
+    his agents, or when work on it already waits."""
+    client, console, remote, root = site
+    owner_signs_in(site)
+    chief = root / "data" / "agents" / "chief102.md"
+    chief.write_text('---\nname: chief102\ntitle: "The chief"\ncli: claude\nrunner: runner-t\nchief: true\n---\nYou lead.\n',
+                     encoding="utf-8")
+    try:
+        with console.S.pool.connection() as c:
+            for tid in ("T-7761", "T-7762"):
+                store.append(c, remote["helper"], tid, "ticket.created", {"fields": {
+                    **FIELDS, "id": tid, "title": f"The early exit {tid}", "lane": "ux-start", "status": "open", "waiting_on": ""}})
+            store.append(c, console.S.owner, "T-7761", "ticket.note", {"text": "yes, fix it"})
+            store.append(c, console.S.owner, "T-7762", "ticket.note", {"text": "yes"})
+            store.append(c, remote["helper"], "T-7762", "ticket.note", {"text": "On it."})
+        store.admin_psql("update sutradhar.tickets set updated_at = now() - interval '11 days' where id in ('T-7761', 'T-7762')",
+                         os.environ["NG_NEXT_SUTRADHAR_DB"])
+        work = client.get("/work").text
+        mine = work[work.index("The early exit T-7761") - 200:]
+        mine = mine[:mine.index("</div>")]
+        assert "nobody has picked it up" in mine and 'action="/ticket/T-7761/start"' in mine and "Start it now</button>" in mine
+        assert 'action="/ticket/T-7762/start"' not in work                           # the agent wrote last: nothing of his waits
+        assert client.post("/ticket/T-7762/start").status_code == 409
+        assert client.post("/ticket/T-0001/start").status_code == 409                 # not with his agents
+        r = client.post("/ticket/T-7761/start", headers={"X-Requested-With": "fetch"})
+        assert r.status_code == 200 and r.json()["sent_to"] == "chief102"
+        with console.S.pool.connection() as c:
+            job = c.execute("select agent, payload from jobs where ticket_id = 'T-7761' and state = 'queued'").fetchone()
+            assert job["agent"] == "chief102" and "yes, fix it" in job["payload"]["instruction"]
+        assert client.post("/ticket/T-7761/start").status_code == 409                 # already waiting to start
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled', finished_at = now() where ticket_id = 'T-7761'")
+            for tid in ("T-7761", "T-7762"):
+                store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
+                                                                           "note": "made for a test"})
+    finally:
+        chief.unlink()
+

@@ -618,3 +618,7 @@ details.record > .verdict, details.record > dl.fields { margin-top: 0.4rem; }
 /* 1.0.1: the fixed answers an agent gave with its question */
 .acts.picks { margin: 0.2rem 0 0.6rem; }
 .acts.picks > button { min-height: 44px; }
+div.card.wk { border-left: 4px solid var(--warn); }
+div.card.wk > a { color: inherit; text-decoration: none; }
+div.card.wk h3 { margin: 0 0 0.25rem; font-size: 1rem; }
+div.card.wk .needs { margin: 0 0 0.4rem; color: var(--soft); font-size: 0.9rem; }

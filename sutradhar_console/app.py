@@ -1963,6 +1963,34 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
     return RedirectResponse(request.headers.get("referer") or "/waiting", status_code=303)
 
 
+@app.post("/ticket/{tid}/start")
+def start_now(request: Request, tid: str, _: str = Depends(owner)):
+    """His last word on a ticket an agent holds is sent on now (1.0.1). On 15 Dec 2026 four tickets were found on
+    which the owner had answered days before and nobody had acted: an answer given in a chat or before answers
+    started work, with nothing behind it. The Work page shows such a ticket as stuck with "Start it now"; this sends
+    his own last words on it to whoever worked it (else the chief), as an answer is sent, and starts nothing when
+    someone has written on the ticket since, or work on it is already waiting or running."""
+    with S.pool.connection() as c:
+        lock_ticket(c, tid)
+        t = c.execute("select status from tickets where id = %s", (tid,)).fetchone()
+        if not t:
+            raise HTTPException(404, "no such ticket")
+        if t["status"] != "open":
+            raise HTTPException(409, f"{tid} is not with your agents now. Open it to see where it stands.")
+        last = c.execute("select seq, writer, payload from events where ticket_id = %s order by seq desc limit 1", (tid,)).fetchone()
+        said = str((last["payload"] or {}).get("note") or (last["payload"] or {}).get("text") or "").strip() if last else ""
+        if not last or last["writer"] != S.owner.name or not said:
+            raise HTTPException(409, f"The last word on {tid} is not yours, so there is nothing of yours to start. Open it to see.")
+        if work_waiting(c, tid, running=True):
+            raise HTTPException(409, f"Work on {tid} is already waiting to start or running.")
+        if not settings.answer_starts_work():
+            raise HTTPException(409, "Answers do not start work in this installation (Settings); say it to an agent on Talk.")
+        sent = answer_starts_work(c, tid, last["seq"], said, go=True)
+    if request.headers.get("x-requested-with") == "fetch":
+        return JSONResponse({"ticket": tid, **sent})
+    return RedirectResponse(f"/ticket/{tid}", status_code=303)
+
+
 NOT_RIGHT_ASK = (
     "The owner looked at finished work, ticket {old} ({title}), and says of it, in his own words:\n\n{text}\n\n"
     "This is a new ask, on its own ticket {new}. {old} stays closed: it is the record of what was delivered. Read the "
@@ -2090,6 +2118,7 @@ def work(request: Request, _: str = Depends(owner)):
                         else f"Waiting on {on}. Last moved {when}.")
         elif r["stuck"] and r["last_writer"] == S.owner.name:
             r["why"] = f"Stuck. You wrote on it {when} and nobody has picked it up."
+            r["start"] = True               # his own last word can be sent on with one tap
         elif r["stuck"]:
             r["why"] = f"Stuck: nothing has moved for {quiet} days." + (f" {who} touched it last." if who else "")
         else:

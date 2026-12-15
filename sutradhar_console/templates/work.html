@@ -15,10 +15,19 @@
 <details class="lane"{% if stuck or total <= 12 %} open{% endif %}>
   <summary><h2>{{ lane | capitalize or "Other" }}</h2><b class="lcount">{{ rows | length }}</b>{% if stuck %}<span class="chip warm">{{ stuck }} stuck</span>{% endif %}</summary>
   {% for r in rows %}
+  {% if r.start %}
+  <div class="card wk stuck">
+    <a href="/ticket/{{ r.id }}"><h3>{{ r.title }}</h3></a>
+    <p class="needs">{{ r.why }}</p>
+    <form method="post" action="/ticket/{{ r.id }}/start" class="acts"><button type="submit">Start it now</button></form>
+    <p class="does">Sends your last words on it to the agent who worked it, or to the chief.</p>
+  </div>
+  {% else %}
   <a class="card wk{{ ' stuck' if r.stuck }}" href="/ticket/{{ r.id }}">
     <h3>{{ r.title }}</h3>
     <p class="needs">{{ r.why }}</p>
   </a>
+  {% endif %}
   {% endfor %}
 </details>
 {% endfor %}
