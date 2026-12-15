@@ -10705,6 +10705,15 @@ def test_every_ticket_is_in_one_of_three_places_and_its_page_says_which(site):
     stuck = area[area.index('href="/ticket/T-7712"') - 40:area.index("Row T-7711")]
     assert 'class="card wk stuck"' in stuck and "nothing has moved for 9 days" in stuck and "Helper touched it last" in stuck
     assert "Waiting on the supplier" in work.text and "Row T-7714" not in work.text and "1 stuck" in work.text
+    # a ticket that waits on someone else is stuck too when nothing has moved on it for as long (a review of 0.9.99:
+    # it was never marked, never sorted first, and its area stayed folded)
+    store.admin_psql("update sutradhar.tickets set updated_at = now() - interval '20 days' where id = 'T-7713'", os.environ["NG_NEXT_SUTRADHAR_DB"])
+    late = client.get("/work").text
+    assert "Stuck: waiting on the supplier for 20 days" in late and late.count('class="card wk stuck"') >= 2
+    # the sidebar marks "Waiting on you" only on that page and on a ticket that waits on him
+    marked = 'class="row waitrow on"'
+    assert marked in client.get("/waiting").text and marked not in late and marked not in client.get("/finished").text
+    assert marked not in client.get("/ticket/T-7711").text
     done = client.get("/finished")
     assert done.status_code == 200
     asked = done.text[done.text.index("You asked for this"):done.text.index("Your agents' own work")]

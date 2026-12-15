@@ -171,6 +171,6 @@ Why a wiki was ruled out as the ledger: where every agent and script writes thro
 
 - Decided 2026-12-03: the owner's view of what waits on him ("Waiting on you") is a screen of the console (`docs/ARCHITECTURE.md`).
 - Which routines carried over from an earlier system become pure scripts, script-plus-model-on-exception, or model-every-time.
-- After how many days without movement is work called stuck, and is that one number or one per area? A setting, with its default still to choose.
+- Work is called stuck after `stuck_after_days` without movement (5; `docs/SETTINGS.md`), one number for every area. Whether an area should have its own is open.
 - More than one subscription of the same maker for one owner: allowed by that maker's terms, or not? Nothing is built until it is read.
 - The open questions about the system's shape (a sandbox for unattended runs, more than two machines, a copy off site) are kept in `docs/state/NOW.md`.

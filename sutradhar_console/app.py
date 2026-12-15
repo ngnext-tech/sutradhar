@@ -2017,8 +2017,10 @@ def work(request: Request, _: str = Depends(owner)):
         # an agent is named; a machine's own writer (the console, a runner) is not a "who"
         who = "You" if r["last_writer"] == S.owner.name else str(r["last_writer"]).capitalize() if r["last_writer"] in agents else ""
         if r["status"] == "waiting-outside":
-            r["stuck"] = False
-            r["why"] = "Waiting on " + (" ".join(str(r["waiting_on"] or "someone else").split())[:120]) + f". Last moved {when}."
+            # waiting on someone else is no reason to lose sight of it: unmoved for as long, it is stuck too
+            on = " ".join(str(r["waiting_on"] or "someone else").split())[:120]
+            r["why"] = (f"Stuck: waiting on {on} for {quiet} days, with nothing moved." if r["stuck"]
+                        else f"Waiting on {on}. Last moved {when}.")
         elif r["stuck"] and r["last_writer"] == S.owner.name:
             r["why"] = f"Stuck. You wrote on it {when} and nobody has picked it up."
         elif r["stuck"]:

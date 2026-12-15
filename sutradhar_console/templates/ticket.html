@@ -1,6 +1,6 @@
 {# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
 {% extends "base.html" %}
-{% set tab = "waiting" %}
+{% set tab = "waiting" if t.status == "waiting-owner" else "ticket" %}
 {% block title %}{{ t.id }} · Sutradhar{% endblock %}
 {% block main %}
 {# The way back leads to where this ticket is (0.9.99). Until then it read "Waiting on you" on every ticket, and a
