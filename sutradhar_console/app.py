@@ -4051,7 +4051,7 @@ def close_what_runs_everywhere(c) -> list[str]:
     if len(live) < 12 or not names or not all(same(str(RUNNER_COMMITS.get(n) or "").lower()) for n in names):
         return []
     closed = []
-    for t in c.execute("select id, fields from tickets where status not in ('done', 'dropped') "
+    for t in c.execute("select id, status, fields from tickets where status not in ('done', 'dropped') "
                        "and fields->>'closes_at_commit' ~ '^[0-9a-f]{40}$' order by id").fetchall():
         f = t["fields"]
         if not same(f["closes_at_commit"]):
@@ -4062,7 +4062,19 @@ def close_what_runs_everywhere(c) -> list[str]:
         proof = [str(x) for x in (f.get("evidence") or [])] + [
             f"commit {f['closes_at_commit']} runs on the console and on every runner ({', '.join(sorted(names))}); "
             f"seen by the console on {day}"]
-        if review_blocks_closing(c, t["id"], proof):
+        why = review_blocks_closing(c, t["id"], proof)
+        if why:
+            # Not closed past its review. But finished work is not left in the owner's hands either: one that waits
+            # on him goes back to the agents, once, with the reason (the fix-check of 1.0.1: it stayed on his list,
+            # and the documents sent him to the Work page for it).
+            if t["status"] == "waiting-owner":
+                lock_ticket(c, t["id"])
+                store.append(c, S.console, t["id"], "ticket.changed", {
+                    "set": {"status": "open", "waiting_on": "",
+                            "next_step": "It runs on every machine and is not closed by itself: " + why[:300] + ". "
+                                         "Close it when a review says ship; the owner can close it himself."},
+                    "note": "Back with the agents: the commit it names runs on every machine, and its review stands in "
+                            "the way of closing it. Nothing is asked of the owner."})
             continue
         lock_ticket(c, t["id"])
         store.append(c, S.console, t["id"], "ticket.changed", {

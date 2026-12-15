@@ -10838,7 +10838,7 @@ def test_a_ticket_that_names_its_commit_closes_itself_when_that_commit_runs_ever
     rows = (("T-7741", "waiting-owner", {"closes_at_commit": sha}),
             ("T-7742", "open", {"closes_at_commit": sha, "stages": [{"name": "verify", "state": "open"}]}),
             ("T-7743", "open", {"closes_at_commit": other}), ("T-7744", "open", {}),
-            ("T-7745", "open", {"closes_at_commit": sha}))
+            ("T-7745", "open", {"closes_at_commit": sha}), ("T-7746", "waiting-owner", {"closes_at_commit": sha}))
     with console.S.pool.connection() as c:
         for tid, status, more in rows:
             store.append(c, remote["helper"], tid, "ticket.created", {"fields": {
@@ -10846,11 +10846,18 @@ def test_a_ticket_that_names_its_commit_closes_itself_when_that_commit_runs_ever
                 "waiting_on": "owner" if status == "waiting-owner" else "", **more}})
         c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, base, created_at) values (%s, 'T-7745', 'done', "
                   "'fix first', %s, %s, now())", (uuid.uuid4(), sha, other))
+        c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, base, created_at) values (%s, 'T-7746', 'done', "
+                  "'fix first', %s, %s, now())", (uuid.uuid4(), sha, other))
         assert console.close_what_runs_everywhere(c) == []                  # one machine runs something else
     monkeypatch.setitem(console.RUNNER_COMMITS, "runner-u", sha[:12])        # a runner may say its commit in short
     try:
         with console.S.pool.connection() as c:
             assert console.close_what_runs_everywhere(c) == ["T-7741"]      # not the open stage, the other commit, the review
+            # finished and blocked by its review: not closed, and not left in his hands either (the fix-check of 1.0.1)
+            back = c.execute("select status, fields->>'waiting_on' as w from tickets where id = 'T-7746'").fetchone()
+            assert back["status"] == "open" and back["w"] == ""
+            said = c.execute("select payload->>'note' as n from events where ticket_id = 'T-7746' order by seq desc limit 1").fetchone()["n"]
+            assert "Back with the agents" in said and "Nothing is asked of the owner" in said
             t = c.execute("select status, fields from tickets where id = 'T-7741'").fetchone()
             assert t["status"] == "done" and sha in t["fields"]["evidence"][-1] and "every runner" in t["fields"]["evidence"][-1]
             last = c.execute("select writer, payload->>'note' as note from events where ticket_id = 'T-7741' order by seq desc limit 1").fetchone()
@@ -10871,7 +10878,7 @@ def test_a_ticket_that_names_its_commit_closes_itself_when_that_commit_runs_ever
     finally:
         settings.change("review_baselines", None)
         with console.S.pool.connection() as c:
-            for tid in ("T-7742", "T-7743", "T-7744", "T-7745"):
+            for tid in ("T-7742", "T-7743", "T-7744", "T-7745", "T-7746"):
                 store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"], "stages": []},
                                                                            "note": "made for a test"})
     assert "Release row T-7741" in client.get("/finished").text
