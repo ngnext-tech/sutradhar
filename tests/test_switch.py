@@ -56,6 +56,10 @@ def test_the_switch_script_parses_and_refuses_bad_arguments():
     r = subprocess.run(["sh", str(SCRIPT), "0123abcd", "--source", "x", "--ticket", "T-100000"], capture_output=True, text=True,
                        env={**__import__("os").environ, "NG_NEXT_SUTRADHAR_HOME": "/nonexistent"})
     assert "--ticket must" not in r.stderr, r.stderr
+    # that run stopped (no such installation) and left its note for a runner: in the folder the tests' environment
+    # names, never in this machine's own state folder, where a real runner would pick it up (1.0.6)
+    note = Path(__import__("os").environ["NG_NEXT_SUTRADHAR_STATE"]) / "switched.json"
+    assert note.exists() and json.loads(note.read_text(encoding="utf-8"))["ticket"] == "T-100000"
     text = SCRIPT.read_text(encoding="utf-8")
     # it waits for every other job, dumps and checks the dump before it moves anything, and restarts the console first
     assert text.index("stop sutradhar-runner") < text.index("pg_restore --list") < text.index("git fetch") \

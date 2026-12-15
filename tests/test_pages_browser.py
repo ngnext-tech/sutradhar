@@ -234,7 +234,7 @@ def test_a_stuck_ticket_is_closed_or_started_where_it_stands_on_the_work_page(li
     base, console = live
     with console.S.pool.connection() as c:
         for tid, title in (("T-8006", "The release that went out last week"), ("T-8007", "Patch the two hosts"),
-                           ("T-8008", "The fix an agent will ask about")):
+                           ("T-8008", "The fix an agent will ask about"), ("T-8009", "The release that went out today")):
             store.append(c, console.S.owner, tid, "ticket.created",
                          {"fields": {**FIELDS, "id": tid, "lane": "ops", "status": "open", "title": title, "waiting_on": ""}})
     store.admin_psql("update sutradhar.tickets set updated_at = now() - interval '9 days' where id in ('T-8006', 'T-8007', 'T-8008')",
@@ -268,5 +268,15 @@ def test_a_stuck_ticket_is_closed_or_started_where_it_stands_on_the_work_page(li
     assert status_of(console, "T-8008") == "waiting-owner" and asked.get_by_role("button").count() == 2
     assert asked.get_by_role("button", name="Already done, close it").is_enabled() and no_sideways_scroll(page)
     assert int(page.inner_text("#wtotal")) == total - 1
+    # 1.0.6: a ticket that is moving is closed from its row too. It has the one button; the moving count follows
+    # and the stuck one does not.
+    fresh = page.locator('.card.wk[data-ticket="T-8009"]')
+    moving_n, stuck_n = int(page.inner_text("#wmoving")), int(page.inner_text("#wstuck"))
+    assert fresh.get_by_role("button").count() == 1 and "stuck" not in (fresh.get_attribute("class") or "")
+    fresh.get_by_role("button", name="Already done, close it").click()
+    page.wait_for_function("() => document.querySelector('.card.wk[data-ticket=\"T-8009\"] .result').innerText.includes('Closed as done')")
+    assert page.url.endswith("/work") and status_of(console, "T-8009") == "done"
+    assert int(page.inner_text("#wmoving")) == moving_n - 1 and int(page.inner_text("#wstuck")) == stuck_n
+    assert int(page.inner_text("#wtotal")) == total - 2 and int(tab.inner_text()) == total - 2 and no_sideways_scroll(page)
     page.goto(base + "/finished")
     assert "The release that went out last week" in page.inner_text("main")

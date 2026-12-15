@@ -32,10 +32,18 @@
     <p class="result" hidden></p>
   </div>
   {% else %}
-  <a class="card wk{{ ' stuck' if r.stuck }}" href="/ticket/{{ r.id }}">
-    <h3>{{ r.title }}</h3>
-    <p class="needs">{{ r.why }}</p>
-  </a>
+  {# 1.0.6: every row has the owner's closing, not only a stuck one. Finished work whose ticket moved in the last
+     days (a release that went out yesterday) is as much in his way, and the page of 1.0.4 gave it no button. A
+     row that cannot be started has this one quiet button; its title and the line under it open the ticket. #}
+  <div class="card wk{{ ' stuck' if r.stuck }}" data-ticket="{{ r.id }}">
+    <a href="/ticket/{{ r.id }}"><h3>{{ r.title }}</h3>
+    <p class="needs">{{ r.why }}</p></a>
+    <form method="post" action="/ticket/{{ r.id }}/answer" class="acts wkacts one">
+      <input type="hidden" name="seen" value="{{ r.last_seq }}">
+      <button type="submit" name="action" value="done" class="quiet">Already done, close it</button>
+    </form>
+    <p class="result" hidden></p>
+  </div>
   {% endif %}
   {% endfor %}
 </details>

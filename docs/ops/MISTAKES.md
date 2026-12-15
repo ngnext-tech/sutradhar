@@ -1378,3 +1378,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the Work page's new 'Already done, close it' acted in place so that the page need not reload. The answer box had long carried the version of the ticket its page showed and refused an answer to a ticket someone had changed since; the new button carried none, and the closing route checked none. A row drawn before an agent turned its ticket into a question for the owner still closed the ticket, with his name on the closing. Both tests pressed the button on a ticket nobody else had touched.
 - Wrong model: "a closing needs no words, so it needs no check". The check was never about the words; it is about what he had read when he acted. The longer a page is made to stay on screen, the older what he read can be.
 - Rule: every act a page offers carries the version of the record the page showed, and the route refuses the act when someone else changed the record since. A test of an act given from a list presses it once on a record changed after the list was drawn.
+
+## 2026-12-16: a fix that did not reach the cases it was made for
+
+- Expected: the owner closes, from the list, the finished tickets he had asked about.
+- Happened: 1.0.4 put the closing on stuck rows, was tested on a ticket made stuck for the test, and was announced as reaching those tickets. Every one of them had moved within the last five days, so each showed as moving and got no button. It was found only by looking at the real list after the release, and by then he had been told otherwise.
+- Wrong model: "the tickets he showed me were in the stuck list, so the rule for stuck rows covers them". He had shown one screen; the tickets named in the request were a different, newer set.
+- Rule: when a change is prompted by named records, write those records down and, before saying the change reaches them, evaluate the change's own condition on each one. A test built on a record made for the test shows the mechanism works, not that it applies to the records that prompted it.
+
+## 2026-12-16: a test that wrote into the machine's own state folder
+
+- Expected: running the tests changes nothing outside the tests' own temporary folders.
+- Happened: one test ran the switch script with a ticket and a home that does not exist, to check how the ticket number is read. The script stopped, as meant, and left its note for the runner in the default state folder, because the test had set the home but not the state folder. On a machine that runs Sutradhar that folder is the real one: after every run of the suite there, the real runner tried every few seconds to report a switch that never was, to a ticket that does not exist, until the next real switch replaced the note. It was noticed when a runner test of the suite picked the same note up and failed.
+- Wrong model: "the script fails before it does anything". It is written to leave a note exactly when it fails.
+- Rule: the tests' shared setup points every folder the tool writes by default (state, data, keys, configuration) at a temporary one, for every test, so a test that forgets cannot reach the machine's own. A test that runs a script checks where the script's leavings went.

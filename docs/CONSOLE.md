@@ -258,3 +258,11 @@ A ticket that is moving has no buttons on the Work page, as before: it opens its
 The Work page is built to stay put while the owner clears it, so a row on screen can be older than its ticket. An agent may in the meantime have turned a stuck ticket into a question for him; his tap on **Already done, close it** on the old row closed the ticket and recorded that he said it was done, and the question never appeared on his list. A review of 1.0.4 found it.
 
 Each row of the Work page now carries the version of the ticket it showed, as the answer box always has. A closing, as done or as not needed, of a ticket that someone other than the owner changed after the page showed it is refused: the row says who changed it and that it was not closed, and its buttons stay. The same holds for the closing buttons on a ticket's own page and on the Waiting list, which already carried the version. The owner's own change in between does not count. A page opened before this release says no version, and its closing is taken as before.
+
+## Every row of the Work page has the closing (1.0.6)
+
+The closing of 1.0.4 stood only on a stuck row, one on which nothing had moved for `stuck_after_days`. The finished work that prompted it was mostly newer than that: releases that had gone out in the last days, whose tickets stay with the agents because their last review said fix first. Their rows were moving, so the button reached none of them.
+
+Every row now carries **Already done, close it**. A stuck row that can be started has it beside **Start it now**, as before. Any other row (one that is moving, one that waits on someone outside) has it alone, quiet, under the title; the title and the line under it open the ticket. It acts in place as in 1.0.4, and the counts follow: a row that was moving leaves the moving count, a stuck one the stuck count. It is the owner's own closing, so the rule of 1.0.5 holds: a ticket someone else changed after the page was drawn is not closed, and the row says so. A ticket with a stage that is not done is not closed as done; the row gives the reason.
+
+Not built: taking a closing back. A ticket closed by mistake is found under Finished, where **Not right** opens a follow-up for whoever worked it.

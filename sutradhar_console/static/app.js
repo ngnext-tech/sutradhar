@@ -517,7 +517,8 @@
     });
   });
 
-  // The Work page (1.0.4): a stuck ticket is started, or closed as already done, where it stands in the list. The
+  // The Work page (1.0.4): a stuck ticket is started, or closed as already done, where it stands in the list;
+  // since 1.0.6 every row has the closing. The
   // row says what became of it and the counts follow, so that a list of finished work is cleared tap by tap without
   // the page moving.
   document.querySelectorAll("form.wkacts").forEach(function (form) {
@@ -536,10 +537,13 @@
           el.textContent = Math.max(0, parseInt(el.textContent, 10) + by);
           if (el.className === "lstuck" && el.textContent === "0") { el.parentNode.hidden = true; }
         };
-        count(document.getElementById("wstuck"), -1); count(lane && lane.querySelector(".lstuck"), -1);
+        // 1.0.6: a row that was moving is closed here too; it leaves the moving count, not the stuck one
+        var wasStuck = card.classList.contains("stuck");
+        if (wasStuck) { count(document.getElementById("wstuck"), -1); count(lane && lane.querySelector(".lstuck"), -1); }
         if (close) {
           count(document.getElementById("wtotal"), -1); count(lane && lane.querySelector(".lcount"), -1);
           count(document.querySelector('.tabs3 a[href="/work"] b'), -1);        // the number on the Work tab
+          if (!wasStuck) { count(document.getElementById("wmoving"), -1); }
         }
         else { count(document.getElementById("wmoving"), 1); }
       }).catch(function (e) {

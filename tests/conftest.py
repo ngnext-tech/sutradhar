@@ -6,7 +6,7 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def no_real_proof_run(monkeypatch):
+def no_real_proof_run(monkeypatch, tmp_path_factory):
     """A job handled in a test must not start the real CLI to prove the check is called."""
     from sutradhar_agent import runner
     monkeypatch.setattr(runner, "gate_unproven", lambda cli="claude": "")
@@ -19,5 +19,10 @@ def no_real_proof_run(monkeypatch):
     # the job, its run and its thread is not the tests' (two tests failed inside a job, and passed outside one).
     for name in ("NG_NEXT_SUTRADHAR_JOB", "NG_NEXT_SUTRADHAR_RUN", "NG_NEXT_SUTRADHAR_THREAD"):
         monkeypatch.delenv(name, raising=False)
+    # No test writes this machine's own state folder (1.0.6). One test ran the switch script with a ticket and without
+    # this, and the script left its "the switch stopped" note where the machine's real runner looks: on a machine
+    # that runs Sutradhar, the real runner then tried, every few seconds until the next real switch, to report a
+    # switch that never was to a ticket that does not exist. A test that wants another folder sets its own.
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_STATE", str(tmp_path_factory.mktemp("state")))
     runner.HELPER_SAID["why"] = None
     monkeypatch.setattr(runner, "PLACE_TOGETHER", False)      # one test client is not shared between threads

@@ -10985,7 +10985,8 @@ def test_a_stuck_ticket_is_closed_as_already_done_from_its_row_on_the_work_page(
     """16 Dec 2026: the Work page listed, as stuck, releases that had gone out days before and whose tickets nobody had
     closed. Each row offered one thing, Start it now, which would have sent an agent to do finished work again; to
     close one he had to open it. Beside the start stands "Already done, close it": one tap, his own, so it also
-    closes a ticket whose review an agent may not close past. A ticket that is moving has no such row."""
+    closes a ticket whose review an agent may not close past. Since 1.0.6 a ticket that is moving has the closing as
+    well: the tickets that prompted 1.0.4 had moved in the last five days, and its button did not reach one of them."""
     client, console, remote, _ = site
     owner_signs_in(site)
     with console.S.pool.connection() as c:
@@ -10999,7 +11000,13 @@ def test_a_stuck_ticket_is_closed_as_already_done_from_its_row_on_the_work_page(
     row = row[:row.index("</div>")]
     assert 'action="/ticket/T-7781/answer"' in row and 'formaction="/ticket/T-7781/start"' in row
     assert row.index("Start it now</button>") < row.index('name="action" value="done"') and "Already done, close it</button>" in row
-    assert 'data-ticket="T-7782"' not in work and "Moving today T-7782" in work           # not stuck: a link to its page, no buttons
+    # 1.0.6: a ticket that is moving has the closing too (a release that went out yesterday is finished work in
+    # his way as much as one from last week), with the version its row showed, and no start
+    assert 'class="card wk" data-ticket="T-7782"' in work and "Moving today T-7782" in work
+    moving = work[work.index('data-ticket="T-7782"'):]
+    moving = moving[:moving.index("</div>")]
+    assert 'name="action" value="done"' in moving and "formaction" not in moving and 'name="seen" value="' in moving
+    assert 'href="/ticket/T-7782"' in moving and "Already done, close it</button>" in moving
     assert 'id="wtotal"' in work and 'id="wstuck"' in work and 'class="lstuck"' in work
     r = client.post("/ticket/T-7781/answer", data={"action": "done"}, headers={"X-Requested-With": "fetch"})
     assert r.status_code == 200 and r.json()["status"] == "done"
