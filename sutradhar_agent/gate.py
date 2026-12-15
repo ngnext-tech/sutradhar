@@ -662,6 +662,7 @@ _CWD = contextvars.ContextVar("gate_cwd", default=())            # the folders a
 _SENT = contextvars.ContextVar("gate_sent", default=())         # the local files a command that copies to another machine names
 _READ = contextvars.ContextVar("gate_read", default=None)       # (the word as written, the text) of each script read
 _RAN = contextvars.ContextVar("gate_ran", default=None)         # each script file a shell in the command is given
+_INNER = contextvars.ContextVar("gate_inner", default=None)     # words from inside a quoted string of several words
 _OPEN = contextvars.ContextVar("gate_open", default=True)       # False: no script file is opened (the command alone is read)
 
 
@@ -688,13 +689,21 @@ def _sent_files(cmd: str) -> list[str]:
         for form in _braces(w):                                 # {a,b}.sh is two names to the shell
             if form not in out:
                 out.append(form)
+    inner = _INNER.get()
     for quoted, single, bare in NAMED.findall(cmd):
         if bare:
             add(bare)
         else:
             add(quoted or single)
-            for piece in (quoted or single).split():
+            pieces = (quoted or single).split()
+            for piece in pieces:
                 add(piece)
+                # A word inside a quoted string of several words is most often part of the command for the other
+                # machine ('ls -la /tmp'): it may name a file here (`sftp host <<< 'put x.sh /tmp/x.sh'`), but it is
+                # not read as a folder or a pattern of this machine. Read so, a harmless `ls /tmp` there had this
+                # machine's own /tmp searched for scripts.
+                if len(pieces) > 1 and inner is not None:
+                    inner.add(piece.strip().strip("'\"").rstrip(";"))
     try:
         for word in shlex.split(cmd, posix=True):
             add(word)
@@ -707,10 +716,6 @@ def _braces(word: str, most: int = 64) -> list[str]:
     """A word as the shell writes it out when it holds braces: `{a,b}.sh` is a.sh and b.sh. The word itself comes
     first (a file may be named with braces in it)."""
     out, todo = [word], [word]
-    if re.search(r"\{[^{}]*(?:,|\.\.)[^{}]*\}", word):
-        # ... and the word with each pair of braces as "any name": the files on this machine a long range or a list
-        # can make are found as a pattern, however many the shell would write out
-        out.append(re.sub(r"\{[^{}]*(?:,|\.\.)[^{}]*\}", "*", word))
     while todo and len(out) < most:
         one = todo.pop(0)
         m = re.search(r"\{([^{}]*,[^{}]*)\}", one)
@@ -738,6 +743,12 @@ def _braces(word: str, most: int = 64) -> list[str]:
             if made not in out:
                 out.append(made)
                 todo.append(made)
+    if re.search(r"\{[^{}]*(?:,|\.\.)[^{}]*\}", word):
+        # ... and last, the word with each pair of braces as "any name": the files a long range can make are found
+        # as a pattern, however many the shell would write out. Last, so that the names written out above are read
+        # first: put first, a folder full of other files that fit the pattern used up the files read, and a name
+        # the shell does write out was never reached (the eighth pass).
+        out.append(re.sub(r"\{[^{}]*(?:,|\.\.)[^{}]*\}", "*", word))
     return out
 
 
@@ -820,18 +831,27 @@ def _sent_texts(ran: list[str], cmd: str = "") -> list[str]:
         for path in _local_paths(word):
             try:
                 # the path as written first: a folder may be named "Client [old]", which a pattern reads as a set
-                found = [path] + (sorted(glob.glob(path))[:500] if any(ch in path for ch in "*?[") else [])
+                loose = word not in (_INNER.get() or ())        # not a word of a command quoted for the other machine
+                found = [path] + (sorted(glob.glob(path))[:500] if loose and any(ch in path for ch in "*?[") else [])
                 for one in found:
                     if os.path.isfile(one):
                         files.append((one, word))
-                    elif os.path.isdir(one):
+                    elif loose and os.path.isdir(one) and len([x for x in re.split(r"[\\/]", os.path.abspath(one)) if x and not x.endswith(":")]) > 1:
+                        # (not a folder at the top of the disk: /tmp, /opt, /etc named in a command are places on
+                        # the other machine far more often than a folder being copied)
+                        # its shell scripts, whatever the command calls them (`for f in dir/*.sh; do bash "$f"`,
+                        # `run-parts dir` name none of them), and then the files that carry a word of the command
+                        for deep in ("", "*", os.path.join("*", "*")):
+                            for suffix in ("*.sh", "*.bash", "*.zsh", "*.ksh"):
+                                files += [(f, word) for f in sorted(glob.glob(os.path.join(glob.escape(one), deep, suffix)))[:200]]
                         for name in sorted(wanted):
                             for deep in ("", "*", os.path.join("*", "*")):
                                 files += [(f, word) for f in sorted(glob.glob(os.path.join(glob.escape(one), deep, glob.escape(name))))[:500]]
             except (OSError, ValueError):
                 continue
     out, seen = [], set()
-    for path, word in files:
+    plain_first = sorted(range(len(files)), key=lambda i: (any(ch in files[i][1] for ch in "*?"), i))
+    for path, word in (files[i] for i in plain_first):
         key = os.path.normcase(os.path.realpath(path))
         if key in seen:
             continue
@@ -871,6 +891,7 @@ def _script_word(prog: str, args: list[str], written: str) -> str:
     return ""
 
 
+REMOTE = re.compile(r"(?<![\w.-])(?:ssh|mosh|sshpass|plink|pdsh|ansible|dsh)(?:\.exe)?(?![\w-])")
 CARRIERS = ("scp", "rsync", "sftp", "ssh")      # the programs that copy or connect: never the script that was copied
 
 
@@ -1079,6 +1100,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             here = os.path.normpath(os.path.join(here, f))
             stands += [here, os.path.normpath(os.path.join(cwd, f))]
         _CWD.set(tuple(dict.fromkeys(stands)))
+        _INNER.set(set())
         _SENT.set(_sent_files(cmd))
         said = " ".join(cmd.split())[:200]
 
@@ -1131,7 +1153,9 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
         _OPEN.set(True)
         try:
             texts = _texts(cmd, posix=posix)
-            if ran and _SENT.get():
+            # (or a program that connects there stands in it anywhere: `ssh -o RemoteCommand=...`, `sshpass -p x ssh`,
+            # `mosh host -- ...` run a command there without it being read as one here)
+            if _SENT.get() and (ran or REMOTE.search(cmd)):
                 # A script runs and the command copies files to another machine: whichever script runs there, each
                 # local file the command names can be it. Their texts are judged once, as scripts.
                 for body in _sent_texts(list(ran), cmd):

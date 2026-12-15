@@ -415,7 +415,9 @@ def test_a_script_file_a_command_runs_or_sends_is_opened_and_its_lines_are_judge
                 f"scp $PWD/{bad} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
                 f"F={bad}; scp $F db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'"):
         assert kind(cmd, cwd=cwd) == "delete.files", cmd
-    assert kind("rsync -a jobs/ db-host:/opt/jobs/ && ssh db-host 'bash /opt/jobs/tidy.sh'", cwd=cwd) is None
+    (tmp_path / "calm").mkdir()
+    script(tmp_path / "calm", "tidy.sh", "echo tidy\n")
+    assert kind("rsync -a calm/ db-host:/opt/calm/ && ssh db-host 'bash /opt/calm/tidy.sh'", cwd=cwd) is None
     # And the pass after: a bracket in a name is a name before it is a pattern; every file of one name in a copied
     # folder is read, not the first twenty; $PWD is the folder the command has moved to; braces are several names.
     (tmp_path / "Client [old]").mkdir()
@@ -451,9 +453,9 @@ def test_a_script_file_a_command_runs_or_sends_is_opened_and_its_lines_are_judge
                 "cd nest && cd sub && scp \"$PWD/only.sh\" db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
                 "cd nest && cd \"$PWD/sub\" && scp \"$PWD/only.sh\" db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'"):
         assert kind(cmd, cwd=cwd) == "delete.files", cmd
-    assert gate._braces("seq{1..3}.sh")[1:] == ["seq*.sh", "seq1.sh", "seq2.sh", "seq3.sh"]
-    assert gate._braces("p{01..03}")[2:] == ["p01", "p02", "p03"] and gate._braces("plain.sh") == ["plain.sh"]
-    assert gate._braces("l/{a..c}.sh")[1:] == ["l/*.sh", "l/a.sh", "l/b.sh", "l/c.sh"]
+    assert gate._braces("seq{1..3}.sh")[1:] == ["seq1.sh", "seq2.sh", "seq3.sh", "seq*.sh"]
+    assert gate._braces("p{01..03}")[1:] == ["p01", "p02", "p03", "p*"] and gate._braces("plain.sh") == ["plain.sh"]
+    assert gate._braces("l/{a..c}.sh")[1:] == ["l/a.sh", "l/b.sh", "l/c.sh", "l/*.sh"]
     # The seventh pass. How the copied file is run on the other machine is no longer read: behind another program,
     # by its bare name once it lies on the PATH. That a command is run there after a copy is enough. A range of any
     # length or step is looked for as a pattern. After two `cd`s a script is each file its name can mean.
@@ -467,6 +469,26 @@ def test_a_script_file_a_command_runs_or_sends_is_opened_and_its_lines_are_judge
                 "scp seq{1..80..2}.sh db-host:/tmp/ && ssh db-host 'bash /tmp/seq79.sh'",
                 "cd nest && cd sub && bash only.sh", 'cd nest && cd sub && bash "$PWD/only.sh"', "cd nest && cd sub && bash ./only.sh",
                 f"scp {bad} db-host:/tmp/ && ssh db-host 'ls -la /tmp'"):
+        assert kind(cmd, cwd=cwd) == "delete.files", cmd
+    # The eighth pass. The names braces write out are read before the pattern that stands for them (a folder of two
+    # hundred other files that fit the pattern had used up the files read); a command given to the other machine by
+    # an option or another program; the scripts of a copied folder, whatever the command calls them.
+    crowd = tmp_path / "crowd"
+    crowd.mkdir()
+    for k in range(205):
+        script(crowd, f"a{k:03d}.sh", "echo ok\n")
+        script(crowd, f"keep-{k:03d}.sh", "echo ok\n")
+    script(crowd, "bracewipe.sh", "rm -rf /srv/data\n")
+    script(crowd, "keep5.sh", "rm -rf /srv/data\n")
+    here = str(crowd)
+    assert kind("scp {bracewipe,other}.sh db-host:/tmp/ && ssh db-host 'bash /tmp/bracewipe.sh'", cwd=here) == "delete.files"
+    assert kind("scp keep{1..5}.sh db-host:/tmp/ && ssh db-host 'bash /tmp/keep5.sh'", cwd=here) == "delete.files"
+    for cmd in (f"scp {bad} db-host:/tmp/{bad} && ssh -o RemoteCommand='bash /tmp/{bad}' db-host",
+                "scp runme db-host:/tmp/run && ssh -o RemoteCommand='setsid /tmp/run' db-host",
+                f"scp {bad} db-host:/tmp/{bad} && sshpass -p x ssh db-host 'bash /tmp/{bad}'",
+                f"scp {bad} db-host:/tmp/{bad} && mosh db-host -- bash /tmp/{bad}",
+                "rsync -a jobs/ db-host:/opt/jobs/ && ssh db-host 'for f in /opt/jobs/deep/*.sh; do bash \"$f\"; done'",
+                "rsync -a jobs/ db-host:/opt/jobs/ && ssh db-host 'run-parts /opt/jobs/deep'"):
         assert kind(cmd, cwd=cwd) == "delete.files", cmd
     # a file that is only copied is not asked about, whichever way the copying program is named (the last pass asked
     # about it when scp was named by its path: looking at that program's first line counted as a script being run)
