@@ -5,6 +5,7 @@
 what a program that only reads can still do (0.9.96)."""
 import importlib.util
 import itertools
+import time
 import pathlib
 
 from sutradhar_agent import gate
@@ -389,11 +390,38 @@ def test_a_script_file_a_command_runs_or_sends_is_opened_and_its_lines_are_judge
     assert kind("scp ./b/twin.sh db-host:/opt/twin.sh && ssh db-host 'bash /opt/twin.sh'", cwd=cwd) is None
     # a copy and a harmless command there: a file that is only copied is not a script that runs
     assert kind(f"scp {bad} db-host:/tmp/ && ssh db-host 'ls -la /tmp'", cwd=cwd) is None
-    # a key named for the copy is not read: it is no script (and the file is not opened)
-    script(tmp_path, "id_ed25519", "rm -rf /srv/data\n")
-    named = gate._sent_files(f"scp -i id_ed25519 {good} db-host:/tmp/run.sh")
-    assert good in named and "id_ed25519" not in named and not any(":" in w for w in named)
-    assert kind(f"scp -i id_ed25519 {good} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'", cwd=cwd) is None
+    # The next pass again. A script is read whatever it is called (a filter meant for key files hid `rotate-token.sh`);
+    # wherever it stands in a long command; with a space in its name; from a folder copied whole; from a pattern the
+    # shell fills in; named through $PWD or a variable set in the command.
+    for name in ("rotate-token.sh", "reset-password.sh", "nightly cleanup.sh"):
+        script(tmp_path, name, "rm -rf /srv/data\n")
+    (tmp_path / "token-service").mkdir()
+    script(tmp_path / "token-service", "wipe.sh", "rm -rf /srv/data\n")
+    (tmp_path / "jobs" / "deep").mkdir(parents=True)
+    script(tmp_path / "jobs" / "deep", "purge.sh", "rm -rf /srv/data\n")
+    script(tmp_path / "jobs", "tidy.sh", "echo tidy\n")
+    words = " ".join(f"word{k}" for k in range(45))
+    for cmd in ("scp rotate-token.sh db-host:/tmp/rotate-token.sh && ssh db-host 'bash /tmp/rotate-token.sh'",
+                "scp reset-password.sh db-host:/tmp/ && ssh db-host 'bash /tmp/reset-password.sh'",
+                "scp token-service/wipe.sh db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                f"# {words}\nscp {bad} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                f'echo "{words}" ; scp {bad} db-host:/tmp/run.sh && ssh db-host \'bash /tmp/run.sh\'',
+                "scp \"nightly cleanup.sh\" db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                "scp nightly\\ cleanup.sh db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                "rsync -a jobs/ db-host:/opt/jobs/ && ssh db-host 'bash /opt/jobs/deep/purge.sh'",
+                "rsync -a jobs db-host:/opt/ && ssh db-host 'cd /opt/jobs/deep && bash purge.sh'",
+                "scp *.sh db-host:/tmp/ && ssh db-host 'bash /tmp/cleanup.sh'",
+                f"scp $PWD/{bad} db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
+                f"F={bad}; scp $F db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'"):
+        assert kind(cmd, cwd=cwd) == "delete.files", cmd
+    assert kind("rsync -a jobs/ db-host:/opt/jobs/ && ssh db-host 'bash /opt/jobs/tidy.sh'", cwd=cwd) is None
+    # the files a copying command names are read once for the command, not once for each script it runs: read for
+    # each, a script of twenty-five lines beside a copy took a minute to judge, and the check gave up on harmless work
+    script(tmp_path, "nightly.sh", "#!/bin/bash\n" + "".join(f"/opt/app/bin/tool --step {k}\n" for k in range(40)))
+    began = time.time()
+    assert kind("bash nightly.sh && rsync -a out.tgz db-host:/srv/", cwd=cwd) is None
+    assert kind("rsync -a nightly.sh db-host:/opt/nightly.sh && ssh db-host 'bash /opt/nightly.sh'", cwd=cwd) is None
+    assert time.time() - began < 5
     # the card says where: the file and the line, since the command alone shows neither
     typ, said, detail = gate.classify("Bash", {"command": f"ssh db-host 'bash -s' < {bad}", "_cwd": cwd})
     assert "cleanup.sh" in said and "rm -rf /var/lib/example/old" in said

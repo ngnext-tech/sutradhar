@@ -26,6 +26,7 @@ import json
 import os
 import re
 import contextvars
+import glob
 import shlex
 import sys
 import tempfile
@@ -657,79 +658,139 @@ SHEBANG = re.compile(r"#!\s*\S*?(?:env\s+)?(?:\S*/)?(?:bash|sh|zsh|dash|ksh)\b")
 STDIN_FILE = re.compile(r"(?<![<0-9&])<\s*(?![<(&])(\"[^\"]+\"|'[^']+'|[^\s;&|<>()]+)")
 COPIES = re.compile(r"(?<![\w.-])(?:scp|rsync|sftp)(?:\.exe)?(?![\w-])")
 NAMED = re.compile(r"\"([^\"\n]*)\"|'([^'\n]*)'|([^\s;&|<>()'\"`]+)")
-KEYLIKE = re.compile(r"id_(?:rsa|ed25519|ecdsa|dsa)|\.(?:pem|key|p12|pfx|env|ppk|kdbx)\b|secret|token|passw|credential", re.I)
 _CWD = contextvars.ContextVar("gate_cwd", default=())            # the folders a relative script name is tried in
 _SENT = contextvars.ContextVar("gate_sent", default=())         # the local files a command that copies to another machine names
 _READ = contextvars.ContextVar("gate_read", default=None)       # (the word as written, the text) of each script read
+_RAN = contextvars.ContextVar("gate_ran", default=None)         # each script file a shell in the command is given
 _OPEN = contextvars.ContextVar("gate_open", default=True)       # False: no script file is opened (the command alone is read)
 
 
 def _sent_files(cmd: str) -> list[str]:
-    """The local files a command names, when it copies files to another machine: `scp`, `rsync` or `sftp` stands in it
-    anywhere. `scp x.sh host:/tmp/run.sh && ssh host 'bash /tmp/run.sh'` runs x.sh there, and its text is here to be
-    read. The copy's own words are not taken apart. Three passes of review of 0.9.98 each found a spelling that hid
-    the file from a reading of them: another name at the destination, an option or a redirection after it, a word
-    with a colon in an option, a comment, a launcher in front. Every word of the whole command that can be a local
-    file is kept instead, and whichever script runs there, each file it can be is read. Not kept: a word that names a
-    place on another machine, an option, and a file whose name says it holds a key or a secret (it is no script, and
-    the check has no business reading it)."""
+    """The words of a command that can name a local file, when the command copies files to another machine: `scp`,
+    `rsync` or `sftp` stands in it anywhere. `scp x.sh host:/tmp/run.sh && ssh host 'bash /tmp/run.sh'` runs x.sh
+    there, and its text is here to be read. The copy's own words are not taken apart: four passes of review of
+    0.9.98 each found a spelling that hid the file from a reading of them. Every word of the whole command is kept
+    instead: as the shell would split it (a name with a space in it stays whole), a quoted string whole and in its
+    pieces, and what stands after `NAME=`. Not kept: an option, and a place on another machine (`host:/path`)."""
     if not COPIES.search(cmd):
         return []
-    out = []
+    out: list[str] = []
+
+    def add(w: str) -> None:
+        w = w.strip().strip("'\"").rstrip(";")
+        m = re.match(r"[A-Za-z_][A-Za-z0-9_]*=(.+)", w, re.S)
+        if m:
+            w = m.group(1).strip("'\"")
+        if not w or len(w) > 400 or "\n" in w or w.startswith("-"):
+            return
+        if ":" in w and not re.match(r"[A-Za-z]:[\\/]", w):          # host:/path, user@host:path, an address
+            return
+        if w not in out:
+            out.append(w)
     for quoted, single, bare in NAMED.findall(cmd):
-        for w in ([bare] if bare else (quoted or single).split()):
-            w = w.strip("'\"")
-            if not w or len(w) > 300 or w.startswith("-") or KEYLIKE.search(w):
-                continue
-            if ":" in w and not re.match(r"[A-Za-z]:[\\/]", w):      # host:/path, user@host:path, an address
-                continue
-            if w not in out:
-                out.append(w)
-    return out[:40]
+        if bare:
+            add(bare)
+        else:
+            add(quoted or single)
+            for piece in (quoted or single).split():
+                add(piece)
+    try:
+        for word in shlex.split(cmd, posix=True):
+            add(word)
+    except ValueError:
+        pass
+    return out
+
+
+def _local_paths(word: str) -> list[str]:
+    """Where on this machine a word of a command may lie: as written, as the Bash tool on Windows writes a drive or
+    its temporary folder, and under each folder the command runs in or moves to."""
+    first = word
+    for name in ("${PWD}", "$PWD"):                             # the folder of the run, not the folder of this check
+        if (_CWD.get() or ("",))[0]:
+            first = first.replace(name, _CWD.get()[0])
+    first = os.path.expanduser(os.path.expandvars(first))
+    tries = [first]
+    if os.name == "nt":                                         # the Bash tool on Windows writes /c/Users/... and /tmp/...
+        m = re.match(r"/([A-Za-z])/(.*)", first)
+        if m:
+            tries.append(f"{m.group(1)}:/{m.group(2)}")
+        elif first.startswith("/tmp/"):
+            tries.append(os.path.join(tempfile.gettempdir(), first[5:]))
+    if not os.path.isabs(first) and not re.match(r"[A-Za-z]:[\\/]", first):
+        tries += [os.path.join(base, first) for base in _CWD.get() if base]
+    return tries
+
+
+def _read_script(path: str, named: str) -> str:
+    """The text of one file, or "": the first SCRIPT_MAX bytes; a file with a zero byte in them is not a script."""
+    try:
+        if not os.path.isfile(path):
+            return ""
+        with open(path, "rb") as f:
+            data = f.read(SCRIPT_MAX)
+    except OSError:
+        return ""
+    if b"\0" in data:
+        return ""
+    text = data.decode("utf-8", "replace").replace("\r\n", "\n")
+    seen = _READ.get()
+    if seen is not None and (named, text) not in seen:
+        seen.append((named, text))
+    return text
 
 
 def _script_text(word: str) -> str:
     """The text of the script file a command names, or "" when it cannot be read on this machine (it is on another
-    machine, or does not exist yet): then nothing is known of it, as before 0.9.98, and docs/GATE.md says so. Only the
-    first SCRIPT_MAX bytes are read; a file with a zero byte in them is not a script."""
+    machine, or does not exist yet): then nothing is known of it, as before 0.9.98, and docs/GATE.md says so."""
     word = word.strip().strip("'\"")
     if not _OPEN.get() or not word or word.startswith("-") or "\n" in word:
         return ""
-    tries = [os.path.expanduser(os.path.expandvars(word))]
-    if os.name == "nt":                                         # the Bash tool on Windows writes /c/Users/... and /tmp/...
-        m = re.match(r"/([A-Za-z])/(.*)", tries[0])
-        if m:
-            tries.append(f"{m.group(1)}:/{m.group(2)}")
-        elif tries[0].startswith("/tmp/"):
-            tries.append(os.path.join(tempfile.gettempdir(), tries[0][5:]))
-    if not os.path.isabs(tries[0]) and not re.match(r"[A-Za-z]:[\\/]", tries[0]):
-        tries += [os.path.join(base, tries[0]) for base in _CWD.get() if base]
-
-    def first(paths: list[str], named: str) -> str:
-        for path in paths:
-            try:
-                if not os.path.isfile(path):
-                    continue
-                with open(path, "rb") as f:
-                    data = f.read(SCRIPT_MAX)
-            except OSError:
-                continue
-            if b"\0" in data:
-                return ""
-            text = data.decode("utf-8", "replace").replace("\r\n", "\n")
-            seen = _READ.get()
-            if seen is not None and (named, text) not in seen:
-                seen.append((named, text))
+    ran = _RAN.get()
+    if ran is not None and word not in ran:
+        ran.append(word)                                        # a shell was given this file, read here or not
+    for path in _local_paths(word):
+        text = _read_script(path, word)
+        if text:
             return text
-        return ""
-    found = [first(tries, word)]
-    # ... and every local file a command that copies to another machine names: the path a shell is given there is a
-    # path on that machine, and any of them can be the file that lies at it
-    for sent in _SENT.get():
-        if sent != word:
-            found.append(first([os.path.expanduser(sent)] + [os.path.join(base, sent) for base in _CWD.get()
-                                                             if base and not os.path.isabs(sent)], sent))
-    return "\n".join(dict.fromkeys(t for t in found if t))
+    return ""
+
+
+SENT_FILES_MOST = 60                    # local files read for one command that copies to another machine
+
+
+def _sent_texts(ran: list[str]) -> list[str]:
+    """The text of each local file a copying command names, read once for the whole command. A word may be a file, a
+    pattern the shell fills in (`*.sh`) or a folder; of a folder copied whole, the files in it (three levels down)
+    that carry the name of a script the command runs are read. They are read once, here, and not for each script
+    looked up: read for each, one command took a minute to judge and the check gave up on harmless work."""
+    wanted = {re.split(r"[\\/]", w.rstrip("\\/"))[-1] for w in ran} - {""}
+    files: list[tuple[str, str]] = []
+    for word in _SENT.get():
+        for path in _local_paths(word):
+            try:
+                found = sorted(glob.glob(path))[:200] if any(ch in path for ch in "*?[") else [path]
+                for one in found:
+                    if os.path.isfile(one):
+                        files.append((one, word))
+                    elif os.path.isdir(one):
+                        for name in sorted(wanted):
+                            for deep in ("", "*", os.path.join("*", "*")):
+                                files += [(f, word) for f in sorted(glob.glob(os.path.join(glob.escape(one), deep, glob.escape(name))))[:20]]
+            except (OSError, ValueError):
+                continue
+    out, seen = [], set()
+    for path, word in files:
+        key = os.path.normcase(os.path.realpath(path))
+        if key in seen:
+            continue
+        seen.add(key)
+        text = _read_script(path, word)
+        if text:
+            out.append(text)
+        if len(seen) >= SENT_FILES_MOST:
+            break
+    return out
 
 
 def _script_word(prog: str, args: list[str], written: str) -> str:
@@ -988,11 +1049,19 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             return first
         read = []
         _READ.set(read)
+        ran: list[str] = []
+        _RAN.set(ran)
         _OPEN.set(True)
         try:
             texts = _texts(cmd, posix=posix)
+            if ran and _SENT.get():
+                # A script runs and the command copies files to another machine: whichever script runs there, each
+                # local file the command names can be it. Their texts are judged once, as scripts.
+                for body in _sent_texts(list(ran)):
+                    texts += _texts(body, 1, False, True)
         finally:
             _READ.set(None)
+            _RAN.set(None)
         if read:
             second = judged(texts, read, plain)
             if second and (not first or second[0] not in ("delete.temp", "delete.container")):
