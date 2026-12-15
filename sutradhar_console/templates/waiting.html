@@ -47,7 +47,7 @@
 {% endfor %}
 </section>
 {% endif %}
-{% if listed %}
+{% if listed or later %}
 <section id="wlist" aria-label="Tickets waiting on you">
 {% if week %}
 <details class="lane week" open>
@@ -67,6 +67,12 @@
   {% for r in rows %}{% include "_card.html" %}{% endfor %}
 </details>
 {% endfor %}
+{% if later %}
+<details class="lane later">
+  <summary><h2>Later</h2><b class="lcount">{{ later | length }}</b></summary>
+  {% for r in later %}{% include "_card.html" %}{% endfor %}
+</details>
+{% endif %}
 </section>
 {% endif %}
 <p class="empty" id="wnone" hidden>Nothing here matches. <button type="button" class="quiet" id="wclear">Show everything</button></p>

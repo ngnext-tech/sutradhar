@@ -3,7 +3,7 @@
   <summary>
     <h3>{{ r.title }}</h3>
     <p class="needs">{{ r.needs }}</p>
-    <p class="chips">{% if r.priority == 'urgent' %}<span class="chip hot">Urgent</span>{% endif %}{% if r.due_words %}<span class="chip{{ ' hot' if r.due_late else (' warm' if r.due_soon else '') }}{{ ' said' if not r.due_on }}">{{ r.due_words }}</span>{% endif %}{% if r.asked_words %}<span class="chip plain">{% if r.asker %}{{ r.asker }} asked{% else %}asked{% endif %} {{ r.asked_words }}</span>{% endif %}<span class="chip plain tid">{{ r.id }}</span></p>
+    <p class="chips">{% if r.priority == 'urgent' %}<span class="chip hot">Urgent</span>{% endif %}{% if r.due_words %}<span class="chip{{ ' hot' if r.due_late else (' warm' if r.due_soon else '') }}{{ ' said' if not r.due_on }}">{{ r.due_words }}</span>{% endif %}{% if r.asked_words %}<span class="chip plain">{% if r.asker %}{{ r.asker }} asked{% else %}asked{% endif %} {{ r.asked_words }}</span>{% endif %}{% if r.later %}<span class="chip plain">back on <time datetime="{{ r.later }}">{{ r.later }}</time></span>{% endif %}<span class="chip plain tid">{{ r.id }}</span></p>
   </summary>
   <form class="answer" method="post" action="/ticket/{{ r.id }}/answer" data-seen="{{ r.seen if r.seen is not none else '' }}">
     <input type="hidden" name="seen" value="{{ r.seen if r.seen is not none else '' }}">
@@ -16,6 +16,7 @@
       <button name="action" value="done" type="submit" class="alt">Already done, close it</button>
       <button name="action" value="drop" type="submit" class="alt">Not needed, close it</button>
       <button name="action" value="note" type="submit" class="quiet">Note only</button>
+      {% if r.later %}<button name="action" value="back" type="submit" class="quiet">Bring back</button>{% else %}<button name="action" value="later" type="submit" class="quiet" title="Off your list for some days; then it is back by itself">Later</button>{% endif %}
       {% if not standby %}{% include "_give.html" %}{% endif %}{# the standby console keeps words until the server is back; it takes no files #}
     </div>
     <p class="does">Sending starts work on your answer. Closing needs no words. A note changes nothing.</p>

@@ -68,6 +68,8 @@ DEFAULTS: dict = {
     "called_work_waits_minutes": 30,
     # Work an agent holds that nothing has moved for this many days is shown to the owner as stuck (the Work page).
     "stuck_after_days": 5,
+    # "Later" on a ticket that waits on the owner takes it off his list for this many days; then it is back by itself.
+    "later_days": 7,
     # Which model CLI does Sutradhar's own small jobs (splitting a long message into asks, choosing a
     # folder): "claude", "codex", or "ask", which means the owner has not chosen yet and those jobs are not
     # done: a message is handed to the agent whole. The tool that ran the installation is never assumed.
@@ -316,7 +318,7 @@ def copy_transcripts(runner: str = "") -> str:
 # ---------------------------------------------------------------- changing a setting
 
 WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds", "review_small_lines",
-                 "long_job_minutes", "model_catalog_every", "called_work_waits_minutes", "stuck_after_days")
+                 "long_job_minutes", "model_catalog_every", "called_work_waits_minutes", "stuck_after_days", "later_days")
 REVIEW_WITH = ("auto", "claude", "codex", "grok")
 KEPT_COPIES = 30
 # The largest whole number a setting takes: far beyond any sensible value, and within what the database can count in

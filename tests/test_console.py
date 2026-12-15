@@ -10867,3 +10867,44 @@ def test_a_ticket_that_names_its_commit_closes_itself_when_that_commit_runs_ever
                                                                            "note": "made for a test"})
     assert "Release row T-7741" in client.get("/finished").text
 
+
+def test_later_takes_a_waiting_ticket_off_the_list_for_some_days_and_it_comes_back(site):
+    """One tap on "Later" puts a ticket that waits on the owner off his list, and out of its count, for later_days;
+    it still waits on him, and on that day it is on the list again by itself. "Bring back" returns it at once, and an
+    answer ends the putting off. A ticket that does not wait on him cannot be put off."""
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    from sutradhar_console import decisions
+    fetch = {"X-Requested-With": "fetch"}
+    kind, payload = decisions.owner_change({"status": "waiting-owner"}, "later", "", today="2026-12-15", later_days=7)
+    assert kind == "ticket.changed" and payload["set"] == {"later_until": "2026-12-22"} and "2026-12-22" in payload["note"]
+    assert decisions.owner_change({"status": "waiting-owner", "later_until": "2026-12-22"}, "back", "")[1]["set"] == {"later_until": ""}
+    assert decisions.owner_change({"status": "waiting-owner", "later_until": "2026-12-22", "evidence": []}, "answer", "Yes")[1]["set"]["later_until"] == ""
+    with pytest.raises(ValueError):
+        decisions.owner_change({"status": "open"}, "later", "")
+    with console.S.pool.connection() as c:
+        store.append(c, remote["helper"], "T-7751", "ticket.created", {"fields": {**FIELDS, "id": "T-7751", "title": "Row T-7751", "lane": "ux-later"}})
+        seen = c.execute("select last_seq from tickets where id = 'T-7751'").fetchone()["last_seq"]
+    count = lambda: int(re.search(r'<b id="left">(\d+)</b>', client.get("/waiting").text).group(1))
+    before = count()
+    r = client.post("/ticket/T-7751/answer", data={"action": "later", "text": "", "seen": seen}, headers=fetch)
+    assert r.status_code == 200 and r.json()["status"] == "waiting-owner"
+    page = client.get("/waiting").text
+    assert count() == before - 1
+    later = page[page.index('<details class="lane later">'):]
+    assert 'data-ticket="T-7751"' in later and "back on" in later and 'value="back"' in later
+    assert 'data-ticket="T-7751"' not in page[:page.index('<details class="lane later">')]
+    assert 'value="back"' in client.get("/ticket/T-7751").text
+    # its day has come: it is on the list again with nothing done
+    store.admin_psql("update sutradhar.tickets set fields = jsonb_set(fields, '{later_until}', to_jsonb(to_char(current_date, 'YYYY-MM-DD'))) "
+                     "where id = 'T-7751'", os.environ["NG_NEXT_SUTRADHAR_DB"])
+    assert count() == before
+    store.admin_psql("update sutradhar.tickets set fields = jsonb_set(fields, '{later_until}', '\"2999-01-01\"') where id = 'T-7751'",
+                     os.environ["NG_NEXT_SUTRADHAR_DB"])
+    assert count() == before - 1
+    r = client.post("/ticket/T-7751/answer", data={"action": "back", "text": ""}, headers=fetch)
+    assert r.status_code == 200 and count() == before
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-7751", "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
+                                                                        "note": "made for a test"})
+

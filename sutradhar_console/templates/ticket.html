@@ -30,6 +30,7 @@
       <button name="action" value="done" type="submit" class="alt">Already done, close it</button>
       <button name="action" value="drop" type="submit" class="alt">Not needed, close it</button>{% endif %}
       <button name="action" value="note" type="submit" class="quiet">Note only</button>
+      {% if t.status == "waiting-owner" %}{% if later %}<button name="action" value="back" type="submit" class="quiet">Bring back</button>{% else %}<button name="action" value="later" type="submit" class="quiet" title="Off your list for some days; then it is back by itself">Later</button>{% endif %}{% endif %}
       {% include "_give.html" %}
     </div>
     {% if t.status == "waiting-owner" %}<p class="does">Sending starts work on your answer. Closing needs no words. A note changes nothing.</p>

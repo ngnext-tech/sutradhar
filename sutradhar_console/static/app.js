@@ -468,7 +468,8 @@
   }
 
   // Answer boxes: save in place, say what happened, keep the reader's position.
-  var words = { answer: "Sent. Work starts on your answer.", done: "Closed as done.", drop: "Closed as not needed.", note: "Note added." };
+  var words = { answer: "Sent. Work starts on your answer.", done: "Closed as done.", drop: "Closed as not needed.", note: "Note added.",
+                later: "Put off. It comes back to this list by itself.", back: "Back on your list." };
   // The buttons are named "action", so form.action is a button, not the URL: read the attribute.
   document.querySelectorAll("form.answer").forEach(function (form) {
     var given = giverOf(form);
@@ -501,6 +502,7 @@
              + " and the ticket says to whom; if nobody can take it, it is set aside here with the reason." : "")
           : j.said || words[action];
         text.value = "";
+        if (action === "back" || (action === "later" && !document.getElementById("left"))) { location.reload(); return; }
         if (action !== "note" && document.getElementById("left")) {
           card.classList.add("gone");
           var left = document.getElementById("left"); left.textContent = Math.max(0, parseInt(left.textContent, 10) - 1);

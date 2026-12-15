@@ -436,7 +436,7 @@ def owner(request: Request) -> str:
 
 def page(request: Request, name: str, **ctx) -> HTMLResponse:
     with S.pool.connection() as c:
-        n = c.execute("select (select count(*) from tickets where status = 'waiting-owner') + "
+        n = c.execute("select (select count(*) from tickets where status = 'waiting-owner' and (coalesce(fields->>'later_until', '') = '' or fields->>'later_until' <= to_char(current_date, 'YYYY-MM-DD'))) + "
                       "(select count(*) from approvals where state = 'pending') as n").fetchone()["n"]
         held = limits_now(c)
         side = sidebar(c)
@@ -565,6 +565,10 @@ def due_words(day: dt.date | None, today: dt.date) -> tuple[str, bool, bool]:
     return (f"due in {n} days", False, True) if n <= 7 else ("due " + day.strftime("%d %b").lstrip("0"), False, False)
 
 
+# A ticket he put off with "Later" is not on his list, and not in its count, until its day has come (1.0.1).
+NOT_LATER = "(coalesce(fields->>'later_until', '') = '' or fields->>'later_until' <= to_char(current_date, 'YYYY-MM-DD'))"
+
+
 def choices_of(v) -> list[str]:
     """The fixed answers an agent gave with its question (1.0.1): a list, or one line with " | " between them. Two to
     four, each short. Anything else is no choices, and the row has its box as before."""
@@ -584,7 +588,9 @@ def waiting_row(r: dict, today: dt.date) -> dict:
     r = {**r, "lane": str(r.get("lane") or ""), "title": str(r.get("title") or ""), "needs": str(r.get("needs") or "")}
     return {**r, "asked_on": asked.isoformat() if asked else "", "asked_words": ago_words(asked, today),
             "due_on": due.isoformat() if due else "", "due_words": words, "due_late": late, "due_soon": soon,
-            "num": int(num) if num else 0, "choices": choices_of(r.get("choices"))}
+            "num": int(num) if num else 0, "choices": choices_of(r.get("choices")),
+            # put off until a day still to come; on that day it is on the list again
+            "later": str(r.get("later_until") or "") if str(r.get("later_until") or "") > today.isoformat() else ""}
 templates.env.globals["own_model"] = lambda a: routing.own_model(a.cli or "claude", a.model)   # never another tool's
 
 
@@ -818,7 +824,7 @@ def steps_left(c: psycopg.Connection, agents: dict | None = None) -> int:
 def side_counts(_: str = Depends(owner)):
     """The sidebar's counts as they are now, so an open page follows them without a reload."""
     with S.pool.connection() as c:
-        n = c.execute("select (select count(*) from tickets where status = 'waiting-owner') + "
+        n = c.execute("select (select count(*) from tickets where status = 'waiting-owner' and (coalesce(fields->>'later_until', '') = '' or fields->>'later_until' <= to_char(current_date, 'YYYY-MM-DD'))) + "
                       "(select count(*) from approvals where state = 'pending') as n").fetchone()["n"]
         side = sidebar(c)
     return {"waiting": n, "agents": {name: {"waits": r["waits"], "busy": r["busy"], "state": r["state"]}
@@ -839,7 +845,7 @@ def waiting(request: Request, _: str = Depends(owner)):
         rows = c.execute(
             "select id, title, lane, priority, fields->>'next_step' as needs, last_seq as seen, "
             "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked, fields->>'due' as due, "
-            "fields->'proposal' as proposal, fields->'choices' as choices, "
+            "fields->'proposal' as proposal, fields->'choices' as choices, fields->>'later_until' as later_until, "
             "(select e.writer from events e where e.ticket_id = tickets.id and (e.payload->'set'->>'status' = 'waiting-owner' "
             " or e.payload->'fields'->>'status' = 'waiting-owner') order by e.seq desc limit 1) as asker "
             "from tickets where status = 'waiting-owner' order by lane, id").fetchall()
@@ -866,6 +872,8 @@ def waiting(request: Request, _: str = Depends(owner)):
         # What he answered in the last day, here or in a chat, with what became of it: no guessing.
         answered = c.execute(APPROVAL_ROWS + "where a.state in ('approved', 'used', 'refused') "
                              "and a.decided_at >= now() - interval '1 day' order by a.decided_at desc limit 30").fetchall()
+    later = sorted((r for r in rows_left if r["later"]), key=lambda r: (r["later"], r["num"]))
+    rows_left = [r for r in rows_left if not r["later"]]
     urgent = [r for r in rows_left if r["priority"] == "urgent"]
     # One list, as he would take it with no choice made: what is urgent, then what has a day (the nearest first), then
     # what has waited longest. The page's own bar sorts and narrows it from there (0.9.90; until then a section per
@@ -910,7 +918,7 @@ def waiting(request: Request, _: str = Depends(owner)):
         if more_n:
             more_n = min(more_n, c.execute("select count(distinct ticket_id) as n from events where ticket_id <> all(%s) and "
                                            + APPROVED, (applied, [S.owner.name, S.console.name])).fetchone()["n"])
-    return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) + len(approvals),
+    return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) - len(later) + len(approvals), later=later,
                 listed=listed, lane_counts=sorted(lane_counts.items()), due_count=sum(1 for r in rows if r["due_soon"]),
                 approvals=approvals, answered=answered, back="/waiting", groups=groups, urgent_count=len(urgent) + urgent_proposed,
                 week=week, tap=tap, areas=areas, work_n=work_n,
@@ -1035,7 +1043,7 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
         if stale:
             raise HTTPException(409, stale)
     try:
-        kind, payload = decisions.owner_change(t["fields"], action, text)
+        kind, payload = decisions.owner_change(t["fields"], action, text, later_days=settings.get("later_days"))
     except ValueError as err:
         raise HTTPException(400, str(err))
     if payload.get("set") is not None and (t["fields"].get("proposal") or {}):
@@ -2051,7 +2059,8 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
     result = evidence[-1] if evidence else next((e["said"] for e in reversed(events) if e.get("said")), "")
     return page(request, "ticket.html", t=t, f=t["fields"], events=events, old_log=old_log, reviews=reviews, review_now=review_now,
                 asked_words=ago_words(day_of(t["fields"].get("asked")), today), due_said=due_said, due_late=due_late,
-                moved=moved, result=result, choices=choices_of(t["fields"].get("choices")) if t["status"] == "waiting-owner" else [])
+                moved=moved, result=result, choices=choices_of(t["fields"].get("choices")) if t["status"] == "waiting-owner" else [],
+                later=str(t["fields"].get("later_until") or "") if str(t["fields"].get("later_until") or "") > today.isoformat() else "")
 
 
 @app.get("/work", response_class=HTMLResponse)
@@ -4509,6 +4518,7 @@ SETTING_ROWS = {
     "called_work_waits_minutes": ("A ticket left open by work an agent called waits for that agent for (none: comes to me at once)",
                                   "number", "minutes"),
     "stuck_after_days": ("Work an agent holds is called stuck when nothing has moved for", "number", "days"),
+    "later_days": ("\"Later\" on something that waits on me takes it off my list for", "number", "days"),
     "model_never": ("Models never to use", "text", ""),
     "fast_when": ("The faster, dearer speed", "choice", ("never", "live")),
     "maker_by_need": ("Move work to another maker's tool when the work needs what the agent's own lacks", "choice",
@@ -4535,7 +4545,7 @@ SETTING_SECTIONS = (
                               ("Checking for work", ("poll_seconds",)))),
     ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),
                         ("Your questions and answers", ("questions_answer_first", "answer_starts_work", "handoff_wakes_chief",
-                                                        "called_work_waits_minutes", "stuck_after_days")),
+                                                        "called_work_waits_minutes", "stuck_after_days", "later_days")),
                         ("Which model does the work", ("model_never", "fast_when", "maker_by_need", "makers_on",
                                                        "model_catalog_every", "window_wait_at")),
                         ("Whether a tool can run now", ("probe_tools", "probe_minutes")))),
@@ -6012,7 +6022,7 @@ def api_now(ctx=Depends(signed)):
                           "and not (state = 'limited' and coalesce(until, now()) <= now()) order by runner, cli, model").fetchall()
         approvals = c.execute("select id, requested_by, summary from approvals where state = 'pending' "
                               "order by requested_at").fetchall()
-        waiting = c.execute("select count(*) as n from tickets where status = 'waiting-owner'").fetchone()["n"]
+        waiting = c.execute("select count(*) as n from tickets where status = 'waiting-owner' and " + NOT_LATER).fetchone()["n"]
         recent = c.execute("select id, title from tickets where status = 'waiting-owner' and updated_at > now() - "
                            "interval '7 days' order by updated_at desc limit 25").fetchall()
         recent_total = c.execute("select count(*) as n from tickets where status = 'waiting-owner' and updated_at > now() - "

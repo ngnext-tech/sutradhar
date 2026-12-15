@@ -12,10 +12,20 @@ import datetime as dt
 CLOSING_WORDS = {"done": "Closed as done, with no words added.", "drop": "Closed as not needed, with no words added."}
 
 
-def owner_change(fields: dict, action: str, text: str, today: str | None = None) -> tuple[str, dict]:
+def owner_change(fields: dict, action: str, text: str, today: str | None = None, later_days: int = 7) -> tuple[str, dict]:
     """(event kind, payload) for the owner's answer, in the owner's words. ValueError
     carries a sentence fit to show."""
     text = text.strip()
+    # Later (1.0.1): off his list for some days with one tap, and back by itself. Nothing else about the ticket
+    # changes: it still waits on him. "back" brings it back at once.
+    if action in ("later", "back"):
+        if fields.get("status") != "waiting-owner":
+            raise ValueError("Only a ticket that waits on you can be put off or brought back.")
+        if action == "back":
+            return "ticket.changed", {"set": {"later_until": ""}, "note": text or "Brought back to the list."}
+        day = (dt.date.fromisoformat(today) if today else dt.date.today()) + dt.timedelta(days=max(1, int(later_days or 7)))
+        return "ticket.changed", {"set": {"later_until": day.isoformat()},
+                                  "note": text or f"Put off until {day.isoformat()}; it comes back to the list by itself then."}
     if not text and action in CLOSING_WORDS:
         text = CLOSING_WORDS[action]            # closing needs no words (0.9.99): the record says which button it was
     if not text:
@@ -29,6 +39,8 @@ def owner_change(fields: dict, action: str, text: str, today: str | None = None)
                   "next_step": f"Act on the owner's answer of {today}; it is in the log."}
         if fields.get("choices"):
             change["choices"] = ""          # the fixed answers were for the question he has now answered (1.0.1)
+        if fields.get("later_until"):
+            change["later_until"] = ""      # answered: it is no longer put off
         # Given with the Answer button: the console that stores it sends it on to an agent (a reply bound in a chat
         # already has its own turn, and is recorded straight, never through the relay that reads this mark).
         return "ticket.changed", {"set": change, "note": text, "via": "answer"}
