@@ -517,6 +517,38 @@
     });
   });
 
+  // The Work page (1.0.4): a stuck ticket is started, or closed as already done, where it stands in the list. The
+  // row says what became of it and the counts follow, so that a list of finished work is cleared tap by tap without
+  // the page moving.
+  document.querySelectorAll("form.wkacts").forEach(function (form) {
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var b = ev.submitter || form.querySelector("button"), close = b.value === "done";
+      var card = form.closest(".card"), out = card.querySelector(".result"), buttons = form.querySelectorAll("button");
+      buttons.forEach(function (x) { x.disabled = true; });
+      post(close ? form.getAttribute("action") : b.getAttribute("formaction"), close ? { action: "done" } : {}).then(function (j) {
+        card.classList.add("gone");
+        out.hidden = false; out.classList.remove("bad");
+        out.textContent = close ? "Closed as done. It is under Finished." : words.start;
+        var lane = card.closest("details");
+        var count = function (el, by) {
+          if (!el) { return; }
+          el.textContent = Math.max(0, parseInt(el.textContent, 10) + by);
+          if (el.className === "lstuck" && el.textContent === "0") { el.parentNode.hidden = true; }
+        };
+        count(document.getElementById("wstuck"), -1); count(lane && lane.querySelector(".lstuck"), -1);
+        if (close) {
+          count(document.getElementById("wtotal"), -1); count(lane && lane.querySelector(".lcount"), -1);
+          count(document.querySelector('.tabs3 a[href="/work"] b'), -1);        // the number on the Work tab
+        }
+        else { count(document.getElementById("wmoving"), 1); }
+      }).catch(function (e) {
+        out.hidden = false; out.classList.add("bad"); out.textContent = e.message;
+        buttons.forEach(function (x) { x.disabled = false; });
+      });
+    });
+  });
+
   // Filter on the waiting page.
   // The waiting list: find by a word or a ticket's number, narrow to one kind, sort.
   var filter = document.getElementById("filter"), wlist = document.getElementById("wlist");

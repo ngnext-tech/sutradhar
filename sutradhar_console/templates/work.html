@@ -6,21 +6,28 @@
 {% set at = "work" %}{% include "_tabs.html" %}
 <div class="head">
   <h1>Work</h1>
-  <p class="count">{% if total %}<b>{{ total }}</b> with your agents{% if stuck_n %}: <b>{{ stuck_n }}</b> stuck, {{ total - stuck_n }} moving{% endif %}{% endif %}</p>
+  <p class="count">{% if total %}<b id="wtotal">{{ total }}</b> with your agents{% if stuck_n %}: <b id="wstuck">{{ stuck_n }}</b> stuck, <span id="wmoving">{{ total - stuck_n }}</span> moving{% endif %}{% endif %}</p>
 </div>
 {% if not total %}<p class="empty">Your agents hold nothing just now.</p>{% else %}
 <p class="hint">What your agents hold, by area. Stuck means nothing has moved for {{ days }} day{{ "s" if days != 1 }} or more.</p>
 {% for lane, rows, stuck in areas %}
 {# a short list is shown whole; a long one opens only the areas that hold something stuck #}
 <details class="lane"{% if stuck or total <= 12 %} open{% endif %}>
-  <summary><h2>{{ lane | capitalize or "Other" }}</h2><b class="lcount">{{ rows | length }}</b>{% if stuck %}<span class="chip warm">{{ stuck }} stuck</span>{% endif %}</summary>
+  <summary><h2>{{ lane | capitalize or "Other" }}</h2><b class="lcount">{{ rows | length }}</b>{% if stuck %}<span class="chip warm"><span class="lstuck">{{ stuck }}</span> stuck</span>{% endif %}</summary>
   {% for r in rows %}
   {% if r.start %}
-  <div class="card wk stuck">
+  {# 1.0.4: a stuck ticket may be finished work that nobody closed. Beside the start stands the way out, and both act
+     in place. Without the page's script the first button starts it and opens its page, the second closes it and
+     comes back to this list. #}
+  <div class="card wk stuck" data-ticket="{{ r.id }}">
     <a href="/ticket/{{ r.id }}"><h3>{{ r.title }}</h3></a>
     <p class="needs">{{ r.why }}</p>
-    <form method="post" action="/ticket/{{ r.id }}/start" class="acts"><button type="submit">Start it now</button></form>
+    <form method="post" action="/ticket/{{ r.id }}/answer" class="acts wkacts">
+      <button type="submit" formaction="/ticket/{{ r.id }}/start">Start it now</button>
+      <button type="submit" name="action" value="done" class="quiet">Already done, close it</button>
+    </form>
     <p class="does">{{ r.start }}</p>
+    <p class="result" hidden></p>
   </div>
   {% else %}
   <a class="card wk{{ ' stuck' if r.stuck }}" href="/ticket/{{ r.id }}">

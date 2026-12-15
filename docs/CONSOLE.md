@@ -244,3 +244,11 @@ On the day 1.0.1 went out the owner opened the first ticket on the Work page. It
 **Start it now on every stuck ticket of the agents'.** The Work page offers the button on each ticket an agent holds that is stuck, not only where his words were last. Where they were last, they are sent on, as in 1.0.1. Where someone wrote after him, or nobody ever wrote, his earlier words are not sent again as approval: the tap starts the next step, as above, and the row says which of the two a tap does. A ticket that waits on someone outside is shown as before, with no button on the row.
 
 Not built: stuck work going to the chief by itself, so that he need not tap at all.
+
+## A stuck ticket is closed, or started, where it stands on the Work page (1.0.4)
+
+The Work page listed, as stuck, work that had been finished days before and whose tickets nobody had closed: releases from before a ticket closed by itself, and release tickets that stay with the agents because their last review said fix first. Each such row offered one thing, **Start it now**, which would have sent an agent to do finished work again. To close one the owner had to open its page.
+
+A stuck row now carries two buttons: **Start it now**, as before, and beside it, quieter, **Already done, close it**. The second is the owner's own closing, the same one the ticket's page has: it needs no words, it records that he said it is done, and because it is his tap it also closes a ticket an agent may not close past its review. Both act in place: the row says what became of the ticket ("Closed as done. It is under Finished." or "Started. Your agents have it."), its buttons go, and the counts at the top and on the area follow, so a list is cleared tap by tap without the page moving. Without the page's script the first button starts the ticket and opens its page, as before, and the second closes it and comes back to the list.
+
+A ticket that is moving has no buttons on the Work page, as before: it opens its page.

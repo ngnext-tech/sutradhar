@@ -226,3 +226,35 @@ def test_his_words_on_a_ticket_his_agents_hold_are_sent_from_its_page(live, page
         job = c.execute("select agent, payload->>'instruction' as said from jobs where ticket_id = 'T-8004' and state = 'queued'").fetchone()
         assert job["agent"] == "lead" and "yes, renew it" in job["said"] and status_of(console, "T-8004") == "open"
 
+
+def test_a_stuck_ticket_is_closed_or_started_where_it_stands_on_the_work_page(live, page):
+    """16 Dec 2026: he had eleven finished tickets to close from the Work page, each two taps and a page away. A
+    stuck row carries both buttons and acts in place: the row says what became of the ticket, the counts follow, and
+    the page stays where it is."""
+    base, console = live
+    with console.S.pool.connection() as c:
+        for tid, title in (("T-8006", "The release that went out last week"), ("T-8007", "Patch the two hosts")):
+            store.append(c, console.S.owner, tid, "ticket.created",
+                         {"fields": {**FIELDS, "id": tid, "lane": "ops", "status": "open", "title": title, "waiting_on": ""}})
+    store.admin_psql("update sutradhar.tickets set updated_at = now() - interval '9 days' where id in ('T-8006', 'T-8007')",
+                     os.environ["NG_NEXT_SUTRADHAR_DB"])
+    page.goto(base + "/work")
+    done, go = page.locator('.card.wk[data-ticket="T-8006"]'), page.locator('.card.wk[data-ticket="T-8007"]')
+    total, stuck = int(page.inner_text("#wtotal")), int(page.inner_text("#wstuck"))
+    tab = page.locator('.tabs3 a[href="/work"] b')
+    assert done.get_by_role("button").count() == 2 and int(tab.inner_text()) == total and no_sideways_scroll(page)
+    done.get_by_role("button", name="Already done, close it").click()
+    page.wait_for_function("() => document.querySelector('.card.wk[data-ticket=\"T-8006\"] .result').innerText.includes('Closed as done')")
+    assert page.url.endswith("/work") and done.get_by_role("button").count() == 0
+    assert int(page.inner_text("#wtotal")) == total - 1 and int(page.inner_text("#wstuck")) == stuck - 1
+    assert int(tab.inner_text()) == total - 1 and not done.locator(".needs").is_visible()
+    assert status_of(console, "T-8006") == "done"
+    go.get_by_role("button", name="Start it now").click()
+    page.wait_for_function("() => document.querySelector('.card.wk[data-ticket=\"T-8007\"] .result').innerText.includes('Started')")
+    assert page.url.endswith("/work") and int(page.inner_text("#wtotal")) == total - 1 and int(page.inner_text("#wstuck")) == stuck - 2
+    with console.S.pool.connection() as c:
+        job = c.execute("select agent from jobs where ticket_id = 'T-8007' and state = 'queued'").fetchone()
+        assert job["agent"] == "lead" and status_of(console, "T-8007") == "open"
+    assert no_sideways_scroll(page)
+    page.goto(base + "/finished")
+    assert "The release that went out last week" in page.inner_text("main")

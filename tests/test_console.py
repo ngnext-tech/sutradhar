@@ -10704,9 +10704,9 @@ def test_every_ticket_is_in_one_of_three_places_and_its_page_says_which(site):
     assert work.status_code == 200 and 'class="tabs3"' in work.text
     area = work.text[work.text.index("<h2>Ux-work</h2>"):]
     assert area.index("Row T-7712") < area.index("Row T-7711")                       # what is stuck stands first in its area
-    stuck = area[area.index('href="/ticket/T-7712"') - 40:area.index("Row T-7711")]
+    stuck = area[area.index('data-ticket="T-7712"') - 30:area.index("Row T-7711")]
     assert 'class="card wk stuck"' in stuck and "nothing has moved for 9 days" in stuck and "Helper touched it last" in stuck
-    assert "Waiting on the supplier" in work.text and "Row T-7714" not in work.text and "1 stuck" in work.text
+    assert "Waiting on the supplier" in work.text and "Row T-7714" not in work.text and '<span class="lstuck">1</span> stuck' in work.text
     # a ticket that waits on someone else is stuck too when nothing has moved on it for as long (a review of 0.9.99:
     # it was never marked, never sorted first, and its area stayed folded)
     store.admin_psql("update sutradhar.tickets set updated_at = now() - interval '20 days' where id = 'T-7713'", os.environ["NG_NEXT_SUTRADHAR_DB"])
@@ -10979,6 +10979,38 @@ def test_his_word_that_nobody_acted_on_is_shown_as_stuck_and_started_with_one_ta
                                                                            "note": "made for a test"})
     finally:
         chief.unlink()
+
+
+def test_a_stuck_ticket_is_closed_as_already_done_from_its_row_on_the_work_page(site):
+    """16 Dec 2026: the Work page listed, as stuck, releases that had gone out days before and whose tickets nobody had
+    closed. Each row offered one thing, Start it now, which would have sent an agent to do finished work again; to
+    close one he had to open it. Beside the start stands "Already done, close it": one tap, his own, so it also
+    closes a ticket whose review an agent may not close past. A ticket that is moving has no such row."""
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    with console.S.pool.connection() as c:
+        for tid, title in (("T-7781", "Shipped last week T-7781"), ("T-7782", "Moving today T-7782"), ("T-7783", "Shipped long ago T-7783")):
+            store.append(c, remote["helper"], tid, "ticket.created", {"fields": {
+                **FIELDS, "id": tid, "title": title, "lane": "ux-close", "status": "open", "waiting_on": ""}})
+    store.admin_psql("update sutradhar.tickets set updated_at = now() - interval '11 days' where id in ('T-7781', 'T-7783')",
+                     os.environ["NG_NEXT_SUTRADHAR_DB"])
+    work = client.get("/work").text
+    row = work[work.index('data-ticket="T-7781"'):]
+    row = row[:row.index("</div>")]
+    assert 'action="/ticket/T-7781/answer"' in row and 'formaction="/ticket/T-7781/start"' in row
+    assert row.index("Start it now</button>") < row.index('name="action" value="done"') and "Already done, close it</button>" in row
+    assert 'data-ticket="T-7782"' not in work and "Moving today T-7782" in work           # not stuck: a link to its page, no buttons
+    assert 'id="wtotal"' in work and 'id="wstuck"' in work and 'class="lstuck"' in work
+    r = client.post("/ticket/T-7781/answer", data={"action": "done"}, headers={"X-Requested-With": "fetch"})
+    assert r.status_code == 200 and r.json()["status"] == "done"
+    assert "Shipped last week T-7781" not in client.get("/work").text and "Shipped last week T-7781" in client.get("/finished").text
+    # without the page's script the same button closes it and comes back to the list
+    r = client.post("/ticket/T-7783/answer", data={"action": "done"}, headers={"referer": "http://testserver/work"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].endswith("/work")
+    with console.S.pool.connection() as c:
+        assert c.execute("select status from tickets where id = 'T-7783'").fetchone()["status"] == "done"
+        store.append(c, console.S.owner, "T-7782", "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
+                                                                       "note": "made for a test"})
 
 
 def test_a_ticket_his_agents_hold_is_told_or_started_from_its_own_page(site):

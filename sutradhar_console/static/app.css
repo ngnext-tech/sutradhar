@@ -601,6 +601,7 @@ details.subj > .help { padding: 0 1rem 0.8rem; margin: 0; color: var(--soft); fo
 .tabs3 a b { font-weight: 600; background: var(--line); border-radius: 99px; padding: 0 0.5rem; font-size: 0.82rem; color: var(--ink); }
 .does { margin: 0.45rem 0 0; font-size: 0.85rem; color: var(--soft); }
 .card.gone .does { display: none; }
+.card.wk.gone .needs { display: none; }      /* why it was stuck is no longer true once it is closed or started */
 details.lane > summary { gap: 0.6rem; }
 details.lane > summary h2 { margin-right: auto; }
 a.card.wk { display: block; color: inherit; text-decoration: none; }
