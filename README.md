@@ -36,7 +36,7 @@ A team of chat-style AI bots was run for several weeks and the conversations wer
 - Decisions waiting on the owner had no single list.
 - A shared wiki existed as common memory, but reading it and writing to it were optional, so the bots mostly skipped reading.
 
-Sutradhar is built from those findings. See `docs/DESIGN.md`.
+Sutradhar is built from those findings. It began as a ticket system and has grown into a workplace for one person and his agents; `docs/DESIGN.md` says what it is now and where it is going.
 
 ## The idea in five lines
 
@@ -79,7 +79,7 @@ Sutradhar is built from those findings. See `docs/DESIGN.md`.
 | `docs/state/NOW.md` | The state of the project: what is built, what is in flight, known limits. Read first, always |
 | `docs/INSTALL.md` | Installing and running it: the server, a second machine, the optional parts, day-to-day commands |
 | `docs/ops/MISTAKES.md` | Mistakes log, appended as they happen |
-| `docs/DESIGN.md` | Principles, the failure-to-requirement table, terms guardrails |
+| `docs/DESIGN.md` | What the tool is, where it is going and how it got here; principles, the failure-to-requirement table, terms guardrails |
 | `docs/ARCHITECTURE.md` | The shape of the system and the decisions behind it |
 | `docs/DATABASE.md`, `docs/LEDGER-FORMAT.md` | The ledger: events, signatures, the ticket format |
 | `docs/INTAKE.md`, `docs/GATE.md`, `docs/PROOF.md`, `docs/ROUTINES.md`, `docs/SESSIONS.md`, `docs/SURVIVE.md`, `docs/SEARCH.md`, `docs/THREADS.md`, `docs/CONSOLE.md`, `docs/CHIEF.md`, `docs/REVIEW.md`, `docs/QUESTIONS.md`, `docs/ROUTING.md`, `docs/PLATFORMS.md`, `docs/SUBJECTS.md` | One document per part, each with its status, code and tests |
