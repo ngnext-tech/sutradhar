@@ -10772,3 +10772,48 @@ def test_fixed_answers_an_agent_gives_are_buttons_and_one_tap_answers(site):
                                                                         "note": "made for a test"})
     assert 'data-say=' not in client.get("/ticket/T-7721").text
 
+
+def test_his_words_on_finished_work_open_a_new_ticket_and_the_old_one_stays_closed(site):
+    """15 Dec 2026, the owner: work an agent finished should be visible, not pending, and what he has to say about
+    it (bad, missing, should be done differently) should make a new ticket. "Not right" on a finished ticket opens
+    one for whoever did the work, with his words; it names the ticket it follows, work on it starts at once, and the
+    finished ticket stays closed with a note of what he said."""
+    client, console, remote, root = site
+    owner_signs_in(site)
+    chief = root / "data" / "agents" / "chief101.md"
+    chief.write_text('---\nname: chief101\ntitle: "The chief"\ncli: claude\nrunner: runner-t\nchief: true\n---\nYou lead.\n',
+                     encoding="utf-8")
+    try:
+        with console.S.pool.connection() as c:
+            for tid, status in (("T-7731", "done"), ("T-7732", "open")):
+                store.append(c, remote["helper"], tid, "ticket.created", {"fields": {
+                    **FIELDS, "id": tid, "title": f"The photo button {tid}", "lane": "ux-nr", "status": status, "waiting_on": "",
+                    "evidence": ["Live on both machines"] if status == "done" else []}})
+            assert console.worker_of(c, "T-7731") == "chief101"
+        page = client.get("/ticket/T-7731").text
+        assert 'action="/ticket/T-7731/not-right"' in page and ">Not right</button>" in page
+        assert "not-right" not in client.get("/ticket/T-7732").text                  # only finished work has it
+        assert client.post("/ticket/T-7731/not-right", data={"text": "  "}).status_code == 400
+        assert client.post("/ticket/T-7732/not-right", data={"text": "wrong"}).status_code == 409
+        r = client.post("/ticket/T-7731/not-right", data={"text": "On my phone it opens the camera twice"})
+        assert r.status_code == 303 and r.headers["location"].startswith("/ticket/T-")
+        new = r.headers["location"].rsplit("/", 1)[1]
+        with console.S.pool.connection() as c:
+            t = c.execute("select status, lane, fields from tickets where id = %s", (new,)).fetchone()
+            assert t["status"] == "open" and t["lane"] == "ux-nr" and t["fields"]["follows"] == "T-7731"
+            assert "opens the camera twice" in t["fields"]["ask"] and t["fields"]["title"] == "Not right: The photo button T-7731"
+            job = c.execute("select agent, created_by, payload from jobs where ticket_id = %s", (new,)).fetchone()
+            assert job["agent"] == "chief101" and job["created_by"] == "owner" and "opens the camera twice" in job["payload"]["instruction"]
+            assert "T-7731 stays closed" in job["payload"]["instruction"]
+            assert c.execute("select status from tickets where id = 'T-7731'").fetchone()["status"] == "done"
+            note = c.execute("select payload->>'text' as t from events where ticket_id = 'T-7731' and kind = 'ticket.note' "
+                             "order by seq desc limit 1").fetchone()["t"]
+            assert new in note and "opens the camera twice" in note and "stays closed" in note
+            c.execute("update jobs set state = 'cancelled', finished_at = now() where ticket_id = %s", (new,))
+            for tid in (new, "T-7732"):
+                store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
+                                                                           "note": "made for a test"})
+        assert f'href="/ticket/T-7731">T-7731</a>' in client.get(f"/ticket/{new}").text       # the new one names what it follows
+    finally:
+        chief.unlink()
+

@@ -1954,6 +1954,53 @@ def answer(request: Request, tid: str, action: str = Form(...), text: str = Form
     return RedirectResponse(request.headers.get("referer") or "/waiting", status_code=303)
 
 
+NOT_RIGHT_ASK = (
+    "The owner looked at finished work, ticket {old} ({title}), and says of it, in his own words:\n\n{text}\n\n"
+    "This is a new ask, on its own ticket {new}. {old} stays closed: it is the record of what was delivered. Read the "
+    "log of {old} first, then put right what he found, or tell him plainly why it stands as it is. Close {new} with "
+    "evidence when that is done.")
+
+
+@app.post("/ticket/{tid}/not-right")
+def not_right(request: Request, tid: str, text: str = Form(""), _: str = Depends(owner)):
+    """What the owner has to say about finished work opens a new ticket for whoever did the work (1.0.1). Finished
+    work is read, never answered; his words on it are a new ask, and the finished ticket stays closed as the record of
+    what was delivered. The new ticket names the one it follows, and work on it starts at once, as with an answer."""
+    text = text.strip()
+    if not text:
+        raise HTTPException(400, "Say what is wrong, missing or should be different: the new ticket carries your words.")
+    with S.pool.connection() as c:
+        lock_ticket(c, tid)
+        old = c.execute("select title, lane, status from tickets where id = %s", (tid,)).fetchone()
+        if not old:
+            raise HTTPException(404, "no such ticket")
+        if old["status"] not in ("done", "dropped"):
+            raise HTTPException(409, f"{tid} is not finished: say it on the ticket itself.")
+        agent = worker_of(c, tid)
+        if not agent:
+            raise HTTPException(409, f"Nobody can take this up: no agent worked {tid} and no chief is set. Your words were "
+                                     "not taken. Send them to an agent on Talk, or set a chief.")
+        pr = profiles.all_profiles()[agent]
+        new = store.next_ticket_id(c)
+        title = " ".join(str(old["title"] or tid).split())
+        today = dt.datetime.now(routines.zone()).date().isoformat()
+        fields = {"id": new, "title": ("Not right: " + title)[:140], "status": "open", "lane": str(old["lane"] or "general"),
+                  "asked": today, "source": f"owner, on finished work {tid}", "follows": tid,
+                  "ask": f"The owner, {today}, on {tid} ({title}), which was closed: {text}",
+                  "done_means": f"What he found wrong with {tid} is put right, with evidence, or he is told plainly why it stands.",
+                  "next_step": f"{agent} acts on his words; they are in the ask.", "waiting_on": "", "due": "", "evidence": []}
+        store.append(c, S.owner, new, "ticket.created", {"fields": fields})
+        jid = store.enqueue_job(c, "owner", "call", agent=agent, ticket=new, runner=pr.runner or None, payload={
+            "instruction": NOT_RIGHT_ASK.format(old=tid, new=new, title=title, text=text),
+            "reply_thread": thread_of(agent), "for_owner": True})
+        store.append(c, S.console, tid, "ticket.note", {
+            "text": f"The owner said of this finished work: “{text[:400]}”. {new} is opened for {agent} with his words "
+                    f"(job {str(jid)[:8]}); this ticket stays closed.", "job": str(jid)})
+    if request.headers.get("x-requested-with") == "fetch":
+        return JSONResponse({"ticket": new, "sent_to": agent, "said": f"{new} is opened with {agent}. This one stays closed."})
+    return RedirectResponse(f"/ticket/{new}", status_code=303)
+
+
 def said_and_changed(e: dict) -> tuple[str, list[tuple[str, str]]]:
     """An event as the ticket's page shows it: the words said, and beside them, smaller, each field it changed
     (0.9.90). `describe` gives the same as one line, for an agent and for the record; until then the page showed

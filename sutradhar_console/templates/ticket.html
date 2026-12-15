@@ -37,6 +37,17 @@
     <p class="result" role="status" hidden></p>
   </form>
 </article>
+{% if t.status in ("done", "dropped") %}
+{# his words on finished work open a new ticket; this one stays closed (1.0.1) #}
+<article class="card notright">
+  <form method="post" action="/ticket/{{ t.id }}/not-right">
+    <textarea name="text" rows="2" required placeholder="What is wrong, missing, or should be different?" aria-label="What is not right with this finished work"></textarea>
+    <div class="acts"><button type="submit" class="alt">Not right</button></div>
+    <p class="does">Opens a new ticket with whoever did the work, carrying your words. This one stays closed.</p>
+  </form>
+</article>
+{% endif %}
+{% if f.follows %}<p class="follows">This follows <a href="/ticket/{{ f.follows }}">{{ f.follows }}</a>, which stays closed as the record of what was delivered.</p>{% endif %}
 {% macro entry(e) %}
   <li><span class="who w-{{ e.writer }}">{{ e.writer | you }}</span> <time datetime="{{ e.at.isoformat() }}">{{ e.at.strftime("%Y-%m-%d %H:%M") }}</time>{% if e.said %}<div class="pre md">{{ e.said }}</div>{% endif %}{% if e.changes %}<ul class="changes" aria-label="What this changed">{% for k, v in e.changes %}<li><b>{{ k }}</b> {{ v }}</li>{% endfor %}</ul>{% endif %}</li>
 {% endmacro %}
