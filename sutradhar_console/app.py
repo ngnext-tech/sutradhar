@@ -830,8 +830,14 @@ def waiting(request: Request, _: str = Depends(owner)):
         rows = c.execute(
             "select id, title, lane, priority, fields->>'next_step' as needs, last_seq as seen, "
             "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked, fields->>'due' as due, "
-            "fields->'proposal' as proposal "
+            "fields->'proposal' as proposal, "
+            "(select e.writer from events e where e.ticket_id = tickets.id and (e.payload->'set'->>'status' = 'waiting-owner' "
+            " or e.payload->'fields'->>'status' = 'waiting-owner') order by e.seq desc limit 1) as asker "
             "from tickets where status = 'waiting-owner' order by lane, id").fetchall()
+        work_n = c.execute("select count(*) as n from tickets where status in ('open', 'waiting-outside')").fetchone()["n"]
+        agents = set(profiles.all_profiles())
+        for r in rows:          # an agent that put it in his hands is named; a machine's writer or the console is not
+            r["asker"] = r["asker"].capitalize() if r.get("asker") in agents else ""
         today = dt.datetime.now(routines.zone()).date()
         rows = [waiting_row(dict(r), today) for r in rows]
         # An agent's proposed outcome for a ticket, shown by outcome so he can approve a whole group (0.9.88)
@@ -869,6 +875,14 @@ def waiting(request: Request, _: str = Depends(owner)):
         if r["priority"] != "urgent":
             lanes.setdefault(r["lane"], []).append(r)
     groups = [(k, PROPOSALS[k], proposed[k]) for k in PROPOSALS if proposed.get(k)]
+    # The list in groups (0.9.99): what is urgent or has a day near, then one group for each area. Until then one flat
+    # list under a row of marks, one for each area, of which two fitted on a phone.
+    week = [r for r in listed if r["priority"] == "urgent" or r["due_soon"] or r["due_late"]]
+    rest: dict[str, list] = {}
+    for r in listed:
+        if r not in week:
+            rest.setdefault(r["lane"], []).append(r)
+    areas = sorted(rest.items(), key=lambda kv: (-len(kv[1]), kv[0]))
     # the notice says only what the ledger shows he did in the last minutes: an address cannot make it claim more
     said = [x.strip() for x in request.query_params.get("applied", "").split(",") if re.fullmatch(r"T-\d{4,}", x.strip())]
     more = request.query_params.get("more", "")
@@ -888,6 +902,7 @@ def waiting(request: Request, _: str = Depends(owner)):
     return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) + len(approvals),
                 listed=listed, lane_counts=sorted(lane_counts.items()), due_count=sum(1 for r in rows if r["due_soon"]),
                 approvals=approvals, answered=answered, back="/waiting", groups=groups, urgent_count=len(urgent) + urgent_proposed,
+                week=week, areas=areas, work_n=work_n,
                 applied=", ".join(applied) + (f" and {more_n} more" if applied and more_n else ""),
                 skipped=request.query_params.get("skipped", "")[:6000])
 
@@ -1972,8 +1987,78 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
             old_log = e["payload"].get("file", {}).get("text", "").partition("## Log")[2].strip()
     today = dt.datetime.now(routines.zone()).date()
     due_said, due_late, _soon = due_words(day_of(t["fields"].get("due")), today)
+    moved = ago_words(t["updated_at"].astimezone(routines.zone()).date(), today)
+    evidence = [str(x) for x in (t["fields"].get("evidence") or []) if str(x).strip()]
+    # what a finished ticket shows first: the proof it was closed on, else the last words said on it
+    result = evidence[-1] if evidence else next((e["said"] for e in reversed(events) if e.get("said")), "")
     return page(request, "ticket.html", t=t, f=t["fields"], events=events, old_log=old_log, reviews=reviews, review_now=review_now,
-                asked_words=ago_words(day_of(t["fields"].get("asked")), today), due_said=due_said, due_late=due_late)
+                asked_words=ago_words(day_of(t["fields"].get("asked")), today), due_said=due_said, due_late=due_late,
+                moved=moved, result=result)
+
+
+@app.get("/work", response_class=HTMLResponse)
+def work(request: Request, _: str = Depends(owner)):
+    """What his agents hold, by area, with what is stuck first (0.9.99). A ticket is stuck when nothing has moved on
+    it for `stuck_after_days`; why is read from who moved it last."""
+    days = max(1, int(settings.get("stuck_after_days") or 5))
+    with S.pool.connection() as c:
+        rows = c.execute(
+            "select t.id, t.title, t.lane, t.status, t.updated_at, t.fields->>'waiting_on' as waiting_on, "
+            "(select e.writer from events e where e.ticket_id = t.id order by e.seq desc limit 1) as last_writer "
+            "from tickets t where t.status in ('open', 'waiting-outside') order by t.updated_at").fetchall()
+    now = dt.datetime.now(dt.timezone.utc)
+    today = dt.datetime.now(routines.zone()).date()
+    areas: dict[str, list] = {}
+    for r in rows:
+        quiet = (now - r["updated_at"]).days
+        r["stuck"] = quiet >= days
+        when = ago_words(r["updated_at"].astimezone(routines.zone()).date(), today)
+        who = "You" if r["last_writer"] == S.owner.name else str(r["last_writer"] or "").capitalize()
+        if r["status"] == "waiting-outside":
+            r["stuck"] = False
+            r["why"] = "Waiting on " + (" ".join(str(r["waiting_on"] or "someone else").split())[:120]) + f". Last moved {when}."
+        elif r["stuck"] and r["last_writer"] == S.owner.name:
+            r["why"] = f"Stuck. You wrote on it {when} and nobody has picked it up."
+        elif r["stuck"]:
+            r["why"] = f"Stuck: nothing has moved for {quiet} days. {who} touched it last."
+        else:
+            r["why"] = f"{who} moved it {when}." if who else f"Moved {when}."
+        r["title"] = str(r["title"] or r["id"])
+        areas.setdefault(str(r["lane"] or ""), []).append(r)
+    shown = []
+    for lane, group in areas.items():
+        group.sort(key=lambda r: (not r["stuck"], r["updated_at"]))
+        shown.append((lane, group, sum(1 for r in group if r["stuck"])))
+    shown.sort(key=lambda a: (-a[2], -len(a[1]), a[0]))
+    return page(request, "work.html", areas=shown, total=len(rows), stuck_n=sum(a[2] for a in shown), days=days,
+                work_n=len(rows))
+
+
+FINISHED_DAYS = 30
+ASKED_BY_OWNER = re.compile(r"\bowner\b", re.I)
+
+
+@app.get("/finished", response_class=HTMLResponse)
+def finished(request: Request, _: str = Depends(owner)):
+    """What was finished in the last days, to be read and never to be answered (0.9.99): what he asked for first, then
+    his agents' own work, then what was closed as not needed. What he asked for is told by the ticket's source or the
+    first words of its ask naming the owner, or by his being the one who opened it."""
+    with S.pool.connection() as c:
+        rows = c.execute(
+            "select t.id, t.title, t.status, t.updated_at, t.fields->>'source' as source, left(t.fields->>'ask', 60) as ask, "
+            "t.fields->'evidence' as evidence, "
+            "(select e.writer from events e where e.ticket_id = t.id order by e.seq limit 1) as opened_by "
+            "from tickets t where t.status in ('done', 'dropped') and t.updated_at > now() - make_interval(days => %s) "
+            "order by t.updated_at desc", (FINISHED_DAYS,)).fetchall()
+        work_n = c.execute("select count(*) as n from tickets where status in ('open', 'waiting-outside')").fetchone()["n"]
+    asked, own, dropped = [], [], []
+    for r in rows:
+        proof = [str(x) for x in (r["evidence"] or []) if str(x).strip()] if isinstance(r["evidence"], list) else []
+        r["result"] = " ".join(proof[-1].split())[:200] if proof else ""
+        r["title"] = str(r["title"] or r["id"])
+        his = r["opened_by"] == S.owner.name or ASKED_BY_OWNER.search(f"{r['source'] or ''} {r['ask'] or ''}")
+        (dropped if r["status"] == "dropped" else asked if his else own).append(r)
+    return page(request, "finished.html", asked=asked, own=own, dropped=dropped, days=FINISHED_DAYS, work_n=work_n)
 
 
 # ---------------------------------------------------------------- talk to a named agent
@@ -4320,6 +4405,7 @@ SETTING_ROWS = {
     "handoff_wakes_chief": ("Work the chief handed on comes back to the chief when it ends", "choice", ("yes", "no")),
     "called_work_waits_minutes": ("A ticket left open by work an agent called waits for that agent for (none: comes to me at once)",
                                   "number", "minutes"),
+    "stuck_after_days": ("Work an agent holds is called stuck when nothing has moved for", "number", "days"),
     "model_never": ("Models never to use", "text", ""),
     "fast_when": ("The faster, dearer speed", "choice", ("never", "live")),
     "maker_by_need": ("Move work to another maker's tool when the work needs what the agent's own lacks", "choice",
@@ -4346,7 +4432,7 @@ SETTING_SECTIONS = (
                               ("Checking for work", ("poll_seconds",)))),
     ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),
                         ("Your questions and answers", ("questions_answer_first", "answer_starts_work", "handoff_wakes_chief",
-                                                        "called_work_waits_minutes")),
+                                                        "called_work_waits_minutes", "stuck_after_days")),
                         ("Which model does the work", ("model_never", "fast_when", "maker_by_need", "makers_on",
                                                        "model_catalog_every", "window_wait_at")),
                         ("Whether a tool can run now", ("probe_tools", "probe_minutes")))),

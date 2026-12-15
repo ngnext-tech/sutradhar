@@ -1,0 +1,37 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "waiting" %}
+{% block title %}Finished · Sutradhar{% endblock %}
+{% block main %}
+{% set at = "finished" %}{% include "_tabs.html" %}
+<div class="head">
+  <h1>Finished</h1>
+  <p class="count">{% if asked or own %}<b>{{ (asked | length) + (own | length) }}</b> in the last {{ days }} days{% endif %}</p>
+</div>
+{% if not (asked or own or dropped) %}<p class="empty">Nothing was finished in the last {{ days }} days.</p>{% else %}
+<p class="hint">Finished work asks nothing of you. Open one to read how it went.</p>
+{% macro row(r) %}
+  <a class="card wk" href="/ticket/{{ r.id }}">
+    <h3>{{ r.title }}</h3>
+    <p class="needs">{% if r.result %}{{ r.result }} {% endif %}<time datetime="{{ r.updated_at.isoformat() }}">{{ r.updated_at.strftime("%Y-%m-%d %H:%M") }}</time></p>
+  </a>
+{% endmacro %}
+{% if asked %}
+<section aria-label="What you asked for"><h2>You asked for this</h2>
+{% for r in asked %}{{ row(r) }}{% endfor %}
+</section>
+{% endif %}
+{% if own %}
+<details class="lane"{% if not asked %} open{% endif %}>
+  <summary><h2>Your agents' own work</h2><b class="lcount">{{ own | length }}</b></summary>
+  {% for r in own %}{{ row(r) }}{% endfor %}
+</details>
+{% endif %}
+{% if dropped %}
+<details class="lane">
+  <summary><h2>Closed as not needed</h2><b class="lcount">{{ dropped | length }}</b></summary>
+  {% for r in dropped %}{{ row(r) }}{% endfor %}
+</details>
+{% endif %}
+{% endif %}
+{% endblock %}

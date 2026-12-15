@@ -9692,10 +9692,11 @@ def test_a_tickets_number_alone_opens_the_ticket(site):
         assert client.get("/search", params={"q": "1", "where": where}).status_code == 200
 
 
-def test_the_waiting_list_is_one_list_that_can_be_sorted_narrowed_and_answered_with_a_picture(site):
-    """The page was a section per lane, folded shut, with an answer box open on every ticket and no way to give a
-    picture with an answer (0.9.90). Now: one list in the order he would take it with no choice made, each row
-    carrying what the page's bar sorts and narrows by, and the control to give a file on the row itself."""
+def test_the_waiting_list_is_in_groups_and_a_row_is_answered_in_place_with_a_picture(site):
+    """0.9.90 made the page one list under a bar of marks, one for each area, and a sort; on a phone two of thirteen
+    marks fitted. Since 0.9.99: what is urgent or has a day near stands first under "This week", then one group for
+    each area, in the order he would take them with no choice made; the find box stays, the marks and the sort are
+    gone. Each row carries the control to give a file."""
     client, console, _, _ = site
     owner_signs_in(site)
     with console.S.pool.connection() as c:
@@ -9709,7 +9710,11 @@ def test_the_waiting_list_is_one_list_that_can_be_sorted_narrowed_and_answered_w
     rows = re.findall(r'<details class="card wrow[^>]*data-ticket="(T-76\d\d)"', page)
     assert rows == ["T-7602", "T-7603", "T-7601"]         # urgent; then the one with a day; then the one that waited longest
     assert 'data-lane="ux-a"' in page and 'data-asked="2026-01-05"' in page and 'data-due="2026-03-02"' in page
-    assert 'data-show="lane:ux-a"' in page and 'data-show="urgent"' in page and 'id="wsort"' in page and 'id="filter"' in page
+    assert 'id="filter"' in page and 'id="wsort"' not in page and "data-show=" not in page and 'class="tabs3"' in page
+    week = page[page.index('<details class="lane week" open>'):page.index("<h2>Ux-a</h2>")]
+    assert "T-7602" in week and "T-7603" in week and "T-7601" not in week        # the urgent one and the one whose day has come
+    assert "<h2>Ux-a</h2>" in page and "Send answer</button>" in page and "Done, close it</button>" in page
+    assert "Sending starts work on your answer. Closing needs no words." in page
     one = page[page.index('data-ticket="T-7601"'):]
     one = one[:one.index("</details>")]
     assert 'type="file"' in one and 'class="given"' in one and 'href="/ticket/T-7601"' in one and "asked " in one
@@ -10646,4 +10651,75 @@ def test_a_saved_card_whose_file_no_longer_reads_is_told_to_every_request_as_mis
     store.admin_psql(f"update sutradhar.subject_cards set sha256 = '' where name = '{name}'", os.environ["NG_NEXT_SUTRADHAR_DB"])
     with console.S.pool.connection() as c:                  # set aside: it bears on nothing
         assert name not in console.broken_cards(c, console.saved_cards(c))
+
+
+def test_closing_a_ticket_needs_no_words_and_sending_an_answer_does(site):
+    """15 Dec 2026: the owner pressed "Already done" on a release that was out and was told to say something first.
+    A tap that closes is enough; the record says which button it was. An answer or a note is his words, so an empty
+    one is still refused."""
+    client, console, _, _ = site
+    owner_signs_in(site)
+    fetch = {"X-Requested-With": "fetch"}
+    with console.S.pool.connection() as c:
+        for tid in ("T-7701", "T-7702", "T-7703"):
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "title": f"Row {tid}"}})
+        seen = {r["id"]: r["last_seq"] for r in c.execute("select id, last_seq from tickets where id like 'T-770_'")}
+    r = client.post("/ticket/T-7701/answer", data={"action": "done", "text": "", "seen": seen["T-7701"]}, headers=fetch)
+    assert r.status_code == 200 and r.json()["status"] == "done"
+    r = client.post("/ticket/T-7702/answer", data={"action": "drop", "text": "  ", "seen": seen["T-7702"]}, headers=fetch)
+    assert r.status_code == 200 and r.json()["status"] == "dropped"
+    for action in ("answer", "note"):
+        r = client.post("/ticket/T-7703/answer", data={"action": action, "text": "", "seen": seen["T-7703"]}, headers=fetch)
+        assert r.status_code >= 400 and "Say something first" in r.text
+    with console.S.pool.connection() as c:
+        said = {r["ticket_id"]: r["payload"] for r in c.execute(
+            "select ticket_id, payload from events where ticket_id in ('T-7701', 'T-7702') and kind = 'ticket.changed'")}
+        assert said["T-7701"]["note"] == "Closed as done, with no words added."
+        assert said["T-7702"]["note"] == "Closed as not needed, with no words added."
+        assert c.execute("select status from tickets where id = 'T-7703'").fetchone()["status"] == "waiting-owner"
+        store.append(c, console.S.owner, "T-7703", "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
+                                                                        "note": "made for a test"})
+
+
+def test_every_ticket_is_in_one_of_three_places_and_its_page_says_which(site):
+    """15 Dec 2026: the owner closed a ticket an agent held and could find it only by typing its number into search;
+    its page said "Waiting on you" at the top, as every ticket's did. Now what his agents hold is on the Work page,
+    by area, with what has not moved first; what is finished is on the Finished page, what he asked for ahead of
+    the agents' own; and a ticket's page leads back to the place the ticket is in and opens with what matters there."""
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    with console.S.pool.connection() as c:
+        for tid, lane, status, source in (("T-7711", "ux-work", "open", "opened by helper"), ("T-7712", "ux-work", "open", "opened by helper"),
+                                          ("T-7713", "ux-out", "waiting-outside", "opened by helper"),
+                                          ("T-7714", "ux-work", "done", "owner, in his own session"),
+                                          ("T-7715", "ux-work", "done", "opened by helper"), ("T-7716", "ux-work", "dropped", "opened by helper")):
+            f = {**FIELDS, "id": tid, "title": f"Row {tid}", "lane": lane, "status": status, "source": source,
+                 "waiting_on": "the supplier" if status == "waiting-outside" else "", "next_step": f"Step of {tid}",
+                 "evidence": ["It runs on both machines"] if status == "done" else ["not needed any more"] if status == "dropped" else []}
+            store.append(c, remote["helper"], tid, "ticket.created", {"fields": f})
+    store.admin_psql("update sutradhar.tickets set updated_at = now() - interval '9 days' where id = 'T-7712'", os.environ["NG_NEXT_SUTRADHAR_DB"])
+    work = client.get("/work")
+    assert work.status_code == 200 and 'class="tabs3"' in work.text
+    area = work.text[work.text.index("<h2>Ux-work</h2>"):]
+    assert area.index("Row T-7712") < area.index("Row T-7711")                       # what is stuck stands first in its area
+    stuck = area[area.index('href="/ticket/T-7712"') - 40:area.index("Row T-7711")]
+    assert 'class="card wk stuck"' in stuck and "nothing has moved for 9 days" in stuck and "Helper touched it last" in stuck
+    assert "Waiting on the supplier" in work.text and "Row T-7714" not in work.text and "1 stuck" in work.text
+    done = client.get("/finished")
+    assert done.status_code == 200
+    asked = done.text[done.text.index("You asked for this"):done.text.index("Your agents' own work")]
+    assert "Row T-7714" in asked and "It runs on both machines" in asked and "Row T-7715" not in asked
+    assert "Row T-7715" in done.text and "Row T-7716" in done.text[done.text.index("Closed as not needed"):]
+    for tid, place, first in (("T-7711", 'href="/work">Work</a>', "Where it stands"), ("T-7714", 'href="/finished">Finished</a>', "The result"),
+                              ("T-0001", 'href="/waiting">Waiting on you</a>', "What is asked of you")):
+        page = client.get(f"/ticket/{tid}").text
+        if tid == "T-0001" and "What is asked of you" not in page:
+            continue                                                                # an earlier test answered the first ticket
+        assert f'<p class="crumb"><a {place}</p>' in page and first in page and "<h2>The record</h2>" in page
+    assert "It runs on both machines" in client.get("/ticket/T-7714").text.split("<h2>What happened</h2>")[0]
+    assert 'action" value="answer"' not in client.get("/ticket/T-7711").text         # an Answer is for what waits on him
+    with console.S.pool.connection() as c:
+        for tid in ("T-7711", "T-7712", "T-7713"):
+            store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
+                                                                        "note": "made for a test"})
 

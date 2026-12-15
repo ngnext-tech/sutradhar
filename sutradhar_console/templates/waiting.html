@@ -3,6 +3,7 @@
 {% set tab = "waiting" %}
 {% block title %}Waiting on you · Sutradhar{% endblock %}
 {% block main %}
+{% set at = "waiting" %}{% include "_tabs.html" %}
 <div class="head">
   <h1>Waiting on you</h1>
   <p class="count"><b id="left">{{ total }}</b> to answer<span id="wurgent">{% if urgent_count %}, {{ urgent_count }} urgent{% endif %}</span></p>
@@ -13,19 +14,7 @@
 <div class="wbar" id="wbar">
   <input id="filter" type="search" placeholder="Find by word or ticket number" aria-label="Find in this list" autocomplete="off">
 </div>
-<div class="wtools" id="wtools">
-    <div class="wchips" role="group" aria-label="Show">
-      <button type="button" class="wchip on" data-show="all" aria-pressed="true">All <b>{{ total }}</b></button>
-      {% if urgent_count %}<button type="button" class="wchip" data-show="urgent" aria-pressed="false">Urgent <b>{{ urgent_count }}</b></button>{% endif %}
-      {% if approvals %}<button type="button" class="wchip" data-show="approvals" aria-pressed="false">Approvals <b>{{ approvals|length }}</b></button>{% endif %}
-      {% if due_count %}<button type="button" class="wchip" data-show="due" aria-pressed="false">Due soon <b>{{ due_count }}</b></button>{% endif %}
-      {% if lane_counts|length > 1 %}{% for lane, n in lane_counts %}<button type="button" class="wchip lane" data-show="lane:{{ lane }}" aria-pressed="false">{{ lane }} <b>{{ n }}</b></button>{% endfor %}{% endif %}
-    </div>
-    <p class="wshown" id="wshown" role="status" hidden></p>
-    <label class="wsort">Sort <select id="wsort" aria-label="Sort the list">
-      <option value="urgent">Urgent first</option><option value="new">Newest first</option><option value="old">Oldest first</option>
-      <option value="due">Due date</option><option value="num">Ticket number</option></select></label>
-</div>
+<p class="wshown" id="wshown" role="status" hidden></p>
 {% if approvals %}
 <section id="wapprovals"><h2>Approvals</h2>
 {% for a in approvals %}
@@ -60,8 +49,18 @@
 {% endif %}
 {% if listed %}
 <section id="wlist" aria-label="Tickets waiting on you">
-{% if approvals or groups %}<h2>Questions</h2>{% endif %}
-{% for r in listed %}{% include "_card.html" %}{% endfor %}
+{% if week %}
+<details class="lane week" open>
+  <summary><h2>This week</h2><b class="lcount">{{ week | length }}</b></summary>
+  {% for r in week %}{% include "_card.html" %}{% endfor %}
+</details>
+{% endif %}
+{% for lane, rows in areas %}
+<details class="lane"{% if not week and loop.first %} open{% endif %}>
+  <summary><h2>{{ lane | capitalize or "Other" }}</h2><b class="lcount">{{ rows | length }}</b></summary>
+  {% for r in rows %}{% include "_card.html" %}{% endfor %}
+</details>
+{% endfor %}
 </section>
 {% endif %}
 <p class="empty" id="wnone" hidden>Nothing here matches. <button type="button" class="quiet" id="wclear">Show everything</button></p>

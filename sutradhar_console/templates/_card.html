@@ -1,9 +1,9 @@
 {# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
 <details class="card wrow{{ ' urgent' if r.priority == 'urgent' }}" data-ticket="{{ r.id }}" data-lane="{{ r.lane }}" data-urgent="{{ 1 if r.priority == 'urgent' else 0 }}" data-asked="{{ r.asked_on }}" data-due="{{ r.due_on }}" data-soon="{{ 1 if r.due_soon else 0 }}" data-n="{{ r.num }}" data-text="{{ (r.id ~ ' ' ~ r.title ~ ' ' ~ r.needs ~ ' ' ~ r.lane)|lower }}">
   <summary>
-    <h3><span class="tid">{{ r.id }}</span> {{ r.title }}</h3>
-    <p class="needs"><span>Needs</span> {{ r.needs }}</p>
-    <p class="chips">{% if r.priority == 'urgent' %}<span class="chip hot">Urgent</span>{% endif %}{% if r.due_words %}<span class="chip{{ ' hot' if r.due_late else (' warm' if r.due_soon else '') }}{{ ' said' if not r.due_on }}">{{ r.due_words }}</span>{% endif %}{% if r.lane %}<span class="chip lane">{{ r.lane }}</span>{% endif %}{% if r.asked_words %}<span class="chip plain">asked {{ r.asked_words }}</span>{% endif %}</p>
+    <h3>{{ r.title }}</h3>
+    <p class="needs">{{ r.needs }}</p>
+    <p class="chips">{% if r.priority == 'urgent' %}<span class="chip hot">Urgent</span>{% endif %}{% if r.due_words %}<span class="chip{{ ' hot' if r.due_late else (' warm' if r.due_soon else '') }}{{ ' said' if not r.due_on }}">{{ r.due_words }}</span>{% endif %}{% if r.asked_words %}<span class="chip plain">{% if r.asker %}{{ r.asker }} asked{% else %}asked{% endif %} {{ r.asked_words }}</span>{% endif %}<span class="chip plain tid">{{ r.id }}</span></p>
   </summary>
   <form class="answer" method="post" action="/ticket/{{ r.id }}/answer" data-seen="{{ r.seen if r.seen is not none else '' }}">
     <input type="hidden" name="seen" value="{{ r.seen if r.seen is not none else '' }}">
@@ -11,12 +11,13 @@
     <textarea name="text" rows="2" placeholder="Your answer, in your words" aria-label="Answer for {{ r.id }}"></textarea>
     <ul class="given" hidden></ul>
     <div class="acts">
-      <button name="action" value="answer" type="submit">Answer</button>
-      <button name="action" value="done" type="submit" class="alt">Already done</button>
-      <button name="action" value="drop" type="submit" class="alt">Drop</button>
+      <button name="action" value="answer" type="submit">Send answer</button>
+      <button name="action" value="done" type="submit" class="alt">Done, close it</button>
+      <button name="action" value="drop" type="submit" class="alt">Not needed, close it</button>
       <button name="action" value="note" type="submit" class="quiet">Note only</button>
       {% if not standby %}{% include "_give.html" %}{% endif %}{# the standby console keeps words until the server is back; it takes no files #}
     </div>
+    <p class="does">Sending starts work on your answer. Closing needs no words.</p>
     <p class="result" role="status" hidden></p>
     <p class="open"><a href="/ticket/{{ r.id }}">Open {{ r.id }} in full</a></p>
   </form>

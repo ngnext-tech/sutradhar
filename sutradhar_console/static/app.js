@@ -468,7 +468,7 @@
   }
 
   // Answer boxes: save in place, say what happened, keep the reader's position.
-  var words = { answer: "Answered. Now open.", done: "Recorded as done.", drop: "Dropped.", note: "Note added." };
+  var words = { answer: "Sent. Work starts on your answer.", done: "Closed as done.", drop: "Closed as not needed.", note: "Note added." };
   // The buttons are named "action", so form.action is a button, not the URL: read the attribute.
   document.querySelectorAll("form.answer").forEach(function (form) {
     var given = giverOf(form);
@@ -503,6 +503,7 @@
           card.classList.add("gone");
           var left = document.getElementById("left"); left.textContent = Math.max(0, parseInt(left.textContent, 10) - 1);
           var tab = document.querySelector(".waitrow .n"); if (tab) { tab.textContent = left.textContent; }
+          out.textContent += " " + left.textContent + " left for you.";        // the count he came to bring down, said where he looks
           document.dispatchEvent(new Event("waiting-changed"));       // the list's marks and heading count again, after this count
         } else if (action !== "note") { location.reload(); }
       }).catch(function (e) {

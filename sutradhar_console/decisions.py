@@ -8,10 +8,16 @@ from __future__ import annotations
 import datetime as dt
 
 
+# What the record holds when he closes a ticket with a tap and no words of his own.
+CLOSING_WORDS = {"done": "Closed as done, with no words added.", "drop": "Closed as not needed, with no words added."}
+
+
 def owner_change(fields: dict, action: str, text: str, today: str | None = None) -> tuple[str, dict]:
     """(event kind, payload) for the owner's answer, in the owner's words. ValueError
     carries a sentence fit to show."""
     text = text.strip()
+    if not text and action in CLOSING_WORDS:
+        text = CLOSING_WORDS[action]            # closing needs no words (0.9.99): the record says which button it was
     if not text:
         raise ValueError("Say something first: the answer is recorded in your words.")
     today = today or dt.date.today().isoformat()

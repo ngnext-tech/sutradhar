@@ -1,0 +1,25 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "waiting" %}
+{% block title %}Work · Sutradhar{% endblock %}
+{% block main %}
+{% set at = "work" %}{% include "_tabs.html" %}
+<div class="head">
+  <h1>Work</h1>
+  <p class="count">{% if total %}<b>{{ total }}</b> with your agents{% if stuck_n %}: <b>{{ stuck_n }}</b> stuck, {{ total - stuck_n }} moving{% endif %}{% endif %}</p>
+</div>
+{% if not total %}<p class="empty">Your agents hold nothing just now.</p>{% else %}
+<p class="hint">What your agents hold, by area. Stuck means nothing has moved for {{ days }} day{{ "s" if days != 1 }} or more.</p>
+{% for lane, rows, stuck in areas %}
+<details class="lane"{% if stuck %} open{% endif %}>
+  <summary><h2>{{ lane | capitalize or "Other" }}</h2><b class="lcount">{{ rows | length }}</b>{% if stuck %}<span class="chip warm">{{ stuck }} stuck</span>{% endif %}</summary>
+  {% for r in rows %}
+  <a class="card wk{{ ' stuck' if r.stuck }}" href="/ticket/{{ r.id }}">
+    <h3>{{ r.title }}</h3>
+    <p class="needs">{{ r.why }}</p>
+  </a>
+  {% endfor %}
+</details>
+{% endfor %}
+{% endif %}
+{% endblock %}

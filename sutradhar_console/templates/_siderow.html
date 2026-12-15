@@ -2,5 +2,5 @@
 <a class="row{{ ' on' if a.name == on_agent }}" data-agent="{{ a.name }}" href="/talk/{{ a.name }}" title="{{ a.name }}: {{ a.title }}"{% if a.name == on_agent %} aria-current="page"{% endif %}>
   <span class="av" style="--c: {{ a.colour }}">{{ a.initials }}{% if a.state %}<i class="dot {{ a.state }}" title="{{ a.state }}: {{ a.state_words }}"></i>{% endif %}</span>
   <span class="nm">{{ a.name }}</span>
-  {% if a.waits %}<b class="n" title="{{ a.waits }} waiting on you">{{ a.waits }}</b>{% elif a.busy %}<small class="busy">working</small>{% elif a.ago %}<small>{{ a.ago }}</small>{% endif %}
+  {% if a.busy %}<small class="busy">working</small>{% elif a.ago %}<small>{{ a.ago }}</small>{% endif %}
 </a>

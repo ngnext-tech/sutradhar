@@ -1,0 +1,8 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# Every ticket is in one of three places: what waits on the owner, what his agents hold, what is finished (0.9.99).
+   Until then only the first had a page, and a ticket an agent held could be opened only by its number. #}
+<nav class="tabs3" aria-label="Tickets">
+  <a href="/waiting"{% if at == "waiting" %} class="on" aria-current="page"{% endif %}>For you</a>
+  <a href="/work"{% if at == "work" %} class="on" aria-current="page"{% endif %}>Work{% if work_n is defined and work_n is not none %} <b>{{ work_n }}</b>{% endif %}</a>
+  <a href="/finished"{% if at == "finished" %} class="on" aria-current="page"{% endif %}>Finished</a>
+</nav>
