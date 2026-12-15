@@ -233,10 +233,11 @@ def test_a_stuck_ticket_is_closed_or_started_where_it_stands_on_the_work_page(li
     the page stays where it is."""
     base, console = live
     with console.S.pool.connection() as c:
-        for tid, title in (("T-8006", "The release that went out last week"), ("T-8007", "Patch the two hosts")):
+        for tid, title in (("T-8006", "The release that went out last week"), ("T-8007", "Patch the two hosts"),
+                           ("T-8008", "The fix an agent will ask about")):
             store.append(c, console.S.owner, tid, "ticket.created",
                          {"fields": {**FIELDS, "id": tid, "lane": "ops", "status": "open", "title": title, "waiting_on": ""}})
-    store.admin_psql("update sutradhar.tickets set updated_at = now() - interval '9 days' where id in ('T-8006', 'T-8007')",
+    store.admin_psql("update sutradhar.tickets set updated_at = now() - interval '9 days' where id in ('T-8006', 'T-8007', 'T-8008')",
                      os.environ["NG_NEXT_SUTRADHAR_DB"])
     page.goto(base + "/work")
     done, go = page.locator('.card.wk[data-ticket="T-8006"]'), page.locator('.card.wk[data-ticket="T-8007"]')
@@ -256,5 +257,16 @@ def test_a_stuck_ticket_is_closed_or_started_where_it_stands_on_the_work_page(li
         job = c.execute("select agent from jobs where ticket_id = 'T-8007' and state = 'queued'").fetchone()
         assert job["agent"] == "lead" and status_of(console, "T-8007") == "open"
     assert no_sideways_scroll(page)
+    # 1.0.5: the row is older than its ticket. Someone else has turned it into a question for him since the page
+    # was drawn; his closing from the row is not taken, the row says why, and its buttons stay.
+    asked = page.locator('.card.wk[data-ticket="T-8008"]')
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.console, "T-8008", "ticket.changed", {"set": {
+            "status": "waiting-owner", "waiting_on": "owner", "next_step": "Ship it, yes or no"}, "note": "A question for him."})
+    asked.get_by_role("button", name="Already done, close it").click()
+    page.wait_for_function("() => document.querySelector('.card.wk[data-ticket=\"T-8008\"] .result').innerText.includes('was not closed')")
+    assert status_of(console, "T-8008") == "waiting-owner" and asked.get_by_role("button").count() == 2
+    assert asked.get_by_role("button", name="Already done, close it").is_enabled() and no_sideways_scroll(page)
+    assert int(page.inner_text("#wtotal")) == total - 1
     page.goto(base + "/finished")
     assert "The release that went out last week" in page.inner_text("main")

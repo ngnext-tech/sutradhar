@@ -11013,6 +11013,56 @@ def test_a_stuck_ticket_is_closed_as_already_done_from_its_row_on_the_work_page(
                                                                        "note": "made for a test"})
 
 
+def test_a_closing_from_a_row_that_is_out_of_date_is_not_taken(site):
+    """16 Dec 2026, from the review of 1.0.4: the Work page stays put while its list is cleared, so a row can be older
+    than its ticket. An agent turns a stuck ticket into a question for the owner; his tap on "Already done, close it"
+    on the row still on screen closed the ticket and the question never reached him. The row now says which version
+    of the ticket it showed, and a closing of a ticket someone else changed since is not taken, on the Work page, the
+    ticket's page and the Waiting list alike. His own change in between does not count, nor does a page from before
+    the update, which says no version."""
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    fetch = {"X-Requested-With": "fetch"}
+    with console.S.pool.connection() as c:
+        for tid in ("T-7791", "T-7792", "T-7793"):
+            store.append(c, remote["helper"], tid, "ticket.created", {"fields": {
+                **FIELDS, "id": tid, "title": f"Stale row {tid}", "lane": "ux-stale", "status": "open", "waiting_on": ""}})
+    store.admin_psql("update sutradhar.tickets set updated_at = now() - interval '11 days' where id in ('T-7791', 'T-7792', 'T-7793')",
+                     os.environ["NG_NEXT_SUTRADHAR_DB"])
+    work = client.get("/work").text
+
+    def seen_on(tid):
+        row = work[work.index(f'data-ticket="{tid}"'):]
+        row = row[:row.index("</div>")]
+        return re.search(r'name="seen" value="(\d+)"', row).group(1)
+
+    seen = {tid: seen_on(tid) for tid in ("T-7791", "T-7792", "T-7793")}
+    # an agent asks him something on the first, after the page was drawn
+    with console.S.pool.connection() as c:
+        store.append(c, remote["helper"], "T-7791", "ticket.changed", {"set": {
+            "status": "waiting-owner", "waiting_on": "owner", "next_step": "Ship this release, yes or no"}, "note": "A question for him."})
+    r = client.post("/ticket/T-7791/answer", data={"action": "done", "seen": seen["T-7791"]}, headers=fetch)
+    assert r.status_code == 409 and "was not closed" in r.json()["detail"] and "T-7791" in r.json()["detail"]
+    with console.S.pool.connection() as c:
+        assert c.execute("select status from tickets where id = 'T-7791'").fetchone()["status"] == "waiting-owner"
+    assert "Stale row T-7791" in client.get("/waiting").text
+    # closing as not needed from an old page is refused the same way
+    r = client.post("/ticket/T-7791/answer", data={"action": "drop", "seen": seen["T-7791"]}, headers=fetch)
+    assert r.status_code == 409 and "was not closed" in r.json()["detail"]
+    # read again, it closes
+    fresh = re.search(r'name="seen" value="(\d+)"', client.get("/ticket/T-7791").text).group(1)
+    r = client.post("/ticket/T-7791/answer", data={"action": "done", "seen": fresh}, headers=fetch)
+    assert r.status_code == 200 and r.json()["status"] == "done"
+    # his own note in between is not someone else's change
+    r = client.post("/ticket/T-7792/answer", data={"action": "note", "text": "looked at it"}, headers=fetch)
+    assert r.status_code == 200
+    r = client.post("/ticket/T-7792/answer", data={"action": "done", "seen": seen["T-7792"]}, headers=fetch)
+    assert r.status_code == 200 and r.json()["status"] == "done"
+    # an untouched ticket closes from its row, and a page that says no version closes as before
+    r = client.post("/ticket/T-7793/answer", data={"action": "done", "seen": seen["T-7793"]}, headers=fetch)
+    assert r.status_code == 200 and r.json()["status"] == "done"
+
+
 def test_a_ticket_his_agents_hold_is_told_or_started_from_its_own_page(site):
     """15 Dec 2026: the first ticket he opened after 1.0.1 had been brought in twelve days before and never started.
     Its title asked him to type yes, its page said nothing was asked of him, and it had no button for the words he

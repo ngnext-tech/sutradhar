@@ -252,3 +252,9 @@ The Work page listed, as stuck, work that had been finished days before and whos
 A stuck row now carries two buttons: **Start it now**, as before, and beside it, quieter, **Already done, close it**. The second is the owner's own closing, the same one the ticket's page has: it needs no words, it records that he said it is done, and because it is his tap it also closes a ticket an agent may not close past its review. Both act in place: the row says what became of the ticket ("Closed as done. It is under Finished." or "Started. Your agents have it."), its buttons go, and the counts at the top and on the area follow, so a list is cleared tap by tap without the page moving. Without the page's script the first button starts the ticket and opens its page, as before, and the second closes it and comes back to the list.
 
 A ticket that is moving has no buttons on the Work page, as before: it opens its page.
+
+## A closing from a row that is out of date is not taken (1.0.5)
+
+The Work page is built to stay put while the owner clears it, so a row on screen can be older than its ticket. An agent may in the meantime have turned a stuck ticket into a question for him; his tap on **Already done, close it** on the old row closed the ticket and recorded that he said it was done, and the question never appeared on his list. A review of 1.0.4 found it.
+
+Each row of the Work page now carries the version of the ticket it showed, as the answer box always has. A closing, as done or as not needed, of a ticket that someone other than the owner changed after the page showed it is refused: the row says who changed it and that it was not closed, and its buttons stay. The same holds for the closing buttons on a ticket's own page and on the Waiting list, which already carried the version. The owner's own change in between does not count. A page opened before this release says no version, and its closing is taken as before.

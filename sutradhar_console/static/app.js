@@ -526,7 +526,7 @@
       var b = ev.submitter || form.querySelector("button"), close = b.value === "done";
       var card = form.closest(".card"), out = card.querySelector(".result"), buttons = form.querySelectorAll("button");
       buttons.forEach(function (x) { x.disabled = true; });
-      post(close ? form.getAttribute("action") : b.getAttribute("formaction"), close ? { action: "done" } : {}).then(function (j) {
+      post(close ? form.getAttribute("action") : b.getAttribute("formaction"), close ? { action: "done", seen: (form.querySelector('input[name="seen"]') || {}).value || "" } : {}).then(function (j) {
         card.classList.add("gone");
         out.hidden = false; out.classList.remove("bad");
         out.textContent = close ? "Closed as done. It is under Finished." : words.start;

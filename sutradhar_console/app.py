@@ -977,15 +977,20 @@ def lock_ticket(c: psycopg.Connection, tid: str) -> None:
     c.execute("select pg_advisory_xact_lock(hashtextextended(%s, 0))", (tid,))
 
 
-def changed_since(c: psycopg.Connection, tid: str, seen: int, shown: list[str] | None = None) -> str:
+def changed_since(c: psycopg.Connection, tid: str, seen: int, shown: list[str] | None = None, closing: bool = False) -> str:
     """Why an Answer given on a page that showed the ticket at event `seen` is not taken, or "": someone other than
     the owner has changed the ticket since (its question, its status, its fields), so his words may answer a question
     that is no longer the one asked. His own changes (a note, an answer in another tab) do not count, nor do the
     writes `shown`: the standby's page showed them applied (writes queued on that machine while the server was away,
-    which reach it before his answer), so he read the ticket as they left it."""
+    which reach it before his answer), so he read the ticket as they left it. `closing` (1.0.5): the same for a
+    closing given from a row or a page, said in the words of a closing: the ticket he closes may by now ask him
+    something."""
     r = c.execute("select writer from events where ticket_id = %s and seq > %s and kind in ('ticket.changed', 'ticket.imported') "
                   "and writer <> %s and not (id::text = any(%s)) order by seq desc limit 1",
                   (tid, seen, S.owner.name, list(shown or []))).fetchone()
+    if r and closing:
+        return (f"{tid} was changed by {r['writer']} after this page was opened, so it may not stand as you read it. "
+                "It was not closed: open it and see how it stands now.")
     return (f"{tid} was changed by {r['writer']} after this page was opened, so the question may not be the one you read. "
             "Your answer was not taken: reload the page and answer the question as it stands now.") if r else ""
 
@@ -1047,8 +1052,11 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
         if open_stage:
             raise HTTPException(409, f"{tid} is not closed as done: its stage {open_stage} is not done. Close it as not needed instead, "
                                      "or let the stages finish.")
-    if action in ("answer", "start") and seen is not None:
-        stale = changed_since(c, tid, seen)
+    # A closing is his word on the ticket as the page showed it (1.0.5): a list that stays on screen while he
+    # clears it can show a row older than its ticket, and an agent may since have turned the ticket into a
+    # question for him. Such a closing is not taken, as an answer is not.
+    if action in ("answer", "start", "done", "drop") and seen is not None:
+        stale = changed_since(c, tid, seen, closing=action in ("done", "drop"))
         if stale:
             raise HTTPException(409, stale)
     try:
@@ -1990,7 +1998,7 @@ def answer(request: Request, tid: str, action: str = Form(""), text: str = Form(
                     lock_ticket(c, tid)
                     may_start(c, tid, bool(text.strip()))
                 e = owner_decision(c, tid, action, text, sub if SUBMISSION.fullmatch(sub or "") else "",
-                                   seen=shown if worded else None)
+                                   seen=shown if worded or action in ("done", "drop") else None)
                 if action == "answer":
                     sent = answer_starts_work(c, tid, e["seq"], text)
                 elif action == "start":
@@ -2213,6 +2221,7 @@ def work(request: Request, _: str = Depends(owner)):
             "(select coalesce(e.payload->>'note', e.payload->>'text', '') from events e where e.ticket_id = t.id "
             "order by e.seq desc limit 1) as last_said, "
             "(select count(*) from events e where e.ticket_id = t.id) as n_events, "
+            "(select max(e.seq) from events e where e.ticket_id = t.id) as last_seq, "
             "exists (select 1 from jobs j where j.claimed_at is not null and j.kind = any(%(kinds)s) and "
             "coalesce(j.payload->>'review', '') <> 'true' and (j.ticket_id = t.id or j.payload->>'for_ticket' = t.id "
             "or (j.kind = 'talk' and j.created_by = 'owner' and j.payload->'bound' @> jsonb_build_array("

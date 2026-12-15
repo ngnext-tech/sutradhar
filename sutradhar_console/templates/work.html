@@ -23,6 +23,8 @@
     <a href="/ticket/{{ r.id }}"><h3>{{ r.title }}</h3></a>
     <p class="needs">{{ r.why }}</p>
     <form method="post" action="/ticket/{{ r.id }}/answer" class="acts wkacts">
+      {# 1.0.5: the closing says which version of the ticket this row showed; one changed since is not closed #}
+      <input type="hidden" name="seen" value="{{ r.last_seq }}">
       <button type="submit" formaction="/ticket/{{ r.id }}/start">Start it now</button>
       <button type="submit" name="action" value="done" class="quiet">Already done, close it</button>
     </form>

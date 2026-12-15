@@ -1371,3 +1371,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the Work page showed as stuck the tickets of releases that had gone out days before. Each row had one button, Start it now, and the right act for most of them was the opposite: close it, the work is done. He asked whether his taps would confuse the agents; they would have, each one sending an agent to do finished work again. Closing meant opening each ticket.
 - Wrong model: "stuck means not started". Stuck means nothing moved, and the commonest reason nothing moves on a ticket is that its work is finished and nobody said so.
 - Rule: where a list flags items for attention, list the reasons an item gets the flag and give each reason its act in the row. A row with one button says there is one reason.
+
+## 2026-12-16: a button added to a list that stays on screen, with no word on which version it showed
+
+- Expected: the owner's tap acts on the ticket as he read it.
+- Happened: the Work page's new 'Already done, close it' acted in place so that the page need not reload. The answer box had long carried the version of the ticket its page showed and refused an answer to a ticket someone had changed since; the new button carried none, and the closing route checked none. A row drawn before an agent turned its ticket into a question for the owner still closed the ticket, with his name on the closing. Both tests pressed the button on a ticket nobody else had touched.
+- Wrong model: "a closing needs no words, so it needs no check". The check was never about the words; it is about what he had read when he acted. The longer a page is made to stay on screen, the older what he read can be.
+- Rule: every act a page offers carries the version of the record the page showed, and the route refuses the act when someone else changed the record since. A test of an act given from a list presses it once on a record changed after the list was drawn.
