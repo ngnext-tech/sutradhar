@@ -24,7 +24,6 @@ from __future__ import annotations
 import ast
 import builtins
 import hashlib
-import itertools
 import json
 import os
 import re
@@ -736,34 +735,41 @@ def _sent_files(cmd: str) -> list[str]:
     return out
 
 
-def _written_out(text: str) -> list[str]:
-    """A whole piece of a command with every variable the command sets written out, in every combination of the
-    values the command gives them: which value a variable holds at which place is not followed (`D=/tmp; D=/srv/data;
-    cp x "$D/$F"; F=other` uses the second D with the first F). A variable is set to four values at most (_set_in),
-    and 256 combinations are tried, the variables the piece names most often first. Quotes are not followed, so it
-    is used only where reading too much asks a question and never where it lets something pass."""
+def _named_vars(text: str) -> list[str]:
+    """The variables of the command's own that a piece names, and those their values name in turn."""
     table = _VARS.get() or {}
-    if not table or "$" not in text:
-        return []
-    used = [m.group(1) or m.group(2) for m in VAR.finditer(text)]
-    # (a value may name another variable: those count as named by the piece too)
-    for _ in range(3):
-        used += [m.group(1) or m.group(2) for n in set(used) for v in table.get(n, ()) for m in VAR.finditer(v)]
-    names = sorted({n for n in used if n in table}, key=lambda n: (-used.count(n), n))
-    several = [n for n in names if len(table[n]) > 1][:4]
-    out = []
-    for combo in itertools.product(*(table[n] for n in several)):
-        chosen = dict(zip(several, combo))
+    found, todo = [], [m.group(1) or m.group(2) for m in VAR.finditer(text)]
+    while todo:
+        n = todo.pop()
+        if n in table and n not in found:
+            found.append(n)
+            todo += [m.group(1) or m.group(2) for v in table[n] for m in VAR.finditer(v)]
+    return found
 
-        def value(m: re.Match, chosen: dict = chosen) -> str:
-            name = m.group(1) or m.group(2)
-            return chosen[name] if name in chosen else table[name][0] if name in table else m.group(0)
+
+def _written_out(text: str) -> list[str]:
+    """A whole piece of a command with the variables the command sets written out, in as many copies as the
+    most-set variable has values: the first copy holds each variable's first value, the second each one's second, a
+    variable with fewer going round again. Every value of every variable so stands in one of the copies, in its
+    place. Which value stands with which is not followed, so a rule that needs two things side by side that come from
+    two variables cannot rely on the copies: the owner's own files are read word by word in every combination
+    (_filled). A rule whose halves may stand anywhere is matched over all copies together. Quotes are
+    not followed: this is used only where reading too much asks a question, never where it lets something pass."""
+    table = _VARS.get() or {}
+    named = _named_vars(text) if table and "$" in text else []
+    out = []
+    for k in range(max((len(table[n]) for n in named), default=0)):
+        def value(m: re.Match, k: int = k) -> str:
+            had = table.get(m.group(1) or m.group(2))
+            return had[k % len(had)] if had else m.group(0)
         t = text
-        for _ in range(4):
+        for _ in range(8):
             new = VAR.sub(value, t)
             if new == t:
                 break
             t = new
+        else:
+            _unseen("names a variable through more variables than are written out")
         t = t.replace(KEPT, "$")
         if t != text and t not in out:
             out.append(t)
@@ -827,31 +833,52 @@ VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
 _VARS = contextvars.ContextVar("gate_vars", default=None)       # NAME -> the values the command sets it to
 _UNREAD = contextvars.ContextVar("gate_unread", default=0)      # files a copying command names that were not read
 _GUESSED = contextvars.ContextVar("gate_guessed", default=None)  # patterns made from braces that were written out in full
+_UNSEEN = contextvars.ContextVar("gate_unseen", default=None)    # why something a command names was not read to the end
+VALUES_MOST = 64         # values of one variable that are kept
+FORMS_MOST = 2048        # combinations of its variables' values that one word is tried in
 KEPT = "\x03"            # stands for a $ that the shell leaves alone (in single quotes) while variables are written out
 
 
+def _unseen(why: str) -> None:
+    """Something a command names could not be read to the end: kept, and the command is asked about for it."""
+    notes = _UNSEEN.get()
+    if notes is not None and why not in notes:
+        notes.append(why)
+
+
 def _set_in(cmd: str) -> dict:
-    """The variables a command sets to a value that can be read from the command: {NAME: [values]}. Not read: a value
-    the shell works out (`X=$(...)`), one set by `read`, a loop or another program, and `${X:-other}`."""
+    """The variables a command sets to a value that can be read from the command: {NAME: [values]}, every value in
+    the order set (the shell uses the last; which one stands at which place is not followed, so all are kept). Not
+    read: a value the shell works out (`X=$(...)`), one set by `read`, a loop or another program, `${X:-other}`, a
+    value added to with `+=`. Of a variable set more than VALUES_MOST times the first and the last values are kept,
+    and the command is asked about."""
     out: dict = {}
     for m in SETS.finditer(_heredocs(cmd)[0]):
         name, double, single, bare = m.groups()
         value = single.replace("$", KEPT) if single is not None else double if double is not None else bare or ""
-        if "$(" in value or len(value) > 400:
+        if "$(" in value:
             continue
+        # a variable that names itself in its new value (PATH=$PATH:/x) means the value it had: that one is set
+        # elsewhere, and is left as written
+        value = re.sub(r"\$\{?" + name + r"\}?(?![A-Za-z0-9_])", lambda m: m.group(0).replace("$", KEPT), value)
         seen = out.setdefault(name, [])
-        if value not in seen and len(seen) < 4:
+        if value not in seen:
             seen.append(value)
+    for name, seen in out.items():
+        if len(seen) > VALUES_MOST:
+            out[name] = seen[:VALUES_MOST // 2] + seen[-(VALUES_MOST // 2):]
+            _unseen(f"sets {name} more than {VALUES_MOST} times, and not every value is read")
     return out
 
 
 def _filled(word: str, here: str = "") -> list[str]:
     """A word with the variables written out that the command itself sets, and $PWD as the folder it stands in
-    (`here`). 1.0.3: `DIR=sub; cd "$DIR"` was looked for as a folder named $DIR, and the letters $PWD were replaced
-    inside a longer name, so $PWD_DIR became <folder>_DIR. A variable the command does not set stays as written."""
+    (`here`): every combination of their values. 1.0.3: `DIR=sub; cd "$DIR"` was looked for as a folder named $DIR,
+    and the letters $PWD were replaced inside a longer name, so $PWD_DIR became <folder>_DIR. A variable the command
+    does not set stays as written. More than FORMS_MOST combinations are not tried, and the command is asked about."""
     table = _VARS.get() or {}
     forms = [word]
-    for _ in range(6):
+    for _ in range(12):
         nxt, changed = [], False
         for f in forms:
             m = next((m for m in VAR.finditer(f)
@@ -862,9 +889,14 @@ def _filled(word: str, here: str = "") -> list[str]:
             values = table.get(m.group(1) or m.group(2)) or [here]
             nxt += [f[:m.start()] + v + f[m.end():] for v in values]
             changed = True
-        forms = list(dict.fromkeys(nxt))[:16]
+        forms = list(dict.fromkeys(nxt))
+        if len(forms) > FORMS_MOST:
+            forms = forms[:FORMS_MOST]
+            _unseen("names a path through more values of its variables than are tried")
         if not changed:
             break
+    else:
+        _unseen("names a path through more variables than are written out")
     return [f.replace(KEPT, "$") for f in forms]
 
 
@@ -881,7 +913,8 @@ def _local_paths(word: str) -> list[str]:
     # Each form with the variables of this process written out, as before, and exactly as it stands: in single quotes
     # the shell fills nothing in, so `bash '$PWD/x.sh'` is the file in a folder named $PWD (1.0.3; written out only,
     # that file was never opened).
-    for first in dict.fromkeys(x for form in forms for x in (os.path.expanduser(os.path.expandvars(form)), os.path.expanduser(form))):
+    # (and with no ~ filled in either: `bash '~/x.sh'` is the file in a folder named ~)
+    for first in dict.fromkeys(x for form in forms for x in (os.path.expanduser(os.path.expandvars(form)), os.path.expanduser(form), form)):
         tries.append(first)
         if os.name == "nt":                                     # the Bash tool on Windows writes /c/Users/... and /tmp/...
             m = re.match(r"/([A-Za-z])/(.*)", first)
@@ -955,10 +988,19 @@ def _sent_texts(ran: list[str], cmd: str = "") -> list[str]:
 
     guessed = _GUESSED.get() or ()
 
-    def some(pattern: str, most: int, word: str = "") -> list[str]:
+    sampled: set = set()                # files found by looking through a folder the command names
+
+    def some(pattern: str, most: int, word: str = "", inside: bool = False) -> list[str]:
+        """The files a pattern finds, `most` at most. What it finds beyond that is counted as copied and not read,
+        unless the pattern is the check's own guess or looks through a folder: of a folder the check reads a sample
+        (its shell scripts by their ending, the names the command writes, three levels down), since a folder that is
+        only named, as the value of a variable or a place to stand in, is not thereby copied. Counted so, an ordinary
+        copy of three files out of a large folder was asked about (found on a session's real commands)."""
         nonlocal over
         got = sorted(glob.glob(pattern))
-        if word not in guessed:
+        if inside:
+            sampled.update(got[:most])
+        elif word not in guessed:
             over += max(0, len(got) - most)
         return got[:most]
     for word in _SENT.get():
@@ -977,10 +1019,10 @@ def _sent_texts(ran: list[str], cmd: str = "") -> list[str]:
                         # `run-parts dir` name none of them), and then the files that carry a word of the command
                         for deep in ("", "*", os.path.join("*", "*")):
                             for suffix in ("*.sh", "*.bash", "*.zsh", "*.ksh"):
-                                files += [(f, word) for f in some(os.path.join(glob.escape(one), deep, suffix), 200, word)]
+                                files += [(f, word) for f in some(os.path.join(glob.escape(one), deep, suffix), 200, word, True)]
                         for name in sorted(wanted):
                             for deep in ("", "*", os.path.join("*", "*")):
-                                files += [(f, word) for f in some(os.path.join(glob.escape(one), deep, glob.escape(name)), 500, word)]
+                                files += [(f, word) for f in some(os.path.join(glob.escape(one), deep, glob.escape(name)), 500, word, True)]
             except (OSError, ValueError):
                 continue
     out, seen, left = [], set(), 0
@@ -998,7 +1040,7 @@ def _sent_texts(ran: list[str], cmd: str = "") -> list[str]:
             continue
         seen.add(key)
         if len(seen) > SENT_FILES_MOST:
-            left += word not in guessed
+            left += word not in guessed and path not in sampled
             continue
         text = _read_script(path, word)
         if text:
@@ -1158,29 +1200,74 @@ STATE_ROOTS = re.compile(r"AppData|\.config|\.local|LOCALAPPDATA|XDG_STATE_HOME|
 OURS = re.compile(r"(?:^|[\\/])sutradhar(?:$|[\\/])", re.I)
 
 
+def _named_in_pieces(words: list[str]) -> bool:
+    """Whether a list of pieces names one of the owner's own files between them: one piece names the data folder and
+    another begins with the name of one of the owner's folders or files in it (or holds it after a slash); or one
+    names where a machine keeps the tool's state or settings and another the tool's folder there; or the pieces name
+    this check's own file. Which pieces are joined is not followed: both standing anywhere is enough."""
+    named = [re.split(r"[\\/]+", d.strip().rstrip("\\/"))[-1].lower()
+             for d in (os.environ.get("NG_NEXT_SUTRADHAR_DATA", ""), os.environ.get("NG_NEXT_SUTRADHAR_WORKING_COPY", "")) if d.strip()]
+
+    def data_folder(w: str) -> bool:
+        return bool(ROOTS.search(w)) or any(n and n in [x.lower() for x in re.split(r"[\\/\s\"']+", w)] for n in named)
+    def two(first, second) -> bool:
+        """One piece is the first thing and another piece the second: a single piece that is both is a path in one
+        piece, which the rule for every text judges (a file named models.json somewhere else under the data folder
+        is not the owner's catalog)."""
+        a = [i for i, w in enumerate(words) if first(w)]
+        b = [i for i, w in enumerate(words) if second(w)]
+        return any(i != j for i in a for j in b)
+    return (two(data_folder, OWNED.search) or two(STATE_ROOTS.search, OURS.search)
+            or two(lambda w: "sutradhar_agent" in w, lambda w: re.search(r"gate\.py", w))
+            or two(lambda w: ".grok" in w, lambda w: "sutradhar-gate" in w))
+
+
 def _pieces_protected(body: str) -> bool:
-    """Whether a Python script that only edits files names one of the owner's own files in pieces. A path in one
-    piece is found by the rule for every text (protected()). Joined from pieces it is found here when one piece names
-    the data folder and another one of the owner's folders or files in it, or one names where a machine keeps the
-    tool's state or settings and another the tool's folder there, or the pieces name this check's own file. Which
-    pieces the script joins is not followed: both standing anywhere in it is enough. Not found: a name the script
-    works out another way (parts of a word joined, a name read from a file), in this reading or any other."""
+    """Whether a Python script that only edits files names one of the owner's own files in pieces
+    (`Path(root) / "rules" / "team.md"`). A path in one piece is found by the rule for every text (protected()).
+    Not found: a name the script works out another way (parts of a word joined, a name read from a file), in this
+    reading or any other."""
     try:
         words = [n.value.decode("utf-8", "replace") if isinstance(n.value, bytes) else n.value
                  for n in ast.walk(ast.parse(body)) if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes))]
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return True
-    named = [re.split(r"[\\/]+", d.strip().rstrip("\\/"))[-1].lower()
-             for d in (os.environ.get("NG_NEXT_SUTRADHAR_DATA", ""), os.environ.get("NG_NEXT_SUTRADHAR_WORKING_COPY", "")) if d.strip()]
+    # (a piece of a path holds no line break and is short: the text a script writes into a file is not a piece)
+    return _named_in_pieces([w for w in words if len(w) <= 260 and "\n" not in w])
 
-    def data_folder(w: str) -> bool:
-        return bool(ROOTS.search(w)) or any(n and n in [x.lower() for x in re.split(r"[\\/]+", w)] for n in named)
-    if any(data_folder(w) for w in words) and any(OWNED.search(w) for w in words):
-        return True
-    if any(STATE_ROOTS.search(w) for w in words) and any(OURS.search(w) for w in words):
-        return True
-    return (any("sutradhar_agent" in w for w in words) and any(re.search(r"gate\.py", w) for w in words)) or (
-        any(".grok" in w for w in words) and any("sutradhar-gate" in w for w in words))
+
+# A file that Python would run in place of a module such a script imports: fed a script on standard input, Python looks
+# in the folder it stands in first.
+MODULE_FILE = re.compile(r"(?<![\w.-])(?:pathlib|re|json|textwrap|io|sys)(?:\.py|[\\/]+__init__\.py)(?!\w)")
+
+
+def _shadows(body: str) -> list[str]:
+    """The text of each file, in a folder the command stands in, that Python would run in place of one of the six
+    modules a script fed on standard input imports (pathlib.py, json/__init__.py). It is opened and matched whole,
+    as the script is (1.0.3: it was noticed, and not read). One that cannot be read is asked about."""
+    if not _OPEN.get():
+        return []
+    try:
+        tree = ast.parse(body)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+    names: list[str] = []
+    for n in ast.walk(tree):
+        for a in (n.names if isinstance(n, ast.Import) else [ast.alias(name=n.module or "")] if isinstance(n, ast.ImportFrom) else []):
+            top = a.name.split(".")[0]
+            if top in EDIT_MODULES and top not in names:
+                names.append(top)
+    out = []
+    for name in names:
+        for base in _CWD.get() or ():
+            for path in (os.path.join(base, name + ".py"), os.path.join(base, name, "__init__.py")) if base else ():
+                if os.path.exists(path):
+                    text = _read_script(path, "/".join(re.split(r"[\\/]", path)[-2:]) if path.endswith("__init__.py") else name + ".py")
+                    if text:
+                        out.append(text)
+                    else:
+                        _unseen(f"imports {name}, and the file of that name in its folder cannot be read")
+    return out
 
 
 def _writes_and_reads_only(cmd: str, pipelines: list) -> bool:
@@ -1188,8 +1275,8 @@ def _writes_and_reads_only(cmd: str, pipelines: list) -> bool:
     `printf` writing a file, a change of folder, `mkdir`, `set`, and Python fed a script on standard input. Only in
     such a command is a Python script that only edits files read as file content: with anything else in it (`npm
     test`, `bash x.sh`) the file just written may be run by the same command, and everything is matched as before."""
-    if REDEFINES.search(cmd) or re.search(r"\$\(|`|[<>]\(", cmd):
-        return False
+    if REDEFINES.search(cmd) or re.search(r"\$\(|`|[<>]\(", cmd) or MODULE_FILE.search(cmd):
+        return False            # (a command that names pathlib.py or its like may be writing the file Python then runs)
     for pipe in pipelines:
         try:
             parts = [_simple(c) for c in pipe]
@@ -1356,7 +1443,8 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
             out.append(m + " | ".join(shells))
     # A Python script that only edits files, in a command that runs nothing but writes and reads (1.0.3): every script
     # in the command must be one, each under a quoted delimiter (the shell then changes nothing in it).
-    quiet = bool(docs) and depth == 0 and posix and not inside and _writes_and_reads_only(cmd, pipelines) and all(
+    quiet = bool(docs) and depth == 0 and posix and not inside and _writes_and_reads_only(cmd, pipelines) \
+        and not any(MODULE_FILE.search(body) for _, body in docs) and all(
         not PYTHON.fullmatch(_fed_to(head)) or (bool(HEREDOC.search("<<" + head.partition("<<")[2]).group(1))
                                                 and not _not_an_edit(body))
         for head, body in docs if HEREDOC.search("<<" + head.partition("<<")[2]))
@@ -1394,6 +1482,9 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
             holders = [words for raw, words in texty if head.strip() and head.strip() in raw]
             if inner == "cat" and inert and holders and all(holders):
                 continue
+        if depth == 0 and posix and PYTHON.fullmatch(prog):
+            # a file in the folder of the run that Python would run in place of a module the script imports
+            out += [mark + text for text in _shadows(body)]
         if quiet and PYTHON.fullmatch(prog):
             # What it writes is file content, as with `cat > file`: not matched as commands. It is still looked
             # through for the names of the owner's own files.
@@ -1428,6 +1519,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
         cwd = str(tool_input.get("_cwd") or "")
         # the folders the command stands in, in turn: each `cd` starts from where the one before it led ($PWD in it
         # is that folder), and, as before, from the folder of the run
+        _UNSEEN.set([])
         _VARS.set(_set_in(cmd) if posix else {})
         _UNREAD.set(0)
         stands, here = [cwd], cwd
@@ -1457,7 +1549,8 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
                     # "$API/dns_records/x"`). On 15 Dec 2026 a change of DNS records written so was not seen as one.
                     # The command's own variables are written out first: the verb may be in one (`M=PATCH; curl -X "$M"`).
                     whole = " ; ".join(t for t in texts if not t.startswith((INSIDE, QUIET)))
-                    if any(re.search(pat, x, re.I | re.S) for x in (whole, *_written_out(whole))):
+                    # (every value a variable is given stands in one of the copies; the halves may stand in any two)
+                    if re.search(pat, " ; ".join([whole, *_written_out(whole)]), re.I | re.S):
                         hits = [whole]
                 lines = [(word, line.strip()) for word, body in read for line in body.replace("\\\n", " ").splitlines()
                          if re.search(pat, line.strip(), re.I)]
@@ -1495,7 +1588,16 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             """(also through a variable the command sets: `D=/srv/sutradhar-data; cp x.md "$D/rules/x.md"`, 1.0.3)"""
             if t.startswith(QUIET) and _pieces_protected(t[len(QUIET):]):
                 return True
-            return any(protected(x) for x in (t, *_written_out(t)))
+            if protected(t):
+                return True
+            # Each word of the piece that names a variable the command sets, in every combination of the values
+            # they are given (`cp x "$D/$F"`): a path is one word, so nothing wider is read. Read wider (the data
+            # folder named anywhere and one of the owner's names anywhere), ordinary commands that keep a folder in
+            # a variable were asked about by the dozen; found by running the check over a session's real commands.
+            table = _VARS.get() or {}
+            return bool(table) and any(protected(form) for word in re.findall(r"\S*\$\S*", t)
+                                       if any((m.group(1) or m.group(2)) in table for m in VAR.finditer(word))
+                                       for form in _filled(word))
         if not first and (any(names_protected(t) for t in plain) or relative_protected(plain, cmd, cwd, posix)):
             first = ("protect.rules", said, {"tool": tool, "command": cmd})
         if first and first[0] not in ("delete.temp", "delete.container"):
@@ -1524,12 +1626,14 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             if not first and not second and any(names_protected(t) for t in texts if t not in plain):
                 return ("protect.rules", f"{said[:120]} [in {re.split(r'[/]', read[0][0].replace(chr(92), '/'))[-1]}]"[:200],
                         {"tool": tool, "command": cmd, "script": read[0][0]})
-        unread = _UNREAD.get()
-        if unread and (not first or first[0] in ("delete.temp", "delete.container")):
-            # More files are copied than are read, and something runs where they go: it may be one of the unread.
-            # Asked about as a change to what runs on a machine, and the card says why (1.0.3).
-            return ("production.deploy", f"{said[:110]} [copies more files than the check reads: {unread} not read]"[:200],
-                    {"tool": tool, "command": cmd, "unread": unread})
+        unread, unseen = _UNREAD.get(), list(_UNSEEN.get() or ())
+        if (unread or unseen) and (not first or first[0] in ("delete.temp", "delete.container")):
+            # More files are copied than are read, and something runs where they go: it may be one of the unread. Or
+            # something else the command names was not read to the end. Asked about as a change to what runs on a
+            # machine, and the card says why (1.0.3): a reader that stops early tells, and the command is not passed.
+            why = f"copies more files than the check reads: {unread} not read" if unread else unseen[0]
+            return ("production.deploy", f"{said[:110]} [{why}]"[:200],
+                    {"tool": tool, "command": cmd, "unread": unread, "unseen": unseen})
         return first
     if name in EDIT_TOOLS and isinstance(tool_input, dict):
         path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or "")

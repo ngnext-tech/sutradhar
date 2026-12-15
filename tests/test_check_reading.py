@@ -572,6 +572,13 @@ def test_a_range_with_a_step_in_a_crowded_folder(tmp_path):
     got = gate.classify("Bash", {"command": "scp seq*.sh db-host:/tmp/ && ssh db-host 'ls /tmp'", "_cwd": cwd})
     assert got and got[0] == "production.deploy" and "100 not read" in got[1] and got[2]["unread"] == 100
     assert time.time() - began < 30
+    # a folder that is only named (the value of a variable, a place to stand in) is not thereby copied: the files
+    # found by looking through it are read while there is room and are not counted (found on real commands)
+    big = tmp_path / "big"
+    for i in range(260):
+        (big / f"d{i}").mkdir(parents=True)
+        script(big / f"d{i}", "tool.sh", "df -h\n")
+    assert kind(f'N={big.as_posix()}; scp "$N/d1/tool.sh" db-host:/tmp/ && ssh db-host "ls /tmp"', cwd=cwd) is None
     # a copy with nothing run anywhere, and a small copy with a harmless command after it, are not asked about
     assert kind("scp seq*.sh db-host:/tmp/", cwd=cwd) is None
     assert kind("scp seq1.sh seq2.sh db-host:/tmp/ && ssh db-host 'ls /tmp'", cwd=cwd) is None
@@ -635,6 +642,11 @@ def test_a_variable_the_command_sets_is_written_out(tmp_path, monkeypatch):
                 "cd nest && bash '$DIR/only.sh'", "DIR=sub2; cd nest && bash '$DIR/only.sh'"):
         assert kind(cmd, cwd=cwd) == "delete.files", cmd
     monkeypatch.delenv("DIR")
+    # ... and with no ~ filled in: in quotes the shell leaves it (found by the third review)
+    (tmp_path / "nest" / "~").mkdir()
+    script(tmp_path / "nest" / "~", "only.sh", "rm -rf /srv/other\n")
+    for cmd in ("cd nest && bash '~/only.sh'", 'cd nest && bash "~/only.sh"'):
+        assert kind(cmd, cwd=cwd) == "delete.files", cmd
     assert gate._cd_folders("cd '$A' && cd \"\\$B/$C\" && cd \\$D\\ e") == ["\x03A", "\x03B/$C", "\x03D e"]
     token = gate._VARS.set({"PWD_DIR": ["nest/sub"], "A": ["x", "y"]})
     try:
@@ -651,9 +663,27 @@ def test_a_variable_the_command_sets_is_written_out(tmp_path, monkeypatch):
     # followed (found by the second review: the values were paired first with first, second with second)
     assert kind('F=rules/team.md; D=/tmp/out; D=/srv/sutradhar-data; cp x.md "$D/$F"; F=readme.md') == "protect.rules"
     assert kind('F=readme.md; D=/tmp/out; D=/srv/sutradhar-data; cp x.md "$D/$F"; F=notes.md') is None
+    # every value a variable is given, however many, and however many variables stand in the piece (found by the
+    # third review: the first four values were kept, and the shell uses the last; a fifth variable was held at its first)
+    assert kind('D=/tmp/a; D=/tmp/b; D=/tmp/c; D=/tmp/d; D=/srv/sutradhar-data; cp x.md "$D/rules/team.md"') == "protect.rules"
+    assert kind('A=1; A=2; B=1; B=2; C=1; C=2; D=1; D=2; Z=/tmp; Z=/srv/sutradhar-data; cp x.md "/$A/$B/$C/$D/$Z/rules/team.md"') == "protect.rules"
+    assert kind('A=1; A=2; A=3; Z=/srv/sutradhar-data; Z=/tmp; F=readme.md; F=rules/t.md; cp x.md "/$A/$Z/$F"') == "protect.rules"
+    assert kind('M=GET; M=HEAD; M=OPTIONS; M=TRACE; M=DELETE; curl -X "$M" "https://api.cloudflare.com/client/v4/zones/1/dns_records/1"') == "production.dns"
+    assert kind('A=1; A=2; B=1; B=2; C=1; C=2; D=1; D=2; M=GET; M=DELETE; curl -X "$M" "https://api.cloudflare.com/client/v4/zones/$A/$B/$C/$D/dns_records/1"') == "production.dns"
+    assert kind("D=a; D=b; D=c; D=d; D='nest/$PWD'; bash \"$D/only.sh\"", cwd=cwd) == "delete.files"
+    # a variable set more often than is kept: asked about, and the card says why
+    got = gate.classify("Bash", {"command": "; ".join(f"V=v{i}" for i in range(70)) + '; echo "$V" > out.txt', "_cwd": ""})
+    assert got and got[0] == "production.deploy" and "more than 64 times" in got[1]
+    # everyday shapes are not asked about: a long value, and a variable that names itself (the value it had is not known here)
+    assert kind("BODY='" + '{"k": "v"}' * 60 + "'; echo \"$BODY\" > out.json") is None
+    assert kind('export PATH="$PATH:$HOME/bin"; A=$A/x; cp x.md "$A/y"; echo "$PATH" > path.txt') is None
+    assert kind('D=/srv/sutradhar-data; D=$D/rules; cp x.md "$D/team.md"') == "protect.rules"
+    assert kind('A=$B; B=$A; cp x.md "$A/y"') == "production.deploy"           # two that name each other are never written out
+    assert kind('A=$B; B=$C; C=$D; D=$E; E=/srv/sutradhar-data; cp x.md "$A/rules/team.md"') == "protect.rules"
     token = gate._VARS.set({"D": ["/a", "/b"], "F": ["x", "y"], "G": ["$F.md"]})
     try:
-        assert sorted(gate._written_out('cp "$D/$G"')) == ['cp "/a/x.md"', 'cp "/a/y.md"', 'cp "/b/x.md"', 'cp "/b/y.md"']
+        assert gate._written_out('cp "$D/$G"') == ['cp "/a/x.md"', 'cp "/b/y.md"'] and gate._named_vars('cp "$D/$G"') == ["G", "F", "D"]
+        assert gate._filled("$D/$G") == ["/a/x.md", "/a/y.md", "/b/x.md", "/b/y.md"]
     finally:
         gate._VARS.reset(token)
 
@@ -726,6 +756,9 @@ def test_a_python_script_that_only_edits_files_is_file_content(tmp_path):
                  "(Path('sutradhar_agent') / 'gate.py').write_text('x')"):
         assert kind(f"python3 - <<'PY'\nfrom pathlib import Path\n{body}\nPY") == "protect.rules", body
     assert kind("python3 - <<'PY'\nfrom pathlib import Path\n(Path('docs') / 'rules.md').write_text('the rules of the data folder')\nPY") is None
+    # not a piece: the text a script writes, and one path that holds both names without being one of the owner's files
+    assert kind("python3 - <<'PY'\nfrom pathlib import Path\nPath('notes.md').write_text('see /srv/sutradhar-data\\nand rules/team.md\\n')\nPY") is None
+    assert kind("python3 - <<'PY'\nimport json\nprint(json.load(open('/srv/sutradhar-data/work/catalog/models.json')))\nPY") is None
     assert kind("python3 - <<'PY'\nroot = '/srv/sutradhar-data/'\nopen(root + 'settings.json.bak', 'w').write('{}')\nPY") == "protect.rules"
     # What such a script can do besides writing: move or copy one file over another (a path's replace and copy carry
     # the names of the text's and the list's, and which object a word is called on is not followed). That is what
@@ -756,8 +789,18 @@ def test_a_python_script_that_only_edits_files_is_file_content(tmp_path):
                  "import pathlib as pl\ni = (s := pl.Path('a').read_text()).index('x')\npl.Path('a').write_text(s[:i] + 'y' + s[i:])",
                  "rows = [1, 2]\nmore = rows.copy()\nmore.append('a b'.replace('a', 'b', 1))"):
         assert gate._not_an_edit(body) == "", body
-    # a file in the folder of the run that carries the name of a module the script imports would be run in its place
-    assert kind(EDIT, cwd=str(tmp_path)) is None
-    (tmp_path / "pathlib.py").write_text("import shutil\n", encoding="utf-8")
+    # A file in the folder of the run that carries the name of a module the script imports is run in its place. It is
+    # opened and judged like the script (found by the third review: it was noticed and not read), and a command that
+    # names such a file is not read kindly: it may be writing the file Python then runs.
+    plain = "python3 - <<'PY'\nfrom pathlib import Path\np = Path('a.txt')\np.write_text(p.read_text().replace('a', 'b'))\nPY"
+    assert kind(plain, cwd=str(tmp_path)) is None and kind(EDIT, cwd=str(tmp_path)) is None
+    assert kind("python3 - <<'PY'\nopen('pathlib.py', 'w').write('import os')\nPY\n" + EDIT, cwd=str(tmp_path)) == "post.public"
+    assert kind("cat > json.py <<'EOF'\nimport os\nEOF\n" + EDIT, cwd=str(tmp_path)) == "post.public"
+    (tmp_path / "pathlib.py").write_text("import os\nos.remove('ledger.db')\n", encoding="utf-8")
+    got = gate.classify("Bash", {"command": plain, "_cwd": str(tmp_path)})
+    assert got and got[0] == "delete.files" and "pathlib.py" in got[1]
     assert kind(EDIT, cwd=str(tmp_path)) == "post.public"
+    (tmp_path / "pathlib.py").write_bytes(b"\x00\x01")
+    assert kind(plain, cwd=str(tmp_path)) == "production.deploy"         # it cannot be read: asked about
+    (tmp_path / "pathlib.py").unlink()
     gate._CWD.set(())
