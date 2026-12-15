@@ -22,8 +22,8 @@ The aim, in the owner's statement of 2026-12-15: one person manages everything h
 
 A proposed change is weighed against these. Each is a question a session can ask of it:
 
-1. **One list of what is his.** Anything he must do or decide is in one list, and nothing else is in it.
-2. **Nothing held out of sight.** Anything an agent holds can be seen by him, and it is either moving or says what it waits for.
+1. **One list of what is his.** Anything he must decide, approve or do himself is in one list, and nothing else is in it: not finished work, and not a request to have a look.
+2. **Nothing held out of sight.** He sees the work as the owner of a business does: what is moving, what is stuck and what is finished, by area, without being told a ticket's number. Anything an agent holds is either moving or says what it waits for.
 3. **No machine words needed.** He never has to know a ticket's number, a model's name, a machine's name or a path to get work done or to find it again.
 4. **Finished means gone.** Work is finished by evidence, and what is finished leaves his lists by itself.
 5. **One subscription is enough.** A person with one subscription uses the whole tool. More subscriptions add capacity and kinds of work, never a different way of working.
@@ -54,8 +54,8 @@ Each stage was right for its time. A later stage does not make an earlier one a 
 
 Stages 4 to 7 grew the workforce and the front faster than the memory layer's own face and rules. These come before new abilities, unless the owner says otherwise. None is built; the shape of each is his to confirm.
 
-1. **Every ticket can be seen.** The console lists only what waits on the owner. What an agent holds can be reached only by someone who already knows its number. Needed: one list of all tickets by state (waiting on him, in hand, waiting on someone else, finished), with the find, the narrowing and the sort the waiting list has, and the closing actions on each row.
-2. **A ticket's life runs by mechanism.** A ticket for a release stays open after the release is out and verified, and an answer of the owner's can sit with no work started on it. Needed: a ticket whose evidence is in closes, or asks him once; an answer of his starts a job, or comes back to him within a day saying why not.
+1. **Every ticket can be seen.** The console lists only what waits on the owner. What an agent holds can be reached only by someone who already knows its number. Needed: three views that hold every ticket between them. What is his to answer; the work agents hold, as moving or stuck, grouped by area and not by agent; and what is finished, with what he asked for ahead of the agents' own housekeeping.
+2. **A ticket's life runs by mechanism.** A ticket for a release stays open after the release is out and verified, an agent's own finished work waits on the owner to close it, and an answer of his can sit with no work started on it. Needed, by his decision of 2026-12-15 below: a ticket closes by itself when its evidence is in (a release's ticket when that version runs on every machine; a release he named to ship, on that word); what he has to say about finished work opens a new ticket linked to it, and the finished one stays closed; work that has not moved for some days goes to the chief, and to him as one line if it stays stuck; an answer of his starts a job, or comes back to him within a day saying why not.
 3. **A ticket says its own state first.** The top line of a ticket's page is a link named for the waiting list, whatever the ticket's state. Needed: its real state there, and the way back to the list he came from.
 4. **His work and the tool's work are told apart.** The measure in "Where it is going" has to be readable from the ledger: what was finished this week of his own work, and what of the tool's.
 
@@ -153,6 +153,8 @@ Why a wiki was ruled out as the ledger: where every agent and script writes thro
 
 **The aim is the whole of one person's work (owner, 2026-12-15).** "Where it is going" is his statement of it.
 
+**Finished work is visible, not pending (owner, 2026-12-15).** What an agent can finish by itself never enters the owner's list. It closes by itself on evidence and he can read it among the finished work. If he finds it bad, lacking or wrongly done, his words open a new ticket for whoever did it; nothing is reopened. His own list holds only a decision, an approval or something only he can do.
+
 **The tool evolved; it did not drift (owner, 2026-12-15).** The first design was a ticket system, written by an earlier session, and it was right for its stage. A session measures a proposal against "Where it is going", not against the first design, and it rewrites a line here when the tool has outgrown it.
 
 ## For the session that reads this
@@ -168,6 +170,6 @@ Why a wiki was ruled out as the ledger: where every agent and script writes thro
 
 - Decided 2026-12-03: the owner's view of what waits on him ("Waiting on you") is a screen of the console (`docs/ARCHITECTURE.md`).
 - Which routines carried over from an earlier system become pure scripts, script-plus-model-on-exception, or model-every-time.
-- Does a ticket whose evidence is in close by itself, or ask the owner once? ("What has not caught up", item 2.)
+- After how many days without movement is work called stuck, and is that one number or one per area? A setting, with its default still to choose.
 - More than one subscription of the same maker for one owner: allowed by that maker's terms, or not? Nothing is built until it is read.
 - The open questions about the system's shape (a sandbox for unattended runs, more than two machines, a copy off site) are kept in `docs/state/NOW.md`.
