@@ -388,8 +388,9 @@ def test_a_script_file_a_command_runs_or_sends_is_opened_and_its_lines_are_judge
     assert kind("scp ./a/twin.sh db-host:/tmp/twin.sh && scp ./b/twin.sh db-host:/opt/twin.sh && ssh db-host 'bash /tmp/twin.sh'",
                 cwd=cwd) == "delete.files"
     assert kind("scp ./b/twin.sh db-host:/opt/twin.sh && ssh db-host 'bash /opt/twin.sh'", cwd=cwd) is None
-    # a copy and a harmless command there: a file that is only copied is not a script that runs
-    assert kind(f"scp {bad} db-host:/tmp/ && ssh db-host 'ls -la /tmp'", cwd=cwd) is None
+    # a copy with nothing run there is not asked about; a copy and any command there is (see the seventh pass below)
+    assert kind(f"scp {bad} db-host:/tmp/", cwd=cwd) is None
+    assert kind(f"scp {good} db-host:/tmp/ && ssh db-host 'ls -la /tmp'", cwd=cwd) is None
     # The next pass again. A script is read whatever it is called (a filter meant for key files hid `rotate-token.sh`);
     # wherever it stands in a long command; with a space in its name; from a folder copied whole; from a pattern the
     # shell fills in; named through $PWD or a variable set in the command.
@@ -450,8 +451,23 @@ def test_a_script_file_a_command_runs_or_sends_is_opened_and_its_lines_are_judge
                 "cd nest && cd sub && scp \"$PWD/only.sh\" db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'",
                 "cd nest && cd \"$PWD/sub\" && scp \"$PWD/only.sh\" db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'"):
         assert kind(cmd, cwd=cwd) == "delete.files", cmd
-    assert gate._braces("seq{1..3}.sh")[1:] == ["seq1.sh", "seq2.sh", "seq3.sh"] and gate._braces("p{01..03}")[1:] == ["p01", "p02", "p03"]
-    assert gate._braces("l/{a..c}.sh")[1:] == ["l/a.sh", "l/b.sh", "l/c.sh"] and gate._braces("plain.sh") == ["plain.sh"]
+    assert gate._braces("seq{1..3}.sh")[1:] == ["seq*.sh", "seq1.sh", "seq2.sh", "seq3.sh"]
+    assert gate._braces("p{01..03}")[2:] == ["p01", "p02", "p03"] and gate._braces("plain.sh") == ["plain.sh"]
+    assert gate._braces("l/{a..c}.sh")[1:] == ["l/*.sh", "l/a.sh", "l/b.sh", "l/c.sh"]
+    # The seventh pass. How the copied file is run on the other machine is no longer read: behind another program,
+    # by its bare name once it lies on the PATH. That a command is run there after a copy is enough. A range of any
+    # length or step is looked for as a pattern. After two `cd`s a script is each file its name can mean.
+    script(tmp_path, "seq65.sh", "rm -rf /srv/data\n")
+    script(tmp_path, "seq79.sh", "rm -rf /srv/data\n")
+    for cmd in ("scp runme db-host:/tmp/run && ssh db-host 'setsid /tmp/run'",
+                "scp runme db-host:/tmp/run && ssh db-host 'flock -n /tmp/lock /tmp/run'",
+                "scp runme db-host:/usr/local/bin/runme && ssh db-host runme",
+                "scp runme db-host:/usr/local/bin/runme && ssh db-host 'bash -lc runme'",
+                "scp seq{1..65}.sh db-host:/tmp/ && ssh db-host 'bash /tmp/seq65.sh'",
+                "scp seq{1..80..2}.sh db-host:/tmp/ && ssh db-host 'bash /tmp/seq79.sh'",
+                "cd nest && cd sub && bash only.sh", 'cd nest && cd sub && bash "$PWD/only.sh"', "cd nest && cd sub && bash ./only.sh",
+                f"scp {bad} db-host:/tmp/ && ssh db-host 'ls -la /tmp'"):
+        assert kind(cmd, cwd=cwd) == "delete.files", cmd
     # a file that is only copied is not asked about, whichever way the copying program is named (the last pass asked
     # about it when scp was named by its path: looking at that program's first line counted as a script being run)
     for cmd in (f"/usr/bin/scp {bad} db-host:/tmp/", f"/usr/bin/rsync -a {bad} db-host:/tmp/", f"scp {bad} db-host:/tmp/"):

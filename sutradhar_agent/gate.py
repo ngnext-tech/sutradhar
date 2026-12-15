@@ -707,6 +707,10 @@ def _braces(word: str, most: int = 64) -> list[str]:
     """A word as the shell writes it out when it holds braces: `{a,b}.sh` is a.sh and b.sh. The word itself comes
     first (a file may be named with braces in it)."""
     out, todo = [word], [word]
+    if re.search(r"\{[^{}]*(?:,|\.\.)[^{}]*\}", word):
+        # ... and the word with each pair of braces as "any name": the files on this machine a long range or a list
+        # can make are found as a pattern, however many the shell would write out
+        out.append(re.sub(r"\{[^{}]*(?:,|\.\.)[^{}]*\}", "*", word))
     while todo and len(out) < most:
         one = todo.pop(0)
         m = re.search(r"\{([^{}]*,[^{}]*)\}", one)
@@ -782,22 +786,35 @@ def _script_text(word: str) -> str:
     word = word.strip().strip("'\"")
     if not _OPEN.get() or not word or word.startswith("-") or "\n" in word:
         return ""
+    # Every file the word can name is read, not the first that exists: after `cd a && cd b`, `bash x.sh` runs b's
+    # file, and which folder the command stands in when it reaches the word is not followed here.
+    found, seen = [], set()
     for path in _local_paths(word):
-        text = _read_script(path, word)
-        if text:
-            return text
-    return ""
+        key = os.path.normcase(os.path.abspath(path))
+        if key not in seen:
+            seen.add(key)
+            text = _read_script(path, word)
+            if text:
+                found.append(text)
+    return "\n".join(dict.fromkeys(found))
 
 
 SENT_FILES_MOST = 200                   # local files read for one command that copies to another machine
 
 
-def _sent_texts(ran: list[str]) -> list[str]:
+def _sent_texts(ran: list[str], cmd: str = "") -> list[str]:
     """The text of each local file a copying command names, read once for the whole command. A word may be a file, a
     pattern the shell fills in (`*.sh`) or a folder; of a folder copied whole, the files in it (three levels down)
     that carry the name of a script the command runs are read. They are read once, here, and not for each script
     looked up: read for each, one command took a minute to judge and the check gave up on harmless work."""
     wanted = {re.split(r"[\\/]", w.rstrip("\\/"))[-1] for w in ran} - {""}
+    # ... and the last part of every word of the command: what is run there may be named by a path on that machine,
+    # by a bare name, or as a word handed to another program
+    for quoted, single, bare in NAMED.findall(cmd):
+        for w in ([bare] if bare else (quoted or single).split()):
+            name = re.split(r"[\\/:]", w.strip("'\"").rstrip("\\/;"))[-1]
+            if name and not name.startswith("-") and len(name) < 200:
+                wanted.add(name)
     files: list[tuple[str, str]] = []
     for word in _SENT.get():
         for path in _local_paths(word):
@@ -941,6 +958,11 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
                 inner = _shell_inside(args) or _after_target(args[1:], {"-u", "--user", "-e", "--env", "-w", "--workdir", "--env-file"})
             elif prog == "ssh":                 # what is run on the other machine is judged like anything else
                 inner = _after_target(args, {"-i", "-p", "-o", "-l", "-J", "-F", "-L", "-R", "-D", "-b", "-c", "-E", "-m", "-S", "-W"})
+                # A command is run there. If this command also copies files there, any of them may be what runs: by a
+                # shell, by its path, behind another program (`setsid /tmp/run`), or by its bare name once it lies on
+                # the PATH. How it is run is not read; that something is run there is enough (0.9.98, the seventh pass).
+                if inner.strip() and _RAN.get() is not None and "(a command on another machine)" not in _RAN.get():
+                    _RAN.get().append("(a command on another machine)")
             elif prog == "ip" and "exec" in args:   # ip netns exec NAME command: the command runs on this machine
                 inner = " ".join(args[args.index("exec") + 2:])
             else:
@@ -1112,7 +1134,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             if ran and _SENT.get():
                 # A script runs and the command copies files to another machine: whichever script runs there, each
                 # local file the command names can be it. Their texts are judged once, as scripts.
-                for body in _sent_texts(list(ran)):
+                for body in _sent_texts(list(ran), cmd):
                     texts += _texts(body, 1, False, True)
         finally:
             _READ.set(None)
