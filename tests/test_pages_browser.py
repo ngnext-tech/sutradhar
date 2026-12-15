@@ -192,3 +192,22 @@ def test_a_fixed_answer_is_one_tap(live, page):
                          "order by seq desc limit 1").fetchone()["note"]
         assert said == "Use the agency" and status_of(console, "T-8005") == "open"
 
+
+def test_later_is_one_tap_and_the_row_goes_under_later(live, page):
+    """Later takes a row off the list with one tap: the count goes down, the row says it is put off, and after a
+    reload it stands under Later with the way to bring it back."""
+    left = int(page.inner_text("#left"))
+    row = page.locator('details.wrow[data-ticket="T-8002"]')
+    page.locator("details.lane", has=row).evaluate("d => { d.open = true; }")
+    row.locator("summary").click()
+    row.get_by_role("button", name="Later").click()
+    page.wait_for_function("(n) => parseInt(document.getElementById('left').textContent, 10) === n", arg=left - 1)
+    assert "Put off." in row.locator(".result").inner_text()
+    page.reload()
+    later = page.locator("details.lane.later")
+    assert later.locator('details.wrow[data-ticket="T-8002"]').count() == 1 and int(page.inner_text("#left")) == left - 1
+    later.evaluate("d => { d.open = true; }")
+    later.locator('details.wrow[data-ticket="T-8002"] summary').click()
+    later.locator('details.wrow[data-ticket="T-8002"]').get_by_role("button", name="Bring back").click()
+    page.wait_for_function("(n) => parseInt(document.getElementById('left').textContent, 10) === n", arg=left)
+

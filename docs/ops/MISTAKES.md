@@ -1315,6 +1315,13 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Wrong model: "the file I just wrote is the file I am about to read"; and "the reviewer's example is the hole". The hole was "anything after the ending", and one example of it had been named.
 - Rule: a fingerprint of what someone approved is worked out from what they approved, in memory, before anything is read back; a check and a use of one file are one read. A fix for a "never" is written from the rule's sentence, not from the example that showed it broken, and its test holds names the fix was not written with: every kind of character that can follow, before and after.
 
+## 2026-12-15: a ticket's life left to whoever remembered it
+
+- Expected: a ticket is closed when its work is done, and an answer of the owner's is acted on.
+- Happened: a look through a real ledger found tickets open whose work had gone out in releases days before, releases that were out and waited on the owner "for a look", and tickets on which he had answered and nobody had acted. Nothing closed a ticket when its release shipped; the builder put each release in his hands so that he would close it; a rule meant to stop an agent closing unreviewed work also stopped everyone but him closing a release he had himself shipped on his word; and an answer given where answers did not start work had nothing behind it.
+- Wrong model: "closing is a courtesy the worker remembers"; and "asking the owner to look is how a release is finished". Both make his list the place where finished work waits.
+- Rule: what can be checked by a machine closes by a machine: a ticket names the fact it is finished at, and the console closes it when the fact holds. Finished work is never put in the owner's hands; he reads it if he wants, and his word on it is a new ask. A guard that refuses an agent is given the owner's own word as its exception, not the owner's time. Anything of his that has had no work behind it for days is shown to him as such, with the one tap that starts it.
+
 ## 2026-12-15: a page built to show the ledger, walked only by the one who built it
 
 - Expected: the owner is sure what a tap on a ticket will do, and can see everything his agents hold.

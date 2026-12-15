@@ -561,7 +561,8 @@
       // every row of the page: the standby console draws the same rows under a heading per lane, with no bar
       var q = filter.value.trim().toLowerCase(), rows = all("details.wrow"), narrowed = !!q || show !== "all";
       var cards = wappr ? all(".card", wappr) : [], props = wprop ? all(".card.proposal", wprop) : [];
-      var live = rows.filter(function (r) { return !r.classList.contains("gone"); }), seen = 0;
+      // a row he put off (under Later) is not one of those that wait: it is not in the count until its day (1.0.1)
+      var live = rows.filter(function (r) { return !r.classList.contains("gone") && !r.closest("details.lane.later"); }), seen = 0;
       rows.forEach(function (r) {
         // one just answered stays where it was, with what became of it, until he narrows or sorts the list
         var gone = r.classList.contains("gone"), ok = gone ? (answered ? !r.hidden : !narrowed) : matches(r.dataset.text || "", q) && fits(r.dataset, show);
