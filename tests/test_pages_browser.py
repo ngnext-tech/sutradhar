@@ -24,7 +24,9 @@ PASSWORD = "a long password"
 ROWS = (("T-8001", "web", "waiting-owner", "Choose the paper for the brochure"),
         ("T-8002", "web", "waiting-owner", "Name the launch day"),
         ("T-8003", "money", "waiting-owner", "Approve the quarter's budget"),
-        ("T-8004", "ops", "open", "Renew the storage plan"))
+        ("T-8004", "ops", "open", "Renew the storage plan"),
+        ("T-8005", "money", "waiting-owner", "The filing: do it yourself, or use the agency?"))
+CHOICES = {"T-8005": "Do it myself | Use the agency"}
 
 
 @pytest.fixture(scope="module")
@@ -38,6 +40,8 @@ def live(tmp_path_factory):
     (root / "data" / "agents").mkdir(parents=True)
     (root / "data" / "agents" / "helper.md").write_text(
         '---\nname: helper\ntitle: "A test agent"\ncli: claude\nrunner: runner-t\n---\nYou help.\n', encoding="utf-8")
+    (root / "data" / "agents" / "lead.md").write_text(          # a chief, so that an answer has someone to go to
+        '---\nname: lead\ntitle: "The chief"\ncli: claude\nrunner: runner-t\nchief: true\n---\nYou lead.\n', encoding="utf-8")
     os.environ.update(NG_NEXT_SUTRADHAR_KEYS=str(root / "keys"), NG_NEXT_SUTRADHAR_CONF=str(root / "conf"),
                       NG_NEXT_SUTRADHAR_DATA=str(root / "data"), NG_NEXT_SUTRADHAR_DB=db, NG_NEXT_SUTRADHAR_MEMORY="0")
     store.init_db(db)
@@ -48,8 +52,9 @@ def live(tmp_path_factory):
         w = signing.create_writer(name)
         store.register_writer(db, w.name, w.key_id, w.public_bytes, kind, w.role, w.password, True, relay)
         made.append(w)
-    helper = signing.create_writer("helper", with_login=False)
-    store.register_writer(db, helper.name, helper.key_id, helper.public_bytes, "agent")
+    for name in ("helper", "lead"):
+        agent = signing.create_writer(name, with_login=False)
+        store.register_writer(db, agent.name, agent.key_id, agent.public_bytes, "agent")
     from sutradhar_console import app as console
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -68,7 +73,8 @@ def live(tmp_path_factory):
         for tid, lane, status, title in ROWS:
             store.append(c, made[1], tid, "ticket.created",
                          {"fields": {**FIELDS, "id": tid, "lane": lane, "status": status, "title": title,
-                                     "waiting_on": "owner" if status == "waiting-owner" else ""}})
+                                     "waiting_on": "owner" if status == "waiting-owner" else "",
+                                     **({"choices": CHOICES[tid]} if tid in CHOICES else {})}})
     code = (root / "conf" / "console-setup-code").read_text().strip()
     assert httpx.post(base + "/setup", data={"code": code, "password": PASSWORD}).status_code in (200, 303)
     yield base, console
@@ -168,3 +174,21 @@ def test_a_ticket_leads_back_to_the_place_it_is_in(live, page):
     page.wait_for_url("**/finished")
     assert "Choose the paper for the brochure" in page.inner_text("main") or "Finished" in page.inner_text("h1")
     assert no_sideways_scroll(page)
+
+
+def test_a_fixed_answer_is_one_tap(live, page):
+    """A question with fixed answers is answered by a tap on one of them: no box to fill, the row says it was sent
+    and how many are left, and the ticket holds that answer as the owner's words."""
+    _, console = live
+    left = int(page.inner_text("#left"))
+    row = page.locator('details.wrow[data-ticket="T-8005"]')
+    assert page.locator("details.lane.tap", has=row).count() == 1                  # it stands under "One tap", open
+    row.locator("summary").click()
+    row.get_by_role("button", name="Use the agency").click()
+    page.wait_for_function("(n) => parseInt(document.getElementById('left').textContent, 10) === n", arg=left - 1)
+    assert f"{left - 1} left for you." in row.locator(".result").inner_text()
+    with console.S.pool.connection() as c:
+        said = c.execute("select payload->>'note' as note from events where ticket_id = 'T-8005' and kind = 'ticket.changed' "
+                         "order by seq desc limit 1").fetchone()["note"]
+        assert said == "Use the agency" and status_of(console, "T-8005") == "open"
+

@@ -615,3 +615,6 @@ details.record > .verdict, details.record > dl.fields { margin-top: 0.4rem; }
 @media (pointer: coarse) { .acts > button, #filter, .gives .give { min-height: 44px; } }
 @media (max-width: 640px) { .limit { font-size: 0.82rem; padding-top: 0.3rem; padding-bottom: 0.3rem; } }
 .first .nextfor { color: var(--soft); }
+/* 1.0.1: the fixed answers an agent gave with its question */
+.acts.picks { margin: 0.2rem 0 0.6rem; }
+.acts.picks > button { min-height: 44px; }

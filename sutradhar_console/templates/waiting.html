@@ -55,8 +55,14 @@
   {% for r in week %}{% include "_card.html" %}{% endfor %}
 </details>
 {% endif %}
+{% if tap %}
+<details class="lane tap" open>
+  <summary><h2>One tap</h2><b class="lcount">{{ tap | length }}</b></summary>
+  {% for r in tap %}{% include "_card.html" %}{% endfor %}
+</details>
+{% endif %}
 {% for lane, rows in areas %}
-<details class="lane"{% if not week and loop.first %} open{% endif %}>
+<details class="lane"{% if not week and not tap and loop.first %} open{% endif %}>
   <summary><h2>{{ lane | capitalize or "Other" }}</h2><b class="lcount">{{ rows | length }}</b></summary>
   {% for r in rows %}{% include "_card.html" %}{% endfor %}
 </details>

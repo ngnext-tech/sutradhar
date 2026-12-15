@@ -10732,3 +10732,43 @@ def test_every_ticket_is_in_one_of_three_places_and_its_page_says_which(site):
             store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
                                                                         "note": "made for a test"})
 
+
+def test_fixed_answers_an_agent_gives_are_buttons_and_one_tap_answers(site):
+    """15 Dec 2026: a ticket said "say one word: DIY or Cleer", and the page gave the owner an empty box. An agent
+    that asks a question with a few fixed answers gives them with the ticket (`choices`); each is a button, the
+    ticket stands under "One tap", and a tap sends that answer as his words and starts the work like any answer."""
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    assert console.choices_of("Do it myself | Use the agency") == ["Do it myself", "Use the agency"]
+    assert console.choices_of(["Yes", "No", "Yes"]) == ["Yes", "No"] and console.choices_of("Only one") == []
+    assert console.choices_of("a|b|c|d|e") == [] and console.choices_of(None) == [] and console.choices_of("") == []
+    with console.S.pool.connection() as c:
+        store.append(c, remote["helper"], "T-7721", "ticket.created", {"fields": {
+            **FIELDS, "id": "T-7721", "title": "The filing: do it yourself, or use the agency?", "lane": "ux-tap",
+            "choices": "Do it myself | Use the agency"}})
+        seen = c.execute("select last_seq from tickets where id = 'T-7721'").fetchone()["last_seq"]
+    page = client.get("/waiting").text
+    tap = page[page.index('<details class="lane tap" open>'):]
+    tap = tap[:tap.index("</details>\n</details>") + 10] if "</details>\n</details>" in tap else tap[:6000]
+    assert 'data-ticket="T-7721"' in tap and 'data-say="Do it myself">Do it myself</button>' in tap
+    assert 'data-say="Use the agency">Use the agency</button>' in tap and "Or say it in your words" in tap
+    assert 'data-say="Use the agency"' in client.get("/ticket/T-7721").text
+    from sutradhar_agent import settings
+    settings.change("answer_starts_work", "no")           # this installation of the tests has no agent to send it to
+    try:
+        r = client.post("/ticket/T-7721/answer", data={"action": "answer", "text": "Use the agency", "seen": seen},
+                        headers={"X-Requested-With": "fetch"})
+    finally:
+        settings.change("answer_starts_work", None)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "open"
+    with console.S.pool.connection() as c:
+        t = c.execute("select fields from tickets where id = 'T-7721'").fetchone()["fields"]
+        assert t["choices"] == ""                               # they were for the question he has answered
+        last = c.execute("select payload from events where ticket_id = 'T-7721' and writer = %s order by seq desc limit 1",
+                         (console.S.owner.name,)).fetchone()["payload"]
+        assert last["note"] == "Use the agency" and last["via"] == "answer"
+        store.append(c, console.S.owner, "T-7721", "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]},
+                                                                        "note": "made for a test"})
+    assert 'data-say=' not in client.get("/ticket/T-7721").text
+

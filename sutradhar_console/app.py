@@ -564,6 +564,14 @@ def due_words(day: dt.date | None, today: dt.date) -> tuple[str, bool, bool]:
     return (f"due in {n} days", False, True) if n <= 7 else ("due " + day.strftime("%d %b").lstrip("0"), False, False)
 
 
+def choices_of(v) -> list[str]:
+    """The fixed answers an agent gave with its question (1.0.1): a list, or one line with " | " between them. Two to
+    four, each short. Anything else is no choices, and the row has its box as before."""
+    items = v if isinstance(v, list) else str(v or "").split("|")
+    out = list(dict.fromkeys(" ".join(str(x).split())[:40] for x in items if str(x).strip()))
+    return out if 2 <= len(out) <= 4 else []
+
+
 def waiting_row(r: dict, today: dt.date) -> dict:
     """A ticket as the waiting list shows it: what the page sorts and filters by, and the words for when."""
     asked, due = day_of(r.get("asked")), day_of(r.get("due"))
@@ -575,7 +583,7 @@ def waiting_row(r: dict, today: dt.date) -> dict:
     r = {**r, "lane": str(r.get("lane") or ""), "title": str(r.get("title") or ""), "needs": str(r.get("needs") or "")}
     return {**r, "asked_on": asked.isoformat() if asked else "", "asked_words": ago_words(asked, today),
             "due_on": due.isoformat() if due else "", "due_words": words, "due_late": late, "due_soon": soon,
-            "num": int(num) if num else 0}
+            "num": int(num) if num else 0, "choices": choices_of(r.get("choices"))}
 templates.env.globals["own_model"] = lambda a: routing.own_model(a.cli or "claude", a.model)   # never another tool's
 
 
@@ -830,7 +838,7 @@ def waiting(request: Request, _: str = Depends(owner)):
         rows = c.execute(
             "select id, title, lane, priority, fields->>'next_step' as needs, last_seq as seen, "
             "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked, fields->>'due' as due, "
-            "fields->'proposal' as proposal, "
+            "fields->'proposal' as proposal, fields->'choices' as choices, "
             "(select e.writer from events e where e.ticket_id = tickets.id and (e.payload->'set'->>'status' = 'waiting-owner' "
             " or e.payload->'fields'->>'status' = 'waiting-owner') order by e.seq desc limit 1) as asker "
             "from tickets where status = 'waiting-owner' order by lane, id").fetchall()
@@ -878,9 +886,11 @@ def waiting(request: Request, _: str = Depends(owner)):
     # The list in groups (0.9.99): what is urgent or has a day near, then one group for each area. Until then one flat
     # list under a row of marks, one for each area, of which two fitted on a phone.
     week = [r for r in listed if r["priority"] == "urgent" or r["due_soon"] or r["due_late"]]
+    # ... then what an agent gave fixed answers for: one tap each (1.0.1)
+    tap = [r for r in listed if r["choices"] and r not in week]
     rest: dict[str, list] = {}
     for r in listed:
-        if r not in week:
+        if r not in week and r not in tap:
             rest.setdefault(r["lane"], []).append(r)
     areas = sorted(rest.items(), key=lambda kv: (-len(kv[1]), kv[0]))
     # the notice says only what the ledger shows he did in the last minutes: an address cannot make it claim more
@@ -902,7 +912,7 @@ def waiting(request: Request, _: str = Depends(owner)):
     return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) + len(approvals),
                 listed=listed, lane_counts=sorted(lane_counts.items()), due_count=sum(1 for r in rows if r["due_soon"]),
                 approvals=approvals, answered=answered, back="/waiting", groups=groups, urgent_count=len(urgent) + urgent_proposed,
-                week=week, areas=areas, work_n=work_n,
+                week=week, tap=tap, areas=areas, work_n=work_n,
                 applied=", ".join(applied) + (f" and {more_n} more" if applied and more_n else ""),
                 skipped=request.query_params.get("skipped", "")[:6000])
 
@@ -1993,7 +2003,7 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
     result = evidence[-1] if evidence else next((e["said"] for e in reversed(events) if e.get("said")), "")
     return page(request, "ticket.html", t=t, f=t["fields"], events=events, old_log=old_log, reviews=reviews, review_now=review_now,
                 asked_words=ago_words(day_of(t["fields"].get("asked")), today), due_said=due_said, due_late=due_late,
-                moved=moved, result=result)
+                moved=moved, result=result, choices=choices_of(t["fields"].get("choices")) if t["status"] == "waiting-owner" else [])
 
 
 @app.get("/work", response_class=HTMLResponse)

@@ -21,7 +21,8 @@
   <form class="answer" method="post" action="/ticket/{{ t.id }}/answer" data-seen="{{ t.last_seq }}">
     <input type="hidden" name="seen" value="{{ t.last_seq }}">
     <input type="hidden" name="sub" value="{{ new_sub() }}">
-    <textarea name="text" rows="3" placeholder="Your answer or note, in your words" aria-label="Answer"></textarea>
+    {% if choices %}<div class="acts picks" role="group" aria-label="Answer with one tap">{% for ch in choices %}<button name="action" value="answer" type="submit" data-say="{{ ch }}">{{ ch }}</button>{% endfor %}</div>{% endif %}
+    <textarea name="text" rows="3" placeholder="{{ 'Or say it in your words' if choices else 'Your answer or note, in your words' }}" aria-label="Answer"></textarea>
     <ul class="given" hidden></ul>
     <div class="acts">
       {% if t.status == "waiting-owner" %}<button name="action" value="answer" type="submit">Send answer</button>{% endif %}

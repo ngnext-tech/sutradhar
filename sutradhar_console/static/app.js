@@ -482,7 +482,9 @@
       buttons.forEach(function (b) { b.disabled = true; });
       // One id per submission, kept until it is saved: pressing again after a lost response sends the same one, and
       // the server then starts nothing new, even when the work the first one started has ended.
-      var words_now = withFiles(text.value, given);
+      // a fixed answer the agent offered is sent as his words, with anything he typed under it (1.0.1)
+      var say = ev.submitter && ev.submitter.dataset ? ev.submitter.dataset.say || "" : "", typed = withFiles(text.value, given);
+      var words_now = say ? (typed ? say + "\n\n" + typed : say) : typed;
       if (!form.dataset.sub || form.dataset.subText !== action + "\n" + words_now) {
         form.dataset.sub = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
           : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
