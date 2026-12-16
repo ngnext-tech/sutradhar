@@ -8,7 +8,7 @@
 <p class="hint">{% if on %}The check stopped each of these on a word in it. A second look found that nothing of yours would change, so it ran.{% else %}The second look is switched off: you are asked about everything the check stops.{% endif %} The switch is in <a href="/settings">Settings</a>, under Permissions.</p>
 {% if not rows %}<p class="empty">Nothing yet.</p>{% endif %}
 {% for r in rows %}
-<details class="ver">
+<details class="ver lookedlist">
   <summary><span class="vtitle">{{ r.what or r.summary }}</span><time datetime="{{ r.at.isoformat() }}">{{ r.at.strftime("%Y-%m-%d %H:%M") }}</time></summary>
   <div class="vbody">
   <p>{{ r.requested_by }} was stopped because it looked like it wants to {{ r.action_type | plain_action }}.</p>
