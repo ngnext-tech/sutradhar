@@ -9,15 +9,19 @@
   <p class="count">{% if total %}<b>{{ total }}</b> closed in the last {{ days }} days{% endif %}</p>
 </div>
 {% if not total %}<p class="empty">Nothing was finished in the last {{ days }} days.</p>{% else %}
+{% include "_find.html" %}
 <p class="hint">Finished work asks nothing of you. If something is not right, open it and say so.</p>
 {% macro row(r) %}
-  <div class="card wk fin" data-ticket="{{ r.id }}">
+  <div class="card wk fin"{% include "_marks.html" %} data-text="{{ (r.id ~ ' ' ~ r.title ~ ' ' ~ (r.result or '') ~ ' ' ~ (r.lane or '') ~ ' ' ~ r.mk.agent)|lower }}">
     <a href="/ticket/{{ r.id }}"><h3>{{ r.title }}</h3>
     <p class="needs">{% if r.result %}{{ r.result }} {% endif %}<time datetime="{{ r.updated_at.isoformat() }}">{{ r.updated_at.strftime("%Y-%m-%d %H:%M") }}</time></p></a>
+    {% include "_listline.html" %}
     {% if r.cards %}{% set cards = r.cards %}{% include "_cards.html" %}{% endif %}
     {% if r.pages %}<p class="fpages">{% for p in r.pages %}<a href="{{ p.href }}" target="_blank" rel="noopener noreferrer">Open {{ p.name }}</a>{% endfor %}</p>{% endif %}
   </div>
 {% endmacro %}
+<section id="wlist" aria-label="Finished work">
+<div id="lflat" hidden></div>
 {% for lane, rows in areas %}
 <section class="area" aria-label="{{ lane | capitalize or 'Other' }}"><h2>{{ lane | capitalize or "Other" }}</h2>
 {% for r in rows[:first] %}{{ row(r) }}{% endfor %}
@@ -32,10 +36,12 @@
 </details>
 {% endif %}
 {% if dropped %}
-<details class="lane">
+<details class="lane keep">
   <summary><h2>Closed as not needed</h2><b class="lcount">{{ dropped | length }}</b></summary>
   {% for r in dropped %}{{ row(r) }}{% endfor %}
 </details>
 {% endif %}
+</section>
+<p class="empty" id="wnone" hidden>Nothing here matches. <button type="button" class="quiet" id="wclear">Show everything</button></p>
 {% endif %}
 {% endblock %}

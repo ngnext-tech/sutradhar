@@ -11,10 +11,7 @@
 {% if applied %}<p class="notice" role="status">Done as you approved: {{ applied }}</p>{% endif %}
 {% if skipped %}<p class="notice warn" role="status">Not done: {{ skipped }}</p>{% endif %}
 {% if not total %}<p class="empty">Nothing is waiting on you.</p>{% else %}
-<div class="wbar" id="wbar">
-  <input id="filter" type="search" placeholder="Find by word or ticket number" aria-label="Find in this list" autocomplete="off">
-</div>
-<p class="wshown" id="wshown" role="status" hidden></p>
+{% include "_find.html" %}
 {% if approvals %}
 <section id="wapprovals"><h2>Approvals</h2>
 {% for a in approvals %}
@@ -31,7 +28,7 @@
   <form method="post" action="/waiting/approve">
     <input type="hidden" name="outcome" value="{{ key }}">
     {% for r in rows %}
-    <article class="card proposal" data-ticket="{{ r.id }}" data-lane="{{ r.lane }}" data-urgent="{{ 1 if r.priority == 'urgent' else 0 }}" data-soon="{{ 1 if r.due_soon else 0 }}" data-text="{{ (r.id ~ ' ' ~ r.title ~ ' ' ~ r.needs ~ ' ' ~ r.lane ~ ' ' ~ r.proposal.reason)|lower }}">
+    <article class="card proposal"{% include "_marks.html" %} data-text="{{ (r.id ~ ' ' ~ r.title ~ ' ' ~ r.needs ~ ' ' ~ r.lane ~ ' ' ~ r.proposal.reason)|lower }}">
       <label><input type="checkbox" name="pick" value="{{ r.id }}:{{ r.seen }}" checked>
         <span class="tid">{{ r.id }}</span> {{ r.title }}{% if r.priority == "urgent" %} <b class="urgent">urgent</b>{% endif %}</label>
       <p class="needs"><span>Why</span> {{ r.proposal.reason }}</p>
@@ -49,6 +46,7 @@
 {% endif %}
 {% if listed or later %}
 <section id="wlist" aria-label="Tickets waiting on you">
+<div id="lflat" hidden></div>
 {% if week %}
 <details class="lane week" open>
   <summary><h2>This week</h2><b class="lcount">{{ week | length }}</b></summary>
@@ -68,7 +66,7 @@
 </details>
 {% endfor %}
 {% if later %}
-<details class="lane later">
+<details class="lane later keep">
   <summary><h2>Later</h2><b class="lcount">{{ later | length }}</b></summary>
   {% for r in later %}{% include "_card.html" %}{% endfor %}
 </details>

@@ -9,7 +9,10 @@
   <p class="count">{% if total %}<b id="wtotal">{{ total }}</b> with your agents{% if stuck_n %}: <b id="wstuck">{{ stuck_n }}</b> stuck, <span id="wmoving">{{ total - stuck_n }}</span> moving{% endif %}{% endif %}</p>
 </div>
 {% if not total %}<p class="empty">Your agents hold nothing just now.</p>{% else %}
+{% include "_find.html" %}
 <p class="hint">What your agents hold, by area. Stuck means nothing has moved for {{ days }} day{{ "s" if days != 1 }} or more.</p>
+<section id="wlist" aria-label="What your agents hold">
+<div id="lflat" hidden></div>
 {% for lane, rows, stuck in areas %}
 {# a short list is shown whole; a long one opens only the areas that hold something stuck #}
 <details class="lane"{% if stuck or total <= 12 %} open{% endif %}>
@@ -19,9 +22,10 @@
   {# 1.0.4: a stuck ticket may be finished work that nobody closed. Beside the start stands the way out, and both act
      in place. Without the page's script the first button starts it and opens its page, the second closes it and
      comes back to this list. #}
-  <div class="card wk stuck" data-ticket="{{ r.id }}">
+  <div class="card wk stuck"{% include "_marks.html" %} data-stuck="{{ 1 if r.stuck else 0 }}" data-text="{{ (r.id ~ ' ' ~ r.title ~ ' ' ~ r.why ~ ' ' ~ (r.lane or '') ~ ' ' ~ r.mk.agent)|lower }}">
     <a href="/ticket/{{ r.id }}"><h3>{{ r.title }}</h3></a>
     <p class="needs">{{ r.why }}</p>
+    {% include "_listline.html" %}
     <form method="post" action="/ticket/{{ r.id }}/answer" class="acts wkacts">
       {# 1.0.5: the closing says which version of the ticket this row showed; one changed since is not closed #}
       <input type="hidden" name="seen" value="{{ r.last_seq }}">
@@ -35,9 +39,10 @@
   {# 1.0.6: every row has the owner's closing, not only a stuck one. Finished work whose ticket moved in the last
      days (a release that went out yesterday) is as much in his way, and the page of 1.0.4 gave it no button. A
      row that cannot be started has this one quiet button; its title and the line under it open the ticket. #}
-  <div class="card wk{{ ' stuck' if r.stuck }}" data-ticket="{{ r.id }}">
+  <div class="card wk{{ ' stuck' if r.stuck }}"{% include "_marks.html" %} data-stuck="{{ 1 if r.stuck else 0 }}" data-text="{{ (r.id ~ ' ' ~ r.title ~ ' ' ~ r.why ~ ' ' ~ (r.lane or '') ~ ' ' ~ r.mk.agent)|lower }}">
     <a href="/ticket/{{ r.id }}"><h3>{{ r.title }}</h3>
     <p class="needs">{{ r.why }}</p></a>
+    {% include "_listline.html" %}
     <form method="post" action="/ticket/{{ r.id }}/answer" class="acts wkacts one">
       <input type="hidden" name="seen" value="{{ r.last_seq }}">
       <button type="submit" name="action" value="done" class="quiet">Already done, close it</button>
@@ -48,5 +53,7 @@
   {% endfor %}
 </details>
 {% endfor %}
+</section>
+<p class="empty" id="wnone" hidden>Nothing here matches. <button type="button" class="quiet" id="wclear">Show everything</button></p>
 {% endif %}
 {% endblock %}

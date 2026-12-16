@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-1.1.1 (`VERSION`; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+1.1.2 (`VERSION`; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -38,6 +38,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## In flight
 
+- **1.1.2, sort and filter on every list of tickets (2026-12-16).** For you, Work and Finished have a find box and one menu, "Sort and filter": by the day a ticket was created, its last change, its due date, urgency or number, each ascending and descending; and to one kind, area or agent. With nothing chosen a page stands in its groups. 0.9.99 had taken the sort and the marks off the waiting list and never gave them to the other two pages. `docs/CONSOLE.md`, "Sort and filter on every list".
 - **1.1.1 (2026-12-16).** The list of what the second look let through has its full width.
 - **1.1.0, a second look before the owner is asked (2026-12-16).** A command the check before commands stopped on a word is read once more by a model, when the owner has switched that on: what only reads, only mentions an act or, in a command that says so itself, removes the agent's own temporary things runs and is listed; for data, money, rules, sending, pushing and live machines two models must agree that it only reads or mentions it (`docs/GATE.md`, "The second look"). Cards say in one sentence what the command would change. A reminder set for later no longer shows an idle agent as on hold.
 - **1.0.11, a review's card stays until it is answered (2026-12-16).** The rule that takes a finished release off the owner's list took the card of its review with it, a second after it was put there; it now leaves a card the console put there. An agent that cannot switch back says so and he gets the choices again. `docs/REVIEW.md`, "What happens by itself".

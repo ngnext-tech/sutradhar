@@ -197,7 +197,7 @@ A walk through a real installation, signed in as its owner at phone and desktop 
 
 **A row says what a tap does.** The four buttons of a waiting row are named by their result: **Send answer**, **Already done, close it**, **Not needed, close it**, **Note only**. One line under them says the rest: sending starts work on the answer, closing needs no words, a note changes nothing. A close with no words is recorded as "Closed as done, with no words added." (or "as not needed"); an answer or a note is his words, so an empty one is still refused. After a tap the row says what became of it and how many are left for him, and the counts at the top and in the sidebar go down.
 
-**The waiting list is in groups.** "This week" first: what is urgent or has a day near or past. Then one group for each area, the fullest first, each folded with its count; the first is open when nothing is due. The marks (one for each area) and the sort are gone: a mark for each area stood in one row, on a phone two of them fitted, and the order the server gives is the order he would take them in. The find box stays, takes a word or a ticket's number, and opens the group a match is in. A row shows its title, what is needed, its day, how long ago it was asked and by which agent, and its number last.
+**The waiting list is in groups.** "This week" first: what is urgent or has a day near or past. Then one group for each area, the fullest first, each folded with its count; the first is open when nothing is due. The marks (one for each area) and the sort went with that release, and are back in another form since 1.1.2 ("Sort and filter on every list", below): a mark for each area stood in one row, on a phone two of them fitted, and the order the server gives is the order he would take them in. The find box stays, takes a word or a ticket's number, and opens the group a match is in. A row shows its title, what is needed, its day, how long ago it was asked and by which agent, and its number last.
 
 **Three places hold every ticket**, as tabs over each of the three pages:
 
@@ -292,3 +292,20 @@ Settings opens with one line: the version, and whether every machine reports it.
 **What runs where** is each machine's own word: a runner says its version and the commit it was started from each time it asks for work, and its version with each sign of life while it is busy; the page shows when it last did. A machine that has said nothing since the console started is shown as not known, with what it said before; it is never counted as up to date. Two machines on one version from different commits are said to differ; one that does not say its commit (a runner from before 1.0.8, busy since the console started) is named. "On this version since" comes from the note the machine's runner signs on a release's ticket when it starts again after a switch; a note an agent wrote does not count.
 
 **The history** is read from the repository the console runs from (`sutradhar_console/versions.py`): each version with its day, what it brought in the words of its commit, the commits that followed it, and when each machine started on it. A copy that is not a checkout has no history to show and says so.
+
+## Sort and filter on every list (1.1.2)
+
+The owner had asked for sorting and narrowing, got them in 0.9.90, and three days later asked where they had gone. 0.9.99 had taken them out with the row of marks that did not fit a phone, and the two pages it added had neither, nor a find box.
+
+**One bar on For you, Work and Finished** (`templates/_find.html`): a box that finds by a word or a ticket's number, and one button, "Sort and filter", that opens a small menu.
+
+- **Sort by** usual order, created, last change ("Finished" on that page), due date, urgency, or ticket number. Every one but the usual order runs both ways, by two buttons that say what each gives ("Oldest first", "Newest first"; for a due date "Soonest first", "Latest first"). Finished has no due date and no urgency: neither says anything of work that is over. A ticket with no due date stands last whichever way the list runs.
+- **Show** everything, or only what is urgent, due soon, an approval, stuck, of one area, or of one agent, each with its count. What nothing on the page would match is not offered. The agent is the one that put the ticket in the owner's hands, else the one that wrote on it last.
+
+**With nothing chosen a page stands in its groups**, as before. With a sort, a find or a narrowing its rows stand in one list, since an order inside folded groups is not the order asked for, and each row then says its area, when it was created and its number. "Later" and "Closed as not needed" are not mixed into that list: their rows are sorted and found where they stand. A line above the list says what is shown and in what order, with Reset beside it, so a list that is not whole never looks whole.
+
+**The sort is kept on the device, for each page its own. A narrowing is not**: every visit begins with all of it, so nothing that waits on him stays out of sight because of a choice made before.
+
+**When a ticket was created** is when its first entry was written. A ticket brought in from an older system is as old as the day its ask names, where it names one; all of those were written to the ledger in one go, and that day says nothing about them.
+
+All of it needs the page's script; without it the bar is not drawn. The standby console has its find box, and no menu.

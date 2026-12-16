@@ -1,0 +1,27 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# One way to find, sort and narrow on each of the three lists of tickets (1.1.2). It needs the page's script: without it
+   the bar is not drawn and the list stands in the server's order. What can be shown is filled in from the rows. #}
+<div class="lbar" id="wbar">
+  <input id="filter" type="search" placeholder="Word or number" aria-label="Find in this list by a word or a ticket's number" autocomplete="off">
+  <details class="lmenu" id="lmenu" data-page="{{ at }}">
+    <summary>Sort and filter</summary>
+    <div class="lpanel">
+      <label for="lsort">Sort by</label>
+      <select id="lsort" autocomplete="off">
+        <option value="">Usual order</option>
+        <option value="created">Created</option>
+        <option value="moved">{{ "Finished" if at == "finished" else "Last change" }}</option>
+        {% if at != "finished" %}<option value="due">Due date</option>
+        <option value="urgent">Urgency</option>{% endif %}
+        <option value="num">Ticket number</option>
+      </select>
+      <div class="ldir" id="ldir" role="group" aria-label="Direction" hidden>
+        <button type="button" data-dir="up" title="Ascending"><i aria-hidden="true">↑</i> <span></span></button>
+        <button type="button" data-dir="down" title="Descending"><i aria-hidden="true">↓</i> <span></span></button>
+      </div>
+      <label for="lshow">Show</label>
+      <select id="lshow" autocomplete="off"><option value="all">Everything</option></select>
+    </div>
+  </details>
+</div>
+<p class="wshown" id="wshown" role="status" hidden><span id="wsaid"></span> <button type="button" class="quiet" id="lreset">Reset</button></p>

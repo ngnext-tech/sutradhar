@@ -1456,3 +1456,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Expected: the owner's question about a review stands until he answers it.
 - Happened: the fields that could spoil it were refused by name. The review found one that was missing, then, after the fix, another: a proposal, which draws a ready-ticked closing in front of the question.
 - Rule: where one thing must hold still, refuse every change and name what is allowed. A list of what is forbidden is complete only until the next field.
+
+## 2026-12-16: a control the owner had asked for, taken out in a redesign
+
+- Expected: a redesign keeps what the owner asked for, in a better form.
+- Happened: he asked for sorting and narrowing and got them. Two days later a redesign removed both, because their row of marks did not fit a phone. The drawing he agreed to had no such controls; no sentence said they were going, and the page that was to have "the same bar" was built without one. He read it in one line of a long report after it was live, and found out by missing them.
+- Wrong mental model: that a fault in how a control is drawn is a reason to drop the control, and that agreeing to a drawing is agreeing to what is absent from it.
+- Rule: before a redesign is agreed, list in words everything it takes away, and mark what he asked for by name. What he asked for changes its form; it goes only on his word.

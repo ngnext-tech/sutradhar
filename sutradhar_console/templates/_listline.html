@@ -1,0 +1,3 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# what a Work or Finished row says of itself in a sorted or narrowed list, where no heading says its area (1.1.2) #}
+<p class="chips inflat">{% if r.mk.urgent %}<span class="chip hot">Urgent</span>{% endif %}{% if r.lane %}<span class="chip lane">{{ r.lane }}</span>{% endif %}{% if r.mk.due_words and not r.result %}<span class="chip{{ ' hot' if r.mk.late else (' warm' if r.mk.soon) }}">{{ r.mk.due_words }}</span>{% endif %}<span class="chip plain">created {{ r.mk.created_words }}</span><span class="chip plain tid">{{ r.id }}</span></p>

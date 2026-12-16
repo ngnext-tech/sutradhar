@@ -140,9 +140,9 @@ def test_sending_needs_words_and_a_close_needs_one_tap(live, page):
     assert not row.get_by_role("button", name="Already done, close it").is_visible()       # a row that was answered offers nothing more
 
 
-def test_the_find_box_shows_the_one_row_and_opens_its_group(live, page):
-    """The marks and the sort are gone (0.9.99); the find box is how one item is reached among many. It takes a word
-    or a ticket's number, opens the group the row is in, and hides the groups that hold no match."""
+def test_the_find_box_shows_the_one_row_whatever_group_it_is_in(live, page):
+    """The find box is how one item is reached among many. It takes a word or a ticket's number, and shows the rows
+    that match in one list, whatever group they stand in (1.1.2)."""
     budget = page.locator('details.wrow[data-ticket="T-8003"]')
     other = page.locator('details.wrow[data-ticket="T-8002"]')
     page.fill("#filter", "budget")
@@ -320,3 +320,108 @@ def test_finished_work_is_found_and_opened_on_a_phone(live, page, tmp_path, monk
     page.goto(base + "/settings")
     page.locator("a.vline").click()
     page.wait_for_url("**/versions")
+
+
+def order_of(pg):
+    """The tickets in sight, top to bottom, as the page draws them."""
+    return pg.evaluate("""() => Array.from(document.querySelectorAll('#wlist details.wrow, #wlist div.card.wk'))
+        .filter(r => r.offsetParent && !r.hidden).sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
+        .map(r => r.dataset.ticket)""")
+
+
+def test_every_list_is_sorted_both_ways_and_narrowed(live, page):
+    """16 Dec 2026: the owner asked where sorting and filtering had gone. 0.9.99 took them out with a row of marks
+    that did not fit a phone. Each of the three lists has them again, in one menu: by the day a ticket was created,
+    its last change, its due date, urgency and number, each way; and to one kind, area or agent."""
+    base, console = live
+    made = (("T-8101", "web", "waiting-owner", "", "", 9, 1), ("T-8102", "money", "waiting-owner", "2030-02-01", "", 3, 5),
+            ("T-8103", "web", "waiting-owner", "2030-01-01", "urgent", 6, 3), ("T-8111", "ops", "open", "", "", 8, 7),
+            ("T-8112", "web", "open", "", "", 2, 1), ("T-8113", "ops", "open", "", "urgent", 4, 2),
+            ("T-8121", "web", "done", "", "", 7, 1), ("T-8122", "ops", "done", "", "", 5, 4), ("T-8123", "web", "dropped", "", "", 1, 1))
+    with console.S.pool.connection() as c:
+        for tid, lane, status, due, priority, _, _ in made:
+            store.append(c, console.S.owner, tid, "ticket.created", {"fields": {
+                **FIELDS, "id": tid, "lane": lane, "status": status, "title": f"Sorted {tid}", "due": due, "priority": priority,
+                "waiting_on": "owner" if status == "waiting-owner" else "", "evidence": ["seen"] if status in ("done", "dropped") else []}})
+        store.append(c, signing.load_writer("helper"), "T-8112", "ticket.note", {"text": "On it."})
+        store.append(c, console.S.console, "T-8199", "ticket.imported", {"fields": {
+            **FIELDS, "id": "T-8199", "title": "Sorted, brought in", "lane": "web", "asked": "2020-05-01"}, "file": {"name": "old.md", "text": ""}})
+    for tid, *_, created, moved in made:
+        store.admin_psql(f"update sutradhar.tickets set created_at = now() - interval '{created} days', "
+                         f"updated_at = now() - interval '{moved} days' where id = '{tid}'", os.environ["NG_NEXT_SUTRADHAR_DB"])
+    mine = lambda: [t for t in order_of(page) if t.startswith("T-81")]                            # noqa: E731
+
+    def sort(by):
+        page.select_option("#lsort", by)
+
+    def way(name):
+        page.locator("#ldir button", has_text=name).click()
+
+    page.goto(base + "/waiting")
+    assert page.locator("#lflat").is_hidden() and page.locator("#wshown").is_hidden() and not page.locator(".lpanel").is_visible()
+    groups = page.evaluate("Array.from(document.querySelectorAll('#wlist details.lane')).map(d => [d.className, d.open, d.querySelectorAll('.wrow').length])")
+    page.get_by_text("Sort and filter").click()
+    assert page.locator(".lpanel").is_visible() and page.locator("#ldir").is_hidden() and no_sideways_scroll(page)
+    sort("created")
+    assert mine() == ["T-8102", "T-8103", "T-8101", "T-8199"]             # newest first; one brought in is as old as its ask
+    assert "Sorted by created, newest first." in page.inner_text("#wshown") and no_sideways_scroll(page)
+    way("Oldest first")
+    assert mine() == ["T-8199", "T-8101", "T-8103", "T-8102"]
+    sort("moved")
+    assert mine()[:1] == ["T-8199"] and mine()[1:] == ["T-8101", "T-8103", "T-8102"]
+    sort("due")
+    assert order_of(page)[:2] == ["T-8103", "T-8102"]
+    way("Latest first")
+    assert order_of(page)[:2] == ["T-8102", "T-8103"]                                    # no due date: last both ways
+    sort("urgent")
+    assert order_of(page)[0] == "T-8103"
+    way("Least urgent first")
+    assert order_of(page)[-1] == "T-8103"
+    sort("num")
+    assert mine() == ["T-8101", "T-8102", "T-8103", "T-8199"]
+    way("Highest first")
+    assert mine() == ["T-8199", "T-8103", "T-8102", "T-8101"]
+    page.select_option("#lshow", "lane:money")
+    assert mine() == ["T-8102"] and "Money. Sorted by ticket number, highest first." in page.inner_text("#wshown")
+    # the sort stays on this device; a narrowing does not, so nothing that waits on him is hidden at the next visit
+    page.reload()
+    assert mine() == ["T-8199", "T-8103", "T-8102", "T-8101"] and page.input_value("#lshow") == "all"
+    page.get_by_role("button", name="Reset").click()
+    assert page.locator("#lflat").is_hidden() and page.locator("#wshown").is_hidden()
+    assert groups == page.evaluate("Array.from(document.querySelectorAll('#wlist details.lane')).map(d => [d.className, d.open, d.querySelectorAll('.wrow').length])")
+    page.goto(base + "/work")
+    line = page.locator('.card.wk[data-ticket="T-8111"] .inflat')
+    assert line.count() == 1 and not line.is_visible()                  # under its area's heading a row does not repeat it
+    page.get_by_text("Sort and filter").click()
+    sort("created")
+    assert line.is_visible() and "created 8 days ago" in line.inner_text()
+    assert mine() == ["T-8112", "T-8113", "T-8111"]
+    way("Oldest first")
+    assert mine() == ["T-8111", "T-8113", "T-8112"] and no_sideways_scroll(page)
+    page.select_option("#lshow", "stuck")
+    assert mine() == ["T-8111"]
+    page.select_option("#lshow", "agent:helper")
+    assert mine() == ["T-8112"]
+    page.keyboard.press("Escape")
+    assert not page.locator(".lpanel").is_visible()
+    # a row closed while the list is sorted takes its count from the area it belongs to
+    web = "Array.from(document.querySelectorAll('#wlist details.lane')).filter(d => d.querySelector('h2').textContent === 'Web').map(d => d.querySelector('.lcount').textContent)[0]"
+    before = int(page.evaluate(web))
+    page.locator('.card.wk[data-ticket="T-8112"]').get_by_role("button", name="Already done, close it").click()
+    page.wait_for_function("() => document.querySelector('.card.wk[data-ticket=\"T-8112\"] .result').innerText.includes('Closed as done')")
+    assert int(page.evaluate(web)) == before - 1 and "Showing 0 of" in page.inner_text("#wshown")
+    page.get_by_role("button", name="Reset").click()
+    page.goto(base + "/finished")
+    page.get_by_text("Sort and filter").click()
+    assert page.locator('#lsort option[value="due"]').count() == 0
+    sort("created")
+    assert [t for t in mine() if t in ("T-8121", "T-8122")] == ["T-8122", "T-8121"]
+    sort("moved")
+    assert [t for t in mine() if t in ("T-8121", "T-8122")] == ["T-8121", "T-8122"] and no_sideways_scroll(page)
+    page.keyboard.press("Escape")
+    page.fill("#filter", "8123")                                                        # folded, and found where it stands
+    assert mine() == ["T-8123"] and page.locator("details.lane.keep").get_attribute("open") is not None
+    page.fill("#filter", "no such words here")
+    page.locator("#wnone").wait_for(state="visible")
+    page.get_by_role("button", name="Reset").click()
+    assert page.locator("details.lane.keep").get_attribute("open") is None

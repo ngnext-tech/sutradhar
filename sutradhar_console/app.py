@@ -850,6 +850,33 @@ def welcome(request: Request, _: str = Depends(owner)):
                 advised=sum(1 for s in steps if not s["need"] and not s["done"]))
 
 
+def list_marks(c: psycopg.Connection, rows: list[dict]) -> None:
+    """Gives each row of a list of tickets what the page sorts and narrows by (`mk`; 1.1.2): when the ticket was
+    created and last moved, its day, whether it is urgent, its number and its agent (who put it in the owner's hands,
+    else the agent that touched it last). A ticket brought in from an older system is as old as the day its ask names,
+    not as the day it was brought in, when every one of them was written to the ledger in one minute."""
+    agents, zone = list(profiles.all_profiles()), routines.zone()
+    today = dt.datetime.now(zone).date()
+    held = {x["id"]: x for x in c.execute(
+        "select t.id, t.created_at, t.updated_at, t.priority, t.fields->>'asked' as asked, t.fields->>'due' as due, "
+        "exists (select 1 from events e where e.ticket_id = t.id and e.kind = 'ticket.imported') as brought_in, "
+        "(select e.writer from events e where e.ticket_id = t.id and e.writer = any(%s) order by e.seq desc limit 1) as agent "
+        "from tickets t where t.id = any(%s)", (agents, [r["id"] for r in rows])).fetchall()}
+    for r in rows:
+        x = held[r["id"]]
+        made, asked, due = x["created_at"].astimezone(zone), day_of(x["asked"]), day_of(x["due"])
+        created = made.strftime("%Y-%m-%dT%H:%M:%S")
+        if x["brought_in"] and asked and asked < made.date():
+            created = asked.isoformat()
+        words, late, soon = due_words(due, today)
+        num = re.sub(r"\D", "", str(r["id"]))
+        r["mk"] = {"created": created, "created_words": ago_words(dt.date.fromisoformat(created[:10]), today),
+                   "moved": x["updated_at"].astimezone(zone).strftime("%Y-%m-%dT%H:%M:%S"),
+                   "due": due.isoformat() if due else "", "due_words": words, "late": late, "soon": soon,
+                   "urgent": x["priority"] == "urgent", "num": int(num) if num else 0,
+                   "agent": str(r.get("asker") or x["agent"] or "").lower()}
+
+
 @app.get("/waiting", response_class=HTMLResponse)
 def waiting(request: Request, _: str = Depends(owner)):
     with S.pool.connection() as c:
@@ -866,6 +893,7 @@ def waiting(request: Request, _: str = Depends(owner)):
             r["asker"] = r["asker"].capitalize() if r.get("asker") in agents else ""
         today = dt.datetime.now(routines.zone()).date()
         rows = [waiting_row(dict(r), today) for r in rows]
+        list_marks(c, rows)
         # An agent's proposed outcome for a ticket, shown by outcome so he can approve a whole group (0.9.88)
         proposed: dict[str, list] = {}
         for r in rows:
@@ -2292,6 +2320,7 @@ def work(request: Request, _: str = Depends(owner)):
             "jsonb_build_object('id', t.id))))) as worked "
             "from tickets t where t.status in ('open', 'waiting-outside') order by t.updated_at",
             {"kinds": list(WORK_KINDS)}).fetchall()
+        list_marks(c, rows)
     now = dt.datetime.now(dt.timezone.utc)
     today = dt.datetime.now(routines.zone()).date()
     agents = set(profiles.all_profiles())
@@ -2341,6 +2370,7 @@ def finished(request: Request, _: str = Depends(owner)):
                            "kind in ('ticket.note', 'ticket.changed') order by seq",
                            ([r["id"] for r in rows if r["status"] == "done"],)):
             said.setdefault(e["ticket_id"], []).append(e)
+        list_marks(c, rows)
         work_n = c.execute("select count(*) as n from tickets where status in ('open', 'waiting-outside')").fetchone()["n"]
     tool = str(settings.get("tool_area") or "").strip().lower()
     areas: dict[str, list] = {}

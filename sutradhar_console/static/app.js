@@ -544,7 +544,7 @@
         card.classList.add("gone");
         out.hidden = false; out.classList.remove("bad");
         out.textContent = close ? "Closed as done. It is under Finished." : words.start;
-        var lane = card.closest("details");
+        var lane = card.group || card.closest("details");      // in a sorted list the row stands outside its area (1.1.2)
         var count = function (el, by) {
           if (!el) { return; }
           el.textContent = Math.max(0, parseInt(el.textContent, 10) + by);
@@ -559,6 +559,7 @@
           if (!wasStuck) { count(document.getElementById("wmoving"), -1); }
         }
         else { count(document.getElementById("wmoving"), 1); }
+        document.dispatchEvent(new Event("waiting-changed"));
       }).catch(function (e) {
         out.hidden = false; out.classList.add("bad"); out.textContent = e.message;
         buttons.forEach(function (x) { x.disabled = false; });
@@ -566,34 +567,52 @@
     });
   });
 
-  // Filter on the waiting page.
-  // The waiting list: find by a word or a ticket's number, narrow to one kind, sort.
+  // Every list of tickets (For you, Work, Finished; the standby's list, with its find box alone): find by a word or a
+  // ticket's number, sort either way, narrow to one kind (1.1.2). With nothing chosen the page stands in its groups.
+  // With a sort, a find or a narrowing the rows stand in one list (#lflat), and go back to their places after it.
   var filter = document.getElementById("filter"), wlist = document.getElementById("wlist");
   if (filter) {
-    var chips = Array.prototype.slice.call(document.querySelectorAll(".wchip")), wsort = document.getElementById("wsort"), shown = document.getElementById("wshown");
+    var shown = document.getElementById("wshown"), lflat = document.getElementById("lflat"), lmenu = document.getElementById("lmenu");
+    var lsort = document.getElementById("lsort"), ldir = document.getElementById("ldir"), lshow = document.getElementById("lshow");
     var wappr = document.getElementById("wapprovals"), wprop = document.getElementById("wproposed"), wnone = document.getElementById("wnone");
-    var show = "all", FAR = "9999-12-31", all = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
-    // The sort he chose is kept on this device. A mark is not: every visit begins with all of it, so nothing that
-    // waits on him (an approval he comes back to after its first press, a card a link leads to) is out of sight
-    // because of a choice made on an earlier visit.
-    try { if (wsort) { wsort.value = localStorage.getItem("wsort") || "urgent"; } } catch (e) { /* private mode */ }
-    if (wsort && !wsort.value) { wsort.value = "urgent"; }
-    var keys = {
-      urgent: function (d) { return [d.urgent === "1" ? 0 : 1, d.due || FAR, d.asked || FAR, +d.n]; },
-      "new": function (d) { return [d.asked || "", +d.n]; },                        // sorted downwards below
-      old: function (d) { return [d.asked || FAR, +d.n]; },
-      due: function (d) { return [d.due || FAR, d.urgent === "1" ? 0 : 1, +d.n]; },
-      num: function (d) { return [+d.n]; }
+    var ROW = "details.wrow, div.card.wk", all = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
+    // what a sort reads from a row, its words each way, and the way it starts with. A row with nothing to sort by
+    // (no due date) stands last whichever way the list runs.
+    var SORTS = {
+      created: { key: function (d) { return [d.created]; }, up: "Oldest first", down: "Newest first", first: "down" },
+      moved: { key: function (d) { return [d.moved]; }, up: "Oldest first", down: "Newest first", first: "down" },
+      due: { key: function (d) { return [d.due]; }, up: "Soonest first", down: "Latest first", first: "up" },
+      num: { key: function (d) { return [+d.n]; }, up: "Lowest first", down: "Highest first", first: "up" },
+      urgent: { key: function (d) { return [d.urgent === "1" ? 1 : 0, d.due ? 1 : 0, d.due ? -Date.parse(d.due) : 0]; },
+                up: "Least urgent first", down: "Most urgent first", first: "down" }
     };
+    // The sort he chose is kept on this device, for each page its own. A narrowing is not: every visit begins with all
+    // of it, so nothing that waits on him is out of sight because of a choice made on an earlier visit.
+    var show = "all", sort = "", dir = "down", kept = lmenu ? "sort:" + lmenu.dataset.page : "", marked = 0;
+    if (lsort) {
+      var was = String(recall(kept) || "").split(".");
+      if (SORTS[was[0]] && lsort.querySelector('option[value="' + was[0] + '"]')) { sort = was[0]; dir = was[1] === "up" ? "up" : "down"; }
+      lsort.value = sort;
+    }
     function cmp(a, b) { for (var i = 0; i < a.length; i++) { if (a[i] < b[i]) { return -1; } if (a[i] > b[i]) { return 1; } } return 0; }
+    function inOrder(rows) {
+      if (!sort) { return rows.slice().sort(function (a, b) { return a.placeNo - b.placeNo; }); }
+      var by = SORTS[sort], way = dir === "up" ? 1 : -1;
+      return rows.map(function (r) { var k = by.key(r.dataset); return { r: r, k: k, none: k[0] === "" || k[0] === undefined, n: +r.dataset.n }; })
+        .sort(function (a, b) { return a.none !== b.none ? (a.none ? 1 : -1) : way * (cmp(a.k, b.k) || a.n - b.n); })
+        .map(function (x) { return x.r; });
+    }
     function matches(text, q) {
       if (!q) { return true; }
       var num = /^#?t?-?0*(\d+)$/.exec(q);                 // "244", "t244", "T-0244", "#244": that ticket's number
       if (num && new RegExp("\\bt-0*" + num[1] + "\\b").test(text)) { return true; }
       return text.indexOf(q) >= 0;
     }
-    // what a mark narrows to: a ticket, with or without a proposal ("approvals" are the cards, never a ticket)
-    function fits(d, s) { return s === "all" || (s === "urgent" && d.urgent === "1") || (s === "due" && d.soon === "1") || s === "lane:" + d.lane; }
+    // what a narrowing keeps: a ticket, with or without a proposal ("approvals" are the cards, never a ticket)
+    function fits(d, s) {
+      return s === "all" || (s === "urgent" && d.urgent === "1") || (s === "due" && d.soon === "1") || (s === "stuck" && d.stuck === "1")
+        || s === "lane:" + d.lane || (!!d.agent && s === "agent:" + d.agent);
+    }
     var wurgent = document.getElementById("wurgent"), wleft = document.getElementById("left");
     // a group of proposals says how many of it stand in sight and ticked: that many are approved with it
     function groupCounts() {
@@ -606,24 +625,60 @@
       });
     }
     if (wprop) { wprop.addEventListener("change", groupCounts); }
+    // one list, or every row back where the page had it. A group marked "keep" (put off, closed as not needed) is
+    // never mixed into the list: its rows are found, narrowed and sorted where they stand.
+    function place(rows, flat) {
+      if (!lflat) { return; }
+      rows.forEach(function (r) {
+        if (r.place) { return; }
+        r.place = document.createComment(""); r.placeNo = marked++; r.group = r.closest("details.lane, section.area");
+        r.parentNode.insertBefore(r.place, r);
+      });
+      if (flat || sort) {
+        inOrder(rows).forEach(function (r) {
+          var keep = r.group && r.group.classList.contains("keep");
+          if (keep && sort) { r.group.append(r); } else if (keep) { r.place.parentNode.insertBefore(r, r.place.nextSibling); } else { lflat.append(r); }
+        });
+      } else {
+        rows.forEach(function (r) { r.place.parentNode.insertBefore(r, r.place.nextSibling); });
+      }
+      lflat.hidden = !(flat || sort);
+    }
+    function option(value, text, n, into) {
+      if (!n && value !== "all" && value !== show) { return; }
+      var o = document.createElement("option"); o.value = value; o.textContent = text + " (" + n + ")"; into.append(o);
+    }
+    // what can be shown is read from the rows as they stand now, each with its count: a ticket answered a moment ago
+    // is no longer counted, and what nothing would match is not offered
+    function choices(items, cards) {
+      if (!lshow) { return; }
+      var n = function (s) { return items.filter(function (r) { return fits(r.dataset, s); }).length; };
+      lshow.textContent = "";
+      option("all", "Everything", items.length + cards.length, lshow);
+      [["urgent", "Urgent"], ["due", "Due soon"], ["approvals", "Approvals"], ["stuck", "Stuck"]].forEach(function (x) {
+        option(x[0], x[1], x[0] === "approvals" ? cards.length : n(x[0]), lshow);
+      });
+      [["lane", "Area"], ["agent", "Agent"]].forEach(function (x) {
+        var names = {}; items.forEach(function (r) { if (r.dataset[x[0]]) { names[r.dataset[x[0]]] = 1; } });
+        if (show.indexOf(x[0] + ":") === 0 && show.length > x[0].length + 1) { names[show.slice(x[0].length + 1)] = 1; }
+        var g = document.createElement("optgroup"); g.label = x[1];
+        Object.keys(names).sort().forEach(function (k) { option(x[0] + ":" + k, k.charAt(0).toUpperCase() + k.slice(1), n(x[0] + ":" + k), g); });
+        if (g.children.length) { lshow.append(g); }
+      });
+      lshow.value = show;
+    }
     function wapply(ev) {
       var answered = !!(ev && ev.type === "waiting-changed");       // he answered a row a moment ago: nothing moves under him
-      // every row of the page: the standby console draws the same rows under a heading per lane, with no bar
-      var q = filter.value.trim().toLowerCase(), rows = all("details.wrow"), narrowed = !!q || show !== "all";
+      var q = filter.value.trim().toLowerCase(), rows = all(ROW), narrowed = !!q || show !== "all";
       var cards = wappr ? all(".card", wappr) : [], props = wprop ? all(".card.proposal", wprop) : [];
+      if (!answered) { place(rows, narrowed); }
       // a row he put off (under Later) is not one of those that wait: it is not in the count until its day (1.0.1)
       var live = rows.filter(function (r) { return !r.classList.contains("gone") && !r.closest("details.lane.later"); }), seen = 0;
       rows.forEach(function (r) {
         // one just answered stays where it was, with what became of it, until he narrows or sorts the list
         var gone = r.classList.contains("gone"), ok = gone ? (answered ? !r.hidden : !narrowed) : matches(r.dataset.text || "", q) && fits(r.dataset, show);
-        r.hidden = !ok; if (ok && !gone) { seen++; }
+        r.hidden = !ok; if (ok && live.indexOf(r) >= 0) { seen++; }
       });
-      if (wlist && wsort && !answered) {
-        var k = keys[wsort.value] || keys.urgent, down = wsort.value === "new";
-        rows.filter(function (r) { return r.parentNode === wlist; }).map(function (r) { return { r: r, k: k(r.dataset) }; })
-          .sort(function (a, b) { return down ? cmp(b.k, a.k) : cmp(a.k, b.k); })
-          .forEach(function (x) { wlist.append(x.r); });
-      }
       var aseen = 0, pseen = 0;
       cards.forEach(function (c) {
         var ok = (show === "all" || show === "approvals") && matches(c.dataset.text || "", q); c.hidden = !ok; if (ok) { aseen++; }
@@ -636,36 +691,57 @@
       if (wappr) { wappr.hidden = !aseen; }
       if (wprop) { wprop.hidden = !pseen; }
       if (wlist) { wlist.hidden = !rows.some(function (r) { return !r.hidden; }); }
-      all("details.lane").forEach(function (d) {
+      all("details.lane, section.area").forEach(function (d) {
         if (d.classList.contains("answered")) { return; }
-        var any = d.querySelector("details.wrow:not([hidden]), .card.proposal:not([hidden])");
-        d.hidden = !any; if (q && any) { d.open = true; }
+        var any = d.querySelector("details.wrow:not([hidden]), div.card.wk:not([hidden]), .card.proposal:not([hidden])");
+        d.hidden = !any;
+        // a group opened to show what was found is folded again after it, unless a row in it stands open
+        if (narrowed && any && !d.open) { d.open = true; d.dataset.opened = "1"; }
+        else if (!narrowed && d.dataset.opened) { delete d.dataset.opened; if (!d.querySelector("details.wrow[open]")) { d.open = false; } }
       });
-      var total = live.length + cards.length + props.length;
-      if (shown) { shown.hidden = !narrowed; shown.textContent = "Showing " + (seen + aseen + pseen) + " of " + total; }
-      if (wnone) { wnone.hidden = !narrowed || seen + aseen + pseen > 0 || rows.some(function (r) { return !r.hidden; }); }
+      var total = live.length + cards.length + props.length, inSight = seen + aseen + pseen;
+      if (shown) {
+        shown.hidden = !narrowed && !sort;
+        var said = document.getElementById("wsaid"), what = lshow && show !== "all" ? lshow.options[lshow.selectedIndex] : null;
+        var name = !narrowed || show === "all" || !what ? "" : what.textContent.replace(/ \(\d+\)$/, "");
+        var by = sort ? lsort.options[lsort.selectedIndex].textContent + ", " + SORTS[sort][dir].toLowerCase() : "";
+        said.textContent = (narrowed ? "Showing " + inSight + " of " + total + (name ? ": " + name : "") + "." : "") + (by ? (narrowed ? " " : "") + "Sorted by " + by.charAt(0).toLowerCase() + by.slice(1) + "." : "");
+      }
+      if (lmenu) { lmenu.classList.toggle("on", !!sort || show !== "all"); }
+      if (ldir) {
+        ldir.hidden = !sort;
+        all("button", ldir).forEach(function (b) {
+          b.querySelector("span").textContent = sort ? SORTS[sort][b.dataset.dir] : "";
+          b.setAttribute("aria-pressed", b.dataset.dir === dir ? "true" : "false");
+        });
+      }
+      if (wnone) { wnone.hidden = !narrowed || inSight > 0 || rows.some(function (r) { return !r.hidden; }); }
       groupCounts();
-      // the heading counts as the marks do; on the standby, each lane's heading too
-      var urgentNow = live.concat(props).filter(function (r) { return r.dataset.urgent === "1"; }).length;
+      // the heading counts as the list does; on the standby, each lane's heading too
+      var items = live.concat(props), urgentNow = items.filter(function (r) { return r.dataset.urgent === "1"; }).length;
       if (wurgent) { wurgent.textContent = urgentNow ? ", " + urgentNow + " urgent" : ""; }
       if (wleft && wlist) { wleft.textContent = total; }
       all("details.lane").forEach(function (d) {
-        var b = d.querySelector(".lcount"); if (b) { b.textContent = all("details.wrow:not(.gone)", d).length; }
+        var b = d.querySelector(".lcount"); if (!b || d.hidden) { return; }
+        if (d.querySelector("details.wrow")) { b.textContent = all("details.wrow:not(.gone)", d).length; }
+        else if (d.classList.contains("keep")) { b.textContent = all("div.card.wk:not([hidden])", d).length; }
       });
-      // each mark counts what it would show now: a ticket answered a moment ago is no longer counted
-      chips.forEach(function (c) {
-        var s = c.dataset.show, on = s === show, b = c.querySelector("b");
-        var n = s === "approvals" ? cards.length : live.concat(props).filter(function (r) { return fits(r.dataset, s); }).length + (s === "all" ? cards.length : 0);
-        if (b) { b.textContent = n; }
-        c.classList.toggle("on", on); c.setAttribute("aria-pressed", on ? "true" : "false");
-      });
+      choices(items, cards);
     }
     filter.addEventListener("input", wapply);
     document.addEventListener("waiting-changed", wapply);
-    chips.forEach(function (c) { c.addEventListener("click", function () { show = c.dataset.show; wapply(); }); });
-    if (wsort) { wsort.addEventListener("change", function () { remember("wsort", wsort.value); wapply(); }); }
+    var keepSort = function () { remember(kept, sort ? sort + "." + dir : ""); wapply(); };
+    var clear = function () { filter.value = ""; show = "all"; };
+    if (lmenu) {
+      lsort.addEventListener("change", function () { sort = lsort.value; if (sort) { dir = SORTS[sort].first; } keepSort(); });
+      ldir.addEventListener("click", function (ev) { var b = ev.target.closest("button"); if (b) { dir = b.dataset.dir; keepSort(); } });
+      lshow.addEventListener("change", function () { show = lshow.value; wapply(); });
+      document.getElementById("lreset").addEventListener("click", function () { clear(); sort = lsort.value = ""; keepSort(); });
+      document.addEventListener("click", function (ev) { if (lmenu.open && !lmenu.contains(ev.target)) { lmenu.open = false; } });
+      lmenu.addEventListener("keydown", function (ev) { if (ev.key === "Escape" && lmenu.open) { lmenu.open = false; lmenu.querySelector("summary").focus(); } });
+    }
     var wclear = document.getElementById("wclear");
-    if (wclear) { wclear.addEventListener("click", function () { filter.value = ""; show = "all"; wapply(); }); }
+    if (wclear) { wclear.addEventListener("click", function () { clear(); wapply(); }); }
     wapply();
     // A row opened is a row to answer: the cursor goes to its box (where there is a keyboard; a phone's would cover the row).
     if (wlist) {

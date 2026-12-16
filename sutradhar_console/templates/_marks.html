@@ -1,0 +1,1 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later #} data-ticket="{{ r.id }}" data-lane="{{ r.lane or "" }}" data-agent="{{ r.mk.agent }}" data-created="{{ r.mk.created }}" data-moved="{{ r.mk.moved }}" data-due="{{ r.mk.due }}" data-soon="{{ 1 if r.mk.soon else 0 }}" data-urgent="{{ 1 if r.mk.urgent else 0 }}" data-n="{{ r.mk.num }}"

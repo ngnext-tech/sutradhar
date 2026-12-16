@@ -11262,9 +11262,9 @@ def test_later_takes_a_waiting_ticket_off_the_list_for_some_days_and_it_comes_ba
     assert r.status_code == 200 and r.json()["status"] == "waiting-owner"
     page = client.get("/waiting").text
     assert count() == before - 1
-    later = page[page.index('<details class="lane later">'):]
+    later = page[page.index('<details class="lane later keep">'):]
     assert 'data-ticket="T-7751"' in later and "back on" in later and 'value="back"' in later
-    assert 'data-ticket="T-7751"' not in page[:page.index('<details class="lane later">')]
+    assert 'data-ticket="T-7751"' not in page[:page.index('<details class="lane later keep">')]
     assert 'value="back"' in client.get("/ticket/T-7751").text
     # its day has come: it is on the list again with nothing done. (The day is the console's own, the one clock Later
     # is read by; written here from the database's clock, this test failed in the hours when the two name different days.)
