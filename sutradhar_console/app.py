@@ -4802,9 +4802,12 @@ def version_before(head: str) -> str:
 def ask_him_of_review(c: psycopg.Connection, tid: str, r: dict, why: str) -> None:
     """The one case that reaches him: the ticket is put in his hands with what is wrong in plain words and the choices
     as buttons. `why`: what the agents tried, as a sentence."""
-    t = c.execute("select title, status, fields->>'next_step' as step from tickets where id = %s", (tid,)).fetchone()
+    t = c.execute("select title, status, fields->>'next_step' as step, fields->>'step_before' as kept from tickets where id = %s", (tid,)).fetchone()
     if not t or t["status"] != "open":
         return
+    # a card shown again after he chose to go back: the step now is the sentence his answer left, not the ticket's own,
+    # and the one kept with the card before it stands (1.1.0)
+    step = t["kept"] if t["kept"] and str(t["step"] or "").startswith(decisions.ANSWER_STEP) else t["step"]
     must = review.judge(r["findings"] or "")["must"]
     turned = console_reason(r.get("why"))
     listed = "\n".join(f"{i}. {review.first_sentence(f['text'])}" for i, f in enumerate(must[:6], 1)) or (
@@ -4814,7 +4817,7 @@ def ask_him_of_review(c: psycopg.Connection, tid: str, r: dict, why: str) -> Non
     picks = [FIX, FIX_OTHER, ACCEPT] + ([GO_BACK] if version_before(r["head"]) else [])
     store.append(c, S.console, tid, "ticket.changed", {"set": {
         "status": "waiting-owner", "waiting_on": "owner", "choices": picks, "fix_card": str(r["id"]),
-        "step_before": t["step"] or "",         # the card takes the place of the ticket's next step; his choice puts it back
+        "step_before": step or "",         # the card takes the place of the ticket's next step; his choice puts it back
         "next_step": f"A review found what must be fixed, and {why.rstrip('.')}.\n\n{listed}\n\n"
                      + ("It is already running." if live else "It is not released yet.")
                      + f" “{ACCEPT}” keeps these on a ticket and " + ("closes this one." if live else "lets the work go on.")},
@@ -4916,19 +4919,20 @@ def left_by_him(c: psycopg.Connection, tid: str, head: str) -> bool:
 
 
 def review_card_stands(c: psycopg.Connection, tid: str, fields: dict) -> bool:
-    """The ticket waits on him with the card of its last review, which the console itself put there."""
+    """The ticket waits on him with the card of its last review, which the console itself put there: the newest change
+    of the card, its choices or the ticket's status is the console's own. An older card of the console's proves nothing
+    (1.1.0: an agent could put back the fields of a card that had been answered, and his tap on it would have counted)."""
     card = str(fields.get("fix_card") or "")
-    return bool(card) and bool(c.execute("select 1 from events where ticket_id = %s and writer = %s and payload->'set'->>'fix_card' = %s limit 1",
-                                         (tid, S.console.name, card)).fetchone())
+    e = c.execute("select writer, payload->'set'->>'fix_card' as card from events where ticket_id = %s "
+                  "and payload->'set' ?| array['fix_card', 'choices', 'status'] order by seq desc limit 1", (tid,)).fetchone()
+    return bool(card) and bool(e) and e["writer"] == S.console.name and e["card"] == card
 
 
 def review_choice(c: psycopg.Connection, tid: str, choice: str, words: str, sub: str, seen: int | None) -> dict:
     """His tap on the card of a review (ask_him_of_review). {seq, said}."""
     t = c.execute("select fields from tickets where id = %s", (tid,)).fetchone()
     r = last_review(c, tid)
-    if not r or str(r["id"]) != str(t["fields"].get("fix_card") or "") or not c.execute(
-            "select 1 from events where ticket_id = %s and writer = %s and payload->'set'->>'fix_card' = %s limit 1",
-            (tid, S.console.name, str(r["id"]))).fetchone():
+    if not r or str(r["id"]) != str(t["fields"].get("fix_card") or "") or not review_card_stands(c, tid, t["fields"]):
         raise HTTPException(409, f"Another review of {tid} has ended since. Reload the page.")
     text = choice + ("\n\n" + words if words else "")
     now = dt.datetime.now(dt.timezone.utc).isoformat()

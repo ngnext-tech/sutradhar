@@ -4054,6 +4054,11 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
     # the agent that switches cannot, and says so while its run is going: he gets the choices again when it has ended,
     # and Fix it then does start a fix (1.0.11)
     tid, asked = ticket("The photo box, not undone")
+    first_step = now(tid)["fields"]["next_step"]
+
+    def console_last(t):
+        with console.S.pool.connection() as c:
+            return console.last_review(c, t)
     verdict(tid, say.format("fix first"), asked)
     signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "I do not see how to settle this"})
     api.call("POST", f"/api/jobs/{asked}/finish", {"state": "done", "result": {"chars": 1}})
@@ -4067,6 +4072,17 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
     assert t["status"] == "waiting-owner" and "database change stands in the way" in t["fields"]["next_step"] and console.FIX in t["fields"]["choices"]
     seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
     assert tap(tid, console.FIX, seen).status_code == 200 and queued(tid)[0]["payload"]["fix"] == 1
+    assert now(tid)["fields"]["next_step"] == first_step        # the ticket's own step, not the sentence of his first answer (1.1.0)
+    # an agent puts the answered card back by its fields: it is not the console's card, and a tap on it counts for nothing (1.1.0)
+    card = str(console_last(tid)["id"])
+    store_set = {"status": "waiting-owner", "waiting_on": "owner", "choices": [console.ACCEPT], "fix_card": card}
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where ticket_id = %s and state = 'queued'", (tid,))
+        store.append(c, remote["helper"], tid, "ticket.changed", {"set": store_set, "note": "back"})
+        assert not console.review_card_stands(c, tid, now(tid)["fields"])
+    seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
+    tap(tid, console.ACCEPT, seen)
+    assert now(tid)["status"] != "done" and not now(tid)["fields"].get("fix_accepted")
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where ticket_id = %s and state = 'queued'", (tid,))
 

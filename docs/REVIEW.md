@@ -99,7 +99,7 @@ A verdict used to lie on the ticket until someone read it. The owner closed fini
 - **Accept it as it is:** the findings go to the ticket of what can wait. A release that runs is closed; any other goes on. His acceptance clears the closing gate for that one commit, and is read from his own signed event: a field an agent sets proves nothing. It makes the commit no base for later reviews.
 - **Go back to the previous version,** only for a commit this console runs: the agents switch back with the release's own scripts, and each switch asks him as any switch does. Nobody is sent to fix the commit he left, unless he chooses so later; a review of a later commit counts again. An agent that cannot switch back says so with `sut stuck`, and he gets the choices again when its run has ended (1.0.11).
 
-The card takes the place of the ticket's next step while it waits; any choice but going back puts the step back, and it is what a later ship starts (1.0.10). The card stays on his list until he answers it, also when the release it is about runs everywhere (1.0.11). Anything typed with a choice goes along with it. A choice from a page that is out of date is refused.
+The card takes the place of the ticket's next step while it waits; any choice but going back puts the step back, and it is what a later ship starts (1.0.10). The card stays on his list until he answers it, also when the release it is about runs everywhere (1.0.11). Only a card the console itself put there last counts: one put back by its fields is not shown as a choice of his (1.1.0). Anything typed with a choice goes along with it. A choice from a page that is out of date is refused.
 
 ## Choosing it in Settings
 

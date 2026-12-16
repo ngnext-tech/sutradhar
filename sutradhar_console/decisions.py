@@ -9,6 +9,7 @@ import datetime as dt
 
 
 # What the record holds when he closes a ticket with a tap and no words of his own.
+ANSWER_STEP = "Act on the owner's answer of "      # how the step an answer leaves begins
 CLOSING_WORDS = {"done": "Closed as done, with no words added.", "drop": "Closed as not needed, with no words added."}
 # What the record holds when he starts a ticket his agents hold with a tap and no words of his own (1.0.2).
 START_WORDS = "Start it now: tapped, with no words added."
@@ -51,7 +52,7 @@ def owner_change(fields: dict, action: str, text: str, today: str | None = None,
         return "ticket.note", {"text": text}
     if action == "answer":
         change = {"status": "open", "waiting_on": "",
-                  "next_step": f"Act on the owner's answer of {today}; it is in the log."}
+                  "next_step": f"{ANSWER_STEP}{today}; it is in the log."}
         if fields.get("choices"):
             change["choices"] = ""          # the fixed answers were for the question he has now answered (1.0.1)
         if fields.get("later_until"):
