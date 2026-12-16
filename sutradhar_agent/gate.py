@@ -1717,6 +1717,47 @@ def refused(tool: str, tool_input) -> str | None:
     return None
 
 
+SCRIPTS_MOST = 24_000        # characters of script text sent with a stopped command; more than this is said, not sent in part
+
+
+def scripts_of(tool: str, tool_input: dict) -> tuple[list[dict], bool]:
+    """(the script files a stopped command runs, each with its text, whether some of it is missing). Read after
+    `classify`, which leaves the folders and the variables of the command set. A script that cannot be read here (it
+    is on another machine, or not written yet) is not among them, and nothing says it is missing: whoever is shown the
+    command sees that it runs one."""
+    cmd = tool_input.get("command") if isinstance(tool_input, dict) else None
+    cmd = " ".join(str(c) for c in cmd) if isinstance(cmd, list) else cmd
+    if not isinstance(cmd, str) or tool.lower().startswith("mcp__") or tool.lower() == "apply_patch":
+        return [], False
+    read: list = []
+    _READ.set(read)
+    _RAN.set([])
+    _OPEN.set(True)
+    try:
+        _texts(cmd, posix=tool.lower() == "bash" or (os.name != "nt" and tool.lower() != "powershell"))
+    finally:
+        _READ.set(None)
+        _RAN.set(None)
+        _OPEN.set(False)
+    if sum(len(text) for _, text in read) > SCRIPTS_MOST or any(len(text.encode("utf-8", "replace")) >= SCRIPT_MAX for _, text in read):
+        return [{"path": word[:300], "text": "", "sha": hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()} for word, text in read][:40], True
+    return [{"path": word[:300], "text": text} for word, text in read], False
+
+
+def request_of(tool: str, tool_input: dict, cwd: str = "") -> dict | None:
+    """What the console is told of a call the check stops, or None for one it lets run. The hook sends this when the
+    call is made; `sut allow` sends the same of a step that is still to come, so that the two are known as one."""
+    if isinstance(tool_input, dict) and cwd:
+        tool_input = {**tool_input, "_cwd": cwd}
+    hit = classify(tool, tool_input)
+    if not hit:
+        return None
+    typ, summary, detail = hit
+    scripts, cut = scripts_of(tool, tool_input)
+    return {"type": typ, "summary": summary, "detail": detail, "fingerprint": fingerprint(typ, detail),
+            "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", ""), "cwd": cwd, "scripts": scripts, "scripts_cut": cut}
+
+
 def fingerprint(typ: str, detail: dict) -> str:
     return hashlib.sha256((typ + "\n" + json.dumps(detail, sort_keys=True, ensure_ascii=False)).encode()).hexdigest()
 
@@ -1768,18 +1809,14 @@ def check() -> int:
         trace(call.get("tool_name", ""), "refused", "stopped")
         print(why, file=sys.stderr)
         return 2
-    if isinstance(tool_input, dict) and call.get("cwd"):
-        tool_input = {**tool_input, "_cwd": call["cwd"]}
-    hit = classify(call.get("tool_name", ""), tool_input)
-    if not hit:
+    asked = request_of(call.get("tool_name", ""), tool_input, str(call.get("cwd") or ""))
+    if not asked:
         trace(call.get("tool_name", ""), "", "ran")
         return 0
-    typ, summary, detail = hit
+    typ = asked["type"]
     from .client import ApiError, Client, Offline
     try:
-        v = Client().call("POST", "/api/gate/check", {
-            "type": typ, "summary": summary, "detail": detail, "fingerprint": fingerprint(typ, detail),
-            "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", ""), "cwd": str(call.get("cwd") or "")}, timeout=15)
+        v = Client().call("POST", "/api/gate/check", asked, timeout=15)
     except Offline:
         v = offline_verdict(typ)
     except (ApiError, KeyError, RuntimeError, FileNotFoundError) as e:

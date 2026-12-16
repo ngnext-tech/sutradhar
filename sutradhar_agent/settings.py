@@ -34,6 +34,9 @@ DEFAULTS: dict = {
     # Whether a model reads a command the check stopped once more before the owner is asked (docs/GATE.md, "The second
     # look"): what only reads, mentions an act or removes the agent's own temporary things then runs, and is listed.
     "second_look": "no",                # "yes" or "no"
+    # Whether, in a step the owner approved, a command that differs from the one he saw runs without a new request when
+    # two models agree that it is one of the acts he approved, on the same target (docs/GATE.md, "One allow for a job").
+    "named_acts": "no",                 # "yes" or "no"
     # The queue. Jobs wait only for jobs they are connected to; these are the limits on the rest.
     "per_agent": 2,                 # running jobs one agent may have at once
     "parallel": 2,                  # jobs one runner works on at once
@@ -380,7 +383,7 @@ def parse(key: str, text: str):
             raise ValueError(", ".join(FILES_FROM[:-1]) + " or " + FILES_FROM[-1])
         return word
     if key in ("refuse_browser_name", "questions_answer_first", "answer_starts_work", "probe_tools", "handoff_wakes_chief",
-               "second_look"):
+               "second_look", "named_acts"):
         if word not in ("yes", "no"):
             raise ValueError("yes or no")
         return word

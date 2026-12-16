@@ -226,6 +226,7 @@ def sweep(c, now: float) -> dict:
     # A request for his word about a step of work on a ticket that has been closed since: withdrawn, so a tap on it
     # later starts nothing (the work it was part of is over).
     did["stale"] = stale_approvals(c)
+    did["told"] = tell_cards(c)
     # An ended job whose ticket could not hear of it then: tried again now.
     for j in c.execute("select id, state, result from jobs where result->>'outcome_due' = 'true' "
                        "and state in ('done', 'failed')").fetchall():
@@ -525,6 +526,9 @@ PLAIN_STATUS = {"waiting-owner": "Waiting on you", "waiting-outside": "Waiting o
                 "done": "Done", "dropped": "Dropped"}
 PLAIN_RULE = {"ask twice": "needs your yes twice", "always ask": "needs your yes each time", "never ask": "runs without asking"}
 templates.env.filters["plain_action"] = lambda t: PLAIN_ACTIONS.get(str(t), str(t).replace(".", " "))
+templates.env.filters["card_stamp"] = lambda a: (f"{a['state']}-{a['confirmations']}" + (f"-v{a['version']}" if a["version"] > 1 else "")
+                                                   + ("-working" if a.get("working") and a["state"] == "pending" else ""))
+templates.env.tests["named_kind"] = lambda k: second_look.named() and str(k) in second_look.NAMED
 templates.env.filters["plain_status"] = lambda s: PLAIN_STATUS.get(str(s), str(s))
 templates.env.filters["plain_rule"] = lambda s: PLAIN_RULE.get(str(s), str(s))
 templates.env.filters["you"] = lambda name: "You" if str(name) == "owner" else str(name)
@@ -1952,6 +1956,7 @@ def job_ended(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) -
     only once that turn is queued. (A fix-check of 0.9.89: two of the three places that end a job did it the other
     way round, put the ticket on the owner's list and then woke the chief to act on it. Three copies of one order
     is two too many.) True when the tickets heard; else the sweep tries again."""
+    tell_cards(c, jid)
     handed_back(c, jid, state, result)
     for t in c.execute("select ticket_id as id from jobs where id::text = %(j)s and ticket_id is not null union "
                        "select r.ticket_id from code_reviews r join jobs j on j.id = r.id "
@@ -2510,7 +2515,11 @@ def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
 
 
 APPROVAL_ROWS = ("select a.*, (select what from looks k where k.approval = a.id order by k.at desc limit 1) as what, case when t.rule = 'never ask' and a.action_type = 'trust.folder' then 'always ask' "
-                 "else t.rule end as treatment from approvals a cross join lateral (select coalesce("   # a folder is asked
+                 "else t.rule end as treatment, (select coalesce(jsonb_agg(jsonb_build_object('n', x.n, 'type', x.action_type, 'summary', x.summary, "
+                 "'command', x.detail->>'command', 'what', x.what, 'why', x.why, 'used', x.used_at is not null, 'dropped', x.dropped_at is not null, "
+                 "'by', x.dropped_by) order by x.n), '[]'::jsonb) from approval_acts x where x.approval = a.id) as acts, "
+                 "exists (select 1 from jobs j where j.id = a.job_id and j.state = 'claimed' and j.kind <> 'session') as working "
+                 "from approvals a cross join lateral (select coalesce("   # a folder is asked
                  "(select treatment from risk_rules r where r.action_type = a.action_type), "            # every time (0.9.88)
                  "(select treatment from risk_rules r where r.action_type = split_part(a.action_type, '.', 1)), "
                  "'always ask') as rule) t ")
@@ -2959,7 +2968,7 @@ def talk_poll(agent: str, after: str = "", t: str = "", _: str = Depends(owner))
             "pending": [{"state": j["state"], "runner": j["claimed_by"], "kind": j["kind"], "ticket": j["ticket_id"]} for j in jobs],
             # The cards of this agent's approval requests, as the page draws them: a card that
             # is new is added, one whose stamp has changed (answered here or elsewhere) is redrawn.
-            "approvals": [{"id": str(a["id"]), "stamp": f"{a['state']}-{a['confirmations']}",
+            "approvals": [{"id": str(a["id"]), "stamp": templates.env.filters["card_stamp"](a),
                            "html": card.render(a=a, back=thread_page(thread))} for a in cards],
             # The thread list of the panel and this thread's title, which change once a message is said.
             "title": here.get("title", ""),
@@ -5167,6 +5176,7 @@ SETTING_ROWS = {
                        "number", "percent"),
     "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
     "second_look": ("A model reads a stopped command once more, and only what would really change something comes to me", "choice", ("yes", "no")),
+    "named_acts": ("After my yes to a job, a changed command of it runs when two models agree it is one of the acts I approved", "choice", ("yes", "no")),
     "files_from": ("When I ask this machine for a file from a file's page, it sends one from", "choice", ("work", "home", "never")),
     "review_with": ("Who reviews a release", "choice", ("auto", "claude", "codex", "grok")),
     "review_small_lines": ("A change smaller than this gets one question, unless it is a hard change", "number", "lines"),
@@ -5187,7 +5197,7 @@ SETTING_SECTIONS = (
                         ("Which model does the work", ("model_never", "fast_when", "maker_by_need", "makers_on",
                                                        "model_catalog_every", "window_wait_at")),
                         ("Whether a tool can run now", ("probe_tools", "probe_minutes")))),
-    ("permissions", "Permissions", (("What I am asked", ("second_look",)),
+    ("permissions", "Permissions", (("What I am asked", ("second_look", "named_acts")),
                                     ("What runners may reach", ("blocked_sites", "refuse_browser_name")),
                                     ("Session transcripts", ("copy_transcripts",)),
                                     ("Files on another machine", ("files_from",)))),
@@ -6529,8 +6539,12 @@ def api_approvals(ctx=Depends(signed)):
     with S.pool.connection() as c:
         rows = c.execute("select id, action_type, requested_by, requested_at, summary from approvals "
                          "where state = 'pending' order by requested_at").fetchall()
+        steps: dict = {}
+        for x in c.execute("select approval, n, action_type, summary from approval_acts where approval = any(%s) and dropped_at is null "
+                           "order by n", ([r["id"] for r in rows],)):
+            steps.setdefault(x["approval"], []).append({"n": x["n"], "type": x["action_type"], "summary": x["summary"]})
     return {"approvals": [{"id": str(r["id"]), "type": r["action_type"], "by": r["requested_by"],
-                           "at": r["requested_at"].isoformat(), "summary": r["summary"]} for r in rows]}
+                           "at": r["requested_at"].isoformat(), "summary": r["summary"], "steps": steps.get(r["id"], [])} for r in rows]}
 
 
 @app.post("/api/approvals/{aid}/withdraw")
@@ -6540,7 +6554,18 @@ def api_withdraw(aid: uuid.UUID, ctx=Depends(signed)):
     why = " ".join(str(d.get("why", "")).split())[:300]
     if not why:
         raise HTTPException(400, "say why")
+    step = str(d.get("step") or "")
     with S.pool.connection() as c:
+        if step:            # one step of a card: the others stay, and the card he saw is no longer this one
+            if not c.execute("select 1 from approvals where id = %s and requested_by = %s and state = 'pending' for update", (aid, who)).fetchone() \
+                    or not re.fullmatch(r"[0-9]{1,4}", step) or not c.execute(
+                        "update approval_acts set dropped_at = now(), dropped_by = %s where approval = %s and n = %s and dropped_at is null",
+                        (who, aid, int(step))).rowcount:
+                raise HTTPException(404, "no waiting request of yours has that step")
+            left = c.execute("select max(needed) as needed from approval_acts where approval = %s and dropped_at is null", (aid,)).fetchone()["needed"]
+            if left:
+                c.execute("update approvals set version = version + 1, needed = %s, confirmations = 0 where id = %s", (left, aid))
+                return {"ok": True}
         n = c.execute("update approvals set state = 'withdrawn', decided_at = now(), answer = %s "
                       "where id = %s and requested_by = %s and state = 'pending'",
                       (f"withdrawn by {who}: {why}", aid, who)).rowcount
@@ -6822,6 +6847,14 @@ TREATMENTS = ("never ask", "always ask", "ask twice")
 UUID_TEXT = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 STOP = ("Do not try another way to do the same thing. Finish what you can without it, and say in your "
         "final answer that this step is waiting on the owner.")
+AHEAD = (" Everything this job is stopped on stands on one card, which he answers once. So before you end, name each further "
+         "step you already know this job needs and the check would stop, as you would run it: "
+         "sut allow --why 'what it is for' --command 'THE COMMAND' (or --file PATH, a file that holds the command). "
+         "Name only what this job needs.")
+ACTS_MOST = 20              # steps on one card; one more starts a card of its own
+TOLD_AFTER = 10             # minutes after which he is told of a card although its job still runs
+COVERED_FOR = 24            # hours a yes covers a changed command, and only in the steps made for it
+COVERED_MOST = 30           # changed commands that run within one piece of work before he is asked again
 
 
 def rule_for(c: psycopg.Connection, typ: str) -> tuple[str, bool]:
@@ -6834,30 +6867,110 @@ def rule_for(c: psycopg.Connection, typ: str) -> tuple[str, bool]:
     return "always ask", True
 
 
-@app.post("/api/gate/check")
-def api_gate_check(ctx=Depends(signed)):
-    """Called before a command runs. Says whether it may, by the owner's saved rule."""
-    who, d = ctx
+def asked_for(d: dict) -> tuple[str, str, str | None, dict, list, bool]:
+    """(type, fingerprint, job, detail, scripts, scripts cut) of a call the check stopped, as the hook sent it."""
     typ, fp = str(d.get("type", ""))[:60], str(d.get("fingerprint", ""))[:64]
     if not typ or not fp:
         raise HTTPException(400, "type and fingerprint are required")
     job = d.get("job") or None
     job = job if job and UUID_TEXT.fullmatch(str(job)) else None
     detail = d.get("detail") if isinstance(d.get("detail"), dict) else {}
-    said = None
-    if second_look.on() and second_look.asked_of(typ, detail):
-        # Only where a card would be made now: a rule, an answer, a refusal, a card that waits and a review all decide
-        # before any model is asked. The database is not held while the models read.
+    scripts = [{"path": str(s.get("path") or "")[:300], "text": str(s.get("text") or "").replace("\x00", ""),
+                **({"sha": str(s["sha"])[:64]} if s.get("sha") else {})}
+               for s in (d.get("scripts") if isinstance(d.get("scripts"), list) else []) if isinstance(s, dict)][:40]
+    return typ, fp, job, detail, scripts, bool(d.get("scripts_cut"))
+
+
+@app.post("/api/gate/check")
+def api_gate_check(ctx=Depends(signed)):
+    """Called before a command runs. Says whether it may, by the owner's saved rule."""
+    who, d = ctx
+    typ, fp, job, detail, scripts, cut = asked_for(d)
+    # Only where a card would be made now: a rule, an answer, a refusal, a card that waits and a review all decide
+    # before any model is asked. The database is not held while the models read.
+    said, acts = None, []
+    command = detail.get("command")
+    could = second_look.named() and second_look.could_cover(typ, command, scripts, cut, detail)
+    looked = second_look.on() and bool(second_look.asked_of(typ, detail))
+    if could or looked:
         first = gate_decision(who, d, typ, fp, job, None, dry=True)
         if first is not None:
             return first
-        said = second_look.look(who, typ, detail, str(d.get("cwd") or "")[:300])
+        if could:
+            with S.pool.connection() as c:
+                acts, words = covered_acts(c, who, job, typ)
+                step = step_of(c, who, job)
+        if acts and step:       # inside a step he approved: is it one of the acts he said yes to? (reading is always within)
+            said = second_look.within(who, typ, command, scripts, str(d.get("cwd") or "")[:300], acts, words)
+            said = {**said, "within": step["ap"]} if said else None
+        elif looked:
+            said = second_look.look(who, typ, detail, str(d.get("cwd") or "")[:300])
     return gate_decision(who, d, typ, fp, job, said)
 
 
-def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: dict | None, dry: bool = False) -> dict | None:
-    """The answer to one check. `said`: what the second look said of it, if it was looked at (second_look.py). With
-    `dry`, None in place of a new card: nothing has decided this request yet, and nothing is written."""
+@app.post("/api/gate/ahead")
+def api_gate_ahead(ctx=Depends(signed)):
+    """A step that is still to come, named by the agent so that the owner is asked once for the whole job (`sut allow`;
+    1.1.3). It is put on the job's card as a stopped call is, and nothing is let through by it: the call itself comes
+    to the check when it is made."""
+    who, d = ctx
+    typ, fp, job, detail, _, _ = asked_for(d)
+    said = None
+    if second_look.on() and second_look.asked_of(typ, detail):
+        first = gate_decision(who, d, typ, fp, job, None, dry=True, ahead=True)
+        if first is not None:
+            return first
+        said = second_look.look(who, typ, detail, str(d.get("cwd") or "")[:300])
+    return gate_decision(who, d, typ, fp, job, said, ahead=True)
+
+
+def work_root(c: psycopg.Connection, job: str | None) -> str | None:
+    """The job a piece of work began with: for a step he approved, the one its request came from."""
+    j = c.execute("select payload->>'approval' as ap, created_by, kind from jobs where id = %s", (job,)).fetchone() if job else None
+    if j and j["ap"] and j["created_by"] == "owner" and j["kind"] == "call" and UUID_TEXT.fullmatch(j["ap"]):
+        r = c.execute("select coalesce(root_job, job_id) as root from approvals where id = %s", (j["ap"],)).fetchone()
+        if r and r["root"]:
+            return str(r["root"])
+    return job
+
+
+def step_of(c: psycopg.Connection, who: str, job: str | None) -> dict | None:
+    """The running step, made for a yes of his, that this call comes from; None for any other job. `work`: it carries out
+    steps of a job (a session opened in a folder he approved is made for a yes too, and carries out nothing)."""
+    j = c.execute("select payload->>'approval' as ap, kind = 'call' and created_by = 'owner' as work from jobs where id = %s "
+                  "and (agent = %s or claimed_by = %s) and state = 'claimed' and payload ? 'approval'", (job, who, who)).fetchone() if job else None
+    return {"ap": j["ap"], "root": work_root(c, job), "work": j["work"]} if j else None
+
+
+def covered_acts(c: psycopg.Connection, who: str, job: str | None, typ: str) -> tuple[list[dict], list[str]]:
+    """(the acts his yes covers in this piece of work, his words with it): only inside a running step made for his yes,
+    for a day from it, and only when one of them is of the same kind as the call. A kind he refused or left out in this
+    piece of work is covered by nothing, and after COVERED_MOST changed commands he is asked again."""
+    step = step_of(c, who, job)
+    if not step or not step["work"] or not step["root"]:
+        return [], []
+    rows = c.execute(
+        "select x.*, a.state as asked_state, a.answer from approval_acts x join approvals a on a.id = x.approval where a.root_job = %s "
+        "and a.requested_by = %s and (a.state = 'refused' or (a.state in ('approved', 'used') and a.decided_at > now() - make_interval(hours => %s))) "
+        "order by a.decided_at, x.n", (step["root"], who, COVERED_FOR)).fetchall()
+    no = {r["action_type"] for r in rows if r["asked_state"] == "refused" or r["dropped_by"] == "owner"}
+    acts = [r for r in rows if r["asked_state"] != "refused" and r["dropped_at"] is None
+            and r["action_type"] in second_look.NAMED and r["action_type"] not in no]
+    if not any(r["action_type"] == typ for r in acts):
+        return [], []
+    if c.execute("select count(*) as n from looks l join approvals a on a.id = l.within where a.root_job = %s and l.passed",
+                 (step["root"],)).fetchone()["n"] >= COVERED_MOST:
+        return [], []
+    return ([{**r, "n": i} for i, r in enumerate(acts[:ACTS_MOST * 2], 1)],
+            list(dict.fromkeys(r["answer"] for r in rows if r["answer"] and r["asked_state"] != "refused")))
+
+
+def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: dict | None, dry: bool = False,
+                  ahead: bool = False) -> dict | None:
+    """The answer to one check. `said`: what the models said of it, if they were asked (second_look.py). With `dry`,
+    None in place of a new card: nothing has decided this request yet, and nothing is written. With `ahead`, the call
+    is not being made now: what would let it run is said and not spent."""
+    scripts = asked_for(d)[4]
     with S.pool.connection() as c:
         # A review reads; it never acts and never asks him. Any step the check classifies is refused at once, before
         # any rule or approval could let it through: a "never ask" rule and an approval given for another run are not
@@ -6867,68 +6980,132 @@ def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: d
                     f"BLOCKED by Sutradhar: this is a '{typ}' action, and a review never acts: a review reads. Do not "
                     "try it another way; say in your review that you could not check it, and what you would have checked."}
         treatment, first = rule_for(c, typ)
-        a = c.execute("select * from approvals where requested_by = %s and fingerprint = %s "
-                      "order by requested_at desc limit 1 for update", (who, fp)).fetchone()
-        refused = (a and a["state"] == "refused"
-                   and a["decided_at"] > dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
+        # the newest request that holds this exact action, as its first step or a later one (`act_n` is null for a
+        # request written without its steps); a step the agent took back itself is not one
+        a = c.execute("select a.*, x.n as act_n, x.used_at as act_used, x.dropped_at as act_dropped, x.scripts as act_scripts "
+                      "from approvals a left join approval_acts x on x.approval = a.id and x.fingerprint = %(fp)s "
+                      "where a.requested_by = %(who)s and a.state <> 'withdrawn' and (x.n is not null or (a.fingerprint = %(fp)s and not exists "
+                      "(select 1 from approval_acts y where y.approval = a.id))) and (x.dropped_at is null or x.dropped_by = 'owner') "
+                      "order by a.requested_at desc, x.n desc limit 1 for update of a", {"who": who, "fp": fp}).fetchone()
+        left_out = bool(a and a["act_dropped"])          # he said yes to the card without this step
+        refused = (a and (a["state"] == "refused" or left_out)
+                   and (a["act_dropped"] or a["decided_at"]) > dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
         if treatment == "never ask" and not refused:     # a refusal of this exact action outranks the rule
             return {"allow": True, "treatment": treatment}
-        if a and a["state"] == "approved" and a["job_id"] and c.execute(
-                "select 1 from jobs where payload->>'approval' = %s and state in ('done', 'failed', 'cancelled') and not "
-                "exists (select 1 from jobs q where q.payload->>'approval' = %s and q.state in ('queued', 'claimed'))",
-                (str(a["id"]), str(a["id"]))).fetchone():
-            # the step made for his yes ended without using it: the card is spent, and this request is asked afresh
-            c.execute("update approvals set state = 'withdrawn', answer = concat_ws(' | ', answer, "
-                      "'withdrawn: its step ended without carrying it out') where id = %s", (a["id"],))   # his words kept
+        if left_out and not refused:
             a = None
-        if a and a["state"] == "approved":
-            # his yes for a step of a job is used only by the step made for it: the job that asked (still running),
-            # another job, or a later run of the same writer may not use it (a review of 0.9.88)
-            mine = c.execute("select payload->>'approval' as ap from jobs where id = %s and (agent = %s or claimed_by = %s) "
-                             "and state = 'claimed'", (job, who, who)).fetchone() if job else None
-            if a["job_id"] and not (mine and mine["ap"] == str(a["id"])):
-                return {"allow": False, "approval": str(a["id"]), "reason":
-                        f"BLOCKED by Sutradhar: the owner approved this '{typ}' action; it runs as its own step after this "
-                        "job ends, in this session. Do not run it here."}
-            c.execute("update approvals set state = 'used', used_at = now() where id = %s", (a["id"],))
+        fresh = bool(a and a["state"] in ("approved", "used") and not refused and (
+            a["act_used"] is None if a["act_n"] else a["state"] == "approved"))      # a yes this exact action has not spent
+        if fresh and a["job_id"]:
+            # His yes for a step of a job is used only by the step made for it: the job that asked (still running),
+            # another job, or a later run of the same writer may not use it (a review of 0.9.88). A later step of the
+            # same piece of work may, once the step made for it has ended.
+            step, ap = step_of(c, who, job), str(a["id"])
+            live = c.execute("select 1 from jobs where payload->>'approval' = %s and state in ('queued', 'claimed') limit 1", (ap,)).fetchone()
+            ended = not live and c.execute("select 1 from jobs where payload->>'approval' = %s limit 1", (ap,)).fetchone()
+            if not (step and (step["ap"] == ap or (ended and step["root"] == str(a["root_job"] or "")))):
+                if not ended:
+                    return {"allow": False, "approval": ap, "reason":
+                            f"BLOCKED by Sutradhar: the owner approved this '{typ}' action; it runs as its own step after this "
+                            "job ends, in this session. Do not run it here."}
+                if a["state"] == "approved" and not dry:
+                    # the step made for his yes ended without using it: the card is spent, and this request is asked afresh
+                    c.execute("update approvals set state = 'withdrawn', answer = concat_ws(' | ', answer, "
+                              "'withdrawn: its step ended without carrying it out') where id = %s", (a["id"],))   # his words kept
+                a, fresh = None, False
+            elif second_look.named() and not ahead and scripts and scripts != (a["act_scripts"] or []) and a["act_n"]:
+                fresh = False           # the same words, and the script they run is not the one he said yes to
+        if fresh:
+            if ahead:
+                return {"allow": True, "approval": str(a["id"]), "reason": "The owner has already said yes to this step."}
+            c.execute("update approvals set state = 'used', used_at = coalesce(used_at, now()) where id = %s", (a["id"],))
+            if a["act_n"]:
+                c.execute("update approval_acts set used_at = now() where approval = %s and n = %s", (a["id"], a["act_n"]))
             return {"allow": True, "treatment": treatment, "approval": str(a["id"])}
-        if a and a["state"] == "pending":
+        if a and a["state"] == "pending" and not refused:
             return {"allow": False, "approval": str(a["id"]), "reason":
+                    "This step is on the owner's card already." if ahead else
                     f"BLOCKED by Sutradhar: this '{typ}' action is still waiting for the owner's answer. " + STOP}
         if refused:
-            said = f' The owner said: "{a["answer"]}".' if a["answer"] else ""
+            words = f' The owner said: "{a["answer"]}".' if a["answer"] else ""
             return {"allow": False, "approval": str(a["id"]), "reason":
-                    f"BLOCKED by Sutradhar: the owner refused this '{typ}' action.{said} Do not attempt it again."}
+                    f"BLOCKED by Sutradhar: the owner refused this '{typ}' action.{words} Do not attempt it again."}
         if job and not c.execute("select 1 from jobs where id = %s and (agent = %s or claimed_by = %s) and "
                                  "(state = 'claimed' or (kind = 'session' and state = 'done'))", (job, who, who)).fetchone():
             # (an interactive session's launching job is done once the session is open; the session goes on asking)
             job = None          # a request is tied only to a running job of the writer's own (a review of 0.9.88)
         if dry:
             return None
+        if said and said["passed"] and said.get("within") and not covered_acts(c, who, job, typ)[0]:
+            said = {**said, "passed": False}            # what covered it has gone while the models read
         if said:
-            lid = uuid.uuid4()
-            c.execute("insert into looks (id, action_type, fingerprint, summary, detail, requested_by, job_id, passed, what, answers) "
-                      "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                      (lid, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), who, job, said["passed"],
-                       said["what"], Jsonb(said["answers"])))
+            lid, within = uuid.uuid4(), said.get("within") if said["passed"] else None
+            c.execute("insert into looks (id, action_type, fingerprint, summary, detail, requested_by, job_id, passed, what, answers, within) "
+                      "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                      (lid, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), who, job,
+                       said["passed"] and not ahead, said["what"], Jsonb(said["answers"]), within))
+            if within:          # his yes is being carried out, in another form than he saw
+                c.execute("update approvals set state = 'used', used_at = coalesce(used_at, now()) where id = %s and state = 'approved'", (within,))
             if said["passed"]:
                 return {"allow": True, "treatment": treatment, "look": str(lid)}
-        aid = uuid.uuid4()
-        c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, "
-                  "first_of_type, needed) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                  (aid, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), who, job, first,
-                   2 if treatment == "ask twice" else 1))
+        # One card for a job (1.1.3): a step stopped, or named ahead, while this job's card still waits is put on that
+        # card. A yes given once of two is taken back: it was for a card without this step. An interactive session,
+        # which may stay open for days, and a folder to be trusted are asked one by one as before.
+        kind = c.execute("select kind from jobs where id = %s", (job,)).fetchone() if job else None
+        whole = bool(kind) and kind["kind"] != "session" and typ != "trust.folder"
+        card = c.execute("select a.id, (select coalesce(max(x.n), 0) from approval_acts x where x.approval = a.id) as n from approvals a "
+                         "where a.job_id = %s and a.requested_by = %s and a.state = 'pending' and a.action_type <> 'trust.folder' "
+                         "order by a.requested_at desc limit 1 for update of a", (job, who)).fetchone() if whole else None
+        needed, grown = 2 if treatment == "ask twice" else 1, bool(card) and 0 < card["n"] < ACTS_MOST
+        if grown:
+            aid, n = card["id"], card["n"] + 1
+            c.execute("update approvals set version = version + 1, confirmations = 0, needed = greatest(needed, %s), "
+                      "first_of_type = first_of_type or %s where id = %s", (needed, first, aid))
+        else:
+            aid, n = uuid.uuid4(), 1
+            c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, "
+                      "first_of_type, needed, root_job, told_at) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                      (aid, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), who, job, first, needed,
+                       work_root(c, job), None if whole else dt.datetime.now(dt.timezone.utc)))
+        c.execute("insert into approval_acts (approval, n, action_type, fingerprint, summary, detail, scripts, cwd, why, what, needed) "
+                  "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                  (aid, n, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), Jsonb(scripts),
+                   str(d.get("cwd") or "")[:300], " ".join(str(d.get("why") or "").split())[:300] if ahead else "",
+                   said["what"] if said else "", needed))
         if said:
             c.execute("update looks set approval = %s where id = %s", (aid, lid))
         where = card_page(c, who, job) if who in profiles.all_profiles() else ""
-    # The push opens the request where it is asked: in the thread of the agent that asked, if it has one.
-    S.push.notify("Approval needed", f"{who} wants to: {typ}", f"{where}#approval-{aid}" if where else "/waiting",
-                  tag=f"approval-{aid}", urgent=True)
+    if not whole:           # else he is told when the job ends (tell_cards), once, of the whole card
+        tell_card(aid, who, typ, where)
     link = (f" When you say that this step waits for his approval, give him the link to it, written exactly so: "
             f"[the request]({where}#approval-{aid}). He approves there, not by a message.") if where else ""
+    if ahead:
+        return {"allow": False, "approval": str(aid), "added": True, "reason":
+                f"It is step {n} on the owner's card for this job. Do not run it in this job: it runs after his yes." + link}
     return {"allow": False, "approval": str(aid), "reason":
             f"BLOCKED by Sutradhar: this is a '{typ}' action, which needs the owner's own word ({treatment}). "
-            "The owner has been asked on the console." + link + " " + STOP}
+            + ("It is on the card this job already has with him." if grown else "The owner has been asked on the console.")
+            + link + " " + STOP + (AHEAD if whole else "")}
+
+
+def tell_card(aid, who: str, typ: str, where: str, steps: int = 1) -> None:
+    """The push opens the request where it is asked: in the thread of the agent that asked, if it has one."""
+    S.push.notify("Approval needed", f"{who} wants to: {typ}" if steps < 2 else f"{who} needs your yes for {steps} steps of one job",
+                  f"{where}#approval-{aid}" if where else "/waiting", tag=f"approval-{aid}", urgent=True)
+
+
+def tell_cards(c: psycopg.Connection, jid=None) -> int:
+    """He is told of a job's card when the job has ended, so that he is told once and finds it whole; or after
+    TOLD_AFTER minutes, when the job goes on for longer. `jid`: the job that has just ended; else every card that is due."""
+    rows = c.execute(
+        "update approvals a set told_at = now() where a.state = 'pending' and a.told_at is null and (a.job_id = %s::uuid or "
+        "(%s::uuid is null and (a.requested_at < now() - make_interval(mins => %s) or not exists (select 1 from jobs j where "
+        "j.id = a.job_id and j.state in ('queued', 'claimed'))))) returning a.id, a.requested_by, a.action_type, a.job_id, "
+        "(select count(*) from approval_acts x where x.approval = a.id and x.dropped_at is null) as steps", (jid, jid, TOLD_AFTER)).fetchall()
+    for r in rows:
+        tell_card(r["id"], r["requested_by"], r["action_type"],
+                  card_page(c, r["requested_by"], r["job_id"]) if r["requested_by"] in profiles.all_profiles() else "", r["steps"])
+    return len(rows)
 
 
 LET_THROUGH_SHOWN = 200
@@ -6940,7 +7117,7 @@ def let_through(request: Request, _: str = Depends(owner)):
     with S.pool.connection() as c:
         total = c.execute("select count(*) as n from looks where passed").fetchone()["n"]
         rows = c.execute("select * from looks where passed order by at desc limit %s", (LET_THROUGH_SHOWN,)).fetchall()
-    return page(request, "let_through.html", rows=rows, total=total, on=second_look.on())
+    return page(request, "let_through.html", rows=rows, total=total, on=second_look.on(), named=second_look.named())
 
 
 @app.get("/approval/{aid}/whole", response_class=HTMLResponse)
@@ -6951,15 +7128,43 @@ def approval_whole(request: Request, aid: uuid.UUID, _: str = Depends(owner)):
     drawn again at every look of an open thread and must not carry a file's worth of input each time."""
     with S.pool.connection() as c:
         a = c.execute(APPROVAL_ROWS + "where a.id = %s", (aid,)).fetchone()
+        steps = c.execute("select * from approval_acts where approval = %s order by n", (aid,)).fetchall()
+        ran = c.execute("select * from looks where within = %s order by at", (aid,)).fetchall()
     if not a:
         raise HTTPException(404, "no such request")
     # the whole record of the action, as the step it lets through is given it: no part is chosen, so none is left out
-    return page(request, "approval_whole.html", a=a, back="/waiting", what=a["detail"] if a["detail"] not in (None, "", {}) else a["summary"])
+    return page(request, "approval_whole.html", a=a, steps=steps, ran=ran, back="/waiting", what=a["detail"] if a["detail"] not in (None, "", {}) else a["summary"])
+
+
+def step_words(a: dict, steps: list[dict], aid, words: str) -> str:
+    """What the step made for his yes is told: what he approved, in order, his own words with it, and what it may do
+    when a command has to change."""
+    one = len(steps) < 2
+    names = second_look.named() and any(s["action_type"] in second_look.NAMED for s in steps)
+    shown = lambda x: json.dumps(x, ensure_ascii=False)                                               # noqa: E731
+    return (("The owner approved this action, which you were stopped on earlier: " + shown(steps[0]["detail"] if steps else a["detail"]) + "\n" if one else
+             f"The owner approved these {len(steps)} steps of one job, which you were stopped on or named earlier:\n"
+             + "\n".join(f"{i}. {shown(s['detail'])}" + (f" ({s['why']})" if s["why"] else "") for i, s in enumerate(steps, 1)) + "\n")
+            + f"This is your owner's own answer on the console, recorded and signed in his name (approval {aid}); it is not "
+              "relayed by another agent. "
+            + (f"He wrote with it: {shown(words)}. Keep to that. " if words else "")
+            + ("This run has write access for this step. Carry out exactly that action now, unchanged (it will pass the check "
+               "once), then report what happened. " if one else
+               "This run has write access for these steps. Carry them out now, in an order that is safe, each unchanged (each "
+               "passes the check once), and stop if one fails in a way that makes the next one wrong. Then finish the job and "
+               "report what happened. ")
+            + "If what it acts on has changed since you were stopped (your session shows what you did after), "
+              "do not run it: say what changed, and ask again with the action as it now stands."
+            + (" When a command has to be corrected to do the same act on the same target (a wrong path, a fault in your script), "
+               "correct it and run it: the check reads whether it is still what he approved. Another target, a harder form or "
+               "anything more is asked again." if names else "")
+            + " If the job needs a further step the check would stop, name it before you end (sut allow), so that he is asked once.")
 
 
 @app.post("/approval/{aid}")
 def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), text: str = Form(""),
                     treat: str = Form(""), treat_on: str = Form(""), seen_n: str = Form(""), back: str = Form(""),
+                    seen_v: str = Form(""), picked: str = Form(""), acts: list[str] = Form([]), treat_type: str = Form(""),
                     _: str = Depends(owner)):
     """The owner's answer to one request, from "Waiting on you" or from the card in the agent's
     thread: the same record, so the two places cannot disagree."""
@@ -7003,6 +7208,23 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                 if request.headers.get("x-requested-with") == "fetch":
                     return JSONResponse({"detail": why[0].upper() + why[1:]}, status_code=409)
                 return RedirectResponse(f"/approval/{aid}/whole", status_code=303)
+        steps = c.execute("select * from approval_acts where approval = %s and dropped_at is null order by n", (aid,)).fetchall()
+        if action == "approve" and (a["version"] > 1 or len(steps) > 1) and seen_v != str(a["version"]):
+            # A yes is for the card he saw. This one has changed since: a step was added, or taken back.
+            if request.headers.get("x-requested-with") == "fetch":
+                raise HTTPException(409, "Not counted: this card has changed since your page showed it. Load the page again, "
+                                         "then press on the card as it stands.")
+            return RedirectResponse(f"{back}#approval-{aid}", status_code=303)
+        if action == "approve" and picked == "1" and len(steps) > 1:
+            ticked = set(re.findall(r"[0-9]+", " ".join(acts)))
+            out = [s["n"] for s in steps if str(s["n"]) not in ticked]
+            if len(out) == len(steps):
+                raise HTTPException(400, "Nothing is ticked. Tick the steps that may run, or press Refuse.")
+            if out:             # he left these out: each is refused, and his yes is for the rest
+                c.execute("update approval_acts set dropped_at = now(), dropped_by = 'owner' where approval = %s and n = any(%s)", (aid, out))
+                steps = [s for s in steps if s["n"] not in out]
+                a = c.execute("update approvals set version = version + 1, needed = %s where id = %s returning *",
+                              (max(s["needed"] for s in steps), aid)).fetchone()
         if action == "refuse":
             c.execute("update approvals set state = 'refused', answer = %s, decided_at = now() where id = %s", (text, aid))
             outcome = "refused"
@@ -7035,12 +7257,14 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
         # press was the rule at once, and the same action asked again passed while its card still waited for the second).
         if outcome == "approved once":
             treat = ""
+        ruled = treat_type if treat_type in {s["action_type"] for s in steps} else a["action_type"]
         if treat in TREATMENTS:
             c.execute("insert into risk_rules (action_type, treatment, decided_by, note) values (%s, %s, 'owner', %s) "
                       "on conflict (action_type) do update set treatment = excluded.treatment, decided_by = 'owner', "
-                      "decided_at = now(), note = excluded.note", (a["action_type"], treat, text))
+                      "decided_at = now(), note = excluded.note", (ruled, treat, text))
         # The decision is recorded in the owner's name, signed.
-        said = f"{outcome}: {a['summary']}" + (f" | rule for {a['action_type']} from now on: {treat}" if treat in TREATMENTS else "") \
+        said = f"{outcome}: " + (" || ".join(f"{s['n']}. {s['summary']}" for s in steps) if len(steps) > 1 else steps[0]["summary"] if steps else a["summary"]) \
+               + (f" | rule for {ruled} from now on: {treat}" if treat in TREATMENTS else "") \
                + (f" | {text}" if text else "")
         store.say(c, S.owner, a["requested_by"], f"gate/{aid}", said)
         if outcome == "approved" and a["job_id"] and a["action_type"] == "trust.folder":
@@ -7088,13 +7312,7 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                                   payload={
                     # His own answer, not a relay: a model that reads "approved" from another agent rightly refuses it,
                     # so the step says where the approval was given and names its record.
-                    "instruction": "The owner approved this action, which you were stopped on earlier: "
-                                   f"{json.dumps(a['detail'], ensure_ascii=False)}\nThis is your owner's own answer on the "
-                                   f"console, recorded and signed in his name (approval {aid}); it is not relayed by another "
-                                   "agent. This run has write access for this step. Carry out exactly that action now, "
-                                   "unchanged (it will pass the check once), then report what happened. If what it "
-                                   "acts on has changed since you were stopped (your session shows what you did after), "
-                                   "do not run it: say what changed, and ask again with the action as it now stands."
+                    "instruction": step_words(a, steps, aid, text or a["answer"])
                                    + ("" if j["ticket_id"] else " If this finishes work recorded on a ticket, write what "
                                       "happened on that ticket (sut note), so he is never asked about work already done."),
                     "reply_thread": p.get("thread") or p.get("reply_thread") or f"agent/{j['agent']}",

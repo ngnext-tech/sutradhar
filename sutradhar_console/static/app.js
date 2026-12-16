@@ -824,7 +824,12 @@
             var have = document.getElementById("approval-" + a.id);
             if (have && have.dataset.stamp === a.stamp) { return; }
             var li = have ? have.closest("li") : document.createElement("li");
+            // what he had typed or unticked on a card that has grown meanwhile is kept
+            var typed = have ? (have.querySelector('textarea[name="text"]') || {}).value : "", off = {};
+            if (have) { have.querySelectorAll('input[name="acts"]').forEach(function (x) { if (!x.checked) { off[x.value] = 1; } }); }
             li.className = "them ask"; li.innerHTML = a.html; localTimes(li);
+            var box = li.querySelector('textarea[name="text"]'); if (box && typed) { box.value = typed; }
+            li.querySelectorAll('input[name="acts"]').forEach(function (x) { if (off[x.value]) { x.checked = false; } });
             if (!have) { thread.append(li); li.scrollIntoView({ block: "end" }); }
           });
         }).catch(function () {});
@@ -862,7 +867,11 @@
       post(form.getAttribute("action"), { action: ev.submitter.value, text: form.elements.text.value,
                                           treat: form.elements.treat.value, back: form.elements.back.value,
                                           treat_on: form.elements.treat_on && form.elements.treat_on.checked ? "1" : "",
-                                          seen_n: form.elements.seen_n ? form.elements.seen_n.value : "" })
+                                          seen_n: form.elements.seen_n ? form.elements.seen_n.value : "",
+                                          seen_v: form.elements.seen_v ? form.elements.seen_v.value : "",
+                                          treat_type: form.elements.treat_type ? form.elements.treat_type.value : "",
+                                          picked: form.elements.picked ? "1" : "",
+                                          acts: Array.prototype.map.call(form.elements, function (x) { return x.name === "acts" && x.checked ? x.value : ""; }).join(" ").trim() })
         .then(function () { poll(); })
         .catch(function (e) {
           out.hidden = false; out.classList.add("bad"); out.textContent = e.message;

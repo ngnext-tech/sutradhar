@@ -16,6 +16,21 @@
 {% else %}
 <p><b>Withdrawn</b>{% if a.decided_at %} <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}. Nothing to answer. {{ a.answer }}</p>
 {% endif %}
+{% if steps | length > 1 or (steps and (steps[0].scripts or steps[0].n > 1)) %}
+<h2>The whole record of what it asks to do</h2>
+{% for s in steps %}
+<h3>{{ loop.index }}. {{ s.what or (s.action_type | plain_action | capitalize) }}</h3>
+<p class="meta">{{ s.action_type }}{% if s.dropped_at %}{{ ", left out by you" if s.dropped_by == "owner" else ", taken back by " ~ s.dropped_by }}{% elif s.used_at %}, ran <time datetime="{{ s.used_at.isoformat() }}">{{ s.used_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}</p>
+{% if s.why %}<p>{{ a.requested_by }} says: {{ s.why }}</p>{% endif %}
+<pre class="file">{{ (s.detail or s.summary) | whole }}</pre>
+{% for x in s.scripts or [] %}<p class="meta">The script it runs, as it was then: {{ x.path }}</p><pre class="file">{{ x.text or "(too long to keep with the request)" }}</pre>{% endfor %}
+{% endfor %}
+{% else %}
 <h2>The whole record of what it asks to do</h2>
 <pre class="file">{{ what | whole }}</pre>
+{% endif %}
+{% if ran %}
+<h2>Ran within your yes, in a changed form</h2>
+{% for r in ran %}<p>{{ r.what or r.summary }} <time datetime="{{ r.at.isoformat() }}">{{ r.at.strftime("%Y-%m-%d %H:%M") }}</time></p><pre class="file">{{ r.detail.command or r.summary }}</pre>{% endfor %}
+{% endif %}
 {% endblock %}

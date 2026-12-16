@@ -19,7 +19,9 @@
                                          WHEN: 2026-12-08 09:00 | 2026-12-08 | tomorrow 09:00 | +3h | +2d
   sut reminders | sut reminders --cancel ID              what is waiting | take one back
   sut usage [--days 7]                   what our own runs used: runs, model runs, turns, tokens
-  sut approvals | sut approvals --withdraw ID --why "text"   what waits for the owner's word | take your own request back
+  sut approvals | sut approvals --withdraw ID[.STEP] --why "text"   what waits for the owner's word | take your own request back
+  sut allow --why "what it is for" --command 'THE COMMAND'   name a step this job still needs and the check would stop, so
+                                          the owner is asked once for the whole job (--file PATH: a file that holds it)
   sut attach FILE [--ticket T-0001]      put a file from this machine where the owner can open it (up to 100 MB);
                                          prints the path to give him. A file already on the server needs no attaching
   sut fetch PATH [--to DIR]              bring a file the owner gave (a path under the console's files folder on
@@ -357,6 +359,9 @@ def main() -> int:
     p = sub.add_parser("reminders"); p.add_argument("--cancel", default="")
     p = sub.add_parser("usage"); p.add_argument("--days", type=int, default=7)
     p = sub.add_parser("approvals"); p.add_argument("--withdraw", default=""); p.add_argument("--why", default="")
+    p = sub.add_parser("allow"); p.add_argument("--why", required=True); p.add_argument("--command", default="")
+    p.add_argument("--file", default="", help="a file that holds the command, for one with quotes or several lines")
+    p.add_argument("--tool", default="Bash", help="the tool it will be run with, as that tool is named to you")
     sub.add_parser("agents")
     sub.add_parser("tools")
     sub.add_parser("now", help="what is in flight, from the ledger: the in-flight part of an installation's NOW.md")
@@ -570,17 +575,39 @@ def main() -> int:
         elif a.cmd == "approvals":
             rs = api.call("GET", "/api/approvals")["approvals"]
             if a.withdraw:
-                full = [r["id"] for r in rs if r["id"].startswith(a.withdraw)]
+                given, _, step = a.withdraw.partition(".")
+                full = [r["id"] for r in rs if r["id"].startswith(given)]
                 if len(full) != 1:
                     print(f"{len(full)} waiting requests start with {a.withdraw!r}", file=sys.stderr)
                     return 1
-                api.call("POST", f"/api/approvals/{full[0]}/withdraw", {"why": a.why})
+                api.call("POST", f"/api/approvals/{full[0]}/withdraw", {"why": a.why, "step": step})
                 print("taken back")
             else:
                 for r in rs:
                     print(f"{r['id'][:8]}  {r['at'][:16]}  {r['by']:<12} {r['type']:<20} {r['summary'][:90]}")
+                    steps = r.get("steps") or []
+                    for s in steps if len(steps) > 1 else []:
+                        print(f"    .{s['n']}  {s['type']:<20} {s['summary'][:100]}")
                 if not rs:
                     print("nothing is waiting for the owner's word")
+        elif a.cmd == "allow":
+            from . import gate
+            command = a.command
+            if a.file:
+                with open(a.file, encoding="utf-8") as f:
+                    command = f.read().strip("\n")
+            if not command.strip():
+                print("give the command: --command 'THE COMMAND', or --file PATH", file=sys.stderr)
+                return 1
+            asked = gate.request_of(a.tool, {"command": command}, os.getcwd())
+            if not asked:
+                print("The check does not stop this command: run it, nothing has to be asked.")
+                return 0
+            if not asked["job"]:
+                print("This is for a job Sutradhar runs. Here, run the command: the check asks when it is made.", file=sys.stderr)
+                return 1
+            v = api.call("POST", "/api/gate/ahead", {**asked, "why": a.why})
+            print("The check lets this run without asking him: run it." if v.get("allow") and not v.get("approval") else v.get("reason", ""))
         elif a.cmd == "usage":
             d = api.call("GET", f"/api/usage?days={a.days}")
             print(f"since {d['since']}:  what / agent / runs / model runs / silent / failed / turns / tokens / CLI's cost figure")

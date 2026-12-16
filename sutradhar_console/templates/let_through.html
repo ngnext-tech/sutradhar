@@ -5,15 +5,16 @@
 {% block main %}
 <p class="crumb"><a href="/settings">Settings</a></p>
 <div class="head"><h1>Let through without asking you</h1></div>
-<p class="hint">{% if on %}The check stopped each of these on a word in it. A second look found that nothing of yours would change, so it ran.{% else %}The second look is switched off: you are asked about everything the check stops.{% endif %} The switch is in <a href="/settings">Settings</a>, under Permissions.</p>
+<p class="hint">{% if on %}The check stopped each of these on a word in it. It ran because a second look found that nothing of yours would change{% if named %}, or because two models agreed that it was an act you had approved, in another form{% endif %}.{% else %}The second look is switched off: you are asked about everything the check stops.{% endif %} The {{ "switches are" if named else "switch is" }} in <a href="/settings">Settings</a>, under Permissions.</p>
 {% if not rows %}<p class="empty">Nothing yet.</p>{% endif %}
 {% for r in rows %}
 <details class="ver lookedlist">
   <summary><span class="vtitle">{{ r.what or r.summary }}</span><time datetime="{{ r.at.isoformat() }}">{{ r.at.strftime("%Y-%m-%d %H:%M") }}</time></summary>
   <div class="vbody">
-  <p>{{ r.requested_by }} was stopped because it looked like it wants to {{ r.action_type | plain_action }}.</p>
+  {% if r.within %}<p>Within <a href="/approval/{{ r.within }}/whole">your yes to {{ r.requested_by }}</a>: it does what you approved, with a command that had changed.</p>
+  {% else %}<p>{{ r.requested_by }} was stopped because it looked like it wants to {{ r.action_type | plain_action }}.</p>{% endif %}
   <pre class="oldlog">{{ r.detail.command or r.summary }}</pre>
-  <p class="help">{% for a in r.answers %}{{ a.model }}: {{ {"reads": "changes nothing that is yours", "own_temp": "only its own temporary things"}.get(a.verdict, a.verdict) }}{{ ". " if not loop.last }}{% endfor %}</p>
+  <p class="help">{% for a in r.answers %}{{ a.model }}: {{ {"reads": "changes nothing that is yours", "own_temp": "only its own temporary things", "within": "the same act on the same target"}.get(a.verdict, a.verdict) }}{{ ". " if not loop.last }}{% endfor %}</p>
   </div>
 </details>
 {% endfor %}

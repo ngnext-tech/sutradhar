@@ -425,3 +425,59 @@ def test_every_list_is_sorted_both_ways_and_narrowed(live, page):
     page.locator("#wnone").wait_for(state="visible")
     page.get_by_role("button", name="Reset").click()
     assert page.locator("details.lane.keep").get_attribute("open") is None
+
+
+def test_one_card_for_a_job_is_answered_once_in_the_thread_and_on_waiting(live, page):
+    """1.1.3: the steps of one job stand on one card. A step unticked is left out; what he typed stays when the card
+    grows under him; his yes starts one step for the rest."""
+    from sutradhar_agent import gate
+    base, console = live
+    helper = signing.load_writer("helper")
+
+    def ask(job, command, **more):
+        typ, summary, detail = gate.classify("Bash", {"command": command})
+        d = {"type": typ, "summary": summary, "detail": detail, "fingerprint": gate.fingerprint(typ, detail), "job": str(job), "cwd": "/srv", **more}
+        return console.gate_decision("helper", d, typ, d["fingerprint"], str(job), None, ahead=bool(more))["approval"]
+
+    def running(words):
+        with console.S.pool.connection() as c:
+            jid = store.enqueue_job(c, "owner", "call", agent="helper", payload={"instruction": words, "reply_thread": "agent/helper"})
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now(), heartbeat_at = now() where id = %s", (jid,))
+            store.say(c, helper, "owner", "agent/helper", "On it.")
+        return jid
+    job = running("Publish the site")
+    aid = ask(job, "git push origin main")
+    ask(job, "ssh web1 'sudo systemctl restart shop'", why="so the new code runs")
+    page.goto(base + "/talk/helper")
+    card = page.locator(f"#approval-{aid}")
+    assert card.locator(".steps > li").count() == 2 and "needs your yes for 2 steps of one job" in card.inner_text() and no_sideways_scroll(page)
+    card.locator("textarea").fill("only after the tests pass")
+    card.locator('input[name="acts"]').nth(1).uncheck()
+    ask(job, "rm -rf /srv/old-build", why="it is in the way")
+    page.wait_for_function("(id) => document.querySelectorAll('#approval-' + id + ' .steps > li').length === 3", arg=aid)
+    assert card.locator("textarea").input_value() == "only after the tests pass"
+    assert [x.is_checked() for x in card.locator('input[name="acts"]').all()] == [True, False, True]
+    card.locator(".cmd summary").first.click()
+    assert "git push origin main" in card.locator(".cmd pre").first.inner_text() and no_sideways_scroll(page)
+    card.get_by_role("button", name="Approve").click()
+    page.wait_for_function("(id) => document.querySelectorAll('#approval-' + id + ' .steps > li').length === 2", arg=aid)
+    card.get_by_role("button", name="Approve again").click()
+    page.wait_for_function("(id) => document.getElementById('approval-' + id).innerText.includes('The steps run next')", arg=aid)
+    assert "You left out" in card.inner_text() and "only after the tests pass" in card.inner_text()
+    with console.S.pool.connection() as c:
+        steps = c.execute("select payload->>'instruction' as said from jobs where payload->>'approval' = %s", (aid,)).fetchall()
+        assert len(steps) == 1 and "these 2 steps" in steps[0]["said"] and "systemctl" not in steps[0]["said"]
+        c.execute("update jobs set state = 'cancelled', finished_at = now() where state in ('queued', 'claimed') and agent = 'helper'")
+    # and on Waiting on you, where the form is sent as a page
+    job = running("Clean up")
+    aid = ask(job, "rm -rf /srv/one")
+    ask(job, "rm -rf /srv/two")
+    page.goto(base + "/waiting")
+    card = page.locator(f"#approval-{aid}")
+    card.locator('input[name="acts"]').nth(0).uncheck()
+    card.get_by_role("button", name="Approve").click()
+    page.wait_for_load_state()
+    assert page.locator(f"#approval-{aid} .steps").count() == 0 and "/srv/two" in page.locator(f"#approval-{aid}").inner_text()
+    with console.S.pool.connection() as c:
+        c.execute("update approvals set state = 'withdrawn', decided_at = now() where state = 'pending'")
+        c.execute("update jobs set state = 'cancelled', finished_at = now() where state in ('queued', 'claimed') and agent = 'helper'")

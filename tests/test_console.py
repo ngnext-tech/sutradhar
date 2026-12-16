@@ -845,7 +845,7 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
     for page, back in ((chat, "/talk/helper"), (waiting, "/waiting")):
         assert f'id="approval-{one}"' in page and "helper wants to delete files" in page and "rm -rf lab-in-the-chat/" in page
         assert f'name="back" value="{back}"' in page
-    assert card(one)["stamp"] == "pending-0" and 'value="approve"' in card(one)["html"]
+    assert card(one)["stamp"].startswith("pending-0") and 'value="approve"' in card(one)["html"]
     # A request that still waits stands at the foot of the thread, below every message, however old it is:
     # the owner looked at the foot of the chat for one made ninety minutes earlier and did not find it.
     with console.S.pool.connection() as c:
@@ -859,7 +859,7 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
     r = answer(one, "approve", "/talk/helper")
     assert r.status_code == 303 and r.headers["location"] == f"/talk/helper#approval-{one}"      # back to the card itself
     assert "Approved once (1 of 2)" in client.get("/talk/helper").text and "Approved once (1 of 2)" in client.get("/waiting").text
-    assert card(one)["stamp"] == "pending-1" and step(one) == []
+    assert card(one)["stamp"].startswith("pending-1") and step(one) == []
 
     # 3. Answered again on "Waiting on you" (a return address that is not a thread is not followed):
     #    both places say approved, and the step is queued at the front. It never runs beside the job it was

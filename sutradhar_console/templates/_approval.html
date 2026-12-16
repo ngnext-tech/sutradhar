@@ -1,19 +1,38 @@
 {# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
-<article class="card approvalcard {{ 'urgent' if a.state == 'pending' else 'decided' }}" id="approval-{{ a.id }}" data-approval="{{ a.id }}" data-stamp="{{ a.state }}-{{ a.confirmations }}" data-text="{{ (a.requested_by ~ ' ' ~ a.action_type ~ ' ' ~ (a.action_type | plain_action) ~ ' ' ~ (a.detail.command if a.detail.command else a.summary))|lower }}">
-  <h3>{{ a.requested_by }} {{ 'wants to' if a.state == 'pending' else 'asked to' }} {{ a.action_type | plain_action }} <span class="kind" title="The kind of action, as the rules name it">{{ a.action_type }}</span></h3>
-  {% if a.what %}<p class="plainwhat">{{ a.what }} <small>(as a model read the command below)</small></p>{% endif %}
-  <pre class="oldlog">{{ a.detail.command if a.detail.command else a.summary }}</pre>
+<article class="card approvalcard {{ 'urgent' if a.state == 'pending' else 'decided' }}" id="approval-{{ a.id }}" data-approval="{{ a.id }}" data-stamp="{{ a | card_stamp }}" {% set steps = (a.acts or []) | rejectattr("dropped") | list %}{% set many = steps | length > 1 %}data-text="{{ (a.requested_by ~ ' ' ~ a.action_type ~ ' ' ~ (a.action_type | plain_action) ~ ' ' ~ (a.detail.command if a.detail.command else a.summary))|lower }}">
+  {% if many %}
+  {# 1.1.3: every step of one job the check stopped, or the agent named ahead, on one card with one answer #}
+  <h3>{{ a.requested_by }} {{ 'needs your yes for' if a.state == 'pending' else 'asked for' }} {{ steps | length }} steps of one job</h3>
+  <ol class="steps">
+  {% for s in steps %}
+    <li>
+      {% if a.state == 'pending' %}<label class="step"><input type="checkbox" form="ask-{{ a.id }}" name="acts" value="{{ s.n }}" checked><span>{{ s.what or (s.type | plain_action | capitalize) }}</span></label>
+      {% else %}<p class="step"><span>{{ s.what or (s.type | plain_action | capitalize) }}</span></p>{% endif %}
+      {% if s.why %}<p class="needs">{{ a.requested_by }} says: {{ s.why }}</p>{% endif %}
+      <details class="cmd"><summary>The command <span class="kind" title="The kind of action, as the rules name it">{{ s.type }}</span></summary><pre class="oldlog">{{ s.command or s.summary }}</pre></details>
+    </li>
+  {% endfor %}
+  </ol>
+  {% else %}
+  {% set s = steps[0] if steps else {} %}{% set typ = s.type or a.action_type %}
+  <h3>{{ a.requested_by }} {{ 'wants to' if a.state == 'pending' else 'asked to' }} {{ typ | plain_action }} <span class="kind" title="The kind of action, as the rules name it">{{ typ }}</span></h3>
+  {% if s.what or a.what %}<p class="plainwhat">{{ s.what or a.what }} <small>(as a model read the command below)</small></p>{% endif %}
+  {% if s.why %}<p class="needs">{{ a.requested_by }} says: {{ s.why }}</p>{% endif %}
+  <pre class="oldlog">{{ s.command or s.summary or a.detail.command or a.summary }}</pre>
+  {% endif %}
   {# every card leads to the whole record of its request: no rule decides which records have more than the card shows #}
   <p class="whole"><a href="/approval/{{ a.id }}/whole">The whole record of what it asks to do</a></p>
   {% if a.state == 'pending' %}
+  {% if a.working %}<p class="needs rule">{{ a.requested_by }} is still working on this job and may add a step to this card. What you approve now runs when the job ends.</p>{% endif %}
   {% if a.needed == 2 %}<p class="twice{{ ' half' if a.confirmations == 1 }}" role="status"><span class="pips" aria-hidden="true"><i class="{{ 'on' if a.confirmations >= 1 }}"></i><i></i></span>{% if a.confirmations == 1 %}<b>Approved once (1 of 2). Approve again to let it run.</b>{% else %}This kind of action needs your yes twice: press Approve, then Approve again.{% endif %}</p>{% endif %}
   {% if a.first_of_type %}<p class="needs rule">This is the first time this kind of action has come up.</p>{% endif %}
   {% if a.action_type == "trust.folder" %}
   <p class="needs">If you approve, the agent's interactive session opens in {{ a.detail.folder or "that folder" }}, in bypass mode unless it was asked otherwise, and that folder is marked trusted for the CLI from then on.</p>
   {% else %}
-  <p class="needs">If you approve, {{ a.requested_by }} runs this one step itself, with write access for that step only, and reports in its thread.</p>
+  <p class="needs">If you approve, {{ a.requested_by }} runs {{ "the ticked steps" if many else "this one step" }} itself, with write access for {{ "those steps" if many else "that step" }} only, and reports in its thread.{% if steps | map(attribute="type") | select("named_kind") | list %} A command that has to be corrected runs too, if two models agree it does the same to the same target.{% endif %}</p>
   {% endif %}
-  <form class="approval" method="post" action="/approval/{{ a.id }}">
+  <form class="approval" id="ask-{{ a.id }}" method="post" action="/approval/{{ a.id }}">
+    <input type="hidden" name="seen_v" value="{{ a.version }}">{% if many %}<input type="hidden" name="picked" value="1">{% endif %}
     <input type="hidden" name="back" value="{{ back }}">
     <input type="hidden" name="seen_n" value="{{ a.confirmations }}">
     <textarea name="text" rows="2" placeholder="Anything to add, in your words (optional)" aria-label="Words for this approval"></textarea>
@@ -24,8 +43,10 @@
     <div class="morerule">
     <input type="checkbox" name="treat_on" value="1" id="rule-{{ a.id }}"><label class="ruleon" for="rule-{{ a.id }}">Also change how this kind of action is asked from now on</label>
     <div class="rulebox">
-    <p class="needs rule"><span>Rule now</span> {{ a.treatment }}</p>
-    <label class="treat">From now on, {{ a.action_type }}:
+    {% set kinds = steps | map(attribute="type") | unique | list if steps else [a.action_type] %}
+    {% if kinds | length > 1 %}<label class="treat">For <select name="treat_type">{% for k in kinds %}<option value="{{ k }}">{{ k | plain_action }}</option>{% endfor %}</select></label>
+    {% else %}<p class="needs rule"><span>Rule now</span> {{ a.treatment }}</p>{% endif %}
+    <label class="treat">From now on{{ "" if kinds | length > 1 else ", " ~ kinds[0] }}:
       <select name="treat">
         <option value="">keep the rule as it is</option>
         <option value="ask twice">ask twice</option>
@@ -39,12 +60,13 @@
     <p class="result" role="status" hidden></p>
   </form>
   {% elif a.state == 'approved' %}
-  <p class="needs outcome"><b>Approved</b> {% if a.decided_at %}<time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if a.needed == 2 %} (2 of 2){% endif %}. The step runs next; {{ a.requested_by }} reports the result in its thread.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
+  <p class="needs outcome"><b>Approved</b> {% if a.decided_at %}<time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if a.needed == 2 %} (2 of 2){% endif %}. {{ "The steps run" if many else "The step runs" }} next; {{ a.requested_by }} reports the result in its thread.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
   {% elif a.state == 'used' %}
-  <p class="needs outcome"><b>Approved</b> {% if a.decided_at %}<time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if a.needed == 2 %} (2 of 2){% endif %}. <b>Let through</b> {% if a.used_at %}<time datetime="{{ a.used_at.isoformat() }}">{{ a.used_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}: the step has run or is running; {{ a.requested_by }} reports the result in its thread.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
+  <p class="needs outcome"><b>Approved</b> {% if a.decided_at %}<time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if a.needed == 2 %} (2 of 2){% endif %}. <b>Let through</b> {% if a.used_at %}<time datetime="{{ a.used_at.isoformat() }}">{{ a.used_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}: {{ "the steps have run or are running" if many else "the step has run or is running" }}; {{ a.requested_by }} reports the result in its thread.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
   {% elif a.state == 'refused' %}
   <p class="needs outcome"><b>Refused</b> {% if a.decided_at %}<time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}. It will not run.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
   {% else %}
   <p class="needs outcome"><b>Withdrawn</b>{% if a.decided_at %} <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}. Nothing to answer. {{ a.answer }}</p>
   {% endif %}
+  {% for s in a.acts or [] if s.dropped and s.by == 'owner' %}<p class="needs outcome">You left out: {{ s.what or (s.type | plain_action) }}.</p>{% endfor %}
 </article>
