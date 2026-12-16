@@ -4079,9 +4079,13 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
         c.execute("update jobs set state = 'cancelled' where ticket_id = %s and state = 'queued'", (tid,))
         console.owner_decision(c, tid, "answer", "Use the Friday date")
         mine = c.execute("select fields->>'next_step' as s from tickets where id = %s", (tid,)).fetchone()["s"]
+        # (what an agent put on the ticket before the card came does not stand in front of it)
+        store.append(c, remote["helper"], tid, "ticket.changed", {"set": {"proposal": {"outcome": "done", "reason": "It runs."}}, "note": "p"})
         console.ask_him_of_review(c, tid, console.last_review(c, tid), "the agents tried twice")
+    assert not now(tid)["fields"].get("proposal") and console.FIX in client.get("/waiting").text
     # while the card stands no agent can write it, or change what he is asked; the sweep leaves it, and his tap counts
-    for change in ({"fix_card": str(console_last(tid)["id"])}, {"step_before": "mine"}, {"choices": ["Yes"]}, {"status": "open"}, {"next_step": "Something else"}):
+    for change in ({"fix_card": str(console_last(tid)["id"])}, {"step_before": "mine"}, {"choices": ["Yes"]}, {"status": "open"}, {"next_step": "Something else"},
+                   {"proposal": {"outcome": "done", "reason": "It runs."}}, {"later_until": "2031-01-01"}, {"title": "Other"}):
         r = signed(client, remote["helper"], "POST", "/api/events", Via(client, remote["helper"])._envelope(
             remote["helper"], signing.make_body("helper", tid, "ticket.changed", {"set": change, "note": "x"})))
         assert r.status_code in (400, 409), (change, r.text)

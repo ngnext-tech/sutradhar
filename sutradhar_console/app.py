@@ -3169,12 +3169,14 @@ def api_event(ctx=Depends(signed)):
     if agents and ours:
         raise HTTPException(400, f"{tid}: {' and '.join(ours)} is written by the console alone (the card of a review, docs/REVIEW.md)")
     with S.pool.connection() as c:
-        if agents and {"choices", "status", "next_step", "waiting_on"} & set(change):
+        # Any field, not a list of some: what he is asked, and where it stands, is made of many (a proposal, a day it is
+        # put off to), and each one left out was a way to take the question from him (two passes of the review of 1.1.0).
+        if agents and change:
             lock_ticket(c, tid)
             t = c.execute("select status, fields from tickets where id = %s", (tid,)).fetchone()
             if t and t["status"] == "waiting-owner" and review_card_stands(c, tid, t["fields"]):
-                raise HTTPException(409, f"{tid} asks the owner what to do about its review; that question stands until he has answered. "
-                                         "A note can be added.")
+                raise HTTPException(409, f"{tid} asks the owner what to do about its review; that question stands until he has answered, "
+                                         "and nothing on the ticket is changed before. A note can be added.")
         # What stands behind "done": an agent's closing is checked by rule before it is stored.
         judged = None
         if b.get("kind") in ("ticket.changed", "ticket.imported") and change.get("status") == "done" and writer not in ("owner", "import", ""):
@@ -4827,6 +4829,7 @@ def ask_him_of_review(c: psycopg.Connection, tid: str, r: dict, why: str) -> Non
     picks = [FIX, FIX_OTHER, ACCEPT] + ([GO_BACK] if version_before(r["head"]) else [])
     store.append(c, S.console, tid, "ticket.changed", {"set": {
         "status": "waiting-owner", "waiting_on": "owner", "choices": picks, "fix_card": str(r["id"]),
+        "proposal": "", "later_until": "",      # what an agent put there before the card does not stand in front of it
         "step_before": step or "",         # the card takes the place of the ticket's next step; his choice puts it back
         "next_step": f"A review found what must be fixed, and {why.rstrip('.')}.\n\n{listed}\n\n"
                      + ("It is already running." if live else "It is not released yet.")

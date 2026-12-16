@@ -1450,3 +1450,9 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Expected: a model that judges a stopped command takes all of it as data.
 - Happened: the command stood between marks nobody could guess. The name of the folder and a line copied out of a script stood above them, as if the console had said them, and an agent writes both. One sentence there could have talked the model into a yes. Thirty commands written to fool it had all been stopped, because every one of them hid its trick inside the command. The second model's review found it before it shipped.
 - Rule: before a model is asked to judge, list every piece of the question and who can write it. What the one judged can write is data, wherever it comes from; and a trap is written for each such piece, not only for the obvious one.
+
+## 2026-12-16: a list of the fields an agent may not touch
+
+- Expected: the owner's question about a review stands until he answers it.
+- Happened: the fields that could spoil it were refused by name. The review found one that was missing, then, after the fix, another: a proposal, which draws a ready-ticked closing in front of the question.
+- Rule: where one thing must hold still, refuse every change and name what is allowed. A list of what is forbidden is complete only until the next field.
