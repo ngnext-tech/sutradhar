@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-1.1.2 (`VERSION`; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+1.1.3 (`VERSION`; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -22,7 +22,7 @@ The state of a particular installation (what runs where, since when, what waits 
 | Runners | One per machine; they take jobs and start the official `claude`, `codex` or `grok` CLI | `docs/SURVIVE.md` |
 | Queue | A job waits only for a job it is connected to; a cut-off run carries on; a plan's limit is a wait | `docs/SURVIVE.md` |
 | Intake | Short replies bound by rule; a run-on message split into one ticket per ask; work starts in the folder of its subject | `docs/INTAKE.md` |
-| Check before commands | Deleting, paying, posting and changing production need the owner's own word | `docs/GATE.md` |
+| Check before commands | Deleting, paying, posting and changing production need the owner's own word, asked once for a whole job | `docs/GATE.md` |
 | Proof behind "done" | A closing is checked by rule; outbound work is read by a second agent | `docs/PROOF.md` |
 | Routines and reminders | Scheduled work with a script in front that decides whether a model is needed | `docs/ROUTINES.md` |
 | Sessions | A full interactive `claude` session opened as a named agent on a named machine | `docs/SESSIONS.md` |
@@ -38,6 +38,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## In flight
 
+- **1.1.3, one allow for a job (2026-12-16).** Every step of a job the check stops, and each the agent names ahead with `sut allow`, stands on one card with one answer; the owner is told when the job ends, can leave a step out, and a yes is only taken for the card he saw. With the setting `named_acts` on, a command that had to change runs in the step made for his yes when two models agree it is one of the acts he approved, on the same target (`docs/GATE.md`, "One allow for a job"). His words with a yes are now given to the step.
 - **1.1.2, sort and filter on every list of tickets (2026-12-16).** For you, Work and Finished have a find box and one menu, "Sort and filter": by the day a ticket was created, its last change, its due date, urgency or number, each ascending and descending; and to one kind, area or agent. With nothing chosen a page stands in its groups. 0.9.99 had taken the sort and the marks off the waiting list and never gave them to the other two pages. `docs/CONSOLE.md`, "Sort and filter on every list".
 - **1.1.1 (2026-12-16).** The list of what the second look let through has its full width.
 - **1.1.0, a second look before the owner is asked (2026-12-16).** A command the check before commands stopped on a word is read once more by a model, when the owner has switched that on: what only reads, only mentions an act or, in a command that says so itself, removes the agent's own temporary things runs and is listed; for data, money, rules, sending, pushing and live machines two models must agree that it only reads or mentions it (`docs/GATE.md`, "The second look"). Cards say in one sentence what the command would change. A reminder set for later no longer shows an idle agent as on hold.
