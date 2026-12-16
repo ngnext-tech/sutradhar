@@ -33,6 +33,8 @@ from pathlib import Path
 
 from sutradhar_agent import about
 
+from . import results
+
 URL = re.compile(r"https?://[^\s\"'<>)\]]+")
 SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
 PATH = re.compile(r"(?<![\w:/.-])(~?/(?:home|srv|var|etc|opt|tmp|usr)/[^\s\"'`,;:)\]]+|~/[^\s\"'`,;:)\]]+)")
@@ -84,8 +86,10 @@ def check_entry(text: str, ticket_exists, fetch=url_answers) -> list[tuple[str, 
         ok, why = fetch(u)
         out.append((u, "ok" if ok else "failed", why))
     rest = URL.sub(" ", text)
-    for raw in dict.fromkeys(PATH.findall(rest)):
-        p = Path(raw.rstrip(".")).expanduser()
+    # A path is read whole, spaces in a folder's name included (1.0.7): cut at the space, "/home/x/My Work/a.pdf"
+    # was "confirmed" because a folder "/home/x/My" was there.
+    for raw in dict.fromkeys(filter(None, (results.path_at(rest, m.start()) for m in PATH.finditer(rest)))):
+        p = Path(raw).expanduser()
         if p.exists():
             out.append((raw, "ok", "is there"))
             if p.is_dir() and (p / ".git").exists():
@@ -119,7 +123,8 @@ def closing_note(j: dict) -> str:
         parts.append(f"confirmed by a check made now: {'; '.join(j['confirmed'])}")
     if j["unchecked"]:
         parts.append(f"taken on the closer's word, could not be checked by rule: {'; '.join(j['unchecked'])}")
-    return "Checked at closing. " + ". ".join(parts[:2]).capitalize() + "." if parts else ""
+    said = ". ".join(parts[:2])              # only its first letter: a path is said as it is written
+    return "Checked at closing. " + said[:1].upper() + said[1:] + "." if parts else ""
 
 
 def refusal(j: dict) -> str:

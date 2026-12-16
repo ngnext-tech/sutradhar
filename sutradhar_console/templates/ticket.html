@@ -12,7 +12,9 @@
 {% if t.status == "waiting-owner" %}<h2 class="first">What is asked of you</h2>
 <p class="pre first">{{ f.next_step or f.ask }}</p>
 {% elif t.status in ("done", "dropped") %}<h2 class="first">{{ "The result" if t.status == "done" else "Why it was closed" }}</h2>
-<p class="pre first">{{ result or "Nothing was written when it was closed." }}</p>
+<p class="pre first md">{{ result or ("Its files are below." if cards or pages else "Nothing was written when it was closed.") }}</p>
+{% include "_cards.html" %}
+{% if pages %}<p class="fpages">{% for p in pages %}<a href="{{ p.href }}" target="_blank" rel="noopener noreferrer">Open {{ p.name }}</a>{% endfor %}</p>{% endif %}
 {% else %}<h2 class="first">Where it stands</h2>
 <p class="first">{{ stands }}</p>
 {% if asked %}<h2>What was asked</h2>

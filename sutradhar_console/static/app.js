@@ -48,6 +48,11 @@
   // such. Built node by node from the text: nothing in a message is ever run as HTML.
   // A full path on the server, named in a message, opens in the console.
   var FILE = /^(?:~|\/home\/[a-z0-9_-]+)\/[^\s`"'<>|]+$/i;
+  // A folder's name may hold spaces. A path with one is told from a command ("~/bin/tool -x /tmp/y") by what stands at
+  // each space: never after a file's ending, never before an option or another path.
+  var SPACED = /^(?:~|\/home\/[a-z0-9_-]+)\/[^\n`"'<>|]+$/i;
+  function spaced(v) { return /\s/.test(v) && SPACED.test(v) && !/\s[-\/~]/.test(v) && !/\.[A-Za-z0-9]{1,8}\s/.test(v) && /\s[^\n]*\//.test(v); }
+  function isFile(v) { return FILE.test(v) || (spaced(v) && /\/[^\/]+\.[A-Za-z0-9]{1,8}$/.test(v)); }
   function fileLink(path, inner) {
     var a = document.createElement("a"); a.href = "/file?path=" + encodeURIComponent(path); a.className = "filelink";
     a.append(inner); return a;
@@ -55,7 +60,7 @@
   var LINK = /^\[([^\]\n]+)\]\(([^()\s]+)\)$/;
   function linked(label, target) {
     var path = target.replace(/:\d+(?::\d+)?$/, ""), a;
-    if (FILE.test(path) || (WINPATH.test(path) && /[\\/][^\\/]+\.[A-Za-z0-9]{1,8}$/.test(path))) { a = fileLink(path, label); a.title = target; return a; }
+    if (isFile(path) || (WINPATH.test(path) && /[\\/][^\\/]+\.[A-Za-z0-9]{1,8}$/.test(path))) { a = fileLink(path, label); a.title = target; return a; }
     if (/^\/(talk|waiting|ticket)(\/|\?|#|$)/.test(target)) {          // a page of the console itself
       a = document.createElement("a"); a.href = target; a.append(label); return a;
     }
@@ -203,10 +208,10 @@
         el = document.createElement("code"); el.textContent = val;
         // a long address goes on from where the words before it stop, instead of dropping whole to a line of its own
         if (val.length > 22 && !/\s/.test(val)) { el.className = "long"; }
-        if (FILE.test(val)) { el = fileLink(val, val.length > 22 ? placeNodes(val) : el); el.title = val; }   // a file he can open
+        if (isFile(val)) { el = fileLink(val, val.length > 22 ? placeNodes(val) : el); el.title = val; }   // a file he can open
         // a file on a Windows machine of his: its page asks that machine for it (0.9.97). A folder stays a chip to copy.
         else if (WINPATH.test(val) && /[\\/][^\\/]+\.[A-Za-z0-9]{1,8}$/.test(val)) { el = fileLink(val, val.length > 22 ? placeNodes(val) : el); el.title = val; }
-        else if ((WINPATH.test(val) || ABSPATH.test(val)) && val.length > 22) { el = placeChip(val); }        // a path elsewhere
+        else if ((WINPATH.test(val) || ABSPATH.test(val) || spaced(val)) && val.length > 22) { el = placeChip(val); }        // a path elsewhere
         else if (HEXID.test(val)) { el = hexChip(val); }                             // a commit, perhaps: named once asked
         else if (when && !isNaN(when)) {                                             // an exact time, as a clock reads it
           var tm = document.createElement("time"); tm.setAttribute("datetime", val.replace(" ", "T"));
@@ -283,6 +288,12 @@
     el.textContent = ""; el.append(out); el.classList.add("done");
   }
   document.querySelectorAll(".md").forEach(formatted);
+  // The files an answer hands over stand under its first words, not below all of it (1.0.7).
+  function placeCards(li) {
+    var body = li.querySelector(".md"), files = li.querySelector(":scope > .fcards");
+    if (body && files && body.firstElementChild) { body.firstElementChild.after(files); }
+  }
+  document.querySelectorAll("#thread > li.them").forEach(placeCards);
   nameCommits(document);
   document.querySelectorAll(".needs, .hits .pre, .fields dd, .waitcard, .changes li").forEach(linkTickets);
 
@@ -527,7 +538,7 @@
       var b = ev.submitter || form.querySelector("button"), close = b.value === "done";
       var card = form.closest(".card"), out = card.querySelector(".result"), buttons = form.querySelectorAll("button");
       buttons.forEach(function (x) { x.disabled = true; });
-      post(close ? form.getAttribute("action") : b.getAttribute("formaction"), close ? { action: "done", seen: (form.querySelector('input[name="seen"]') || {}).value || "" } : {}).then(function (j) {
+      post(close ? form.getAttribute("action") : b.getAttribute("formaction"), Object.assign({ seen: (form.querySelector('input[name="seen"]') || {}).value || "" }, close ? { action: "done" } : {})).then(function (j) {
         card.classList.add("gone");
         out.hidden = false; out.classList.remove("bad");
         out.textContent = close ? "Closed as done. It is under Finished." : words.start;
@@ -691,6 +702,7 @@
         about.textContent = m.ticket; li.append(" ", about);
       }
       li.append(body);
+      if (m.cards) { var hold = document.createElement("template"); hold.innerHTML = m.cards; li.append(hold.content); placeCards(li); }
       if (m.searched && m.searched.length) {
         var sp = document.createElement("p"); sp.className = "searched"; sp.textContent = "Searched before answering: " + m.searched.join(", ");
         li.append(sp);

@@ -1,0 +1,7 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# what each machine itself says it runs (app.machines_now) #}
+<div class="setcard runs">{% for m in machines %}
+  <div class="setrow"><div class="setlabel"><b>{{ m.name | capitalize }}</b>, {{ m.what }}
+    <p class="help">{% if m.runner and not m.heard %}No report since the console last started{% if m.version %}; before that, {{ m.version }}{% endif %}{% elif m.runner %}Reported by itself at <time datetime="{{ m.heard.isoformat() }}">{{ m.heard.strftime("%Y-%m-%d %H:%M") }}</time>{% else %}Running since <time datetime="{{ m.since.isoformat() }}">{{ m.since.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if m.runner and m.since %}, on this version since <time datetime="{{ m.since.isoformat() }}">{{ m.since.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}</p></div>
+    <p class="vnow">{% if m.heard %}<b>{{ m.version or "Does not say" }}</b>{% if m.commit %} <span class="exact" role="button" tabindex="0" data-full="{{ m.commit }}" title="{{ m.commit }} (press to copy all of it)" aria-label="Commit {{ m.commit[:12] }}, press to copy the exact value"><code>{{ m.commit[:12] }}</code></span>{% endif %}{% else %}<b>Not known</b>{% endif %}</p></div>{% endfor %}
+</div>

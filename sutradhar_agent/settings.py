@@ -70,6 +70,9 @@ DEFAULTS: dict = {
     "stuck_after_days": 5,
     # "Later" on a ticket that waits on the owner takes it off his list for this many days; then it is back by itself.
     "later_days": 7,
+    # The area (a ticket's lane) that holds Sutradhar's own work: its releases, its faults. Under Finished it stands
+    # last and folded, so that the owner's own work is not buried under the tool's. Empty: no area is.
+    "tool_area": "engineering",
     # Which model CLI does Sutradhar's own small jobs (splitting a long message into asks, choosing a
     # folder): "claude", "codex", or "ask", which means the owner has not chosen yet and those jobs are not
     # done: a message is handed to the agent whole. The tool that ran the installation is never assumed.

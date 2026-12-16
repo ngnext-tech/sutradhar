@@ -6,24 +6,28 @@
 {% set at = "finished" %}{% include "_tabs.html" %}
 <div class="head">
   <h1>Finished</h1>
-  <p class="count">{% if asked or own or dropped %}<b>{{ (asked | length) + (own | length) + (dropped | length) }}</b> closed in the last {{ days }} days{% endif %}</p>
+  <p class="count">{% if total %}<b>{{ total }}</b> closed in the last {{ days }} days{% endif %}</p>
 </div>
-{% if not (asked or own or dropped) %}<p class="empty">Nothing was finished in the last {{ days }} days.</p>{% else %}
-<p class="hint">Finished work asks nothing of you. Open one to read how it went.</p>
+{% if not total %}<p class="empty">Nothing was finished in the last {{ days }} days.</p>{% else %}
+<p class="hint">Finished work asks nothing of you. If something is not right, open it and say so.</p>
 {% macro row(r) %}
-  <a class="card wk" href="/ticket/{{ r.id }}">
-    <h3>{{ r.title }}</h3>
-    <p class="needs">{% if r.result %}{{ r.result }} {% endif %}<time datetime="{{ r.updated_at.isoformat() }}">{{ r.updated_at.strftime("%Y-%m-%d %H:%M") }}</time></p>
-  </a>
+  <div class="card wk fin" data-ticket="{{ r.id }}">
+    <a href="/ticket/{{ r.id }}"><h3>{{ r.title }}</h3>
+    <p class="needs">{% if r.result %}{{ r.result }} {% endif %}<time datetime="{{ r.updated_at.isoformat() }}">{{ r.updated_at.strftime("%Y-%m-%d %H:%M") }}</time></p></a>
+    {% if r.cards %}{% set cards = r.cards %}{% include "_cards.html" %}{% endif %}
+    {% if r.pages %}<p class="fpages">{% for p in r.pages %}<a href="{{ p.href }}" target="_blank" rel="noopener noreferrer">Open {{ p.name }}</a>{% endfor %}</p>{% endif %}
+  </div>
 {% endmacro %}
-{% if asked %}
-<section aria-label="What you asked for"><h2>You asked for this</h2>
-{% for r in asked %}{{ row(r) }}{% endfor %}
+{% for lane, rows in areas %}
+<section class="area" aria-label="{{ lane | capitalize or 'Other' }}"><h2>{{ lane | capitalize or "Other" }}</h2>
+{% for r in rows[:first] %}{{ row(r) }}{% endfor %}
+{% if rows | length > first %}<details class="lane more"><summary><span>Show {{ (rows | length) - first }} more</span></summary>
+{% for r in rows[first:] %}{{ row(r) }}{% endfor %}</details>{% endif %}
 </section>
-{% endif %}
+{% endfor %}
 {% if own %}
-<details class="lane"{% if not asked %} open{% endif %}>
-  <summary><h2>Your agents' own work</h2><b class="lcount">{{ own | length }}</b></summary>
+<details class="lane"{% if not areas %} open{% endif %}>
+  <summary><h2>{{ tool_area | capitalize }}: Sutradhar itself</h2><b class="lcount">{{ own | length }}</b></summary>
   {% for r in own %}{{ row(r) }}{% endfor %}
 </details>
 {% endif %}

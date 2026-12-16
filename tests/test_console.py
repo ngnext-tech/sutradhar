@@ -903,12 +903,18 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
     monkeypatch.setattr(runner, "session_here", lambda cwd, sid: sid == session)
     monkeypatch.setitem(adapters.ADAPTERS, "claude", lambda pr, prompt, cwd, env, t: (
         seen.append((env.get("NG_NEXT_SUTRADHAR_RESUME"), env.get("NG_NEXT_SUTRADHAR_RESUME_SAY"), prompt)),
-        adapters.Result(True, "Removed the folder.", 0, session))[1])
+        adapters.Result(True, "Removed the folder.\n\n<thread-notes>\nPurpose: a clean lab. The folder is gone.\n</thread-notes>", 0, session))[1])
     runner.handle(job, api, "runner-t", 60)
     assert seen[0][:2] == (session, "1") and seen[0][2].startswith("The owner approved this action")
     assert "rm -rf other-lab-in-the-chat/" in seen[0][2] and "Standing rules" not in seen[0][2]
     last = client.get("/talk/helper/messages").json()["messages"][-1]
     assert last["sender"] == "helper" and last["body"] == "Removed the folder."
+    # 1.0.7: the session goes on writing the thread's notes at the end of its answer; they are kept for the thread and
+    # never sent to him (the page would take them out of an old answer, so the stored message itself is read)
+    with console.S.pool.connection() as c:
+        kept = c.execute("select body from messages where thread = 'agent/helper' and sender = 'helper' order by recorded_at desc limit 1").fetchone()
+        notes = c.execute("select notes from threads where name = 'agent/helper'").fetchone()["notes"]
+    assert kept["body"] == "Removed the folder." and notes == "Purpose: a clean lab. The folder is gone."
 
     # 6. Refused in the chat: both places say so, and nothing is queued.
     three = ask("rm -rf third-lab-in-the-chat/", jid)["approval"]
@@ -3046,7 +3052,17 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
     api.call("POST", "/api/jobs/claim", {"version": "0.9.79"})
     text = seen("/settings")
-    assert "Sutradhar 0.9.79" in text and f"Sutradhar {console.VERSION}" in text and "do not all run the same version" in text
+    assert f"Sutradhar {console.VERSION}" in text and "u runs 0.9.79" in text
+    assert "Not the same everywhere" in text and 'href="/versions"' in client.get("/settings").text
+    # 1.0.7: the page of versions says the same of each machine, by its own report, and holds the history
+    page = client.get("/versions").text
+    assert "Not the same everywhere" in page and "<b>0.9.79</b>" in page and f'id="v{console.versions.history()[0]["version"]}"' in page
+    # a machine nothing was heard from since the console started is never shown as being on a version
+    heard = console.SEEN.pop("runner-u")
+    try:
+        assert "Not known for" in seen("/versions") and "No report since the console last started; before that, 0.9.79" in seen("/versions")
+    finally:
+        console.SEEN["runner-u"] = heard
     # a key the page has no row for is said in words under Changes, and a huge count does not take the page down
     settings.change("review_baselines", "ab" * 20)
     assert "review_baselines" not in seen("/settings")
@@ -3065,7 +3081,7 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     assert r.status_code == 404 and "Undo did nothing" in r.text and "per_agent" not in seen_text(r.text)
     # a runner that says nothing (before 0.9.83) is listed as older, never left off
     Via(client, remote["runner-t"]).call("POST", "/api/jobs/claim")
-    assert "Has not said which version it runs" in seen("/settings")
+    assert "Does not say" in seen("/settings")
     console.RUNNER_VERSIONS.clear()
 
 
@@ -10718,9 +10734,17 @@ def test_every_ticket_is_in_one_of_three_places_and_its_page_says_which(site):
     assert marked not in client.get("/ticket/T-7711").text
     done = client.get("/finished")
     assert done.status_code == 200
-    asked = done.text[done.text.index("You asked for this"):done.text.index("Your agents' own work")]
-    assert "Row T-7714" in asked and "It runs on both machines" in asked and "Row T-7715" not in asked
-    assert "Row T-7715" in done.text and "Row T-7716" in done.text[done.text.index("Closed as not needed"):]
+    # 1.0.7: by area, whoever opened it; the tool's own area last, folded
+    area = done.text[done.text.index("<h2>Ux-work</h2>"):done.text.index("Closed as not needed")]
+    assert "Row T-7714" in area and "It runs on both machines" in area and "Row T-7715" in area
+    assert "Row T-7716" in done.text[done.text.index("Closed as not needed"):]
+    from sutradhar_agent import settings
+    settings.change("tool_area", "ux-work")
+    try:
+        own = client.get("/finished").text
+    finally:
+        settings.change("tool_area", None)
+    assert "<h2>Ux-work</h2>" not in own and "Row T-7714" in own[own.index("Ux-work: Sutradhar itself</h2>"):]
     for tid, place, first in (("T-7711", 'href="/work">Work</a>', "Where it stands"), ("T-7714", 'href="/finished">Finished</a>', "The result"),
                               ("T-0001", 'href="/waiting">Waiting on you</a>', "What is asked of you")):
         page = client.get(f"/ticket/{tid}").text
@@ -11068,6 +11092,79 @@ def test_a_closing_from_a_row_that_is_out_of_date_is_not_taken(site):
     # an untouched ticket closes from its row, and a page that says no version closes as before
     r = client.post("/ticket/T-7793/answer", data={"action": "done", "seen": seen["T-7793"]}, headers=fetch)
     assert r.status_code == 200 and r.json()["status"] == "done"
+
+
+def test_finished_work_shows_the_work(site, monkeypatch, tmp_path):
+    """16 Dec 2026: the owner asked for a brochure, was told it was ready in three colours, and could not find it. The
+    paths were plain text because the folder had a space in its name, the ticket showed one of the three, Finished
+    had it folded away under the agents' own work, and the answer ended with the agent's private notes."""
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    monkeypatch.setattr(console.files, "home", lambda: tmp_path)
+    monkeypatch.setattr(console.results, "can_draw", lambda: True)
+    folder = tmp_path / "Client Work"
+    folder.mkdir()
+    paths = [str(folder / f"brochure-{x}.pdf") for x in ("ivory", "royal")]
+    for p in paths:
+        folder.joinpath(p).write_bytes(b"%PDF-1.1 made for a test")
+    with console.S.pool.connection() as c:
+        store.append(c, remote["helper"], "T-7801", "ticket.created", {"fields": {
+            **FIELDS, "id": "T-7801", "title": "A client's brochure", "lane": "ux-made", "status": "open", "source": "opened by helper"}})
+        store.append(c, remote["helper"], "T-7801", "ticket.note", {
+            "text": "PLAIN: the brochure is ready in two colours. TECHNICAL: eight pages each.\n\n<thread-notes>\nsecret to him\n</thread-notes>"})
+        store.append(c, remote["helper"], "T-7801", "ticket.changed", {"set": {"status": "done", "evidence": paths + ["https://brochure.example/"]},
+                                                                           "note": "Two files built"})
+        store.say(c, remote["helper"], "helper", "agent/helper", f"Ready in two colours.\n\n- Ivory: `{paths[0]}`\n- Royal: `{paths[1]}`\n\n"
+                                                                 "<thread-notes>\nsecret to him\n</thread-notes>", "T-7801")
+    done = client.get("/finished").text
+    row = done[done.index('data-ticket="T-7801"'):]
+    row = row[:row.index("</div>\n  ") if "</div>\n  " in row else 4000]
+    area = done[done.index("<h2>Ux-made</h2>"):]
+    assert "The brochure is ready in two colours." in area and "TECHNICAL" not in area
+    assert area.count("/file/preview?path=") >= 2 and "brochure-ivory.pdf" in area and "brochure-royal.pdf" in area
+    assert 'href="https://brochure.example/"' in area and "Open brochure.example" in area
+    page = client.get("/ticket/T-7801").text
+    top = page.split("<h2>What happened</h2>")[0]
+    assert "The brochure is ready in two colours." in top and "brochure-ivory.pdf" in top and "brochure-royal.pdf" in top
+    assert "secret to him" not in page
+    thread = client.get("/talk/helper").text
+    said = thread[thread.index("Ready in two colours."):]
+    assert "secret to him" not in thread and 'class="fcards"' in said and "brochure-royal.pdf" in said
+    polled = [m for m in client.get("/talk/helper/messages").json()["messages"] if m["body"].startswith("Ready in two colours.")][-1]
+    assert "thread-notes" not in polled["body"] and 'class="fcards"' in polled["cards"]
+    href = "/file?path=" + __import__("urllib.parse").parse.quote(paths[0], safe="")
+    assert client.get(href).content.startswith(b"%PDF") and client.get("/file/preview", params={"path": str(tmp_path / "no.pdf")}).status_code == 404
+
+
+def test_a_start_and_a_later_from_a_row_that_is_out_of_date_are_not_taken(site):
+    """16 Dec 2026, from the review of 1.0.6: the closing was refused on a ticket someone had changed since the page was
+    drawn; a start with no words and a Later were not. An agent changed the next step, the owner's tap started the
+    changed one; an agent changed its question, his Later put the new one away unseen."""
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    fetch = {"X-Requested-With": "fetch"}
+    with console.S.pool.connection() as c:
+        for tid, status in (("T-7811", "open"), ("T-7812", "waiting-owner")):
+            store.append(c, remote["helper"], tid, "ticket.created", {"fields": {
+                **FIELDS, "id": tid, "title": f"Changed {tid}", "lane": "ux-stale2", "status": status,
+                "waiting_on": "owner" if status == "waiting-owner" else ""}})
+    seen = {tid: re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1) for tid in ("T-7811", "T-7812")}
+    with console.S.pool.connection() as c:
+        store.append(c, remote["helper"], "T-7811", "ticket.changed", {"set": {"next_step": "Write to the client"}, "note": "Another step."})
+        store.append(c, remote["helper"], "T-7812", "ticket.changed", {"set": {"next_step": "Pay the larger bill, yes or no"}, "note": "Another question."})
+    for url, data in (("/ticket/T-7811/start", {"seen": seen["T-7811"]}), ("/ticket/T-7811/answer", {"action": "start", "seen": seen["T-7811"]})):
+        r = client.post(url, data=data, headers=fetch)
+        assert r.status_code == 409 and "It was not started" in r.json()["detail"], r.text
+    r = client.post("/ticket/T-7812/answer", data={"action": "later", "seen": seen["T-7812"]}, headers=fetch)
+    assert r.status_code == 409 and "It was not put off" in r.json()["detail"]
+    assert "Changed T-7812" in client.get("/waiting").text
+    with console.S.pool.connection() as c:
+        assert not c.execute("select 1 from jobs where ticket_id = 'T-7811'").fetchone()
+    fresh = re.search(r'name="seen" value="(\d+)"', client.get("/ticket/T-7812").text).group(1)
+    assert client.post("/ticket/T-7812/answer", data={"action": "later", "seen": fresh}, headers=fetch).status_code == 200
+    with console.S.pool.connection() as c:
+        for tid in ("T-7811", "T-7812"):
+            store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "dropped", "evidence": ["made for a test"]}, "note": "made for a test"})
 
 
 def test_a_ticket_his_agents_hold_is_told_or_started_from_its_own_page(site):

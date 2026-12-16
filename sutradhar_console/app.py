@@ -40,8 +40,9 @@ from sutradhar_db import export, signing, store
 
 from sutradhar_agent import about, intake, limits, platforms, settings, subjects
 from sutradhar_memory import load as memload, search as memsearch
-from . import access, archive, auth, availability, commits, decisions, files, proof, push, routines
+from . import access, archive, auth, availability, commits, decisions, files, proof, push, results, routines, versions
 from sutradhar_agent import gittree, review
+from sutradhar_agent.notes import take_notes
 
 HERE = Path(__file__).resolve().parent
 VERSION = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -100,6 +101,7 @@ def keep_memory() -> None:
 
 
 SEEN: dict = {}               # runner -> when it last asked for work
+UP_SINCE = dt.datetime.now(dt.timezone.utc)     # when this console started
 TOLD_DOWN: set = set()        # runners the owner has been told about, until they are back
 TOLD_LIMIT: dict = {}         # (runner, cli, model) -> until when the owner need not be told again
 WINDOWS: dict = {}            # (runner, cli, model, window) -> how full, as the runner last reported it
@@ -459,7 +461,7 @@ ASLEEP_FOR = 3 * 3600          # after that and up to this it is asleep (a lapto
 COLOURS = ("#8a5a2b", "#3d5a80", "#6b4c7a", "#2f6b3d", "#7a6a2b", "#80423d", "#3f6b6b", "#5a5f2b")
 # as app.js links a path in a message: a path on the server, or a file on a Windows machine (its name ends in an
 # extension; a folder is not a file to open), whose page asks that machine for it (0.9.97)
-FILE_NAMED = re.compile(r"`((?:~|/home/[a-z0-9_-]+)/[^\s`\"'<>|]+"
+FILE_NAMED = re.compile(r"`((?:~|/home/[a-z0-9_-]+)/(?:[^\s`\"'<>|]+|[^\n`\"'<>|]+/[^\n`\"'<>|/]+\.[A-Za-z0-9]{1,8})"
                         r"|(?:\\\\\?\\)?[A-Za-z]:[\\/](?:[^`\n]*[\\/])?[^`\n\\/]+\.[A-Za-z0-9]{1,8})`", re.I)
 
 
@@ -977,20 +979,23 @@ def lock_ticket(c: psycopg.Connection, tid: str) -> None:
     c.execute("select pg_advisory_xact_lock(hashtextextended(%s, 0))", (tid,))
 
 
-def changed_since(c: psycopg.Connection, tid: str, seen: int, shown: list[str] | None = None, closing: bool = False) -> str:
+NOT_TAKEN = {"done": "It was not closed", "drop": "It was not closed", "start": "It was not started", "later": "It was not put off"}
+
+
+def changed_since(c: psycopg.Connection, tid: str, seen: int, shown: list[str] | None = None, act: str = "") -> str:
     """Why an Answer given on a page that showed the ticket at event `seen` is not taken, or "": someone other than
     the owner has changed the ticket since (its question, its status, its fields), so his words may answer a question
     that is no longer the one asked. His own changes (a note, an answer in another tab) do not count, nor do the
     writes `shown`: the standby's page showed them applied (writes queued on that machine while the server was away,
-    which reach it before his answer), so he read the ticket as they left it. `closing` (1.0.5): the same for a
-    closing given from a row or a page, said in the words of a closing: the ticket he closes may by now ask him
-    something."""
+    which reach it before his answer), so he read the ticket as they left it. `act`: the same for a tap with no words
+    of his (a closing since 1.0.5, a start and a Later since 1.0.7), said as what was not done: the ticket may by now
+    ask him something else, or hold another next step."""
     r = c.execute("select writer from events where ticket_id = %s and seq > %s and kind in ('ticket.changed', 'ticket.imported') "
                   "and writer <> %s and not (id::text = any(%s)) order by seq desc limit 1",
                   (tid, seen, S.owner.name, list(shown or []))).fetchone()
-    if r and closing:
+    if r and act:
         return (f"{tid} was changed by {r['writer']} after this page was opened, so it may not stand as you read it. "
-                "It was not closed: open it and see how it stands now.")
+                f"{NOT_TAKEN[act]}: open it and see how it stands now.")
     return (f"{tid} was changed by {r['writer']} after this page was opened, so the question may not be the one you read. "
             "Your answer was not taken: reload the page and answer the question as it stands now.") if r else ""
 
@@ -1055,8 +1060,9 @@ def owner_decision(c: psycopg.Connection, tid: str, action: str, text: str, sub:
     # A closing is his word on the ticket as the page showed it (1.0.5): a list that stays on screen while he
     # clears it can show a row older than its ticket, and an agent may since have turned the ticket into a
     # question for him. Such a closing is not taken, as an answer is not.
-    if action in ("answer", "start", "done", "drop") and seen is not None:
-        stale = changed_since(c, tid, seen, closing=action in ("done", "drop"))
+    # A start with no words and a Later are the same (1.0.7).
+    if action in ("answer", "start", "done", "drop", "later") and seen is not None:
+        stale = changed_since(c, tid, seen, act="" if action == "answer" or (action == "start" and text.strip()) else action)
         if stale:
             raise HTTPException(409, stale)
     try:
@@ -1998,7 +2004,7 @@ def answer(request: Request, tid: str, action: str = Form(""), text: str = Form(
                     lock_ticket(c, tid)
                     may_start(c, tid, bool(text.strip()))
                 e = owner_decision(c, tid, action, text, sub if SUBMISSION.fullmatch(sub or "") else "",
-                                   seen=shown if worded or action in ("done", "drop") else None)
+                                   seen=shown if worded or action in ("done", "drop", "start", "later") else None)
                 if action == "answer":
                     sent = answer_starts_work(c, tid, e["seq"], text)
                 elif action == "start":
@@ -2013,7 +2019,7 @@ def answer(request: Request, tid: str, action: str = Form(""), text: str = Form(
 
 
 @app.post("/ticket/{tid}/start")
-def start_now(request: Request, tid: str, _: str = Depends(owner)):
+def start_now(request: Request, tid: str, seen: str = Form(""), _: str = Depends(owner)):
     """A ticket his agents hold is started with one tap. Since 1.0.2 this is so for any such ticket on which no work
     waits or runs: where his own words are the last on it they are sent on, as below; where they are not (nobody
     ever worked it, or an agent wrote last and it stopped), the tap is recorded as a start with no words and the
@@ -2032,6 +2038,10 @@ def start_now(request: Request, tid: str, _: str = Depends(owner)):
             raise HTTPException(404, "no such ticket")
         if t["status"] != "open":
             raise HTTPException(409, f"{tid} is not with your agents now. Open it to see where it stands.")
+        shown = seen_of(seen)
+        stale = changed_since(c, tid, shown, act="start") if shown is not None else ""
+        if stale:                       # its next step, or whose words are last on it, is not what the row said
+            raise HTTPException(409, stale)
         last = c.execute("select seq, writer, payload from events where ticket_id = %s order by seq desc limit 1", (tid,)).fetchone()
         p = (last["payload"] or {}) if last else {}
         said = str(p.get("note") or p.get("text") or "").strip()
@@ -2139,10 +2149,29 @@ def said_and_changed(e: dict) -> tuple[str, list[tuple[str, str]]]:
     that line, and a picture given with an answer stood inside quotes and brackets as its path."""
     p = e["payload"]
     if e["kind"] != "ticket.changed" or not isinstance(p.get("set"), dict):
-        return describe(e), []
+        return take_notes(describe(e))[0], []
     changed = [(k.replace("_", " "), (json.dumps(v, ensure_ascii=False) if not isinstance(v, str) else v or "(empty)"))
                for k, v in p["set"].items()]
     return str(p.get("note") or ""), changed
+
+
+NOT_A_RESULT = re.compile(r"^(?:" + re.escape(proof.MARK) + r"|\S+ started again after the switch:|Checked at closing\.)")
+
+
+def result_said(events: list[dict]) -> tuple[str, list[str]]:
+    """(the note an agent closed a ticket with, what agents wrote on it, newest first): what `results.words` says the
+    result from. Not the console's lines, the owner's own, a fresh reader's verdict or a machine's report."""
+    closing, said = "", []
+    for e in reversed(events):
+        p = e["payload"] or {}
+        text = take_notes(str(p.get("note") or p.get("text") or ""))[0].strip()
+        if not text or e["writer"] in (S.owner.name, S.console.name) or NOT_A_RESULT.match(text):
+            continue
+        if not closing and isinstance(p.get("set"), dict) and p["set"].get("status") == "done":
+            closing = text
+        else:
+            said.append(text)
+    return closing, said[:12]
 
 
 def describe(e: dict) -> str:
@@ -2182,7 +2211,15 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
     moved = ago_words(t["updated_at"].astimezone(routines.zone()).date(), today)
     evidence = [str(x) for x in (t["fields"].get("evidence") or []) if str(x).strip()]
     # what a finished ticket shows first: the proof it was closed on, else the last words said on it
-    result = evidence[-1] if evidence else next((e["said"] for e in reversed(events) if e.get("said")), "")
+    result = ""
+    if t["status"] == "done":                    # in words, then the work itself (1.0.7)
+        closing, said = result_said(events)
+        result = results.words(evidence, closing, said) or (
+            "You closed it, with no words added." if any(results.SAID_FOR_HIM.match(x) for x in evidence) else "")
+    elif t["status"] == "dropped":
+        result = evidence[-1] if evidence else next((e["said"] for e in reversed(events) if e.get("said")), "")
+    made_files = results.of_ticket(evidence) if t["status"] == "done" else []
+    made_pages = results.pages_of(evidence) if t["status"] == "done" else []
     # A ticket his agents hold (1.0.2): its page says how it stands in the words of the Work page, shows what was
     # asked, his own earlier words in it included, and takes his word: sent on to an agent, or a start with a tap.
     stands, asked = "", ""
@@ -2204,7 +2241,7 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
             asked = asked[len(title):].lstrip(" \n.:")      # an imported ask opens with its own title: said once
     return page(request, "ticket.html", t=t, f=t["fields"], events=events, old_log=old_log, reviews=reviews, review_now=review_now,
                 asked_words=ago_words(day_of(t["fields"].get("asked")), today), due_said=due_said, due_late=due_late,
-                moved=moved, result=result, stands=stands, asked=asked, busy=bool(busy), choices=choices_of(t["fields"].get("choices")) if t["status"] == "waiting-owner" else [],
+                moved=moved, result=result, cards=made_files, pages=made_pages, stands=stands, asked=asked, busy=bool(busy), choices=choices_of(t["fields"].get("choices")) if t["status"] == "waiting-owner" else [],
                 later=str(t["fields"].get("later_until") or "") if str(t["fields"].get("later_until") or "") > today.isoformat() else "")
 
 
@@ -2257,30 +2294,83 @@ def work(request: Request, _: str = Depends(owner)):
 
 
 FINISHED_DAYS = 30
-ASKED_BY_OWNER = re.compile(r"\bowner\b", re.I)
+FINISHED_SHOWN = 4               # rows of an area shown before "show the rest"
 
 
 @app.get("/finished", response_class=HTMLResponse)
 def finished(request: Request, _: str = Depends(owner)):
-    """What was finished in the last days, to be read and never to be answered (0.9.99): what he asked for first, then
-    his agents' own work, then what was closed as not needed. What he asked for is told by the ticket's source or the
-    first words of its ask naming the owner, or by his being the one who opened it."""
+    """What was finished in the last days, to be read and never to be answered (0.9.99). Since 1.0.7 it shows the work:
+    by area, the area something was last finished in first, each row with what became of it in words and the files and
+    pages it left. Until then it was sorted by a guess at who had asked (the word "owner" in a ticket's source), which
+    put a client's finished brochure under "your agents' own work", folded, below forty releases of the tool. The
+    tool's own area (the setting `tool_area`) stands last, folded; then what was closed as not needed."""
     with S.pool.connection() as c:
         rows = c.execute(
-            "select t.id, t.title, t.status, t.updated_at, t.fields->>'source' as source, left(t.fields->>'ask', 60) as ask, "
-            "t.fields->'evidence' as evidence, "
-            "(select e.writer from events e where e.ticket_id = t.id order by e.seq limit 1) as opened_by "
+            "select t.id, t.title, t.status, t.lane, t.updated_at, t.fields->'evidence' as evidence "
             "from tickets t where t.status in ('done', 'dropped') and t.updated_at > now() - make_interval(days => %s) "
             "order by t.updated_at desc", (FINISHED_DAYS,)).fetchall()
+        said: dict[str, list] = {}
+        for e in c.execute("select ticket_id, writer, payload from events where ticket_id = any(%s) and "
+                           "kind in ('ticket.note', 'ticket.changed') order by seq",
+                           ([r["id"] for r in rows if r["status"] == "done"],)):
+            said.setdefault(e["ticket_id"], []).append(e)
         work_n = c.execute("select count(*) as n from tickets where status in ('open', 'waiting-outside')").fetchone()["n"]
-    asked, own, dropped = [], [], []
+    tool = str(settings.get("tool_area") or "").strip().lower()
+    areas: dict[str, list] = {}
+    own, dropped = [], []
     for r in rows:
-        proof = [str(x) for x in (r["evidence"] or []) if str(x).strip()] if isinstance(r["evidence"], list) else []
-        r["result"] = " ".join(proof[-1].split())[:200] if proof else ""
-        r["title"] = str(r["title"] or r["id"])
-        his = r["opened_by"] == S.owner.name or ASKED_BY_OWNER.search(f"{r['source'] or ''} {r['ask'] or ''}")
-        (dropped if r["status"] == "dropped" else asked if his else own).append(r)
-    return page(request, "finished.html", asked=asked, own=own, dropped=dropped, days=FINISHED_DAYS, work_n=work_n)
+        proofs = [str(x) for x in r["evidence"] if str(x).strip()] if isinstance(r["evidence"], list) else []
+        r["title"], r["cards"], r["pages"] = str(r["title"] or r["id"]), [], []
+        lane = str(r["lane"] or "").strip()
+        if r["status"] == "dropped":
+            r["result"] = results.short(proofs[-1]) if proofs else ""
+            dropped.append(r)
+            continue
+        closing, words = result_said(said.get(r["id"], []))
+        r["result"] = results.words(proofs, closing, words) or (
+            "You closed it." if any(results.SAID_FOR_HIM.match(x) for x in proofs) else "")
+        mine = not (tool and lane.lower() == tool)
+        if mine:                                   # the tool's own proofs are reports and dumps, not work to look at
+            r["cards"], r["pages"] = results.of_ticket(proofs, 3), results.pages_of(proofs)
+        (areas.setdefault(lane, []) if mine else own).append(r)
+    return page(request, "finished.html", areas=list(areas.items()), own=own, dropped=dropped, days=FINISHED_DAYS,
+                total=len(rows), first=FINISHED_SHOWN, tool_area=tool, work_n=work_n)
+
+
+# ---------------------------------------------------------------- what runs where, and what each version brought
+
+def machines_now() -> list[dict]:
+    """The console, then each runner it knows, with what each one itself says it runs. `heard`: when it last said so to
+    this console; None when it has not since the console started, and then nothing is claimed for it."""
+    out = [{"name": settings.server(), "what": "the console", "runner": "", "version": VERSION, "commit": about.commit(),
+            "heard": UP_SINCE, "since": UP_SINCE}]
+    for r in sorted(set(SEEN) | set(RUNNER_VERSIONS) | set(runner_names())):
+        heard = dt.datetime.fromtimestamp(SEEN[r], dt.timezone.utc) if r in SEEN else None
+        out.append({"name": short_runner(r), "what": "its runner", "runner": r, "version": RUNNER_VERSIONS.get(r, ""),
+                    "commit": RUNNER_COMMITS.get(r, ""), "heard": heard if r in RUNNER_VERSIONS else None, "since": None})
+    return out
+
+
+@app.get("/versions", response_class=HTMLResponse)
+def versions_page(request: Request, all: int = 0, _: str = Depends(owner)):  # noqa: A002
+    """Which version runs on which machine, by that machine's own report, and the history of versions (versions.py)."""
+    machines = machines_now()
+    with S.pool.connection() as c:
+        notes = c.execute("select writer, at, payload->>'text' as text from events where kind = 'ticket.note' "
+                          "and payload->>'text' like '%%started again after the switch:%%'").fetchall()
+    came = versions.arrivals(notes)
+    for m in machines[1:]:
+        m["since"] = next((x["at"] for x in reversed(came.get(m["commit"], [])) if x["runner"] == m["runner"]), None)
+    past = versions.history()
+    for v in past:
+        v["came"] = [{"name": short_runner(x["runner"]), "at": x["at"]} for k in v["commits"] for x in came.get(k["id"], [])]
+        v["runs"] = any(m["commit"] and any(m["commit"] == k["id"] for k in v["commits"]) for m in machines)
+    same, said = versions.verdict(machines)
+    return page(request, "versions.html", machines=machines, same=same, verdict=said, total=len(past),
+                past=past if all else past[:VERSIONS_SHOWN])
+
+
+VERSIONS_SHOWN = 20
 
 
 # ---------------------------------------------------------------- talk to a named agent
@@ -2547,6 +2637,10 @@ def thread_messages(c: psycopg.Connection, thread: str, after: str = "", limit: 
     for r in rows:
         r["who"] = shown_as(r["sender"], face)
         r["searched"] = ran.get(str(r["id"]), [])[:12]
+        r["cards"] = []
+        if r["sender"] not in ("owner", "console"):
+            r["body"] = take_notes(r["body"])[0] or "(The answer held only the thread's notes.)"     # stored before 1.0.7
+            r["cards"] = results.in_answer(r["body"])
     return rows[::-1]
 
 
@@ -2799,7 +2893,8 @@ def talk_poll(agent: str, after: str = "", t: str = "", _: str = Depends(owner))
             # console has changed under it, and loads itself again.
             "version": VERSION,
             "messages": [{"id": str(m["id"]), "sender": m["sender"], "who": m["who"], "body": m["body"], "searched": m["searched"],
-                          "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat(), "ticket": m["ticket_id"] or ""} for m in msgs],
+                          "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat(), "ticket": m["ticket_id"] or "",
+                          "cards": templates.get_template("_cards.html").render(cards=m["cards"]) if m["cards"] else ""} for m in msgs],
             "pending": [{"state": j["state"], "runner": j["claimed_by"], "kind": j["kind"], "ticket": j["ticket_id"]} for j in jobs],
             # The cards of this agent's approval requests, as the page draws them: a card that
             # is new is added, one whose stamp has changed (answered here or elsewhere) is redrawn.
@@ -3397,6 +3492,16 @@ def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(o
     return page(request, "file.html", fname=f.name, path=str(f), problem="", markdown=f.suffix.lower() == ".md",
                 text=f.read_text(encoding="utf-8", errors="replace"), size=files.human(st.st_size),
                 changed=dt.datetime.fromtimestamp(st.st_mtime, routines.zone()).strftime("%d %b %Y %H:%M"))
+
+
+@app.get("/file/preview")
+def file_preview(path: str = "", _: str = Depends(owner)):
+    """The first page of a PDF he may open, as a picture (results.py)."""
+    try:
+        return FileResponse(results.preview(path), media_type="image/png",
+                            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400"})
+    except ValueError as e:
+        raise HTTPException(404, str(e))
 
 
 # ---------------------------------------------------------------- a file on another machine
@@ -4678,6 +4783,7 @@ SETTING_ROWS = {
                                   "number", "minutes"),
     "stuck_after_days": ("Work an agent holds is called stuck when nothing has moved for", "number", "days"),
     "later_days": ("\"Later\" on something that waits on me takes it off my list for", "number", "days"),
+    "tool_area": ("The area of Sutradhar's own work, shown last under Finished", "text", ""),
     "model_never": ("Models never to use", "text", ""),
     "fast_when": ("The faster, dearer speed", "choice", ("never", "live")),
     "maker_by_need": ("Move work to another maker's tool when the work needs what the agent's own lacks", "choice",
@@ -4704,7 +4810,7 @@ SETTING_SECTIONS = (
                               ("Checking for work", ("poll_seconds",)))),
     ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),
                         ("Your questions and answers", ("questions_answer_first", "answer_starts_work", "handoff_wakes_chief",
-                                                        "called_work_waits_minutes", "stuck_after_days", "later_days")),
+                                                        "called_work_waits_minutes", "stuck_after_days", "later_days", "tool_area")),
                         ("Which model does the work", ("model_never", "fast_when", "maker_by_need", "makers_on",
                                                        "model_catalog_every", "window_wait_at")),
                         ("Whether a tool can run now", ("probe_tools", "probe_minutes")))),
@@ -4948,11 +5054,9 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
             c["iso"] = dt.datetime.strptime(str(c.get("at")), "%Y-%m-%dT%H:%M:%S%z").isoformat()
         except ValueError:
             c["iso"] = ""
-    versions = [{"name": settings.server(), "version": VERSION, "what": "the console"}] + [
-        {"name": short_runner(r), "what": "its runner", "version": RUNNER_VERSIONS.get(r) or ""}
-        for r in sorted(set(RUNNER_VERSIONS) | set(SEEN))]
-    return page(request, "settings.html", devices=devices, versions=versions,
-                differ=len({v["version"] for v in versions}) > 1, change_rows=changes, server_label=settings.server(), rows=rows, sections=sections, agents=agents, runners=runner_names(), notice=notice,
+    machines = machines_now()
+    same, verdict = versions.verdict(machines)
+    return page(request, "settings.html", devices=devices, machines=machines, same=same, verdict=verdict, change_rows=changes, server_label=settings.server(), rows=rows, sections=sections, agents=agents, runners=runner_names(), notice=notice,
                 changes=settings.changes(), refused=refused, file=str(settings._file() or "settings.json"), on=on, source_url=settings.get("source_url"),
                 choice_labels=CHOICE_LABELS, review_pick=review_pick_words(),
                 agent_names=sorted(profiles.all_profiles()), usage=usage_now(), held=held, carries_now=[

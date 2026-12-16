@@ -482,19 +482,7 @@ any later session of this thread starts from, on any machine and with any tool, 
 else: what this thread is for; what was decided, with the owner's own words where they matter; what is done, with commits,
 files and paths; what is open; the next step. At most 400 words. The owner does not see this part of your answer."""
 NOTES_AGAIN = "(At the end of your answer, write the thread's notes again between `<thread-notes>` and `</thread-notes>`, as before.)"
-NOTES_BLOCK = re.compile(r"<thread-notes>\s*(.*?)\s*</thread-notes>", re.S)
-
-
-def take_notes(text: str) -> tuple[str, str | None]:
-    """The answer as the owner sees it, and the thread's notes the agent wrote in it (None if it wrote none).
-    Only a block that ends the answer is the notes: one earlier in it (an example, a quotation) is part of
-    the answer and stays."""
-    last = None
-    for last in NOTES_BLOCK.finditer(text or ""):
-        pass
-    if last is None or (text or "")[last.end():].strip():
-        return text, None
-    return text[:last.start()].rstrip(), last.group(1).strip()[:20000]
+from .notes import NOTES_BLOCK, take_notes  # noqa: E402, F401  (the rule above and its reading stand together)
 
 
 def thread_state(api: Client, thread: str) -> dict:
@@ -1840,6 +1828,14 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                                   "rules": rules_mark(pr),
                                   "why": moved if how == "notes" else ""})
         said = said or "(The answer held only the thread's notes.)"
+    else:
+        # A step he approved goes on in the thread's own session, which was told to end every answer with the notes
+        # (1.0.7): until then such an answer went to him with them, and the notes kept for the thread stayed old.
+        said, notes = take_notes(res.text)
+        if notes is not None:
+            said = said or "(The answer held only the thread's notes.)"
+            if thread and p.get("resume_session") and approved_step(job):
+                keep_thread(api, thread, {"notes": notes})
     # The agent that did the work reports it, under its own name: on its ticket, and on each ticket his reply was
     # bound to, so a ticket never waits on an answer that was given only in a chat.
     # A note that cannot be put there even after a few tries leaves the whole answer in the job's result (unnoted),

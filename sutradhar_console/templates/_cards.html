@@ -1,0 +1,5 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# the files a piece of work left (results.py): what each is, opened by a press #}
+{% if cards %}<div class="fcards">{% for f in cards %}<a class="fcard{{ ' shot' if f.kind == 'Picture' }}" href="/file?path={{ f.path | urlencode }}" title="{{ f.name }}"{% if f.kind == "Picture" %} data-shot="{{ f.picture }}"{% endif %}>
+  {% if f.picture %}<img src="{{ f.picture }}" alt="" loading="lazy">{% else %}<span class="fkind" aria-hidden="true">{{ f.kind }}</span>{% endif %}
+  <span class="fname">{{ f.name }}</span><small>{{ f.kind }} · {{ f.size }}</small></a>{% endfor %}</div>{% endif %}

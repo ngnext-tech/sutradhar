@@ -1,0 +1,25 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "settings" %}
+{% block title %}Versions · Sutradhar{% endblock %}
+{% block main %}
+<p class="crumb"><a href="/settings">Settings</a></p>
+<div class="head"><h1>Versions</h1></div>
+<p class="{{ 'vsays' if same else 'notice' }}" role="status">{{ verdict }}</p>
+{% include "_machines.html" %}
+<p class="hint">Each line is what that machine said of itself, with the commit it was started from. Nothing here is written by an agent.</p>
+<h2>History</h2>
+{% if not past %}<p class="empty">This copy does not run from a git repository, so it holds no history.</p>{% endif %}
+{% for v in past %}
+<details class="ver{{ ' on' if v.runs }}" id="v{{ v.version }}">
+  <summary><b class="vnum">{{ v.version }}</b><span class="vtitle">{{ v.title }}</span>{% if v.runs %}<span class="chip good">Running</span>{% endif %}<time datetime="{{ v.day }}">{{ v.day[:10] }}</time></summary>
+  <div class="vbody">
+  {% for p in v.about %}<p>{{ p }}</p>{% else %}<p>No more was written about it.</p>{% endfor %}
+  {% if v.came %}<p class="help">Started on {% for x in v.came %}{{ x.name }} <time datetime="{{ x.at.isoformat() }}">{{ x.at.strftime("%Y-%m-%d %H:%M") }}</time>{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
+  {% if v.commits | length > 1 %}<ul class="vcommits">{% for k in v.commits %}<li>{{ k.title }}</li>{% endfor %}</ul>{% endif %}
+  <p class="help">Commit <span class="exact" role="button" tabindex="0" data-full="{{ v.head }}" title="{{ v.head }} (press to copy all of it)" aria-label="Commit {{ v.head[:12] }}, press to copy the exact value"><code>{{ v.head[:12] }}</code></span></p>
+  </div>
+</details>
+{% endfor %}
+{% if past | length < total %}<p class="hint"><a href="/versions?all=1">Show all {{ total }} versions</a></p>{% endif %}
+{% endblock %}

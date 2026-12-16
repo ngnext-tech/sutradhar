@@ -280,3 +280,43 @@ def test_a_stuck_ticket_is_closed_or_started_where_it_stands_on_the_work_page(li
     assert int(page.inner_text("#wtotal")) == total - 2 and int(tab.inner_text()) == total - 2 and no_sideways_scroll(page)
     page.goto(base + "/finished")
     assert "The release that went out last week" in page.inner_text("main")
+
+
+def test_finished_work_is_found_and_opened_on_a_phone(live, page, tmp_path, monkeypatch):
+    """1.0.7: the test he set: open Finished, see the brochure, open it. And every row of the page is a card: 1.0.6 took
+    away a style this page still used, and its rows ran together as underlined text; only the Work page was looked at."""
+    base, console = live
+    monkeypatch.setattr(console.files, "home", lambda: tmp_path)
+    monkeypatch.setattr(console.results, "can_draw", lambda: False)
+    folder = tmp_path / "Client Work"
+    folder.mkdir()
+    pdf, pic = folder / "brochure ivory.pdf", folder / "plan.png"
+    pdf.write_bytes(b"%PDF-1.1 made for a test")
+    pic.write_bytes(bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000" "1f15c4890000000d49444154789c6360606060000000050001a5f645400000000049454e44ae426082"))
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.console, "T-8030", "ticket.created", {"fields": {
+            **FIELDS, "id": "T-8030", "lane": "content", "status": "open", "title": "A client's brochure", "waiting_on": ""}})
+        store.append(c, console.S.console, "T-8030", "ticket.changed", {"set": {"status": "done", "evidence": [str(pdf), str(pic)]}, "note": "Built"})
+        from sutradhar_db import signing
+        store.say(c, signing.load_writer("helper"), "owner", "agent/helper",
+                  f"Your brochure is ready.\n\nSend it when you like.\n\n- `~/Client Work/brochure ivory.pdf`\n- `~/bin/tool --out /tmp/x.pdf`\n- `~/run.sh a/b.pdf`\n- `~/My Work/notes of the year/final`")
+    page.goto(base + "/finished")
+    row = page.locator('.card.fin[data-ticket="T-8030"]')
+    assert row.is_visible() and row.evaluate("e => getComputedStyle(e).display") == "block" and no_sideways_scroll(page)
+    assert row.locator(".fcard").count() == 2 and row.locator(".fkind").inner_text() == "PDF"
+    href = row.locator(".fcard").first.get_attribute("href")
+    assert page.request.get(base + href).body().startswith(b"%PDF")
+    # in the thread: the files stand under the first words; a path with spaces is a link, a command and a folder are not
+    page.goto(base + "/talk/helper")
+    said = page.locator("#thread > li.them").last
+    assert said.locator(".md > p + .fcards .fcard").count() == 1
+    assert said.evaluate("li => li.querySelector('.md').children[1].className") == "fcards"
+    assert said.locator("li a.filelink").count() == 1 and said.locator("li .exact.place").count() == 1
+    assert "brochure%20ivory.pdf" in said.locator("li a.filelink").get_attribute("href") and no_sideways_scroll(page)
+    page.goto(base + "/versions")
+    assert page.locator("details.ver").count() >= 1 and page.locator(".ver.on .chip").count() == 1 and no_sideways_scroll(page)
+    page.locator("details.ver").first.locator("summary").click()
+    assert page.locator("details.ver").first.locator(".vbody").is_visible()
+    page.goto(base + "/settings")
+    page.locator("a.vline").click()
+    page.wait_for_url("**/versions")

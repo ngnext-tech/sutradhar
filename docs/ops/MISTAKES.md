@@ -1392,3 +1392,24 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: one test ran the switch script with a ticket and a home that does not exist, to check how the ticket number is read. The script stopped, as meant, and left its note for the runner in the default state folder, because the test had set the home but not the state folder. On a machine that runs Sutradhar that folder is the real one: after every run of the suite there, the real runner tried every few seconds to report a switch that never was, to a ticket that does not exist, until the next real switch replaced the note. It was noticed when a runner test of the suite picked the same note up and failed.
 - Wrong model: "the script fails before it does anything". It is written to leave a note exactly when it fails.
 - Rule: the tests' shared setup points every folder the tool writes by default (state, data, keys, configuration) at a temporary one, for every test, so a test that forgets cannot reach the machine's own. A test that runs a script checks where the script's leavings went.
+
+## 2026-12-16: a style removed by looking at one of the pages that used it
+
+- Expected: a change to the rows of the Work page changes the Work page.
+- Happened: its rows stopped being links, so the styles for a row that is a link were deleted as unused. The Finished page drew its rows with the same class. Its cards collapsed into underlined text, on the owner's screen, for hours. The tests passed: they read the page's text, and the pictures taken before the release were of the Work page alone.
+- Wrong model: "I changed this template, so this page is what I look at".
+- Rule: before a style or a shared name is removed, search every template and script for it, and after a change to a shared style open every page that uses it. A browser test asserts that a row of each list is laid out as a card.
+
+## 2026-12-16: "is there" said of a file nobody had looked at
+
+- Expected: the check made when a ticket is closed confirms the files named as evidence.
+- Happened: it read a path up to the first space. The files stood in a folder with a space in its name; a folder whose name was the first word existed beside it. The check confirmed that folder, three times, and the ticket's log said the evidence was there. It would have said so with the files missing.
+- Wrong model: "a path has no spaces". The same belief stood in the page's script, which is why the files were not links either.
+- Rule: a check that shortens what it was given until something matches must say what it matched and refuse when the rest still reads as part of the name. When one reading of a thing is wrong, look for the same reading elsewhere.
+
+## 2026-12-16: a result reported where its reader does not look
+
+- Expected: finished work reaches the owner.
+- Happened: the work was done, checked and announced, and every place he looked showed paperwork: paths as text, the ticket's evidence field, a list sorted by a guess at who had asked. Each part worked as it was specified.
+- Wrong model: "the ticket is closed with evidence, so the result is delivered". Evidence is for the one who checks; the owner wants the thing.
+- Rule: for every kind of finished work, the first thing shown is the work itself, one press from open. Test it by asking for something and then finding it as he would, with nothing but the console.

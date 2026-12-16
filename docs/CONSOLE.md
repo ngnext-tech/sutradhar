@@ -227,7 +227,7 @@ Not built in 0.9.99 (most of it is built in 1.0.1, the next section), and kept t
 
 **A ticket that names its commit closes itself.** A ticket for something that is finished when a commit runs everywhere (a release, a fix that goes out with one) carries `closes_at_commit`, the full commit. Once a minute the console closes each such ticket whose commit runs on the console and on every runner, with that as its evidence and a note that says so. Not while one machine runs something else or has not said what it runs; not with a stage still open; and not past a review that stands in the way of a closing (`docs/REVIEW.md`). That rule is not loosened: a commit the owner has named as trusted starts reviews and clears none. So the ticket of a release he shipped on his own word past a "fix first" is not closed by the console; it stays with the agents, in sight on the Work page (one that waited on him is moved there by the console, once, with the reason), and he closes it with one tap if he wants it gone. Whether naming a commit to ship should also close its ticket is his to decide (`docs/DESIGN.md`, open decisions). The agents' brief says that finished work is never put in his hands for a look.
 
-**Start it now.** On the Work page a ticket an agent holds whose last word is the owner's, with nothing moved since for `stuck_after_days`, is stuck with a reason ("You wrote on it ... and nobody has picked it up") and a button. A tap sends his own last words on it to whoever worked the ticket, else the chief, as an answer is sent. Refused, saying why: someone wrote on it after him; it is not with his agents; work on it already waits or runs; answers do not start work in this installation.
+**Start it now.** On the Work page a ticket an agent holds whose last word is the owner's, with nothing moved since for `stuck_after_days`, is stuck with a reason ("You wrote on it ... and nobody has picked it up") and a button. A tap sends his own last words on it to whoever worked the ticket, else the chief, as an answer is sent. Refused, saying why (in 1.0.1; since 1.0.2 a ticket someone wrote on after him is started at its next step): someone wrote on it after him; it is not with his agents; work on it already waits or runs; answers do not start work in this installation.
 
 Checked in a browser by the suite as well: a tap on a fixed answer.
 
@@ -241,7 +241,7 @@ On the day 1.0.1 went out the owner opened the first ticket on the Work page. It
 
 **One main button.** On such a page the first button is **Start it now**, or **Tell the agents** while work on the ticket waits or runs. With words in the box they are recorded as his and sent on as an answer is, to whoever last worked the ticket, else the chief; they are his approval of the page he read, so the form says which version that was, and a ticket someone changed since is refused as an Answer is. The ticket's next step is left as written: it is what he asks to have done; the day is kept on the ticket (`started`). With no words it is a start and nothing more: the record says "Start it now: tapped, with no words added.", and the agent is told that he tapped, to do the next step, and that the tap approves nothing the ticket does not already hold in his own words; where the next step needs a yes it does not hold, the agent puts the ticket to him with one question. A start with no words is refused while work on the ticket already waits or runs. The two closing buttons and Note only are as before.
 
-**Start it now on every stuck ticket of the agents'.** The Work page offers the button on each ticket an agent holds that is stuck, not only where his words were last. Where they were last, they are sent on, as in 1.0.1. Where someone wrote after him, or nobody ever wrote, his earlier words are not sent again as approval: the tap starts the next step, as above, and the row says which of the two a tap does. A ticket that waits on someone outside is shown as before, with no button on the row.
+**Start it now on every stuck ticket of the agents'.** The Work page offers the button on each ticket an agent holds that is stuck, not only where his words were last. Where they were last, they are sent on, as in 1.0.1. Where someone wrote after him, or nobody ever wrote, his earlier words are not sent again as approval: the tap starts the next step, as above, and the row says which of the two a tap does. A ticket that waits on someone outside had no button on the row (until 1.0.6, which gave every row the closing).
 
 Not built: stuck work going to the chief by itself, so that he need not tap at all.
 
@@ -251,7 +251,7 @@ The Work page listed, as stuck, work that had been finished days before and whos
 
 A stuck row now carries two buttons: **Start it now**, as before, and beside it, quieter, **Already done, close it**. The second is the owner's own closing, the same one the ticket's page has: it needs no words, it records that he said it is done, and because it is his tap it also closes a ticket an agent may not close past its review. Both act in place: the row says what became of the ticket ("Closed as done. It is under Finished." or "Started. Your agents have it."), its buttons go, and the counts at the top and on the area follow, so a list is cleared tap by tap without the page moving. Without the page's script the first button starts the ticket and opens its page, as before, and the second closes it and comes back to the list.
 
-A ticket that is moving has no buttons on the Work page, as before: it opens its page.
+A ticket that is moving had no buttons on the Work page (until 1.0.6, below).
 
 ## A closing from a row that is out of date is not taken (1.0.5)
 
@@ -266,3 +266,27 @@ The closing of 1.0.4 stood only on a stuck row, one on which nothing had moved f
 Every row now carries **Already done, close it**. A stuck row that can be started has it beside **Start it now**, as before. Any other row (one that is moving, one that waits on someone outside) has it alone, quiet, under the title; the title and the line under it open the ticket. It acts in place as in 1.0.4, and the counts follow: a row that was moving leaves the moving count, a stuck one the stuck count. It is the owner's own closing, so the rule of 1.0.5 holds: a ticket someone else changed after the page was drawn is not closed, and the row says so. A ticket with a stage that is not done is not closed as done; the row gives the reason.
 
 Not built: taking a closing back. A ticket closed by mistake is found under Finished, where **Not right** opens a follow-up for whoever worked it.
+
+## Finished work shows the work (1.0.7)
+
+The owner asked for a brochure and was told, rightly, that it was ready in three colours. He could not find it. The three paths in the answer were plain text, because the folder's name had a space in it; the ticket's page gave one of the three, also as text; Finished listed the ticket folded under "your agents' own work", below forty releases of the tool; and the answer ended with the agent's private notes. The test for this release was his: open Finished, see the work, open it.
+
+**Finished is by area.** The area something was last finished in stands first, with its four newest rows and "Show N more". Who asked is no longer guessed at. The area of the tool's own work (the setting `tool_area`) is last and folded, then what was closed as not needed.
+
+**A row says what became of it.** The plain words an agent wrote for the owner come first (a note's text between `PLAIN:` and `TECHNICAL`), else the note the ticket was closed with, else evidence that is a sentence, else the last thing an agent said. Under it stand the files the ticket's evidence names and the web pages it points at.
+
+**The files are shown as what they are** (`sutradhar_console/results.py`): a picture as itself, a PDF by its first page, anything else by its kind, each with its name and size, opened by a press. Only kinds made to be looked at are shown (documents, sheets, slides, pictures, sound, video, archives, Markdown text); a log or a script stays in the record. Only what the console would serve is shown. They stand on the Finished row (three at most), at the top of a finished ticket's page, and in a thread under the first words of the answer that names them. An answer's "Details, for the record" counts only when nothing above it names a file. The first page of a PDF is drawn by `pdftoppm` (the package `poppler-utils`) when the server has it, once for each version of the file, and kept in the console's files folder under a name that is never served; without it the card says PDF.
+
+**A path with a space in it** is a link in an answer and is read whole from a ticket's evidence. It is told from a command by what stands at each space: never after a file's ending, never before an option or another path.
+
+**An agent's notes on a thread stay private.** They were taken out of an answer to a message of his, and not out of the answer of a step he had approved, which goes on in the same session. They are now taken out of every answer, kept for the thread, and not shown from answers stored before.
+
+**A start or a Later from a page that is out of date is refused,** as a closing is since 1.0.5: the row carries the version of the ticket it showed, and a tap on a ticket someone else changed since says who changed it and that nothing was done. A page that says no version is taken as before.
+
+## What runs where, and the history of versions (1.0.7)
+
+Settings opens with one line: the version, and whether every machine reports it. It leads to `/versions`.
+
+**What runs where** is each machine's own word: a runner says its version and the commit it was started from each time it asks for work, and the page shows when it last did. A machine that has said nothing since the console started is shown as not known, with what it said before; it is never counted as up to date. Two machines on one version from different commits are said to differ. "On this version since" comes from the note the machine's runner signs on a release's ticket when it starts again after a switch; a note an agent wrote does not count.
+
+**The history** is read from the repository the console runs from (`sutradhar_console/versions.py`): each version with its day, what it brought in the words of its commit, the commits that followed it, and when each machine started on it. A copy that is not a checkout has no history to show and says so.

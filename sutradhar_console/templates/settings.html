@@ -23,6 +23,7 @@
 </nav>
 <div class="setbody">
 {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+<a class="vline{{ '' if same else ' off' }}" href="/versions"><b>Sutradhar {{ machines[0].version }}</b><span>{{ verdict }}</span><em>Version history</em></a>
 {% if on %}<p class="hint">These are the settings <b>{{ on | short_runner }}</b>'s runner reads for itself. A value set here is kept on {{ server_name }}: a runner on {{ server_name }} reads it at once; a runner on another machine takes it at its next sync only if it keeps a working copy (it was started with --working-copy).</p>{% endif %}
 
 {% for s in sections %}
@@ -95,9 +96,9 @@
 
 <section id="updates" class="setsec">
   <h2>Updates</h2>
-  <div class="setcard">{% for v in versions %}<div class="setrow"><div class="setlabel"><label>{{ v.name }}, {{ v.what }}</label><p class="help">{% if v.version %}Sutradhar {{ v.version }}{% else %}Has not said which version it runs: older than 0.9.83, which is when runners began to say{% endif %}</p></div></div>{% endfor %}
-  <div class="setrow"><p class="help">A runner says which version it runs each time it asks for work; one that has not asked since the console started is not listed.</p></div></div>
-  {% if differ %}<p class="notice" role="status">The machines do not all run the same version. Update the one behind on that machine itself, from its own checkout, as the install guide's section on updating says; it reports its new version when it next asks for work.</p>{% endif %}
+  {% include "_machines.html" %}
+  <p class="{{ 'hint' if same else 'notice' }}" role="status">{{ verdict }}{% if not same %} Update the one behind on that machine itself, from its own checkout, as the install guide's section on updating says.{% endif %}</p>
+  <p class="hint"><a href="/versions">Version history</a></p>
   <p class="hint"><a href="{{ source_url }}">Source of this copy</a></p>
 </section>
 
