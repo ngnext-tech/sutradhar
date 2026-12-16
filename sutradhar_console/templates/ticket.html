@@ -25,7 +25,7 @@
   <form class="answer" method="post" action="/ticket/{{ t.id }}/answer" data-seen="{{ t.last_seq }}">
     <input type="hidden" name="seen" value="{{ t.last_seq }}">
     <input type="hidden" name="sub" value="{{ new_sub() }}">
-    {% if choices %}<div class="acts picks" role="group" aria-label="Answer with one tap">{% for ch in choices %}<button name="choice" value="{{ ch }}" type="submit">{{ ch }}</button>{% endfor %}</div>{% endif %}
+    {% if choices %}<div class="acts picks" role="group" aria-label="Answer with one tap">{% for ch in choices %}<button name="choice" value="{{ ch }}" type="submit"{% if not loop.first and choices[0] == "Fix it" %} class="alt"{% endif %}>{{ ch }}</button>{% endfor %}</div>{% endif %}
     <textarea name="text" rows="3" placeholder="{{ 'Or say it in your words' if choices else ('What they should know or do, in your words' if t.status in ("open", "waiting-outside") else 'Your answer or note, in your words') }}" aria-label="Answer"></textarea>
     <ul class="given" hidden></ul>
     <div class="acts">

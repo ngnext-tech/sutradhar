@@ -188,7 +188,7 @@ def preview(raw: str) -> Path:
     folder = files.private(files.store()) / ".previews"
     files.private(folder)
     mark = hashlib.sha256(f"{f}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8", "replace")).hexdigest()[:32]
-    out = folder / f"{mark}.png"
+    out = folder / f"{mark}.jpg"
     if out.is_file():
         return out
     tool = shutil.which("pdftoppm")
@@ -198,10 +198,11 @@ def preview(raw: str) -> Path:
         if not out.is_file():
             made = folder / f"{mark}-{threading.get_ident()}"
             try:
-                subprocess.run([tool, "-png", "-singlefile", "-f", "1", "-l", "1", "-scale-to", "640", str(f), str(made)],
+                # a photograph as PNG was half a megabyte for a card the size of a stamp (1.0.8)
+                subprocess.run([tool, "-jpeg", "-jpegopt", "quality=78", "-singlefile", "-f", "1", "-l", "1", "-scale-to", "480", str(f), str(made)],
                                capture_output=True, timeout=20, check=True)
-                made.with_suffix(".png").replace(out)
+                made.with_suffix(".jpg").replace(out)
             except (OSError, subprocess.SubprocessError):
-                made.with_suffix(".png").unlink(missing_ok=True)
+                made.with_suffix(".jpg").unlink(missing_ok=True)
                 raise ValueError("its first page could not be drawn") from None
     return out

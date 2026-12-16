@@ -3813,6 +3813,173 @@ def test_a_release_is_reviewed_by_a_second_model_and_fix_first_stops_an_agent_cl
         console.WINDOWS.clear()
 
 
+def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site, monkeypatch):
+    """16 Dec 2026, his words: "now the agent is making me do the work". Every review said fix first, about a lost file
+    and a sentence alike; he closed the releases by hand, and one change lay for hours because its verdict came when no
+    one was there to read it. Now what can wait is kept on a ticket and holds nothing; what must be fixed goes back to
+    the agent by itself; after two tries, or when the agent says it cannot settle it, he gets one card with choices."""
+    client, console, remote, root = site
+    from sutradhar_agent import review, settings
+    owner_signs_in(site)
+    fetch = {"X-Requested-With": "fetch"}
+    api = Via(client, remote["runner-t"])
+    head, base = "e" * 40, "f" * 40
+    say = ("1. [must fix] A saved photo is lost when two are sent at once. store.py:10: send two.\n\n"
+           "2. [can wait] A very long title is cut in the middle of a word. page.py:4: 400 letters.\n\nverdict: {}")
+
+    def ticket(title, **more):
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            tid = c.execute("select next_ticket_id() as t").fetchone()["t"]
+            store.append(c, remote["helper"], tid, "ticket.created", {"fields": {
+                **FIELDS, "id": tid, "title": title, "lane": "ux-fix", "status": "open", "waiting_on": "", **more}})
+            asked = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, payload={"instruction": "build it"})
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (asked,))
+        return tid, str(asked)
+
+    def verdict(tid, text, asked="", kind="full", at=head):
+        rid = uuid.uuid4()
+        with console.S.pool.connection() as c:
+            store.enqueue_job(c, "helper", "codereview", agent="reviewer", ticket=tid, job_id=rid, payload={"review": {
+                "ticket": tid, **({"asked_in": asked, "repo": "/srv/thing"} if asked else {})}})
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (rid,))
+            c.execute("insert into code_reviews (id, ticket_id, state, head, base, requested_by, kind) values (%s, %s, 'running', %s, %s, 'helper', %s)",
+                      (rid, tid, at, base, kind))
+        r = api.call("POST", f"/api/reviews/{rid}/result", {"text": text, "tokens": 1})
+        api.call("POST", f"/api/jobs/{rid}/finish", {"state": "done", "result": {}})
+        return r
+
+    def queued(tid):
+        with console.S.pool.connection() as c:
+            return c.execute("select id, agent, payload from jobs where ticket_id = %s and state = 'queued' and kind = 'call' order by created_at", (tid,)).fetchall()
+
+    def end(jid, state="done", **result):
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (jid,))
+        api.call("POST", f"/api/jobs/{jid}/finish", {"state": state, "result": result})
+
+    def now(tid):
+        with console.S.pool.connection() as c:
+            return c.execute("select status, fields from tickets where id = %s", (tid,)).fetchone()
+
+    def kept(tid):
+        with console.S.pool.connection() as c:
+            return c.execute("select id, title, fields, status from tickets where fields->>'kept_from' = %s order by id", (tid,)).fetchall()
+
+    # the marks decide, not the last line
+    assert review.judge(say.format("ship"))["verdict"] == "fix first" and review.judge("No findings.\nverdict: ship")["verdict"] == "ship"
+    assert review.judge("1. [can wait] A word is wrong.\nverdict: ship")["verdict"] == "ship"
+    assert review.judge("1. app.py:1 prints\nverdict: fix first")["verdict"] == "fix first" and review.judge("1. [can wait] x y")["verdict"] == "fix first"
+    f = review.findings("**1. [Must fix]** A thing. **More**: so.\nsecond line\n\n2) [can wait] Other.\n\nDocuments. README.md is true.\n\nverdict: fix first")
+    assert [(x["n"], x["mark"]) for x in f] == [(1, "must fix"), (2, "can wait")] and f[0]["text"].endswith("second line") and f[1]["text"] == "Other."
+
+    # 1. the run that asked is still going: it acts on the verdict itself. What can wait is kept on one ticket, once.
+    tid, asked = ticket("The photo box")
+    assert verdict(tid, say.format("fix first"), asked)["verdict"] == "fix first"
+    assert queued(tid) == [] and now(tid)["status"] == "open"
+    (k,) = kept(tid)
+    assert "A very long title is cut" in k["fields"]["ask"] and "photo is lost" not in k["fields"]["ask"] and k["status"] == "open"
+    # it ends, and nobody is there to read the verdict: the work goes back to the agent by itself, not to him
+    api.call("POST", f"/api/jobs/{asked}/finish", {"state": "done", "result": {"chars": 1}})
+    (one,) = queued(tid)
+    ask = one["payload"]["instruction"]
+    assert one["agent"] == "helper" and one["payload"]["fix"] == 1 and "photo is lost" in ask and "very long title" not in ask
+    assert "/srv/thing" in ask and "sut stuck" in ask and "reply_thread" not in one["payload"] and now(tid)["status"] == "open"
+    # 2. it ends without settling it, then fails: the second try, then his card, never a third
+    end(one["id"])
+    (two,) = queued(tid)
+    assert two["payload"]["fix"] == 2 and now(tid)["status"] == "open"
+    end(two["id"], "failed", error="the tests did not start")
+    assert queued(tid) == []
+    t = now(tid)
+    assert t["status"] == "waiting-owner" and t["fields"]["choices"] == [console.FIX, console.FIX_OTHER, console.ACCEPT]
+    step = t["fields"]["next_step"]
+    assert "1. A saved photo is lost when two are sent at once." in step and "store.py" not in step and "2 tries by the agents did not settle it" in step
+    page = client.get(f"/ticket/{tid}").text
+    assert f'value="{console.ACCEPT}"' in page and f'value="{console.FIX_OTHER}"' in page and console.GO_BACK not in page
+    seen = re.search(r'name="seen" value="(\d+)"', page).group(1)
+    tap = lambda tid, choice, seen, **more: client.post(f"/ticket/{tid}/answer", data={"choice": choice, "seen": seen, **more}, headers=fetch)
+    assert tap(tid, console.FIX, "").status_code == 409                                  # a page that says no version
+    # 3. another model: not the one that wrote it, with his words; the tries begin again
+    monkeypatch.setattr(console, "choose_reviewer", lambda *a, **k: {"cli": "codex", "model": "gpt-6.2-sol", "how": "", "why": "", "effort": ""})
+    r = tap(tid, console.FIX_OTHER, seen, text="keep it simple")
+    assert r.status_code == 200 and "Sent to helper, with" in r.json()["said"], r.text
+    (three,) = queued(tid)
+    assert three["payload"]["cli"] == "codex" and three["payload"]["model"] == "gpt-6.2-sol" and "The owner adds: keep it simple" in three["payload"]["instruction"]
+    assert three["payload"]["fix"] == 1 and now(tid)["status"] == "open" and now(tid)["fields"]["choices"] == ""
+    # 4. its review comes: the fixes hold, so the full review is asked for, then it goes on; each once
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'done' where id = %s", (three["id"],))
+    verdict(tid, "No findings.\nverdict: ship", asked, "fix-check", "c" * 40)
+    (full,) = queued(tid)
+    assert "Ask for the full review" in full["payload"]["instruction"] and "cccc" in full["payload"]["instruction"]
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'done' where id = %s", (full["id"],))
+    verdict(tid, "1. [can wait] A very long title is cut in the middle of a word. page.py:4: 400 letters.\n2. [can wait] A new small one.\nverdict: ship", asked, at="c" * 40)
+    (go,) = queued(tid)
+    assert "says ship for commit " + "c" * 40 in go["payload"]["instruction"]
+    end(go["id"])
+    assert queued(tid) == [] and now(tid)["status"] == "open"                            # once for a verdict, and never on his list for it
+    assert len(kept(tid)) == 1
+    with console.S.pool.connection() as c:
+        notes = [e["payload"]["text"] for e in c.execute("select payload from events where ticket_id = %s and kind = 'ticket.note'", (kept(tid)[0]["id"],))]
+    assert len(notes) == 1 and "A new small one" in notes[0] and "very long title" not in notes[0]
+    with console.S.pool.connection() as c:
+        assert console.review_blocks_closing(c, tid, [f"commit {'c' * 40}"]) == ""      # what can wait holds no closing
+
+    # 5. the agent says it cannot settle it: his card at once. He accepts it: only his own tap counts, for that commit.
+    tid, asked = ticket("The photo box, again")
+    verdict(tid, say.format("fix first"), asked)
+    assert signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "no"}).status_code == 400
+    r = signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "Fixing it would drop the button he asked for"})
+    assert r.status_code == 200 and now(tid)["status"] == "waiting-owner"
+    assert "helper says: Fixing it would drop the button he asked for" in now(tid)["fields"]["next_step"]
+    assert signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "Asking a second time"}).status_code == 409
+    seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
+    with console.S.pool.connection() as c:
+        store.append(c, remote["helper"], tid, "ticket.changed", {"set": {"fix_accepted": head}, "note": "accepted, says the agent"})
+        assert "said fix first" in console.review_blocks_closing(c, tid, [f"commit {head}"])            # a field an agent set proves nothing
+    assert tap(tid, console.ACCEPT, seen).status_code == 409                              # changed since the page was drawn
+    seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
+    settings.change("answer_starts_work", "no")
+    try:
+        r = tap(tid, console.ACCEPT, seen)
+    finally:
+        settings.change("answer_starts_work", None)
+    assert r.status_code == 200 and "kept on T-" in r.json()["said"] and now(tid)["status"] == "open"
+    with console.S.pool.connection() as c:
+        held = [e["payload"].get("text", "") for e in c.execute("select payload from events where ticket_id = %s", (kept(tid)[0]["id"],))]
+    assert len(kept(tid)) == 1 and any("The owner accepted" in x and "photo is lost" in x for x in held)
+    with console.S.pool.connection() as c:
+        assert console.review_blocks_closing(c, tid, [f"commit {head}"]) == ""
+        assert "name that commit" in console.review_blocks_closing(c, tid, ["it runs"])
+        assert console.go_on_from_review(c, tid) == ""                                    # accepted: nobody is sent to fix it
+
+    # 6. it runs here already: accepting closes it, and going back is offered
+    tid, asked = ticket("The photo box, live")
+    monkeypatch.setattr(console, "live_here", lambda h: h == head)
+    monkeypatch.setattr(console.versions, "history", lambda: [{"head": head}, {"head": "d" * 40}])
+    verdict(tid, say.format("fix first"), asked)
+    settings.change("fix_tries", 0)                                                       # none: he is asked at once
+    try:
+        api.call("POST", f"/api/jobs/{asked}/finish", {"state": "done", "result": {"chars": 1}})
+    finally:
+        settings.change("fix_tries", None)
+    t = now(tid)
+    assert t["status"] == "waiting-owner" and t["fields"]["choices"][-1] == console.GO_BACK and "already running" in t["fields"]["next_step"]
+    seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
+    r = tap(tid, console.ACCEPT, seen)
+    assert r.status_code == 200 and r.json()["status"] == "done" and "Accepted and closed" in r.json()["said"]
+
+    # 7. asked for by hand, from a person's session: that session acts on it, and nobody writes beside it
+    tid, asked = ticket("By hand")
+    api.call("POST", f"/api/jobs/{asked}/finish", {"state": "done", "result": {"chars": 1}})
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "open"}, "note": "mine"})
+    verdict(tid, say.format("fix first"))
+    assert queued(tid) == [] and len(kept(tid)) == 1
+
+
 def test_a_pass_after_fix_first_reads_only_what_changed_since_and_the_full_review_at_the_end_closes(site, monkeypatch, tmp_path):
     """Every pass of a review read the whole change from the accepted base, so each pass found new rare cases in code
     the earlier ones had read, and one release took more than eighteen passes. A pass after a fix first is a fix-check:
@@ -3874,7 +4041,16 @@ def test_a_pass_after_fix_first_reads_only_what_changed_since_and_the_full_revie
     settings.change("review_baselines", h0)
     try:
         assert since_now() == ""                                    # no review yet: the whole range
-        r = ask(h1)
+        # asked from inside the agent's own run: the console keeps which run (1.0.8); another's run is not taken for it
+        with console.S.pool.connection() as c:
+            run = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, payload={"instruction": "build"})
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (run,))
+        r = ask(h1, job=str(run), repo="/srv/thing")
+        with console.S.pool.connection() as c:
+            kept = c.execute("select payload->'review' as r from jobs where id = %s", (r.json()["id"],)).fetchone()["r"]
+            assert kept["asked_in"] == str(run) and kept["repo"] == "/srv/thing"
+            c.execute("update jobs set state = 'cancelled' where id = %s", (run,))
+            c.execute("update jobs set payload = payload #- '{review,asked_in}' where id = %s", (r.json()["id"],))     # the rest of this test acts by hand
         assert r.status_code == 200 and r.json()["kind"] == "full" and r.json()["since"] == ""
         reviewer("1. notes.py:60 is wrong. Case: import it.\nverdict: fix first")
         job = api.call("POST", "/api/jobs/claim")["job"]

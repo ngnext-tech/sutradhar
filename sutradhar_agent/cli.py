@@ -44,6 +44,7 @@
   sut review T-0001 --repo PATH --range A..B [--author-cli claude] [--author-model opus] [--full]
                                          a second model reviews that change; run again after fixes for the second
                                          pass. The verdict goes on the ticket (docs/REVIEW.md)
+  sut stuck T-0001 "why, in plain words"  the review said fix first and you cannot settle it: the owner gets the choices
   sut handoff AGENT "what to do" --title T [--notes "what was agreed"] [--ticket T-0001]
                                          the chief only: hand agreed work to an agent in a new thread of its own.
                                          --ticket: the ticket the work is for (not given: the one this job is on)
@@ -232,6 +233,9 @@ def review_request(a) -> dict:
         raise SystemExit("--range is BASE..HEAD")
     git = lambda *x: subprocess.run(["git", "-C", a.repo, *x], capture_output=True, check=True).stdout
     out = {"ticket": a.ticket, "author_cli": a.author_cli, "author_model": a.author_model}
+    # asked from inside an agent's own run: the console goes on from the verdict by itself (docs/REVIEW.md, 1.0.8)
+    if os.environ.get("NG_NEXT_SUTRADHAR_JOB"):
+        out["job"], out["repo"] = os.environ["NG_NEXT_SUTRADHAR_JOB"], os.path.abspath(a.repo)
     for end, rev in (("base", base), ("head", head)):
         sha = git("rev-parse", rev).decode().strip()
         out[end] = sha
@@ -359,6 +363,7 @@ def main() -> int:
     p = sub.add_parser("stage", help="a ticket's stages, in order (a release: build, tests, review, ...)")
     p.add_argument("id"); p.add_argument("stage", nargs="*", help="NAME done|failed \"what shows it\"")
     p.add_argument("--plan", default="", help="the stages, comma-separated, set once")
+    p = sub.add_parser("stuck"); p.add_argument("ticket"); p.add_argument("why")
     p = sub.add_parser("review"); p.add_argument("ticket"); p.add_argument("--repo", default=".")
     p.add_argument("--range", required=True, help="BASE..HEAD of the change")
     p.add_argument("--full", action="store_true", help="read the whole range, even after a fix first (a fix-check reads "
@@ -599,6 +604,9 @@ def main() -> int:
                         if j.get("kind") == "fix-check" else f"{d['base'][:7]}..{d['head'][:7]}")
                 print(f"review {j['id']} ({what}; pass {j['pass']}{', small' if j['small'] else ''}) queued with "
                       f"{j['cli']}{' ' + j['model'] if j['model'] else ''}: {j['how']}. The verdict goes on {a.ticket}.")
+        elif a.cmd == "stuck":
+            j = api.call("POST", "/api/reviews/stuck", {"ticket": a.ticket, "why": a.why})
+            print(f"{a.ticket} is in the owner's hands with the choices; do nothing more on it until he answers" if j.get("ok") else j)
         elif a.cmd == "now":
             print(now_text(api.call("GET", "/api/now")))
         elif a.cmd == "tools":

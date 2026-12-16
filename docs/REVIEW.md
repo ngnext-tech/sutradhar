@@ -71,6 +71,7 @@ An author reviews the paths they thought of. On one day of releases, a second mo
    - A change smaller than `review_small_lines` (40 lines outside documents; tests count) gets one question, unless it is a hard change (`docs/ROUTING.md`), which always gets the whole list.
    - Every review also checks the documents (0.9.78): the reviewer names each document that describes what the change touches and says whether it is still true and whole. A false document, or a behaviour a stranger needs that no document states, is a finding, so it stops a ship like a bug.
 4. **The verdict** is the review's last line, `verdict: ship` or `verdict: fix first`, read by rule. A review that ends without one counts as "fix first".
+   - **Each finding is marked (1.0.8):** `[must fix]` (it goes wrong on a way people really use, loses or damages what someone made, opens a security hole or lets through what a guard says it stops, or is a document that leads its reader to do harm; and this change brings it or makes it worse, or it is too grave to wait) or `[can wait]` (everything else). The marks decide (`review.judge`): one finding that must be fixed is a fix first whatever the last line says, and a fix first with nothing marked stays one. A ship may carry findings that can wait. Only the reviewer marks; nothing the author of the change says alters a mark.
 5. **On the ticket:**
    - one line at the top of its page names how the review was done, for example "Reviewed by codex gpt-6.2-sol (another tool). Second pass after fixes. Ship. 2 runs, 1,300,000 tokens.";
    - each pass and its findings sit behind that line, each saying whether it was a full review or a fix-check and which commits it read;
@@ -81,12 +82,32 @@ An author reviews the paths they thought of. On one day of releases, a second mo
 8. **Who can report:** only the runner that holds the review's job can report its result, once. The verdict is read from the review's own text by the console. Only `sut review` queues a review, and only with files the console itself keeps.
 9. **Asked again as it starts:** who can do a review is decided again when it starts, from the tool and model that wrote the change, because a tool may have reached its limit while the review waited. Every review reports how full the tool's windows are.
 
+## What happens by itself (1.0.8)
+
+A verdict used to lie on the ticket until someone read it. The owner closed finished releases by hand because a review had said fix first about things that could wait, and an agent's change lay for hours because its verdict came after the agent's run had ended. Now the console moves the work on (`go_on_from_review`), when a review reports and when a job on the ticket ends:
+
+- **What can wait** is kept on one ticket beside the work ("Can wait, from the review of ..."), which the agents hold, each finding once. It holds nothing: with no finding that must be fixed the review says ship, and the ticket closes as it would have.
+- **What must be fixed** goes back to the agent that asked for the review, with those findings alone, the commit, the base and the folder: fix each with a test, commit, ask for the next review, end. Nothing is pushed or released by that. Up to `fix_tries` times (2).
+- **A fix-check that says ship** starts the asking of the full review; **a full review that says ship** starts the ticket's next step. Each once for a verdict.
+- **The run that asked is still going:** nothing is started beside it. It reads the verdict itself, and the console acts only when it has ended.
+- **A review asked for by hand,** from a person's own session, starts nothing: that session acts on it, and a second writer on the same files would spoil both. `sut review` says from which run it was asked; the console checks that the run is that agent's and is going.
+
+**The owner is asked only when the agents are stuck:** the tries did not settle it, or the agent said so with `sut stuck T-0001 "why"` (a finding it believes wrong, or a fix that would change what he asked for). The ticket comes to him with what is wrong, each finding by its first sentence, which the reviewer writes for a person who does not write code, and the choices as buttons:
+
+- **Fix it:** the same agent again, and the tries begin anew.
+- **Fix it with another model:** the same work by a tool or model that wrote none of it, chosen as a reviewer is.
+- **Accept it as it is:** the findings go to the ticket of what can wait. A release that runs is closed; any other goes on. His acceptance clears the closing gate for that one commit, and is read from his own signed event: a field an agent sets proves nothing. It makes the commit no base for later reviews.
+- **Go back to the previous version,** only for a commit this console runs: the agents switch back with the release's own scripts, and each switch asks him as any switch does.
+
+Anything typed with a choice goes along with it. A choice from a page that is out of date is refused.
+
 ## Choosing it in Settings
 
 Settings → Review:
 - "Who reviews a release": Sutradhar picks, or Claude, Codex or Grok;
 - the size under which a change gets one question;
-- the agent a review runs under.
+- the agent a review runs under;
+- how often the agents try before the owner is asked.
 
 A sentence under the heading says what Sutradhar would pick right now.
 
@@ -102,3 +123,6 @@ A sentence under the heading says what Sutradhar would pick right now.
 - Who wrote a change is known from the ticket's runs. With none on record, the author is the caller's word: the tool named with `--author-cli` and the asking agent's own are both taken as possible authors, `auto` passes over both, and a tool Settings names reviews as a fresh session if it is one of them. Any other tool is labelled "another tool than the one named", never as a fact, and gets the fresh-session question too. A caller that is not an agent and names no tool is refused until it names one.
 - A rejection follows the commit id, not the change: the same change cherry-picked or rebased under a new id is a new commit, reviewed without the earlier findings.
 - The reviewer can be wrong. Each finding must name a concrete failing case so it can be checked, and the author writes a test that fails without the fix.
+- The reviewer can mark wrongly: a grave finding marked `[can wait]` ships. It is on its ticket, in the reviewer's words, and not lost; nothing else reads the mark over.
+- A review asked for before 1.0.8, or by hand, is not moved on by itself.
+- On the standby page the choices of such a card are sent as plain answers: the agent reads the words, and an acceptance does not clear the gate until it is tapped on the console.

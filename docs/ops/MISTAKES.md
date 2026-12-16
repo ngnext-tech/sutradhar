@@ -1413,3 +1413,16 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the work was done, checked and announced, and every place he looked showed paperwork: paths as text, the ticket's evidence field, a list sorted by a guess at who had asked. Each part worked as it was specified.
 - Wrong model: "the ticket is closed with evidence, so the result is delivered". Evidence is for the one who checks; the owner wants the thing.
 - Rule: for every kind of finished work, the first thing shown is the work itself, one press from open. Test it by asking for something and then finding it as he would, with nothing but the console.
+
+## 2026-12-16: one word for "this loses your file" and "this sentence is old"
+
+- Expected: a second model's review stops a release that has a fault.
+- Happened: the reviewer had two answers, ship and fix first, and was told that any finding with a case is a finding. There always is one. Thirty reviews in a row said fix first; releases went out on the owner's word, their tickets could not be closed by an agent, and he closed them by hand, seventeen in one night. The answer built for that was a better button for closing them.
+- Wrong model: "the gate is strict, so it is safe". A gate that always says no is passed by hand every time, and then decides nothing. And a person's repeated chore was taken for a missing button, not for work that should not reach him.
+- Rule: a check says how grave each thing is, and only the grave holds the work; the rest is kept where it is not lost. When a person has to do the same small thing for the tool again and again, first ask why it reaches him at all.
+
+## 2026-12-16: a verdict with nobody there to read it
+
+- Expected: an agent asks for a review, reads the verdict and goes on.
+- Happened: the agent's run ended before the review did. The verdict was put on the ticket, correctly, and nothing happened for hours.
+- Rule: whatever a run starts and does not wait for names what happens when it ends, and something that is always there does it. "It is on the ticket" moves nothing.

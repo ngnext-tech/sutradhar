@@ -1674,6 +1674,13 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
     p = (j or {}).get("payload") or {}
     if not j or j["kind"] not in WORK_KINDS or p.get("review"):
         return []
+    if j["created_by"] == S.console.name and p.get("after_review"):
+        # work a verdict started (go_on_from_review): what comes of it is the next verdict, or his card; a ticket in
+        # between is the agents', never put on his list for being open
+        if state == "failed" and j["ticket_id"]:
+            store.append(c, S.console, j["ticket_id"], "ticket.note", {"job": str(jid), "text": f"Job {str(jid)[:8]} ({j['agent']}) did not "
+                         f"finish: {' '.join(str(result.get('error') or 'no reason given').split())[:600]}"})
+        return []
     # A binding counts only on the owner's own chat reply, where the console made it (not one an agent supplied).
     mine = j["kind"] == "talk" and j["created_by"] == "owner"
     bound = [str(b.get("id")) for b in ((p.get("bound") if mine else None) or []) if isinstance(b, dict) and b.get("id")]
@@ -1917,6 +1924,14 @@ def job_ended(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) -
     way round, put the ticket on the owner's list and then woke the chief to act on it. Three copies of one order
     is two too many.) True when the tickets heard; else the sweep tries again."""
     handed_back(c, jid, state, result)
+    for t in c.execute("select ticket_id as id from jobs where id::text = %(j)s and ticket_id is not null union "
+                       "select r.ticket_id from code_reviews r join jobs j on j.id = r.id "
+                       "where j.payload->'review'->>'asked_in' = %(j)s", {"j": str(jid)}).fetchall():
+        try:
+            with c.transaction():
+                go_on_from_review(c, t["id"])
+        except Exception as err:        # the job's own end is never taken back by it
+            print(f"{t['id']}: its review's verdict could not be moved on: {err}", flush=True)
     return bring_back(c, jid, state, result)
 
 
@@ -1977,10 +1992,21 @@ def answer(request: Request, tid: str, action: str = Form(""), text: str = Form(
         raise HTTPException(400, "nothing was chosen")
     with S.pool.connection() as c:      # his answer and the work it starts are stored together, or neither is
         if choice.strip():
-            offered = c.execute("select fields->'choices' as ch, status from tickets where id = %s", (tid,)).fetchone()
+            offered = c.execute("select fields->'choices' as ch, fields->>'fix_card' as card, status from tickets where id = %s", (tid,)).fetchone()
             said = " ".join(choice.split())
             if not offered or offered["status"] != "waiting-owner" or said not in choices_of(offered["ch"]):
                 raise HTTPException(409, f"That answer is not offered on {tid} any more. Reload the page.")
+            if offered["card"] and said in (FIX, FIX_OTHER, ACCEPT, GO_BACK):
+                shown = seen_of(seen)
+                if shown is None:
+                    raise HTTPException(409, NO_SEEN.format(tid=tid))
+                lock_ticket(c, tid)
+                sent = review_choice(c, tid, said, text.strip() if text.strip() != said else "", sub if SUBMISSION.fullmatch(sub or "") else "", shown)
+                status = c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"]
+                c.commit()
+                if request.headers.get("x-requested-with") == "fetch":
+                    return JSONResponse({"ticket": tid, "status": status, **sent})
+                return RedirectResponse(request.headers.get("referer") or "/waiting", status_code=303)
             text = said + ("\n\n" + text.strip() if text.strip() and text.strip() != said else "")
         try:
             if SUBMISSION.fullmatch(sub or ""):
@@ -3498,7 +3524,7 @@ def file_view(request: Request, path: str = "", raw: int = 0, _: str = Depends(o
 def file_preview(path: str = "", _: str = Depends(owner)):
     """The first page of a PDF he may open, as a picture (results.py)."""
     try:
-        return FileResponse(results.preview(path), media_type="image/png",
+        return FileResponse(results.preview(path), media_type="image/jpeg",
                             headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400"})
     except ValueError as e:
         raise HTTPException(404, str(e))
@@ -4217,6 +4243,11 @@ def review_blocks_closing(c: psycopg.Connection, tid: str, evidence: list | None
         return ""
     if r["state"] == "failed":
         return "its review did not finish; ask for it again (sut review)"
+    if r["verdict"] == "fix first" and accepted_by_him(c, tid, r["head"]):
+        named = {m.lower() for e in (evidence or []) for m in COMMIT.findall(str(e))}
+        head = r["head"].lower()
+        return "" if any(head.startswith(n) or n.startswith(head) for n in named) else (
+            f"the owner accepted the review of commit {head[:12]}; name that commit in the evidence")
     if r["verdict"] == "fix first":
         return "its last review said fix first; fix, ask for the next pass (sut review), and close it when the full review says ship"
     if r["kind"] == "fix-check":
@@ -4556,6 +4587,10 @@ def api_review_ask(ctx=Depends(signed)):
                   "author_cli": str(d.get("author_cli") or ""), "author_model": str(d.get("author_model") or ""),
                   "head": head[0], "base": base[0], "lines": lines, "small": small, "pass": 2 if second else 1,
                   "before": (earlier[:6000] if epath else ""), "before_file": str(epath or ""), "id": str(rid)}
+        # asked from inside the asking agent's own run: the console goes on from the verdict (go_on_from_review)
+        asked_in = str(d.get("job") or "")
+        if asked_in and c.execute("select 1 from jobs where id::text = %s and agent = %s and state = 'claimed'", (asked_in, who)).fetchone():
+            review |= {"asked_in": asked_in, "repo": " ".join(str(d.get("repo") or "").split())[:300]}
         waits = "wait" in pick
         payload = {"review": review, **({} if waits else {"cli": pick["cli"], **({"model": pick["model"]} if pick["model"] else {})})}
         store.enqueue_job(c, who, "codereview", agent=agent.name, ticket=tid, runner=agent.runner or None, payload=payload,
@@ -4645,9 +4680,8 @@ def api_review_result(rid: uuid.UUID, ctx=Depends(signed)):
         # Never cut: a finding past the cut would not be in the next pass's earlier findings, and so never checked.
         d = {"failed": f"the review's answer is {len(text):,} characters, more than the record keeps "
                        f"({REVIEW_MOST_CHARS:,}); ask for it again in smaller ranges"}
-    said = review.read_verdict(text)
-    verdict = said or "fix first"
-    note = "" if said else "the review ended without a verdict line, so it counts as fix first"
+    judged = review.judge(text)
+    verdict, note = judged["verdict"], judged["note"]
     with S.pool.connection() as c:
         job = c.execute("select payload->'review'->'submodules' as subs from jobs where id = %s", (rid,)).fetchone()
         unread = [x for x in ((job or {}).get("subs") or []) if not accepted_commit(c, x)]
@@ -4677,7 +4711,233 @@ def api_review_result(rid: uuid.UUID, ctx=Depends(signed)):
         store.append(c, S.console, r["ticket_id"], "ticket.note", {"text": line + "\n\n" + whole[:20000] + (
             f"\n\n(The first 20,000 of {len(whole):,} characters; the whole answer is kept with the review, under the "
             "review line at the top of this ticket's page.)" if len(whole) > 20000 else "")})
+        # What can wait is kept on a ticket beside this one, and the work moves on from the verdict (1.0.8).
+        kept = keep_findings(c, r["ticket_id"], judged["wait"], f"Found by the review of {r['ticket_id']} at commit {r['head'][:12]}; none of it holds that work.")
+        if kept:
+            store.append(c, S.console, r["ticket_id"], "ticket.note", {
+                "text": f"{len(judged['wait'])} of the review's findings can wait; they are kept on {kept}."})
+        go_on_from_review(c, r["ticket_id"])
     return {"ok": True, "line": line, "verdict": verdict}
+
+
+# ---------------------------------------------------------------- after a review (1.0.8)
+# docs/REVIEW.md, "What happens by itself". The owner closed seventeen finished releases by hand because a review had
+# said "fix first" about things that could wait, and one agent's change lay for hours because its verdict came when
+# nobody was there to read it. A verdict now moves the work on.
+
+FIX, FIX_OTHER, ACCEPT, GO_BACK = "Fix it", "Fix it with another model", "Accept it as it is", "Go back to the previous version"
+FIX_ASK = (
+    "The review of your change on ticket {tid} ({title}) found what must be fixed. It read commit {head}, from {base}{repo}. "
+    "Fix these, and nothing else:\n\n{must}\n\n"
+    "For each: write a test that fails without the fix, then fix it. Run the project's tests, commit, and ask for the next "
+    "review (sut review {tid} --repo ... --range {base}..HEAD), as the ticket's log says it was asked before. Then end: the "
+    "verdict moves the work on by itself. Do not push or release anything for this.\n"
+    "Findings marked \"can wait\" are kept on a ticket of their own; leave them.\n"
+    "If a finding is wrong, or fixing it would change what the owner asked for, or you cannot settle it, do not work around it: "
+    "run `sut stuck {tid} \"why, in plain words for a person who does not write code\"` and end.{words}")
+AFTER_CHECK = (
+    "The fixes on ticket {tid} ({title}) checked out: the review of what changed said ship for commit {head}. Ask for the full "
+    "review of the whole change, which must say ship too: sut review {tid} --repo ... --range {base}..{head}{repo}. Then end.")
+AFTER_SHIP = (
+    "The review of ticket {tid} ({title}) says ship for commit {head}. Go on with the ticket's next step: {step}\n"
+    "If that needs the owner's word (a release or a post he has not agreed to), put the question to him on the ticket in plain "
+    "words, with choices. If nothing is left to do, close the ticket with the commit as evidence.")
+
+
+def last_review(c: psycopg.Connection, tid: str) -> dict | None:
+    """The ticket's review that finished last, with what its job was asked with ({asked_in, repo}) beside it."""
+    return c.execute("select r.*, j.payload->'review' as ask from code_reviews r left join jobs j on j.id = r.id "
+                     "where r.ticket_id = %s and r.state = 'done' order by coalesce(r.done_at, r.created_at) desc, "
+                     "r.created_at desc limit 1", (tid,)).fetchone()
+
+
+def keep_findings(c: psycopg.Connection, tid: str, items: list[dict], why: str) -> str:
+    """Findings that do not hold the work are kept on one ticket beside it, which the agents hold; each once."""
+    if not items:
+        return ""
+    t = c.execute("select title, lane from tickets where id = %s", (tid,)).fetchone()
+    key = lambda s: re.sub(r"\W+", " ", s.lower())[:160].strip()
+    lines = lambda xs: "\n\n".join(f"- {x['text']}" for x in xs)
+    kept = c.execute("select id from tickets where fields->>'kept_from' = %s and status not in ('done', 'dropped') "
+                     "order by id limit 1", (tid,)).fetchone()
+    if kept:
+        held = " ".join(key(x) for e in c.execute("select payload from events where ticket_id = %s", (kept["id"],))
+                        for x in re.split(r"\n\n- |^- ", str((e["payload"].get("fields") or {}).get("ask") or e["payload"].get("text") or ""), flags=re.M))
+        new = [x for x in items if key(x["text"]) not in held]
+        if new:
+            store.append(c, S.console, kept["id"], "ticket.note", {"text": f"{why}\n\n{lines(new)}"[:60000]})
+        return kept["id"]
+    new_id = store.next_ticket_id(c)
+    title = str((t or {}).get("title") or tid)
+    store.append(c, S.console, new_id, "ticket.created", {"fields": {
+        "id": new_id, "title": f"Can wait, from the review of: {title}"[:140], "status": "open",
+        "lane": str((t or {}).get("lane") or "general"), "asked": today_iso(), "source": f"the review of {tid}", "kept_from": tid,
+        "ask": f"{why}\n\n{lines(items)}"[:60000],
+        "done_means": "Each is fixed with a test, or struck out here with the reason.",
+        "next_step": "Take these up with the next change that touches the same part.", "waiting_on": "", "due": "", "evidence": []}})
+    return new_id
+
+
+def live_here(head: str) -> bool:
+    return bool(head) and (about.commit() or "").lower() == head.lower()
+
+
+def version_before(head: str) -> str:
+    """The commit of the version before the one this commit belongs to; "" when that cannot be said."""
+    past = versions.history() if live_here(head) else []
+    return past[1]["head"] if len(past) > 1 else ""
+
+
+def ask_him_of_review(c: psycopg.Connection, tid: str, r: dict, why: str) -> None:
+    """The one case that reaches him: the ticket is put in his hands with what is wrong in plain words and the choices
+    as buttons. `why`: what the agents tried, as a sentence."""
+    t = c.execute("select title, status from tickets where id = %s", (tid,)).fetchone()
+    if not t or t["status"] != "open":
+        return
+    must = review.judge(r["findings"] or "")["must"]
+    listed = "\n".join(f"{i}. {review.first_sentence(f['text'])}" for i, f in enumerate(must[:6], 1)) or \
+        "The review did not say in a readable way what must be fixed; its text is in the record below."
+    live = live_here(r["head"])
+    picks = [FIX, FIX_OTHER, ACCEPT] + ([GO_BACK] if version_before(r["head"]) else [])
+    store.append(c, S.console, tid, "ticket.changed", {"set": {
+        "status": "waiting-owner", "waiting_on": "owner", "choices": picks, "fix_card": str(r["id"]),
+        "next_step": f"A review found what must be fixed, and {why.rstrip('.')}.\n\n{listed}\n\n"
+                     + ("It is already running." if live else "It is not released yet.")
+                     + f" “{ACCEPT}” keeps these on a ticket and " + ("closes this one." if live else "lets the work go on.")},
+        "note": f"Put to the owner: {why}"})
+    S.push.notify("Waiting on you", f"{tid} {t['title']}", f"/ticket/{tid}", tag=tid)
+
+
+def queue_after_review(c: psycopg.Connection, tid: str, r: dict, agent: str, text: str, mark: dict, pick: dict | None = None) -> None:
+    pr = profiles.all_profiles()[agent]
+    store.enqueue_job(c, S.console.name, "call", agent=agent, ticket=tid, runner=pr.runner or None, payload={
+        # no thread: what it did is a note on the ticket; his phone does not ring for work that asks nothing of him
+        "instruction": text, "after_review": str(r["id"]), **mark,
+        **({"cli": pick["cli"], **({"model": pick["model"]} if pick.get("model") else {})} if pick else {})})
+
+
+def go_on_from_review(c: psycopg.Connection, tid: str, words: str = "", pick: dict | None = None, his: bool = False) -> str:
+    """Move a ticket on from its last review's verdict. Called when a review has reported and when a job on the ticket
+    has ended; does nothing while anything on the ticket still moves. Only for a review an agent asked for from inside
+    its own run: one a person's session asked for by hand is that session's to act on, and a second writer on the same
+    files would spoil both. Returns what was done: "", "fix", "full review", "go on" or "asked".
+    (his: he chose it on the card; the tries begin again.)"""
+    lock_ticket(c, tid)
+    t = c.execute("select title, status, fields from tickets where id = %s", (tid,)).fetchone()
+    r = last_review(c, tid)
+    if not t or t["status"] != "open" or not r:
+        return ""
+    asked = str((r["ask"] or {}).get("asked_in") or "")
+    if not asked and not his:
+        return ""
+    if c.execute("select 1 from code_reviews where ticket_id = %s and state in ('waiting', 'running')", (tid,)).fetchone() or \
+            work_waiting(c, tid, running=True) or card_waiting(c, tid, pending=True):
+        return ""
+    if c.execute("select 1 from jobs where state in ('queued', 'claimed') and (id::text = %s or (ticket_id = %s and payload ? 'after_review')) "
+                 "limit 1", (asked, tid)).fetchone():
+        return ""                               # the run that asked goes on itself (it may be waiting for this very verdict),
+                                                # and one a verdict started counts also while it is held for a limit
+    agent = r["requested_by"]
+    if agent not in profiles.all_profiles():
+        agent = next((p.name for p in profiles.all_profiles().values() if p.chief), "")
+        if not agent:
+            return ""
+    repo = str((r["ask"] or {}).get("repo") or "")
+    say = {"tid": tid, "title": t["title"], "head": r["head"], "base": r["base"], "repo": f", in `{repo}`" if repo else ""}
+    if r["verdict"] != "fix first":
+        if c.execute("select 1 from jobs where ticket_id = %s and payload->>'after_review' = %s", (tid, str(r["id"]))).fetchone():
+            return ""                           # once for a verdict
+        if r["kind"] == "fix-check":
+            queue_after_review(c, tid, r, agent, AFTER_CHECK.format(**say), {})
+            return "full review"
+        queue_after_review(c, tid, r, agent, AFTER_SHIP.format(**say, step=str(t["fields"].get("next_step") or "(none is written)")), {})
+        return "go on"
+    if accepted_by_him(c, tid, r["head"]):
+        return ""
+    since = str(t["fields"].get("fix_from") or "")
+    tried = c.execute("select count(*) as n from jobs where ticket_id = %s and created_by = %s and payload ? 'fix' "
+                      "and created_at > coalesce(nullif(%s, '')::timestamptz, '-infinity')", (tid, S.console.name, since)).fetchone()["n"]
+    most = max(0, int(settings.get("fix_tries") or 0))
+    if not his and tried >= most:
+        bad = c.execute("select result->>'error' as e from jobs where ticket_id = %s and payload ? 'fix' and state = 'failed' "
+                        "order by created_at desc limit 1", (tid,)).fetchone()
+        ask_him_of_review(c, tid, r, ("The agents do not try by themselves in this installation" if not most else
+                                      f"{tried} {'try' if tried == 1 else 'tries'} by the agents did not settle it"
+                                      + (f" (the last one did not finish: {' '.join(str(bad['e'] or '').split())[:160]})" if bad else "")))
+        return "asked"
+    j = review.judge(r["findings"] or "")
+    must = "\n\n".join(f"{i}. {f['text']}" for i, f in enumerate(j["must"], 1)) or (r["findings"] or "")[:20000]
+    queue_after_review(c, tid, r, agent, FIX_ASK.format(**say, must=must[:40000], words=f"\n\nThe owner adds: {words}" if words else ""),
+                       {"fix": tried + 1}, pick)
+    return "fix"
+
+
+def accepted_by_him(c: psycopg.Connection, tid: str, head: str) -> bool:
+    """He said of this very commit's review that it is accepted as it is. Read from his own signed event: the field on
+    the ticket alone proves nothing, since an agent can set a field."""
+    return bool(head) and bool(c.execute("select 1 from events where ticket_id = %s and writer = %s and kind = 'ticket.changed' "
+                                         "and payload->'set'->>'fix_accepted' = %s limit 1", (tid, S.owner.name, head)).fetchone())
+
+
+def review_choice(c: psycopg.Connection, tid: str, choice: str, words: str, sub: str, seen: int | None) -> dict:
+    """His tap on the card of a review (ask_him_of_review). {seq, said}."""
+    t = c.execute("select fields from tickets where id = %s", (tid,)).fetchone()
+    r = last_review(c, tid)
+    if not r or str(r["id"]) != str(t["fields"].get("fix_card") or ""):
+        raise HTTPException(409, f"Another review of {tid} has ended since. Reload the page.")
+    text = choice + ("\n\n" + words if words else "")
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    if choice == ACCEPT:
+        kept = keep_findings(c, tid, review.judge(r["findings"] or "")["must"], f"The owner accepted {tid} as it is, with these findings of its review open.")
+        tail = f" What the review found is kept on {kept}." if kept else ""
+        if live_here(r["head"]):
+            e = owner_decision(c, tid, "done", text, sub, seen=seen, also={"fix_accepted": r["head"], "fix_card": "", "choices": ""})
+            return {"seq": e["seq"], "said": "Accepted and closed." + tail}
+        e = owner_decision(c, tid, "answer", text, sub, seen=seen, also={"fix_accepted": r["head"], "fix_card": ""})
+        sent = answer_starts_work(c, tid, e["seq"], f"I accept the review's findings on commit {r['head']} as they are."
+                                  f"{tail} Go on with the ticket.\n\n{words}".strip(), go=True)
+        return {"seq": e["seq"], **sent, "said": "Accepted; the work goes on." + tail}
+    e = owner_decision(c, tid, "answer", text, sub, seen=seen, also={"fix_card": "", "fix_from": now})
+    if choice == GO_BACK:
+        to = version_before(r["head"])
+        sent = answer_starts_work(c, tid, e["seq"], f"Go back to the previous version, commit {to}: switch every machine to it with the "
+                                  "release's own scripts, verify what each then reports, and say here what is undone by it. If a "
+                                  f"database change stands in the way, stop and tell me.\n\n{words}".strip(), go=True)
+        return {"seq": e["seq"], **sent, "said": "Sent: the agents go back to the previous version. Switching still asks you."}
+    pick = None
+    if choice == FIX_OTHER:
+        worked, models = ticket_work(c, tid)
+        asker = profiles.all_profiles().get(r["requested_by"])
+        mine = worked or ([asker.cli] if asker else ["claude"])
+        pick = choose_reviewer(mine[0], "", mine, models, tier=3, ticket=tid)
+        if "wait" in pick:
+            raise HTTPException(409, f"No other model can take it now: {pick['why']}. Nothing was changed; choose “{FIX}”, or try again later.")
+    done = go_on_from_review(c, tid, words, pick, his=True)
+    who = r["requested_by"] if r["requested_by"] in profiles.all_profiles() else "the chief"
+    return {"seq": e["seq"], "sent_to": who, "said": (f"Sent to {who}" + (f", with {tool_words(pick['cli'], pick.get('model', ''))}" if pick else "") + ". You hear of it when it is settled.")
+            if done == "fix" else f"Recorded. Work on {tid} is already under way."}
+
+
+@app.post("/api/reviews/stuck")
+def api_review_stuck(ctx=Depends(signed)):
+    """An agent cannot settle what its review said must be fixed, or disagrees: the owner gets the card with the choices.
+    It can only ask: nothing is closed, accepted or released by it."""
+    who, d = ctx
+    tid, why = str(d.get("ticket") or ""), " ".join(str(d.get("why") or "").split())
+    if len(why) < 10:
+        raise HTTPException(400, "say why, in plain words: the owner reads it")
+    with S.pool.connection() as c:
+        lock_ticket(c, tid)
+        r = last_review(c, tid)
+        if not r or r["verdict"] != "fix first":
+            raise HTTPException(400, f"the last review of {tid} did not say fix first; a question of another kind is put on the ticket itself")
+        if c.execute("select 1 from code_reviews where ticket_id = %s and state in ('waiting', 'running')", (tid,)).fetchone():
+            raise HTTPException(409, f"a review of {tid} is waiting or running; wait for what it says")
+        t = c.execute("select status from tickets where id = %s", (tid,)).fetchone()
+        if t["status"] != "open":
+            raise HTTPException(409, f"{tid} is {t['status']}, not in the agents' hands")
+        ask_him_of_review(c, tid, r, f"{who} says: {why[:600]}")
+    return {"ok": True}
 
 
 def queue_routine(pr, jid: uuid.UUID, payload: dict) -> bool:
@@ -4799,6 +5059,7 @@ SETTING_ROWS = {
     "review_with": ("Who reviews a release", "choice", ("auto", "claude", "codex", "grok")),
     "review_small_lines": ("A change smaller than this gets one question, unless it is a hard change", "number", "lines"),
     "code_reviewer": ("The agent a review runs under", "agent", ""),
+    "fix_tries": ("Tries the agents get at what a review says must be fixed, before I am asked (none: at once)", "number", "tries"),
 }
 CHOICE_LABELS = {"auto": "Sutradhar picks (another tool if one is free)", "claude": "Claude", "codex": "Codex", "grok": "Grok",
                  "all": "Copy all of them", "none": "Copy none", "ask": "Ask first",
@@ -4817,7 +5078,7 @@ SETTING_SECTIONS = (
     ("permissions", "Permissions", (("What runners may reach", ("blocked_sites", "refuse_browser_name")),
                                     ("Session transcripts", ("copy_transcripts",)),
                                     ("Files on another machine", ("files_from",)))),
-    ("review", "Review", (("A release is read by a second model before it ships", ("review_with", "review_small_lines", "code_reviewer")),)),
+    ("review", "Review", (("A release is read by a second model before it ships", ("review_with", "review_small_lines", "code_reviewer", "fix_tries")),)),
 )
 
 
@@ -4832,7 +5093,7 @@ def review_pick_words() -> str:
     return f"Now, for a change written with Claude: {tool_words(p['cli'], p['model'])} ({p['how']})."
 
 
-NONE_IS_ZERO = ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes")   # where "none" (kept as 0) means no limit
+NONE_IS_ZERO = ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes", "fix_tries")   # where "none" (kept as 0) means no limit
 NONE_WORDS = ("none", "never", "no limit", "0")
 TIME_UNITS = {"seconds": (("seconds", 1), ("minutes", 60), ("hours", 3600)), "minutes": (("minutes", 1), ("hours", 60))}
 # The settings a runner reads for itself (settings.get with its name, or an accessor that takes one). Only these are

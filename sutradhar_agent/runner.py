@@ -970,7 +970,7 @@ To try something for real, work only in a new folder inside this review's folder
 anything, there or anywhere: leave what you made. A command that deletes stops to ask the owner, and he is not watching.
 
 {where} A binary file is shown in the diff by its size only:
-compare its two versions, and say fix first for one whose change you cannot judge.{mistakes}
+compare its two versions, and mark one whose change you cannot judge [must fix].{mistakes}
 {lens}
 Documents are part of the change: name every document in `code/` that describes what this change touches (the README,
 the install guide, the set-up prompt, the document of the part), and say whether each is still true and whole after it.
@@ -978,10 +978,20 @@ A document that now says something false, or a behaviour a stranger needs that n
 Answer as a numbered list, most serious first. For each finding: the file and line, what is wrong, and the concrete
 case that goes wrong (an input, a click, a sequence). A finding with no concrete case is not a finding. Say "no findings"
 when you find none; do not pad the list with style preferences.
+Mark every finding, right after its number, with one of two:
+`1. [must fix] ...`: this change must not count as done with it. It goes wrong on a way people really use; or it loses or
+damages what someone made; or it opens a security hole, or lets through what a guard says it stops; or a document
+leads its reader to do harm. And this change brings it or makes it worse, or it is so grave that it cannot wait whoever
+brought it.
+`2. [can wait] ...`: everything else: a rare input, a wording, a limit that stood before this change and is no worse.
+Weigh each honestly: what can wait is kept on a ticket and not lost, and what must be fixed holds the release.
+Begin each finding, after its mark, with one sentence a person who does not write code understands: what goes wrong, for
+whom. Then the file, the line and the case.
 {before}
 End with one line, the last of your answer, exactly one of:
-verdict: ship
-verdict: fix first
+verdict: ship          (no finding must be fixed; findings that can wait may be listed)
+verdict: fix first     (at least one finding is marked [must fix])
+Write the line without the words in brackets.
 """
 REVIEW_WHERE = {
     "full": "The change is in this folder: `changes.diff` is the diff, `code/` is the whole tree after it, and `before/` "
@@ -1282,12 +1292,13 @@ def earlier_brief(pass_no: int, kind: str = "full") -> str:
                 "you checked; a finding still open is a\nfinding of this pass. Then review what `changes.diff` changes, "
                 "and what it breaks around it: the fixes must open\nnothing new. What the earlier passes read and no fix "
                 "touched is not yours to read again; the full review at the end\nreads the whole range. A section marked "
-                "for context only is about another commit: do not check it as fixed.\n")
+                "for context only is about another commit: do not check it as fixed. A finding marked [can wait] is kept on a "
+                "ticket of its own:\ndo not check it, and do not list it again.\n")
     if pass_no > 1:
         return ("\nThis is a later pass. Earlier reviews said fix first; every finding of theirs that no ship has covered "
                 "is in `earlier-findings.md` in this folder. Read all of it, check that each finding is fixed, and that the "
                 "fixes opened nothing new. A section marked for context only is about another commit: do not check it as "
-                "fixed.\n")
+                "fixed. A finding marked [can wait] is kept on a ticket of its own: do not list it again.\n")
     return ("\n`earlier-findings.md` in this folder holds findings a review made on another commit from the same base. "
             "They are not findings on this change and are not to be checked as fixed; read them only to see whether this "
             "change repeats any of them.\n")

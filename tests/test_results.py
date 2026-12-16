@@ -91,7 +91,7 @@ def test_a_pdf_is_drawn_once_and_kept_out_of_reach(made, monkeypatch):
         b"%PDF-1.1\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
         b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n")
     out = results.preview(f"{work}/real.pdf")
-    assert out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and results.preview(f"{work}/real.pdf") == out
+    assert out.read_bytes()[:3] == b"\xff\xd8\xff" and results.preview(f"{work}/real.pdf") == out
     with pytest.raises(ValueError):
         files.allowed(str(out))
 

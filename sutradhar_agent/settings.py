@@ -70,6 +70,9 @@ DEFAULTS: dict = {
     "stuck_after_days": 5,
     # "Later" on a ticket that waits on the owner takes it off his list for this many days; then it is back by itself.
     "later_days": 7,
+    # How often the agents try to settle what a review said must be fixed, by themselves, before the owner is asked
+    # (docs/REVIEW.md). 0: he is asked at once.
+    "fix_tries": 2,
     # The area (a ticket's lane) that holds Sutradhar's own work: its releases, its faults. Under Finished it stands
     # last and folded, so that the owner's own work is not buried under the tool's. Empty: no area is.
     "tool_area": "engineering",
@@ -216,7 +219,7 @@ def get(key: str, runner: str = ""):
                   data.get(key)):
         if found is None or found == "":
             continue
-        if key in ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes") \
+        if key in ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes", "fix_tries") \
                 and str(found).strip().lower() in ("none", "never", "no limit"):
             return 0                    # the words the page and this file take for "no limit", read as the parser reads them
         try:
@@ -321,7 +324,7 @@ def copy_transcripts(runner: str = "") -> str:
 # ---------------------------------------------------------------- changing a setting
 
 WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds", "review_small_lines",
-                 "long_job_minutes", "model_catalog_every", "called_work_waits_minutes", "stuck_after_days", "later_days")
+                 "long_job_minutes", "model_catalog_every", "called_work_waits_minutes", "stuck_after_days", "later_days", "fix_tries")
 REVIEW_WITH = ("auto", "claude", "codex", "grok")
 KEPT_COPIES = 30
 # The largest whole number a setting takes: far beyond any sensible value, and within what the database can count in
@@ -345,7 +348,7 @@ def parse(key: str, text: str):
     if key not in DEFAULTS:
         raise ValueError(f"there is no setting {key!r}")
     t = " ".join(str(text).split())
-    if key in ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes") \
+    if key in ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes", "fix_tries") \
             and t.lower() in ("none", "0", "never", "no limit"):
         return 0
     if key == "window_wait_at":
