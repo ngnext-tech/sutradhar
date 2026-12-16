@@ -1432,3 +1432,9 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Expected: after two tries the owner is asked.
 - Happened: the tries were counted from a time kept in a field of the ticket. Every agent can set a field. One that set it ahead would have been given the work for ever, and he would never have been asked. The acceptance beside it was read from his own signed event, for that very reason; the count was not. The second model's review found it before it shipped.
 - Rule: when a limit holds an agent back, list every value it is worked out from and who can write each. A value the one held back can write is not a limit.
+
+## 2026-12-16: four buttons, and the state after one of them tested
+
+- Expected: each choice on a card does what it says, to the end.
+- Happened: the test tapped Fix it and Accept and looked at what came next. Go back was checked for being offered, not for what the same loop did once the switch had ended: it sent an agent to fix the commit just left. And the question on the card had replaced the ticket's next step, which nothing put back.
+- Rule: for every choice offered, the test goes on until nothing moves any more, and then looks at the whole record. What a question overwrites in order to be shown is kept, and put back by the answer.

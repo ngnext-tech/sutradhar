@@ -97,9 +97,9 @@ A verdict used to lie on the ticket until someone read it. The owner closed fini
 - **Fix it:** the same agent again, and the tries begin anew.
 - **Fix it with another model:** the same work by a tool or model that wrote none of it, chosen as a reviewer is.
 - **Accept it as it is:** the findings go to the ticket of what can wait. A release that runs is closed; any other goes on. His acceptance clears the closing gate for that one commit, and is read from his own signed event: a field an agent sets proves nothing. It makes the commit no base for later reviews.
-- **Go back to the previous version,** only for a commit this console runs: the agents switch back with the release's own scripts, and each switch asks him as any switch does.
+- **Go back to the previous version,** only for a commit this console runs: the agents switch back with the release's own scripts, and each switch asks him as any switch does. Nobody is sent to fix the commit he left; a review of a later commit counts again (1.0.10).
 
-Anything typed with a choice goes along with it. A choice from a page that is out of date is refused.
+The card takes the place of the ticket's next step while it waits; any choice but going back puts the step back, and it is what a later ship starts (1.0.10). Anything typed with a choice goes along with it. A choice from a page that is out of date is refused.
 
 ## Choosing it in Settings
 

@@ -3998,6 +3998,8 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
     end(a["id"], "failed", error="the tests did not start")
     (b,) = queued(tid)
     assert (a["payload"]["fix"], b["payload"]["fix"]) == (1, 2) and now(tid)["status"] == "open"
+    # the ticket's own next step stands again after the card, and a ship that comes later starts that (1.0.10)
+    assert now(tid)["fields"]["next_step"] == FIELDS["next_step"]
     end(b["id"])
     assert queued(tid) == [] and now(tid)["status"] == "waiting-owner" and "2 tries by the agents" in now(tid)["fields"]["next_step"]
 
@@ -4016,6 +4018,22 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
     seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
     r = tap(tid, console.ACCEPT, seen)
     assert r.status_code == 200 and r.json()["status"] == "done" and "Accepted and closed" in r.json()["said"]
+
+    # 6b. he goes back: the switch is sent, and nobody is sent to fix the commit he left (1.0.10)
+    tid, asked = ticket("The photo box, undone")
+    verdict(tid, say.format("fix first"), asked)
+    signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "I do not see how to settle this"})
+    api.call("POST", f"/api/jobs/{asked}/finish", {"state": "done", "result": {"chars": 1}})
+    seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
+    r = tap(tid, console.GO_BACK, seen)
+    assert r.status_code == 200 and "go back to the previous version" in r.json()["said"], r.text
+    (back,) = queued(tid)
+    assert "Go back to the previous version, commit " + "d" * 40 in json.dumps(back["payload"]) and "fix" not in back["payload"]
+    end(back["id"])
+    assert not [j for j in queued(tid) if "fix" in j["payload"]]
+    with console.S.pool.connection() as c:
+        assert console.go_on_from_review(c, tid) == ""
+        c.execute("update jobs set state = 'cancelled' where ticket_id = %s and state = 'queued'", (tid,))
 
     # 7. asked for by hand, from a person's session: that session acts on it, and nobody writes beside it
     tid, asked = ticket("By hand")

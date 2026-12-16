@@ -4796,7 +4796,7 @@ def version_before(head: str) -> str:
 def ask_him_of_review(c: psycopg.Connection, tid: str, r: dict, why: str) -> None:
     """The one case that reaches him: the ticket is put in his hands with what is wrong in plain words and the choices
     as buttons. `why`: what the agents tried, as a sentence."""
-    t = c.execute("select title, status from tickets where id = %s", (tid,)).fetchone()
+    t = c.execute("select title, status, fields->>'next_step' as step from tickets where id = %s", (tid,)).fetchone()
     if not t or t["status"] != "open":
         return
     must = review.judge(r["findings"] or "")["must"]
@@ -4808,6 +4808,7 @@ def ask_him_of_review(c: psycopg.Connection, tid: str, r: dict, why: str) -> Non
     picks = [FIX, FIX_OTHER, ACCEPT] + ([GO_BACK] if version_before(r["head"]) else [])
     store.append(c, S.console, tid, "ticket.changed", {"set": {
         "status": "waiting-owner", "waiting_on": "owner", "choices": picks, "fix_card": str(r["id"]),
+        "step_before": t["step"] or "",         # the card takes the place of the ticket's next step; his choice puts it back
         "next_step": f"A review found what must be fixed, and {why.rstrip('.')}.\n\n{listed}\n\n"
                      + ("It is already running." if live else "It is not released yet.")
                      + f" “{ACCEPT}” keeps these on a ticket and " + ("closes this one." if live else "lets the work go on.")},
@@ -4859,7 +4860,7 @@ def go_on_from_review(c: psycopg.Connection, tid: str, words: str = "", pick: di
             return "full review"
         queue_after_review(c, tid, r, agent, AFTER_SHIP.format(**say, step=str(t["fields"].get("next_step") or "(none is written)")), {})
         return "go on"
-    if accepted_by_him(c, tid, r["head"]):
+    if accepted_by_him(c, tid, r["head"]) or left_by_him(c, tid, r["head"]):
         return ""
     # counted from his last choice on a card, read from his own signed event: a field on the ticket can be set by an
     # agent, which could so keep him from ever being asked (a review found it before it shipped)
@@ -4898,6 +4899,12 @@ def accepted_by_him(c: psycopg.Connection, tid: str, head: str) -> bool:
                                          "and payload->'set'->>'fix_accepted' = %s limit 1", (tid, S.owner.name, head)).fetchone())
 
 
+def left_by_him(c: psycopg.Connection, tid: str, head: str) -> bool:
+    """He chose to go back from this very commit: nobody is sent to fix it. Read from his own signed event, as above."""
+    return bool(head) and bool(c.execute("select 1 from events where ticket_id = %s and writer = %s and kind = 'ticket.changed' "
+                                         "and payload->'set'->>'fix_left' = %s limit 1", (tid, S.owner.name, head)).fetchone())
+
+
 def review_choice(c: psycopg.Connection, tid: str, choice: str, words: str, sub: str, seen: int | None) -> dict:
     """His tap on the card of a review (ask_him_of_review). {seq, said}."""
     t = c.execute("select fields from tickets where id = %s", (tid,)).fetchone()
@@ -4908,17 +4915,20 @@ def review_choice(c: psycopg.Connection, tid: str, choice: str, words: str, sub:
         raise HTTPException(409, f"Another review of {tid} has ended since. Reload the page.")
     text = choice + ("\n\n" + words if words else "")
     now = dt.datetime.now(dt.timezone.utc).isoformat()
+    # what the ticket was to do next stands again: a ship that comes later starts that step, not "act on his answer"
+    step = {"next_step": str(t["fields"]["step_before"])} if str(t["fields"].get("step_before") or "").strip() else {}
     if choice == ACCEPT:
         kept = keep_findings(c, tid, review.judge(r["findings"] or "")["must"], f"The owner accepted {tid} as it is, with these findings of its review open.")
         tail = f" What the review found is kept on {kept}." if kept else ""
         if live_here(r["head"]):
             e = owner_decision(c, tid, "done", text, sub, seen=seen, also={"fix_accepted": r["head"], "fix_card": "", "choices": ""})
             return {"seq": e["seq"], "said": "Accepted and closed." + tail}
-        e = owner_decision(c, tid, "answer", text, sub, seen=seen, also={"fix_accepted": r["head"], "fix_card": ""})
+        e = owner_decision(c, tid, "answer", text, sub, seen=seen, also={"fix_accepted": r["head"], "fix_card": "", **step})
         sent = answer_starts_work(c, tid, e["seq"], f"I accept the review's findings on commit {r['head']} as they are."
                                   f"{tail} Go on with the ticket.\n\n{words}".strip(), go=True)
         return {"seq": e["seq"], **sent, "said": "Accepted; the work goes on." + tail}
-    e = owner_decision(c, tid, "answer", text, sub, seen=seen, also={"fix_card": "", "fix_from": now})
+    e = owner_decision(c, tid, "answer", text, sub, seen=seen, also={
+        "fix_card": "", "fix_from": now, **({"fix_left": r["head"]} if choice == GO_BACK else step)})
     if choice == GO_BACK:
         to = version_before(r["head"])
         sent = answer_starts_work(c, tid, e["seq"], f"Go back to the previous version, commit {to}: switch every machine to it with the "
