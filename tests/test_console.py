@@ -3946,7 +3946,7 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
     assert queued(tid) == [] and now(tid)["status"] == "open"                            # once for a verdict, and never on his list for it
     assert len(kept(tid)) == 1
     with console.S.pool.connection() as c:
-        notes = [e["payload"]["text"] for e in c.execute("select payload from events where ticket_id = %s and kind = 'ticket.note'", (kept(tid)[0]["id"],))]
+        notes = [e["payload"]["text"] for e in c.execute("select payload from events where ticket_id = %s and kind = 'ticket.note' order by seq", (kept(tid)[0]["id"],))]
     assert len(notes) == 1 and "A new small one" in notes[0] and "very long title" not in notes[0]
     with console.S.pool.connection() as c:
         assert console.review_blocks_closing(c, tid, [f"commit {'c' * 40}"]) == ""      # what can wait holds no closing
@@ -4118,7 +4118,7 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
     with console.S.pool.connection() as c:
         for x in ("Save the file.", "Now the title wraps.", "The file now.", "Save the file."):
             console.keep_findings(c, tid, [{"text": x}], "From a review.")
-        held = [e["payload"].get("text", "") for e in c.execute("select payload from events where ticket_id = %s and kind = 'ticket.note'", (kept(tid)[0]["id"],))]
+        held = [e["payload"].get("text", "") for e in c.execute("select payload from events where ticket_id = %s and kind = 'ticket.note' order by seq", (kept(tid)[0]["id"],))]
     assert len(held) == 3 and "The file now." in held[2]
     # the console itself turned a ship (a submodule no review accepted): the agent and he are told that, not "No findings."
     tid, asked = ticket("With a part of another place")
