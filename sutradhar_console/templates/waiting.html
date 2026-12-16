@@ -83,5 +83,6 @@
   {% for a in answered %}{% include "_approval.html" %}{% endfor %}
 </details>
 {% endif %}
+{% if passed_n %}<p class="hint"><a href="/let-through">{{ passed_n }} harmless step{{ "s" if passed_n != 1 }} ran without asking you in the last day</a></p>{% endif %}
 {% endblock %}
 

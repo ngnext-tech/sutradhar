@@ -40,7 +40,7 @@ from sutradhar_db import export, signing, store
 
 from sutradhar_agent import about, intake, limits, platforms, settings, subjects
 from sutradhar_memory import load as memload, search as memsearch
-from . import access, archive, auth, availability, commits, decisions, files, proof, push, results, routines, versions
+from . import access, archive, auth, availability, commits, decisions, files, proof, push, results, routines, second_look, versions
 from sutradhar_agent import gittree, review
 from sutradhar_agent.notes import take_notes
 
@@ -883,6 +883,7 @@ def waiting(request: Request, _: str = Depends(owner)):
         # What he answered in the last day, here or in a chat, with what became of it: no guessing.
         answered = c.execute(APPROVAL_ROWS + "where a.state in ('approved', 'used', 'refused') "
                              "and a.decided_at >= now() - interval '1 day' order by a.decided_at desc limit 30").fetchall()
+        passed_n = c.execute("select count(*) as n from looks where passed and at >= now() - interval '1 day'").fetchone()["n"]
     later = sorted((r for r in rows_left if r["later"]), key=lambda r: (r["later"], r["num"]))
     rows_left = [r for r in rows_left if not r["later"]]
     urgent = [r for r in rows_left if r["priority"] == "urgent"]
@@ -931,7 +932,7 @@ def waiting(request: Request, _: str = Depends(owner)):
                                            + APPROVED, (applied, [S.owner.name, S.console.name])).fetchone()["n"])
     return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) - len(later) + len(approvals), later=later,
                 listed=listed, lane_counts=sorted(lane_counts.items()), due_count=sum(1 for r in rows if r["due_soon"]),
-                approvals=approvals, answered=answered, back="/waiting", groups=groups, urgent_count=len(urgent) + urgent_proposed,
+                approvals=approvals, answered=answered, passed_n=passed_n, back="/waiting", groups=groups, urgent_count=len(urgent) + urgent_proposed,
                 week=week, tap=tap, areas=areas, work_n=work_n,
                 applied=", ".join(applied) + (f" and {more_n} more" if applied and more_n else ""),
                 skipped=request.query_params.get("skipped", "")[:6000])
@@ -2478,7 +2479,7 @@ def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
                      "and state in ('queued', 'claimed') order by (state = 'claimed') desc, created_at", (agent,)).fetchall()
 
 
-APPROVAL_ROWS = ("select a.*, case when t.rule = 'never ask' and a.action_type = 'trust.folder' then 'always ask' "
+APPROVAL_ROWS = ("select a.*, (select what from looks k where k.approval = a.id order by k.at desc limit 1) as what, case when t.rule = 'never ask' and a.action_type = 'trust.folder' then 'always ask' "
                  "else t.rule end as treatment from approvals a cross join lateral (select coalesce("   # a folder is asked
                  "(select treatment from risk_rules r where r.action_type = a.action_type), "            # every time (0.9.88)
                  "(select treatment from risk_rules r where r.action_type = split_part(a.action_type, '.', 1)), "
@@ -2590,7 +2591,10 @@ def waiting_parts(jobs: list[dict], home: str = "", now: dt.datetime | None = No
     same = lambda p: (p or "").replace("/", "\\").rstrip("\\").lower()
     now = now or dt.datetime.now(dt.timezone.utc)
     running = [j for j in jobs if j["state"] == "claimed"]
-    queued = [j for j in jobs if j["state"] == "queued"]
+    queued = [j for j in jobs if j["state"] == "queued"
+              # a reminder set for later is no work that waits (1.1.0: one set for next year had an idle agent shown as
+              # "On hold. It starts again by itself" in every thread)
+              and not (j.get("kind") == "remind" and j["held"])]
     out: list[tuple[str, str]] = []
 
     def listed(items: list[list[tuple[str, str]]]) -> None:
@@ -5112,6 +5116,7 @@ SETTING_ROWS = {
     "window_wait_at": ("Work you are not waiting on waits for a usage window to reset once it is this full (0: never)",
                        "number", "percent"),
     "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
+    "second_look": ("A model reads a stopped command once more, and only what would really change something comes to me", "choice", ("yes", "no")),
     "files_from": ("When I ask this machine for a file from a file's page, it sends one from", "choice", ("work", "home", "never")),
     "review_with": ("Who reviews a release", "choice", ("auto", "claude", "codex", "grok")),
     "review_small_lines": ("A change smaller than this gets one question, unless it is a hard change", "number", "lines"),
@@ -5132,7 +5137,8 @@ SETTING_SECTIONS = (
                         ("Which model does the work", ("model_never", "fast_when", "maker_by_need", "makers_on",
                                                        "model_catalog_every", "window_wait_at")),
                         ("Whether a tool can run now", ("probe_tools", "probe_minutes")))),
-    ("permissions", "Permissions", (("What runners may reach", ("blocked_sites", "refuse_browser_name")),
+    ("permissions", "Permissions", (("What I am asked", ("second_look",)),
+                                    ("What runners may reach", ("blocked_sites", "refuse_browser_name")),
                                     ("Session transcripts", ("copy_transcripts",)),
                                     ("Files on another machine", ("files_from",)))),
     ("review", "Review", (("A release is read by a second model before it ships", ("review_with", "review_small_lines", "code_reviewer", "fix_tries")),)),
@@ -6787,6 +6793,21 @@ def api_gate_check(ctx=Depends(signed)):
         raise HTTPException(400, "type and fingerprint are required")
     job = d.get("job") or None
     job = job if job and UUID_TEXT.fullmatch(str(job)) else None
+    detail = d.get("detail") if isinstance(d.get("detail"), dict) else {}
+    said = None
+    if second_look.on() and second_look.asked_of(typ, detail):
+        # Only where a card would be made now: a rule, an answer, a refusal, a card that waits and a review all decide
+        # before any model is asked. The database is not held while the models read.
+        first = gate_decision(who, d, typ, fp, job, None, dry=True)
+        if first is not None:
+            return first
+        said = second_look.look(who, typ, detail, str(d.get("cwd") or "")[:300])
+    return gate_decision(who, d, typ, fp, job, said)
+
+
+def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: dict | None, dry: bool = False) -> dict | None:
+    """The answer to one check. `said`: what the second look said of it, if it was looked at (second_look.py). With
+    `dry`, None in place of a new card: nothing has decided this request yet, and nothing is written."""
     with S.pool.connection() as c:
         # A review reads; it never acts and never asks him. Any step the check classifies is refused at once, before
         # any rule or approval could let it through: a "never ask" rule and an approval given for another run are not
@@ -6832,11 +6853,23 @@ def api_gate_check(ctx=Depends(signed)):
                                  "(state = 'claimed' or (kind = 'session' and state = 'done'))", (job, who, who)).fetchone():
             # (an interactive session's launching job is done once the session is open; the session goes on asking)
             job = None          # a request is tied only to a running job of the writer's own (a review of 0.9.88)
+        if dry:
+            return None
+        if said:
+            lid = uuid.uuid4()
+            c.execute("insert into looks (id, action_type, fingerprint, summary, detail, requested_by, job_id, passed, what, answers) "
+                      "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                      (lid, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), who, job, said["passed"],
+                       said["what"], Jsonb(said["answers"])))
+            if said["passed"]:
+                return {"allow": True, "treatment": treatment, "look": str(lid)}
         aid = uuid.uuid4()
         c.execute("insert into approvals (id, action_type, fingerprint, summary, detail, requested_by, job_id, "
                   "first_of_type, needed) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                   (aid, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), who, job, first,
                    2 if treatment == "ask twice" else 1))
+        if said:
+            c.execute("update looks set approval = %s where id = %s", (aid, lid))
         where = card_page(c, who, job) if who in profiles.all_profiles() else ""
     # The push opens the request where it is asked: in the thread of the agent that asked, if it has one.
     S.push.notify("Approval needed", f"{who} wants to: {typ}", f"{where}#approval-{aid}" if where else "/waiting",
@@ -6846,6 +6879,18 @@ def api_gate_check(ctx=Depends(signed)):
     return {"allow": False, "approval": str(aid), "reason":
             f"BLOCKED by Sutradhar: this is a '{typ}' action, which needs the owner's own word ({treatment}). "
             "The owner has been asked on the console." + link + " " + STOP}
+
+
+LET_THROUGH_SHOWN = 200
+
+
+@app.get("/let-through", response_class=HTMLResponse)
+def let_through(request: Request, _: str = Depends(owner)):
+    """What the second look let run without asking him, newest first, with the reason (second_look.py)."""
+    with S.pool.connection() as c:
+        total = c.execute("select count(*) as n from looks where passed").fetchone()["n"]
+        rows = c.execute("select * from looks where passed order by at desc limit %s", (LET_THROUGH_SHOWN,)).fetchall()
+    return page(request, "let_through.html", rows=rows, total=total, on=second_look.on())
 
 
 @app.get("/approval/{aid}/whole", response_class=HTMLResponse)

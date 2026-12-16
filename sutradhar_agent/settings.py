@@ -31,6 +31,9 @@ from pathlib import Path
 DEFAULTS: dict = {
     # What the texts call the machine that holds the ledger and the console.
     "server_name": "the server",
+    # Whether a model reads a command the check stopped once more before the owner is asked (docs/GATE.md, "The second
+    # look"): what only reads, mentions an act or removes the agent's own temporary things then runs, and is listed.
+    "second_look": "no",                # "yes" or "no"
     # The queue. Jobs wait only for jobs they are connected to; these are the limits on the rest.
     "per_agent": 2,                 # running jobs one agent may have at once
     "parallel": 2,                  # jobs one runner works on at once
@@ -376,7 +379,8 @@ def parse(key: str, text: str):
         if word not in FILES_FROM:
             raise ValueError(", ".join(FILES_FROM[:-1]) + " or " + FILES_FROM[-1])
         return word
-    if key in ("refuse_browser_name", "questions_answer_first", "answer_starts_work", "probe_tools", "handoff_wakes_chief"):
+    if key in ("refuse_browser_name", "questions_answer_first", "answer_starts_work", "probe_tools", "handoff_wakes_chief",
+               "second_look"):
         if word not in ("yes", "no"):
             raise ValueError("yes or no")
         return word

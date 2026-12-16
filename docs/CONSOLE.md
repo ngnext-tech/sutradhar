@@ -285,6 +285,8 @@ The owner asked for a brochure and was told, rightly, that it was ready in three
 
 ## What runs where, and the history of versions (1.0.7)
 
+`/let-through` lists what the second look let run without asking him, with the reason (`docs/GATE.md`, "The second look"); Waiting on you links to it while there is any of the last day.
+
 Settings opens with one line: the version, and whether every machine reports it. It leads to `/versions`.
 
 **What runs where** is each machine's own word: a runner says its version and the commit it was started from each time it asks for work, and its version with each sign of life while it is busy; the page shows when it last did. A machine that has said nothing since the console started is shown as not known, with what it said before; it is never counted as up to date. Two machines on one version from different commits are said to differ; one that does not say its commit (a runner from before 1.0.8, busy since the console started) is named. "On this version since" comes from the note the machine's runner signs on a release's ticket when it starts again after a switch; a note an agent wrote does not count.

@@ -1779,7 +1779,7 @@ def check() -> int:
     try:
         v = Client().call("POST", "/api/gate/check", {
             "type": typ, "summary": summary, "detail": detail, "fingerprint": fingerprint(typ, detail),
-            "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")}, timeout=15)
+            "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", ""), "cwd": str(call.get("cwd") or "")}, timeout=15)
     except Offline:
         v = offline_verdict(typ)
     except (ApiError, KeyError, RuntimeError, FileNotFoundError) as e:

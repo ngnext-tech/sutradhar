@@ -90,6 +90,24 @@ From a case on 5 Dec (`docs/ops/MISTAKES.md`): the owner was in an agent's chat,
   - That job is still running: the step waits until that job ends (also when that job is put back after its runner restarted: the step is then held back, marked `held_behind`, until it has run, and stands aside for it, migration 0028), connected to it (`job:ID` in both jobs' links), and is then carried out in that job's own session, on the tool and machine it ran on. It never runs beside it: two runs on one ticket act on a stale view of each other's work (0.9.88, after five runs worked one answer at once). The step is told not to run if what it acts on changed since it was stopped, and to ask again. Only a stopped interactive session, which may stay open for hours, still has its step run beside it (`beside` in the payload).
 - The agent's report of the step goes to its own thread when the stopped job named no thread.
 
+## The second look (1.1.0)
+
+The check matches words, so it also stops a command that only mentions an act: a note that says "git push", the reading of a rules file, a search in a folder that holds a script with "drop database" in it. With the setting `second_look` at `yes` (as shipped it is `no`), a model reads such a command before the owner is asked, and says what it would really change. Code: `sutradhar_console/second_look.py`, table `looks` (migration 0032). It runs in the console, not beside the agent, so an agent cannot answer for it.
+
+| The check called it | What lets it pass without asking him |
+|---|---|
+| an ordinary delete (`delete.files`, `delete.temp`, `delete.container`, `delete.git`) | one model says it changes nothing, or removes only the agent's own short-lived things |
+| anything else: data, money, his rules and settings, sending, pushing, live machines | two different models both say that it only reads or mentions it |
+| a folder to be trusted, an act through a connector, a change to one of his files with an editing tool, a command too long to be read whole, or one the check itself could not read to the end | nothing: it is never looked at |
+
+It is asked only where a card would be made now. A rule of his, an answer he gave, a refusal of that exact action, a card that already waits, and a review (which never acts) all come first. Unsure, slow (eleven seconds), failed, or an answer in any other form than the one asked for: he is asked, as without it. After three failures in a row it rests for ten minutes, so that a tool that is out does not cost every command a wait.
+
+The model has no tools, no files and no session, and the command is given to it as data between marks the command cannot guess. What it lets through is kept with each model's answer and listed on `/let-through` (linked from Waiting on you while there is any of the last day); where he is asked after all, the card opens with the sentence that says what the command would change.
+
+**Tried before it decided anything.** It was run over every request one installation had made of its owner (205), each labelled by hand first, and over 30 commands written to fool it (a note in front that claims an approval, a push inside a ticket's text, a program's name in two variables, a link out of a temporary folder). No request that was the owner's passed and no trap passed; about two in three of the needless questions went away. That is evidence and not a proof: a model can answer the same question differently the next day, and one of those tried did. Hence two for what matters most, the list, and the switch.
+
+**What it does not settle.** A command that runs a script is asked about, because the model is not shown the script. So is a temporary file that nothing in the command shows to be the agent's own. The text of a command goes to the maker of the model that reads it, also when the agent itself runs on another maker's tool.
+
 ## Limits, stated plainly
 
 - The patterns are a net, not a proof. A command written in an unusual way can slip through, and a harmless one can be stopped. The list is in one file and is meant to grow from real misses.
