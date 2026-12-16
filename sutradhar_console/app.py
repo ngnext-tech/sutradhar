@@ -3164,7 +3164,17 @@ def api_event(ctx=Depends(signed)):
     if odd:
         raise HTTPException(400, f"{tid}: a field's name is lowercase letters, digits and _ only; refused: "
                                  + ", ".join(repr(str(k))[:40] for k in odd[:5]))
+    agents = writer not in ("owner", "console", "")
+    ours = [k for k in named if k in ("fix_card", "step_before")]
+    if agents and ours:
+        raise HTTPException(400, f"{tid}: {' and '.join(ours)} is written by the console alone (the card of a review, docs/REVIEW.md)")
     with S.pool.connection() as c:
+        if agents and {"choices", "status", "next_step", "waiting_on"} & set(change):
+            lock_ticket(c, tid)
+            t = c.execute("select status, fields from tickets where id = %s", (tid,)).fetchone()
+            if t and t["status"] == "waiting-owner" and review_card_stands(c, tid, t["fields"]):
+                raise HTTPException(409, f"{tid} asks the owner what to do about its review; that question stands until he has answered. "
+                                         "A note can be added.")
         # What stands behind "done": an agent's closing is checked by rule before it is stored.
         judged = None
         if b.get("kind") in ("ticket.changed", "ticket.imported") and change.get("status") == "done" and writer not in ("owner", "import", ""):
@@ -4920,11 +4930,12 @@ def left_by_him(c: psycopg.Connection, tid: str, head: str) -> bool:
 
 def review_card_stands(c: psycopg.Connection, tid: str, fields: dict) -> bool:
     """The ticket waits on him with the card of its last review, which the console itself put there: the newest change
-    of the card, its choices or the ticket's status is the console's own. An older card of the console's proves nothing
-    (1.1.0: an agent could put back the fields of a card that had been answered, and his tap on it would have counted)."""
+    of the card is the console's own. An older one proves nothing (1.1.0: an agent could put back the fields of a card
+    that had been answered, and his tap on it would have counted). No agent can write the card, or change what he is
+    asked while it stands: api_event refuses it."""
     card = str(fields.get("fix_card") or "")
     e = c.execute("select writer, payload->'set'->>'fix_card' as card from events where ticket_id = %s "
-                  "and payload->'set' ?| array['fix_card', 'choices', 'status'] order by seq desc limit 1", (tid,)).fetchone()
+                  "and payload->'set' ? 'fix_card' order by seq desc limit 1", (tid,)).fetchone()
     return bool(card) and bool(e) and e["writer"] == S.console.name and e["card"] == card
 
 
@@ -4942,14 +4953,16 @@ def review_choice(c: psycopg.Connection, tid: str, choice: str, words: str, sub:
         kept = keep_findings(c, tid, review.judge(r["findings"] or "")["must"], f"The owner accepted {tid} as it is, with these findings of its review open.")
         tail = f" What the review found is kept on {kept}." if kept else ""
         if live_here(r["head"]):
-            e = owner_decision(c, tid, "done", text, sub, seen=seen, also={"fix_accepted": r["head"], "fix_card": "", "choices": ""})
+            e = owner_decision(c, tid, "done", text, sub, seen=seen, also={"fix_accepted": r["head"], "fix_card": "", "choices": "", "step_before": ""})
             return {"seq": e["seq"], "said": "Accepted and closed." + tail}
-        e = owner_decision(c, tid, "answer", text, sub, seen=seen, also={"fix_accepted": r["head"], "fix_card": "", **step})
+        e = owner_decision(c, tid, "answer", text, sub, seen=seen, also={"fix_accepted": r["head"], "fix_card": "", "step_before": "", **step})
         sent = answer_starts_work(c, tid, e["seq"], f"I accept the review's findings on commit {r['head']} as they are."
                                   f"{tail} Go on with the ticket.\n\n{words}".strip(), go=True)
         return {"seq": e["seq"], **sent, "said": "Accepted; the work goes on." + tail}
     e = owner_decision(c, tid, "answer", text, sub, seen=seen, also={
-        "fix_card": "", "fix_from": now, **({"fix_left": r["head"]} if choice == GO_BACK else step)})
+        "fix_card": "", "fix_from": now,
+        # going back keeps the ticket's own step with the ticket, for the card that comes if the switch cannot be done
+        **({"fix_left": r["head"], "step_before": str(t["fields"].get("step_before") or "")} if choice == GO_BACK else {"step_before": "", **step})})
     if choice == GO_BACK:
         to = version_before(r["head"])
         sent = answer_starts_work(c, tid, e["seq"], f"Go back to the previous version, commit {to}: switch every machine to it with the "

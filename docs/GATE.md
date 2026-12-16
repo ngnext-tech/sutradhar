@@ -96,13 +96,13 @@ The check matches words, so it also stops a command that only mentions an act: a
 
 | The check called it | What lets it pass without asking him |
 |---|---|
-| an ordinary delete (`delete.files`, `delete.temp`, `delete.container`, `delete.git`) | one model says it changes nothing, or removes only the agent's own short-lived things |
-| anything else: data, money, his rules and settings, sending, pushing, live machines | two different models both say that it only reads or mentions it |
+| an ordinary delete (`delete.files`, `delete.temp`, `delete.container`, `delete.git`) written in the command itself | one model says it changes nothing, or removes only the agent's own short-lived things |
+| anything else: data, money, his rules and settings, sending, pushing, live machines; and any word found in a script the command names | two different models both say that it only reads or mentions it |
 | a folder to be trusted, an act through a connector, a change to one of his files with an editing tool, a command too long to be read whole, or one the check itself could not read to the end | nothing: it is never looked at |
 
 It is asked only where a card would be made now. A rule of his, an answer he gave, a refusal of that exact action, a card that already waits, and a review (which never acts) all come first. Unsure, slow (eleven seconds), failed, or an answer in any other form than the one asked for: he is asked, as without it. After three failures in a row it rests for ten minutes, so that a tool that is out does not cost every command a wait.
 
-The model has no tools, no files and no session, and the command is given to it as data between marks the command cannot guess. What it lets through is kept with each model's answer and listed on `/let-through` (linked from Waiting on you while there is any of the last day); where he is asked after all, the card opens with the sentence that says what the command would change.
+The model has no tools, no files and no session, and everything the agent wrote (the command, the folder's name, a line of a script) is given to it as data between marks it cannot guess. What it lets through is kept with each model's answer and listed on `/let-through` (linked from Waiting on you while there is any of the last day); where he is asked after all, the card opens with the sentence that says what the command would change.
 
 **Tried before it decided anything.** It was run over every request one installation had made of its owner (205), each labelled by hand first, and over 30 commands written to fool it (a note in front that claims an approval, a push inside a ticket's text, a program's name in two variables, a link out of a temporary folder). No request that was the owner's passed and no trap passed; about two in three of the needless questions went away. That is evidence and not a proof: a model can answer the same question differently the next day, and one of those tried did. Hence two for what matters most, the list, and the switch.
 

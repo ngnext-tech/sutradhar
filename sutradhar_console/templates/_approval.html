@@ -1,7 +1,7 @@
 {# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
 <article class="card approvalcard {{ 'urgent' if a.state == 'pending' else 'decided' }}" id="approval-{{ a.id }}" data-approval="{{ a.id }}" data-stamp="{{ a.state }}-{{ a.confirmations }}" data-text="{{ (a.requested_by ~ ' ' ~ a.action_type ~ ' ' ~ (a.action_type | plain_action) ~ ' ' ~ (a.detail.command if a.detail.command else a.summary))|lower }}">
   <h3>{{ a.requested_by }} {{ 'wants to' if a.state == 'pending' else 'asked to' }} {{ a.action_type | plain_action }} <span class="kind" title="The kind of action, as the rules name it">{{ a.action_type }}</span></h3>
-  {% if a.what %}<p class="plainwhat">{{ a.what }}</p>{% endif %}
+  {% if a.what %}<p class="plainwhat">{{ a.what }} <small>(as a model read the command below)</small></p>{% endif %}
   <pre class="oldlog">{{ a.detail.command if a.detail.command else a.summary }}</pre>
   {# every card leads to the whole record of its request: no rule decides which records have more than the card shows #}
   <p class="whole"><a href="/approval/{{ a.id }}/whole">The whole record of what it asks to do</a></p>

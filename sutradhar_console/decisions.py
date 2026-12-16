@@ -53,6 +53,8 @@ def owner_change(fields: dict, action: str, text: str, today: str | None = None,
     if action == "answer":
         change = {"status": "open", "waiting_on": "",
                   "next_step": f"{ANSWER_STEP}{today}; it is in the log."}
+        if fields.get("step_before"):
+            change["step_before"] = ""      # a step kept for the card of a review is older than this answer (1.1.0)
         if fields.get("choices"):
             change["choices"] = ""          # the fixed answers were for the question he has now answered (1.0.1)
         if fields.get("later_until"):

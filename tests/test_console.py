@@ -4073,6 +4073,23 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
     seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
     assert tap(tid, console.FIX, seen).status_code == 200 and queued(tid)[0]["payload"]["fix"] == 1
     assert now(tid)["fields"]["next_step"] == first_step        # the ticket's own step, not the sentence of his first answer (1.1.0)
+    assert not now(tid)["fields"].get("step_before")
+    # ... and a later answer of his is not thrown away by the next card: the step kept for the card before it is gone
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where ticket_id = %s and state = 'queued'", (tid,))
+        console.owner_decision(c, tid, "answer", "Use the Friday date")
+        mine = c.execute("select fields->>'next_step' as s from tickets where id = %s", (tid,)).fetchone()["s"]
+        console.ask_him_of_review(c, tid, console.last_review(c, tid), "the agents tried twice")
+    # while the card stands no agent can write it, or change what he is asked; the sweep leaves it, and his tap counts
+    for change in ({"fix_card": str(console_last(tid)["id"])}, {"step_before": "mine"}, {"choices": ["Yes"]}, {"status": "open"}, {"next_step": "Something else"}):
+        r = signed(client, remote["helper"], "POST", "/api/events", Via(client, remote["helper"])._envelope(
+            remote["helper"], signing.make_body("helper", tid, "ticket.changed", {"set": change, "note": "x"})))
+        assert r.status_code in (400, 409), (change, r.text)
+    with console.S.pool.connection() as c:
+        console.sweep(c, time.time())
+    assert now(tid)["status"] == "waiting-owner"
+    seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
+    assert tap(tid, console.FIX, seen).status_code == 200 and now(tid)["fields"]["next_step"] == mine
     # an agent puts the answered card back by its fields: it is not the console's card, and a tap on it counts for nothing (1.1.0)
     card = str(console_last(tid)["id"])
     store_set = {"status": "waiting-owner", "waiting_on": "owner", "choices": [console.ACCEPT], "fix_card": card}

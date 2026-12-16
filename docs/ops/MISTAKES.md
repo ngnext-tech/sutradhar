@@ -1444,3 +1444,9 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Expected: the card of a review stands on the owner's list until he answers it.
 - Happened: the first real one was gone a second later. A rule from some days before takes a release that runs off his list, since finished work asks nothing of him; the card was exactly that, a release that runs, asking him something. The test of the card never ran the sweep. He was told to go and tap it.
 - Rule: before something new is put in a place, list everything that writes or clears that place by itself, and let the test run each of them while the new thing stands there. And before the owner is sent to a page, look that what he is sent for is there.
+
+## 2026-12-16: the fence round the command, and the agent's words outside it
+
+- Expected: a model that judges a stopped command takes all of it as data.
+- Happened: the command stood between marks nobody could guess. The name of the folder and a line copied out of a script stood above them, as if the console had said them, and an agent writes both. One sentence there could have talked the model into a yes. Thirty commands written to fool it had all been stopped, because every one of them hid its trick inside the command. The second model's review found it before it shipped.
+- Rule: before a model is asked to judge, list every piece of the question and who can write it. What the one judged can write is data, wherever it comes from; and a trap is written for each such piece, not only for the obvious one.
