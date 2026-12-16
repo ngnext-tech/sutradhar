@@ -3058,11 +3058,23 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     page = client.get("/versions").text
     assert "Not the same everywhere" in page and "<b>0.9.79</b>" in page and f'id="v{console.versions.history()[0]["version"]}"' in page
     # a machine nothing was heard from since the console started is never shown as being on a version
-    heard = console.SEEN.pop("runner-u")
+    heard = console.RUNNER_SAID.pop("runner-u")
     try:
         assert "Not known for" in seen("/versions") and "No report since the console last started; before that, 0.9.79" in seen("/versions")
     finally:
-        console.SEEN["runner-u"] = heard
+        console.RUNNER_SAID["runner-u"] = heard
+    # at work on a long job it asks for none, and says its version with each sign of life: heard (a review of 1.0.7)
+    asked = console.SEEN.pop("runner-u")
+    console.RUNNER_SAID.clear(); console.RUNNER_VERSIONS.clear()
+    with console.S.pool.connection() as c:
+        long = store.enqueue_job(c, "owner", "call", agent="helper", payload={"instruction": "x"})
+        c.execute("update jobs set state = 'claimed', claimed_by = 'runner-u', claimed_at = now() where id = %s", (long,))
+    api.call("POST", f"/api/jobs/{long}/heartbeat", {"version": "0.9.79"})
+    page = client.get("/versions").text
+    assert "<b>0.9.79</b>" in page and "before that, 0.9.79" not in page and "Reported by itself" in page
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where id = %s", (long,))
+    console.SEEN["runner-u"] = asked
     # a key the page has no row for is said in words under Changes, and a huge count does not take the page down
     settings.change("review_baselines", "ab" * 20)
     assert "review_baselines" not in seen("/settings")

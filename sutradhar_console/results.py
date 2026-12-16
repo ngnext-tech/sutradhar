@@ -56,13 +56,14 @@ def path_at(text: str, start: int) -> str:
     nxt = START.search(seg, 1)
     seg = (seg[:nxt.start()] if nxt else seg).rstrip()
     cuts = [len(seg)] + [m.start() for m in re.finditer(r"\s+", seg)][:CUTS][::-1]
-    alone = not text[:start].strip() and bool(EXTENSION.search(seg))      # the entry is one path to a file, it seems
     for cut in cuts:
         cand = seg[:cut].rstrip(" .:)]")
         if not cand or not _exists(cand):
             continue
         rest = seg[cut:].split()
-        if rest and ("/" in rest[0] or (alone and any("/" in w for w in rest))):
+        # what follows may be the rest of the name: "report final.pdf" beside a folder "report" (a review of 1.0.7), or
+        # the rest of the way to it. A path that already ends as a file's name does is whole.
+        if rest and not EXTENSION.search(cand) and ("/" in rest[0] or any(EXTENSION.search(w.rstrip(".,:)]")) for w in rest)):
             return ""
         return cand
     return ""
@@ -93,12 +94,14 @@ def card(raw: str) -> dict | None:
         kind = KINDS.get(f.suffix.lower())
         if not kind:
             return None
-        size = f.stat().st_size
+        st = f.stat()
+        size = st.st_size
     except (OSError, ValueError):
         return None
     q = urllib.parse.quote(str(f), safe="")
     picture = (f"/file?path={q}" if kind == "Picture"
-               else f"/file/preview?path={q}" if kind == "PDF" and size <= PREVIEW_UP_TO and can_draw() else "")
+               # (its time of change in the address: a browser keeps the picture for a day, and the file may be made anew)
+               else f"/file/preview?path={q}&v={st.st_mtime_ns // 10**6}" if kind == "PDF" and size <= PREVIEW_UP_TO and can_draw() else "")
     return {"name": f.name, "path": str(f), "kind": kind, "size": files.human(size), "picture": picture}
 
 

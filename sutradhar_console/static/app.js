@@ -51,7 +51,9 @@
   // A folder's name may hold spaces. A path with one is told from a command ("~/bin/tool -x /tmp/y") by what stands at
   // each space: never after a file's ending, never before an option or another path.
   var SPACED = /^(?:~|\/home\/[a-z0-9_-]+)\/[^\n`"'<>|]+$/i;
-  function spaced(v) { return /\s/.test(v) && SPACED.test(v) && !/\s[-\/~]/.test(v) && !/\.[A-Za-z0-9]{1,8}\s/.test(v) && /\s[^\n]*\//.test(v); }
+  // a space in the file's own name counts for a kind made to be looked at: "~/docs/plan final.pdf", not "~/bin/tool in.txt"
+  var MADE = /\.(pdf|md|docx?|odt|rtf|xlsx?|ods|csv|pptx?|odp|zip|epub|png|jpe?g|gif|webp|avif|bmp|mp4|webm|mov|mkv|mp3|m4a|ogg|wav|flac)$/i;
+  function spaced(v) { return /\s/.test(v) && SPACED.test(v) && !/\s[-\/~]/.test(v) && !/\.[A-Za-z0-9]{1,8}\s/.test(v) && (/\s[^\n]*\//.test(v) || MADE.test(v)); }
   function isFile(v) { return FILE.test(v) || (spaced(v) && /\/[^\/]+\.[A-Za-z0-9]{1,8}$/.test(v)); }
   function fileLink(path, inner) {
     var a = document.createElement("a"); a.href = "/file?path=" + encodeURIComponent(path); a.className = "filelink";

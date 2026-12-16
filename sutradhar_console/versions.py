@@ -81,7 +81,7 @@ def _read(runs: str) -> list[dict]:
             if not name and about_it:                    # a message that opens with the number alone: its first sentence
                 name = re.split(r"(?<=[.!?])\s", about_it[0], maxsplit=1)[0]
             out.append({"version": v, "title": name[:1].upper() + name[1:], "about": about_it,
-                        "day": held[0]["day"], "head": held[0]["id"], "commits": held})
+                        "day": day, "head": held[0]["id"], "commits": held})
             held = []
     return out
 

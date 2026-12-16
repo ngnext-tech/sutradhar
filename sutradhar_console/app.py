@@ -2371,9 +2371,10 @@ def machines_now() -> list[dict]:
     out = [{"name": settings.server(), "what": "the console", "runner": "", "version": VERSION, "commit": about.commit(),
             "heard": UP_SINCE, "since": UP_SINCE}]
     for r in sorted(set(SEEN) | set(RUNNER_VERSIONS) | set(runner_names())):
-        heard = dt.datetime.fromtimestamp(SEEN[r], dt.timezone.utc) if r in SEEN else None
+        # (a runner at work on a review does not ask for more, and says its version with each sign of life)
+        heard = dt.datetime.fromtimestamp(RUNNER_SAID[r], dt.timezone.utc) if r in RUNNER_SAID else None
         out.append({"name": short_runner(r), "what": "its runner", "runner": r, "version": RUNNER_VERSIONS.get(r, ""),
-                    "commit": RUNNER_COMMITS.get(r, ""), "heard": heard if r in RUNNER_VERSIONS else None, "since": None})
+                    "commit": RUNNER_COMMITS.get(r, ""), "heard": heard, "since": None})
     return out
 
 
@@ -5334,6 +5335,7 @@ def change_when(at) -> str:
 
 
 RUNNER_VERSIONS: dict[str, str] = {}     # the version each runner says it runs, when it asks for work
+RUNNER_SAID: dict[str, float] = {}       # when each last said so: asking for work, or at work on a long job
 RUNNER_COMMITS: dict[str, str] = {}      # the git commit each runner says it runs from (0.9.87 and later)
 RUNNER_FILE_BROKEN: dict[str, bool] = {}  # a runner whose own machine's settings file cannot be read, as it says
 RUNNER_FILE_ID: dict[str, str] = {}       # which file that is (settings.file_id), to leave out the console's own
@@ -6061,6 +6063,7 @@ def api_claim(ctx=Depends(signed)):
     sha = str((ctx[1] or {}).get("commit") or "") if isinstance(ctx[1], dict) else ""
     RUNNER_COMMITS[who] = sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
     # a runner before 0.9.83 says nothing: that is said too, so an old one is never left off the list
+    RUNNER_SAID[who] = time.time()
     RUNNER_VERSIONS[who] = str(said) if said and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,30}", str(said)) else ""
     broken = isinstance(ctx[1], dict) and ctx[1].get("settings_unreadable") is True
     fid = str((ctx[1] or {}).get("settings_file") or "")[:64] if isinstance(ctx[1], dict) else ""
@@ -6155,6 +6158,7 @@ def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
     who = runner_only(ctx[0])
     said = (ctx[1] or {}).get("version") if isinstance(ctx[1], dict) else None
     if said and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,30}", str(said)):
+        RUNNER_SAID[who] = time.time()
         RUNNER_VERSIONS[who] = str(said)        # a busy runner may not ask for work for hours after a console restart
     extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd", "routing", "ran_model", "ran_effort", "step")} if isinstance(ctx[1], dict) else {}
     if extra.get("step"):

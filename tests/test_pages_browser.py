@@ -299,7 +299,7 @@ def test_finished_work_is_found_and_opened_on_a_phone(live, page, tmp_path, monk
         store.append(c, console.S.console, "T-8030", "ticket.changed", {"set": {"status": "done", "evidence": [str(pdf), str(pic)]}, "note": "Built"})
         from sutradhar_db import signing
         store.say(c, signing.load_writer("helper"), "owner", "agent/helper",
-                  f"Your brochure is ready.\n\nSend it when you like.\n\n- `~/Client Work/brochure ivory.pdf`\n- `~/bin/tool --out /tmp/x.pdf`\n- `~/run.sh a/b.pdf`\n- `~/My Work/notes of the year/final`")
+                  f"Your brochure is ready.\n\nSend it when you like.\n\n- `~/Client Work/brochure ivory.pdf`\n- `~/bin/tool --out /tmp/x.pdf`\n- `~/run.sh a/b.pdf`\n- `~/bin/tool in.txt`\n- `~/docs/plan final.pdf`\n- `~/My Work/notes of the year/final`")
     page.goto(base + "/finished")
     row = page.locator('.card.fin[data-ticket="T-8030"]')
     assert row.is_visible() and row.evaluate("e => getComputedStyle(e).display") == "block" and no_sideways_scroll(page)
@@ -311,8 +311,8 @@ def test_finished_work_is_found_and_opened_on_a_phone(live, page, tmp_path, monk
     said = page.locator("#thread > li.them").last
     assert said.locator(".md > p + .fcards .fcard").count() == 1
     assert said.evaluate("li => li.querySelector('.md').children[1].className") == "fcards"
-    assert said.locator("li a.filelink").count() == 1 and said.locator("li .exact.place").count() == 1
-    assert "brochure%20ivory.pdf" in said.locator("li a.filelink").get_attribute("href") and no_sideways_scroll(page)
+    assert said.locator("li a.filelink").count() == 2 and said.locator("li .exact.place").count() == 1
+    assert "brochure%20ivory.pdf" in said.locator("li a.filelink").first.get_attribute("href") and no_sideways_scroll(page)
     page.goto(base + "/versions")
     assert page.locator("details.ver").count() >= 1 and page.locator(".ver.on .chip").count() == 1 and no_sideways_scroll(page)
     page.locator("details.ver").first.locator("summary").click()

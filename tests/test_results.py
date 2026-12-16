@@ -44,6 +44,12 @@ def test_a_path_with_spaces_is_read_whole_and_a_part_of_it_is_never_taken_for_it
     note = proof.closing_note(proof.judge([pdf], NONE))
     assert note == f"Checked at closing. Confirmed by a check made now: {pdf}: is there."       # as written, capitals too
     assert proof.judge([gone], NONE)["unchecked"] == [gone]            # so a fresh reader is asked to look
+    # nor a folder for a file whose own name holds the space (a review of 1.0.7)
+    assert results.paths_in(f"{home}/Client final.pdf") == [] and proof.judge([f"{home}/Client final.pdf"], NONE)["confirmed"] == []
+    assert results.paths_in(f"made {home}/Client final v2.pdf today") == []
+    (home / "Client final.pdf").write_bytes(b"x")
+    assert results.paths_in(f"made {home}/Client final.pdf today") == [f"{home}/Client final.pdf"]
+    assert results.paths_in(f"{work}/plan.png beside old.png") == [f"{work}/plan.png"]
     # a path in a sentence still ends where the sentence goes on
     assert results.paths_in(f"{home}/Client at commit 0123abc") == [f"{home}/Client"]
 
@@ -54,6 +60,8 @@ def test_the_files_of_finished_work_are_those_made_to_be_looked_at(made, monkeyp
     got = results.of_ticket([f"{work}/run.log", f"{work}/ivory.pdf", f"{work}/plan.png", f"{work}/ivory.pdf"])
     assert [(c["name"], c["kind"], c["size"]) for c in got] == [("ivory.pdf", "PDF", "2.0 KB"), ("plan.png", "Picture", "2.0 KB")]
     assert got[0]["picture"].startswith("/file/preview?path=") and got[1]["picture"].startswith("/file?path=")
+    os.utime(work / "ivory.pdf", (1, 1))                               # made anew: another address, so no old picture is shown
+    assert results.card(f"{work}/ivory.pdf")["picture"] != got[0]["picture"]
     monkeypatch.setattr(results, "can_draw", lambda: False)
     assert results.card(f"{work}/ivory.pdf")["picture"] == ""          # no drawing program: the file, with its kind
     (home / ".keys").mkdir()
@@ -121,6 +129,7 @@ def test_the_history_is_read_from_the_repository_itself(tmp_path, monkeypatch):
     two, one = versions.history()
     assert (two["version"], two["title"], two["about"], two["head"]) == ("1.0.2", "The second", [], head)
     assert (one["version"], one["title"], one["about"]) == ("1.0.1", "The first", ["What it brought, over two lines."])
+    assert one["day"] == one["commits"][-1]["day"]                     # the day of the commit that wrote the number, as its title is
     assert [k["title"] for k in one["commits"]] == ["1.0.1: from its review", "1.0.1: the first"]
     monkeypatch.setattr(versions.about, "commit", lambda: "")
     assert versions.history() == []                                    # not a checkout: nothing is said
