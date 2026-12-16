@@ -3986,6 +3986,21 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
         assert "name that commit" in console.review_blocks_closing(c, tid, ["it runs"])
         assert console.go_on_from_review(c, tid) == ""                                    # accepted: nobody is sent to fix it
 
+    # 5b. said stuck, then he taps Fix it: the word is spent. He gets two tries from there, the one his tap starts
+    #     counted, and only then the card again (a review found both before it shipped)
+    tid, asked = ticket("The photo box, once more")
+    verdict(tid, say.format("fix first"), asked)
+    assert signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "I do not see how to settle this"}).json()["later"]
+    api.call("POST", f"/api/jobs/{asked}/finish", {"state": "done", "result": {"chars": 1}})
+    seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
+    assert tap(tid, console.FIX, seen).status_code == 200
+    (a,) = queued(tid)
+    end(a["id"], "failed", error="the tests did not start")
+    (b,) = queued(tid)
+    assert (a["payload"]["fix"], b["payload"]["fix"]) == (1, 2) and now(tid)["status"] == "open"
+    end(b["id"])
+    assert queued(tid) == [] and now(tid)["status"] == "waiting-owner" and "2 tries by the agents" in now(tid)["fields"]["next_step"]
+
     # 6. it runs here already: accepting closes it, and going back is offered
     tid, asked = ticket("The photo box, live")
     monkeypatch.setattr(console, "live_here", lambda h: h == head)

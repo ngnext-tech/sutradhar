@@ -4863,12 +4863,15 @@ def go_on_from_review(c: psycopg.Connection, tid: str, words: str = "", pick: di
         return ""
     # counted from his last choice on a card, read from his own signed event: a field on the ticket can be set by an
     # agent, which could so keep him from ever being asked (a review found it before it shipped)
-    tried = c.execute("select count(*) as n from jobs where ticket_id = %(t)s and created_by = %(c)s and payload ? 'fix' and created_at > "
+    tried = c.execute("select count(*) as n from jobs where ticket_id = %(t)s and created_by = %(c)s and payload ? 'fix' and created_at >= "
                       "coalesce((select max(recorded_at) from events where ticket_id = %(t)s and writer = %(o)s and "
-                      "payload->'set' ? 'fix_from'), '-infinity')", {"t": tid, "c": S.console.name, "o": S.owner.name}).fetchone()["n"]
+                      "payload->'set' ? 'fix_from'), '-infinity')",     # (>=: the job his tap starts is made in the same instant)
+                      {"t": tid, "c": S.console.name, "o": S.owner.name}).fetchone()["n"]
     most = max(0, int(settings.get("fix_tries") or 0))
     stuck = c.execute("select payload->>'why' as why from events where ticket_id = %s and writer = %s and kind = 'ticket.note' "
-                      "and payload->>'stuck' = %s order by seq desc limit 1", (tid, S.console.name, str(r["id"]))).fetchone()
+                      "and payload->>'stuck' = %s and seq > coalesce((select max(seq) from events where ticket_id = %s and writer = %s "
+                      "and payload->'set' ? 'fix_from'), 0) order by seq desc limit 1",      # spent once he has chosen
+                      (tid, S.console.name, str(r["id"]), tid, S.owner.name)).fetchone()
     if stuck and not his:
         ask_him_of_review(c, tid, r, stuck["why"])
         return "asked"
