@@ -4303,8 +4303,10 @@ def close_what_runs_everywhere(c) -> list[str]:
         if why:
             # Not closed past its review. But finished work is not left in the owner's hands either: one that waits
             # on him goes back to the agents, once, with the reason (the fix-check of 1.0.1: it stayed on his list,
-            # and the documents sent him to the Work page for it).
-            if t["status"] == "waiting-owner":
+            # and the documents sent him to the Work page for it). Not the card of a review the agents could not settle
+            # (1.0.11): that asks him something. This rule, older than the card, took it off his list a second after it
+            # was put there, for every release that runs.
+            if t["status"] == "waiting-owner" and not review_card_stands(c, t["id"], f):
                 lock_ticket(c, t["id"])
                 store.append(c, S.console, t["id"], "ticket.changed", {
                     "set": {"status": "open", "waiting_on": "",
@@ -4860,7 +4862,7 @@ def go_on_from_review(c: psycopg.Connection, tid: str, words: str = "", pick: di
             return "full review"
         queue_after_review(c, tid, r, agent, AFTER_SHIP.format(**say, step=str(t["fields"].get("next_step") or "(none is written)")), {})
         return "go on"
-    if accepted_by_him(c, tid, r["head"]) or left_by_him(c, tid, r["head"]):
+    if accepted_by_him(c, tid, r["head"]):
         return ""
     # counted from his last choice on a card, read from his own signed event: a field on the ticket can be set by an
     # agent, which could so keep him from ever being asked (a review found it before it shipped)
@@ -4876,6 +4878,8 @@ def go_on_from_review(c: psycopg.Connection, tid: str, words: str = "", pick: di
     if stuck and not his:
         ask_him_of_review(c, tid, r, stuck["why"])
         return "asked"
+    if not his and left_by_him(c, tid, r["head"]):
+        return ""               # (after the agent's word: one that cannot switch back says so, and he gets the choices again)
     if not his and tried >= most:
         bad = c.execute("select result->>'error' as e from jobs where ticket_id = %s and payload ? 'fix' and state = 'failed' "
                         "order by created_at desc limit 1", (tid,)).fetchone()
@@ -4900,9 +4904,18 @@ def accepted_by_him(c: psycopg.Connection, tid: str, head: str) -> bool:
 
 
 def left_by_him(c: psycopg.Connection, tid: str, head: str) -> bool:
-    """He chose to go back from this very commit: nobody is sent to fix it. Read from his own signed event, as above."""
-    return bool(head) and bool(c.execute("select 1 from events where ticket_id = %s and writer = %s and kind = 'ticket.changed' "
-                                         "and payload->'set'->>'fix_left' = %s limit 1", (tid, S.owner.name, head)).fetchone())
+    """His last choice on a card was to go back from this very commit: nobody is sent to fix it, until he chooses
+    otherwise. Read from his own signed event, as above."""
+    r = c.execute("select payload->'set'->>'fix_left' as left from events where ticket_id = %s and writer = %s and kind = 'ticket.changed' "
+                  "and payload->'set' ? 'fix_from' order by seq desc limit 1", (tid, S.owner.name)).fetchone()
+    return bool(head) and bool(r) and r["left"] == head
+
+
+def review_card_stands(c: psycopg.Connection, tid: str, fields: dict) -> bool:
+    """The ticket waits on him with the card of its last review, which the console itself put there."""
+    card = str(fields.get("fix_card") or "")
+    return bool(card) and bool(c.execute("select 1 from events where ticket_id = %s and writer = %s and payload->'set'->>'fix_card' = %s limit 1",
+                                         (tid, S.console.name, card)).fetchone())
 
 
 def review_choice(c: psycopg.Connection, tid: str, choice: str, words: str, sub: str, seen: int | None) -> dict:
@@ -4974,8 +4987,9 @@ def api_review_stuck(ctx=Depends(signed)):
         said = f"{who} says: {why[:600]}"
         # While a run on it is going (the caller's own, for one) the owner is not asked yet: what he chose would act on
         # files that are still being changed. The word is kept, and his card comes when that run has ended.
+        # (any job on it, also one no runner has taken for a while: a switch he chose must not start after his next choice)
         going = work_waiting(c, tid, running=True) or c.execute(
-            "select 1 from jobs where ticket_id = %s and state in ('queued', 'claimed') and payload ? 'after_review' limit 1", (tid,)).fetchone()
+            "select 1 from jobs where ticket_id = %s and state in ('queued', 'claimed') and kind = 'call' limit 1", (tid,)).fetchone()
         if going:
             store.append(c, S.console, tid, "ticket.note", {"text": f"{said} The owner is asked when this run has ended.", "stuck": str(r["id"]), "why": said})
             return {"ok": True, "later": True}

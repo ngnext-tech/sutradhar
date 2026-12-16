@@ -4019,6 +4019,23 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
     r = tap(tid, console.ACCEPT, seen)
     assert r.status_code == 200 and r.json()["status"] == "done" and "Accepted and closed" in r.json()["said"]
 
+    # 6a. the card of a release that runs stays on his list: the sweep, which takes finished work off it, leaves the
+    #     card where it is (1.0.11: it was gone a second after it was put there, and he never saw the first one)
+    tid, asked = ticket("The photo box, seen", closes_at_commit=head)
+    verdict(tid, say.format("fix first"), asked)
+    signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "I do not see how to settle this"})
+    api.call("POST", f"/api/jobs/{asked}/finish", {"state": "done", "result": {"chars": 1}})
+    with monkeypatch.context() as m:
+        m.setattr(console.about, "commit", lambda: head)
+        m.setattr(console, "runner_names", lambda: ["runner-t"])
+        m.setitem(console.RUNNER_COMMITS, "runner-t", head)
+        with console.S.pool.connection() as c:
+            assert console.close_what_runs_everywhere(c) == []
+            console.sweep(c, time.time())
+        assert now(tid)["status"] == "waiting-owner" and console.ACCEPT in client.get("/waiting").text
+        seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
+        assert tap(tid, console.ACCEPT, seen).json()["status"] == "done"
+
     # 6b. he goes back: the switch is sent, and nobody is sent to fix the commit he left (1.0.10)
     tid, asked = ticket("The photo box, undone")
     verdict(tid, say.format("fix first"), asked)
@@ -4033,6 +4050,24 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
     assert not [j for j in queued(tid) if "fix" in j["payload"]]
     with console.S.pool.connection() as c:
         assert console.go_on_from_review(c, tid) == ""
+        c.execute("update jobs set state = 'cancelled' where ticket_id = %s and state = 'queued'", (tid,))
+    # the agent that switches cannot, and says so while its run is going: he gets the choices again when it has ended,
+    # and Fix it then does start a fix (1.0.11)
+    tid, asked = ticket("The photo box, not undone")
+    verdict(tid, say.format("fix first"), asked)
+    signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "I do not see how to settle this"})
+    api.call("POST", f"/api/jobs/{asked}/finish", {"state": "done", "result": {"chars": 1}})
+    seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
+    assert tap(tid, console.GO_BACK, seen).status_code == 200
+    (back,) = queued(tid)
+    r = signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "A database change stands in the way"})
+    assert r.json().get("later") and now(tid)["status"] == "open"
+    end(back["id"])
+    t = now(tid)
+    assert t["status"] == "waiting-owner" and "database change stands in the way" in t["fields"]["next_step"] and console.FIX in t["fields"]["choices"]
+    seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
+    assert tap(tid, console.FIX, seen).status_code == 200 and queued(tid)[0]["payload"]["fix"] == 1
+    with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where ticket_id = %s and state = 'queued'", (tid,))
 
     # 7. asked for by hand, from a person's session: that session acts on it, and nobody writes beside it

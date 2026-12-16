@@ -1438,3 +1438,9 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Expected: each choice on a card does what it says, to the end.
 - Happened: the test tapped Fix it and Accept and looked at what came next. Go back was checked for being offered, not for what the same loop did once the switch had ended: it sent an agent to fix the commit just left. And the question on the card had replaced the ticket's next step, which nothing put back.
 - Rule: for every choice offered, the test goes on until nothing moves any more, and then looks at the whole record. What a question overwrites in order to be shown is kept, and put back by the answer.
+
+## 2026-12-16: a new question put where an old rule tidies up
+
+- Expected: the card of a review stands on the owner's list until he answers it.
+- Happened: the first real one was gone a second later. A rule from some days before takes a release that runs off his list, since finished work asks nothing of him; the card was exactly that, a release that runs, asking him something. The test of the card never ran the sweep. He was told to go and tap it.
+- Rule: before something new is put in a place, list everything that writes or clears that place by itself, and let the test run each of them while the new thing stands there. And before the owner is sent to a page, look that what he is sent for is there.
