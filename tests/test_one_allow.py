@@ -145,7 +145,7 @@ def test_a_yes_is_for_the_card_he_saw(site, work):  # noqa: F811
     old = work.press(aid, seen_v="1")
     assert old.status_code == 409 and "changed since your page showed it" in old.json()["detail"]
     plain = work.press(aid, seen_v="", fetch=False)
-    assert plain.status_code == 303 and work.card(aid)["confirmations"] == 0
+    assert plain.status_code == 303 and work.card(aid)["confirmations"] == 0 and f"grown={aid}#" in plain.headers["location"]
     assert work.press(aid).json()["outcome"] == "approved once" and work.press(aid).json()["outcome"] == "approved"
 
 

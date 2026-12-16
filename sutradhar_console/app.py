@@ -451,7 +451,8 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
                                                       "settings_broken": settings.unreadable(), "zone_bad": routines.zone_problem(),
                                                       "catalog_bad": routing.catalog_unreadable(),
                                                       "broken_on": broken_files(),
-                                                      "tools_offered": TOOLS_OFFERED, "side": side, "usage": usage_now(), **ctx})
+                                                      "tools_offered": TOOLS_OFFERED, "side": side, "usage": usage_now(),
+                                                      "grown": request.query_params.get("grown", ""), **ctx})
 
 
 # ---------------------------------------------------------------- the frame of every page
@@ -7215,7 +7216,7 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
             if request.headers.get("x-requested-with") == "fetch":
                 raise HTTPException(409, "Not counted: this card has changed since your page showed it. Load the page again, "
                                          "then press on the card as it stands.")
-            return RedirectResponse(f"{back}#approval-{aid}", status_code=303)
+            return RedirectResponse(f"{back}{'&' if '?' in back else '?'}grown={aid}#approval-{aid}", status_code=303)
         if action == "approve" and picked == "1" and len(steps) > 1:
             ticked = set(re.findall(r"[0-9]+", " ".join(acts)))
             out = [s["n"] for s in steps if str(s["n"]) not in ticked]

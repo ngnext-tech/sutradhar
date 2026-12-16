@@ -678,3 +678,6 @@ details.lane.more > summary { color: var(--soft); text-decoration: underline; mi
 .jobsteps .cmd > summary { cursor: pointer; color: var(--soft); font-size: 0.88rem; min-height: 2.2rem; display: flex; align-items: center; gap: 0.4rem; list-style: none; text-decoration: underline; }
 .jobsteps .cmd > summary::-webkit-details-marker { display: none; }
 .jobsteps .cmd .kind { font: 500 0.72rem ui-monospace, Menlo, Consolas, monospace; color: var(--mute); border: 1px solid var(--line); border-radius: 5px; padding: 0.05rem 0.35rem; }
+.grown { margin: 0 0 0.6rem; padding: 0.5rem 0.7rem; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn); font-size: 0.92rem; }
+.jobstep.late .jobact span::before { content: "New"; display: inline-block; margin-right: 0.45rem; padding: 0 0.45rem; border-radius: 99px; background: var(--warn); color: var(--paper);
+                                     font-size: 0.76rem; font-weight: 600; }

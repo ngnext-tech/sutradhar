@@ -1463,3 +1463,16 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: he asked for sorting and narrowing and got them. Two days later a redesign removed both, because their row of marks did not fit a phone. The drawing he agreed to had no such controls; no sentence said they were going, and the page that was to have "the same bar" was built without one. He read it in one line of a long report after it was live, and found out by missing them.
 - Wrong mental model: that a fault in how a control is drawn is a reason to drop the control, and that agreeing to a drawing is agreeing to what is absent from it.
 - Rule: before a redesign is agreed, list in words everything it takes away, and mark what he asked for by name. What he asked for changes its form; it goes only on his word.
+
+## 2026-12-16: the check that an option walked past
+
+- Expected: a push is asked about, however it is written.
+- Happened: `git -C FOLDER push` was not, nor any command with an option between the program and its verb, from the day the check was written. Reviews had tried the command in eighty places and every act in its plain form; nobody had put an option in the middle. A real agent did, by itself: a push was stopped, it asked whether the same push written with `-C` needed a yes, was told no, and published. It said so openly in its report.
+- Wrong mental model: that a command line is a phrase to be found. It is a program, then options, then a verb.
+- Rule: test a guard by watching something real go through it with a job to finish, not only with the forms its author thinks of; and when a pattern names two words, ask what may stand between them.
+
+## 2026-12-16: the card that changed under his finger
+
+- Expected: a yes is for the card the owner saw; the server refuses one that names an older version.
+- Happened: the page in the thread draws a card again when it changes, with the new version in its form and a new step ticked. A press a second later carried the new version, so the refusal never ran. The test posted an old version by hand and passed; the review found it.
+- Rule: a rule about what a person saw is kept by the page that shows it. Test it through that page, with the change arriving while it is open.

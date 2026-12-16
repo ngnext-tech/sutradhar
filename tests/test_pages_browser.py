@@ -456,7 +456,14 @@ def test_one_card_for_a_job_is_answered_once_in_the_thread_and_on_waiting(live, 
     ask(job, "rm -rf /srv/old-build", why="it is in the way")
     page.wait_for_function("(id) => document.querySelectorAll('#approval-' + id + ' .jobstep').length === 3", arg=aid)
     assert card.locator("textarea").input_value() == "only after the tests pass"
-    assert [x.is_checked() for x in card.locator('input[name="acts"]').all()] == [True, False, True]
+    # the step that came while he was reading is not ticked, and the card says so: his yes is for what he has seen
+    assert [x.is_checked() for x in card.locator('input[name="acts"]').all()] == [True, False, False]
+    assert "A step was added while you had this card open" in card.inner_text() and card.locator(".jobstep.late").count() == 1
+    ask(job, "rm -rf /srv/older-build", why="in the way too")
+    page.wait_for_function("(id) => document.querySelectorAll('#approval-' + id + ' .jobstep').length === 4", arg=aid)
+    assert [x.is_checked() for x in card.locator('input[name="acts"]').all()] == [True, False, False, False]
+    assert "Steps were added" in card.inner_text() and card.locator(".jobstep.late").count() == 2 and card.locator(".grown").count() == 1
+    card.locator('input[name="acts"]').nth(2).check()
     card.locator(".cmd summary").first.click()
     assert "git push origin main" in card.locator(".cmd pre").first.inner_text() and no_sideways_scroll(page)
     card.get_by_role("button", name="Approve").click()
@@ -474,6 +481,11 @@ def test_one_card_for_a_job_is_answered_once_in_the_thread_and_on_waiting(live, 
     ask(job, "rm -rf /srv/two")
     page.goto(base + "/waiting")
     card = page.locator(f"#approval-{aid}")
+    ask(job, "rm -rf /srv/three")                          # added after the page was drawn: the press is not counted, and it says so
+    card.get_by_role("button", name="Approve").click()
+    page.wait_for_load_state()
+    assert "Not counted: this card changed" in card.inner_text() and card.locator(".jobstep").count() == 3
+    card.locator('input[name="acts"]').nth(2).uncheck()
     card.locator('input[name="acts"]').nth(0).uncheck()
     card.get_by_role("button", name="Approve").click()
     page.wait_for_load_state()

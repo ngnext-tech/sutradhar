@@ -150,7 +150,7 @@ def could_cover(kind: str, command, scripts: list, cut: bool, detail: dict) -> b
     whole = "\n".join([command, *(str(s.get("text") or "") for s in scripts)])
     if len(whole) > MOST or gate.protected(whole):
         return False
-    return not any(typ not in NAMED and re.search(pat, whole, re.I | re.S) for typ, pat in gate.SHELL)
+    return not any(typ not in NAMED and gate.says(pat, whole) for typ, pat in gate.SHELL)
 
 
 def within_question(who: str, kind: str, command: str, scripts: list, cwd: str, acts: list[dict], words: list[str]) -> str:

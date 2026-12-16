@@ -834,3 +834,41 @@ def test_a_python_script_that_only_edits_files_is_file_content(tmp_path):
     assert kind(plain, cwd=str(tmp_path)) == "production.deploy"         # it cannot be read: asked about
     (tmp_path / "pathlib.py").unlink()
     gate._CWD.set(())
+
+
+WITH_OPTIONS = (
+    ("post.code", ("git -C {d} push origin main", "git -C '{d} x' push", 'git -C "{d} x" push -u origin docs', "git -c user.name=x -C {d} push",
+                   "git --no-pager push", "git --work-tree {d} --git-dir={d}/.git push", "git -c core.sshCommand='ssh -i k' push", "/usr/bin/git -C {d} push",
+                   "git --an-option-of-tomorrow x push", "git -c alias.x=push x origin main", "git -C \\\n  {d} push", "npm --prefix {d} publish", "docker --config {d} push a/b", "gh repo -R a/b create x")),
+    ("delete.git", ("git -C {d} reset --hard", "git -C {d} reset -q --hard HEAD~1", "git -C {d} clean -fdx", "git -C {d} branch -q -D try", "git -C {d} stash drop",
+                    "git -C {d} restore .", "git -C {d} checkout -q -- .", "git -C {d} push origin --delete old")),
+    ("delete.files", ("docker -H tcp://x volume rm data", "kubectl --context live delete pod x", "kubectl -n shop delete deploy/api")),
+    ("delete.container", ("docker --context web1 rm -f shop",)),
+    ("production.service", ("systemctl --user restart x", "systemctl -H web1 restart x", "sudo systemctl --no-block stop x", "systemctl --user --now disable x")),
+    ("production.deploy", ("docker compose -f a.yml up -d", "docker compose -f a.yml -f b.yml -p shop down", "docker --context web1 compose up -d",
+                           "docker --context web1 compose -f a.yml up", "docker-compose -f a.yml restart", "kubectl -n shop rollout restart deploy/api",
+                           "kubectl --kubeconfig {d} apply -f x.yml", "helm --kube-context live upgrade a b", "terraform -chdir={d} apply", "wrangler --env live deploy")),
+    ("post.public", ("gh -R a/b pr create", "gh pr -R a/b merge 3", "gh issue --repo a/b close 4")),
+)
+
+
+def test_an_option_between_a_program_and_its_verb_hides_nothing():
+    """16 Dec 2026, found by watching a real agent: told that `git push` is asked about, it tried `git -C FOLDER push`,
+    was told that the check does not stop it, and published. So had any command with an option before its verb since
+    the check was written."""
+    for expected, commands in WITH_OPTIONS:
+        for command in commands:
+            command = command.replace("{d}", "/srv/app")
+            for place in ("{D}", "cd /x && {D} 2>&1 | tail -1", "ssh web1 '{D}'" if "'" not in command else "{D}", 'bash -c "{D}"' if '"' not in command else "{D}",
+                          "X=$({D})", "for i in 1 2; do {D}; done"):
+                got = kind(place.replace("{D}", command))
+                assert got == expected or (got and place != "{D}"), (got, expected, place.replace("{D}", command))
+
+
+def test_an_option_before_a_verb_that_only_reads_is_not_asked_about():
+    for command in ("git -C /srv/app log --grep push", "git -C /srv/app status; echo push", "git -C /srv/app show HEAD:push", "git -C /srv/app diff -- push",
+                    "git --no-pager log push", "git -C /srv/app stash push -m a", "git -C /srv/app branch -q --show-current", "git -C /srv/app commit -m 'then push'",
+                    "systemctl --user status x", "systemctl --user --no-pager list-units", "docker compose -f a.yml ps", "docker compose -f up.yml config",
+                    "docker --context web1 ps -a", "kubectl -n shop get pods", "kubectl -n rollout get pods", "gh -R a/b pr view 3", "gh pr -R a/b list", "npm --prefix publish run test",
+                    "sut note T-0001 'git -C /srv/app push'", "grep -rn 'git -C . push' docs"):
+        assert kind(command) is None, command

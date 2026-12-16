@@ -24,6 +24,7 @@ from __future__ import annotations
 import ast
 import builtins
 import hashlib
+import functools
 import json
 import os
 import re
@@ -71,11 +72,99 @@ SHELL = [
                            r"|\b(Restart|Stop|Start)-Service\b|\b(Restart|Stop)-Computer\b|\bpm2\s+(restart|stop|delete|reload)\b"
                            r"|\bnginx\s+-s\s+(reload|stop)\b|\bdocker\s+(restart|stop|kill)\b"),
     ("post.code", r"\bgit\s+push\b|\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bcargo\s+publish\b|\bdocker\s+push\b"
-                  r"|\bgh\s+release\s+create\b|\bgh\s+repo\s+create\b"),
+                  r"|\bgh\s+release\s+create\b|\bgh\s+repo\s+create\b"
+                  # a verb given another name in the same command can be any verb (1.1.3)
+                  r"|\bgit\s[^;|&\n]*?-c\s*['\"]?alias\."),
     ("post.public", r"\bgh\s+(pr|issue|gist)\s+(create|comment|review|merge|close|edit)\b|api\.(twitter|x)\.com|api\.linkedin\.com"
                     r"|graph\.facebook\.com|hooks\.slack\.com|slack\.com/api/chat\.postMessage|discord(app)?\.com/api/webhooks"
                     r"|api\.telegram\.org/bot\S*/send|\bsendmail\b|\bmail\s+-s\b|\bSend-MailMessage\b"),
 ]
+# A program may be given options before the word that says what it does: `git -C /srv/app push`, `systemctl --user
+# restart x`, `docker compose -f a.yml up`. The patterns above want the two together, and until 1.1.3 such a command was
+# not asked about at all. Here an option is known to stand alone, or to take the next word; of any other the two readings
+# are both tried, so that one nobody listed asks rather than passes.
+ALONE = {
+    "git": {"--no-pager", "-p", "-P", "--paginate", "--bare", "--no-replace-objects", "--literal-pathspecs", "--glob-pathspecs",
+            "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--no-advice", "-v", "--version", "-h", "--help"},
+    "docker": {"-D", "--debug", "--tls", "--tlsverify", "-v", "--version", "--help", "--compatibility", "--dry-run", "--verbose",
+               "--all-resources", "-a", "--all"},
+    "kubectl": {"--insecure-skip-tls-verify", "--match-server-version", "--warnings-as-errors", "--help", "-A", "--all-namespaces"},
+    "systemctl": {"--user", "--system", "--global", "--runtime", "--now", "-q", "--quiet", "--no-block", "--no-pager", "-f", "--force",
+                  "--no-wall", "-a", "--all", "-l", "--full", "--no-legend", "--plain", "--wait", "--no-ask-password", "--failed",
+                  "--no-reload", "--version", "--help", "--show-transaction", "-r", "--recursive"},
+    "npm": {"-g", "--global", "-s", "--silent", "--quiet", "-q", "-y", "--yes", "--workspaces", "-ws", "-r", "--recursive", "--json", "-v",
+            "--version", "--verbose", "-d", "-dd", "--offline"},
+    "gh": {"--help", "--version"},
+    "other": {"--help", "--version", "-v", "-vv", "-q", "--quiet", "--debug", "--verbose", "-n", "-P", "--dryrun", "--dry-run", "-i"},
+}
+TAKES = {                       # options that take the next word
+    "git": {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source", "--list-cmds"},
+    "docker": {"-H", "--host", "-c", "--context", "--config", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey", "-f", "--file", "-p",
+               "--project-name", "--profile", "--env-file", "--project-directory", "--ansi", "--progress", "--parallel"},
+    "kubectl": {"-n", "--namespace", "--context", "--cluster", "--user", "--kubeconfig", "-s", "--server", "--token", "--as", "--as-group",
+                "--request-timeout", "-v", "--v", "--cache-dir", "--certificate-authority", "--client-certificate", "--client-key"},
+    "systemctl": {"-H", "--host", "-M", "--machine", "-t", "--type", "-s", "--signal", "-p", "--property", "-n", "--lines", "-o", "--output",
+                  "--root", "--state", "--kill-whom", "--job-mode"},
+    "npm": {"--prefix", "-C", "--dir", "--cwd", "-w", "--workspace", "-F", "--filter", "--registry", "--userconfig", "--loglevel", "--cache"},
+    "gh": {"-R", "--repo", "--hostname"},
+    "helm": {"-n", "--namespace", "--kube-context", "--kubeconfig", "--kube-apiserver", "--kube-token", "--registry-config"},
+    "wrangler": {"-c", "--config", "-e", "--env", "--cwd"},
+    "aws": {"--profile", "--region", "--endpoint-url", "--output", "--query", "--color", "--ca-bundle"},
+    "rclone": {"--config", "--log-file", "--log-level", "--transfers", "--checkers", "--bwlimit", "--filter", "--include", "--exclude"},
+    "nginx": {"-c", "-p", "-g", "-e"},
+}
+TAKES.update({"podman": TAKES["docker"], "docker-compose": TAKES["docker"], "pnpm": TAKES["npm"], "yarn": TAKES["npm"]})
+ALONE.update({"podman": ALONE["docker"], "docker-compose": ALONE["docker"], "pnpm": ALONE["npm"], "yarn": ALONE["npm"]})
+WITH_VERBS = re.compile(r"(?<![\w./\\-])(?:[\w.~$/\\:-]*[/\\])?(git|docker-compose|docker|podman|kubectl|systemctl|npm|pnpm|yarn|gh|helm|terraform|"
+                        r"wrangler|aws|rclone|cargo|twine|stripe|pm2|nginx|service)(?:\.exe)?['\"]?(?=\s+-)|"
+                        r"\b(docker|podman)\s+(?=compose\s+-|compose['\"]?\s+-)|\b(gh)\s+(?=(?:pr|issue|gist|release|repo)\s+-)", re.I)
+A_WORD = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\;|&<>()])+""", re.S)
+A_GAP = re.compile(r"(?:\s|\\\n)+")
+SOFT = re.compile(r"\b(git\s+(?:reset|branch|checkout|restore|clean|stash|push))((?:\s+(?:-q|--quiet|-v|--verbose|--no-progress|--progress))+)(?=\s)", re.I)
+
+
+@functools.lru_cache(maxsize=4096)
+def _verb_first(text: str) -> tuple[str, ...]:
+    """The other readings of a piece: each program in it with the options before its verb taken out."""
+    out: list[str] = []
+    for m in list(WITH_VERBS.finditer(text))[:40]:
+        prog = (m.group(1) or m.group(2) or m.group(3)).lower()
+        alone, takes = ALONE.get(prog, ALONE["other"]), TAKES.get(prog, set())
+        places: list[tuple[int, str]] = [(m.end(), "")]     # where the next word is read, and the word a verb stands under
+        if not m.group(1):                                  # `docker compose -f x up`, `gh pr -R a/b create`
+            w = A_WORD.match(text, m.end())
+            places = [(w.end(), w.group(0).strip("'\""))] if w else []
+        seen: set[tuple[int, str]] = set()
+        while places and len(seen) < 400:
+            at, under = places.pop()
+            if (at, under) in seen:
+                continue
+            seen.add((at, under))
+            gap = A_GAP.match(text, at)
+            w = A_WORD.match(text, gap.end()) if gap else None
+            if not w:
+                continue
+            word = w.group(0).strip("'\"")
+            if not word.startswith("-"):
+                out.append(" ".join(x for x in (prog, under, text[gap.end():]) if x))
+                if not under and word.lower() in ("compose", "pr", "issue", "gist", "release", "repo"):
+                    places.append((w.end(), word))
+                continue
+            more = "=" not in word and word not in alone and A_GAP.match(text, w.end())
+            v = A_WORD.match(text, more.end()) if more else None
+            if v:
+                places.append((v.end(), under))
+            if not v or word not in takes:                  # an option nobody listed may take the next word, or not
+                places.append((w.end(), under))
+    more_readings = [SOFT.sub(r"\1", t) for t in (text, *out)]
+    return tuple(t for t in dict.fromkeys((*out, *more_readings)) if t != text)[:200]
+
+
+def says(pattern: str, text: str, flags: int = re.I | re.S):
+    """Whether a pattern of SHELL is in a piece, also when options stand between a program and its verb."""
+    return re.search(pattern, text, flags) or next((True for t in _verb_first(text) if re.search(pattern, t, flags)), None)
+
+
 # (type, pattern) for other tools, matched against the tool's name.
 TOOLS = [
     ("pay", r"payment|payout|purchase|checkout|_cart\b|create_invoice|create_expense"),
@@ -1569,7 +1658,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             type the command already shows by itself (`known`, its pieces read without opening any file) was judged
             before."""
             for typ, pat in SHELL:
-                hits = [t for t in texts if not t.startswith(QUIET) and re.search(pat, t.lstrip(INSIDE), re.I | re.S)]
+                hits = [t for t in texts if not t.startswith(QUIET) and says(pat, t.lstrip(INSIDE))]
                 if not hits and typ in ACROSS:
                     # The service's address and the word that makes the call a change may stand in different pieces:
                     # the address in a variable, the call behind a function (`cf(){ curl ... "$@"; }; cf -X PUT
@@ -1580,8 +1669,8 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
                     if re.search(pat, " ; ".join([whole, *_written_out(whole)]), re.I | re.S):
                         hits = [whole]
                 lines = [(word, line.strip()) for word, body in read for line in body.replace("\\\n", " ").splitlines()
-                         if re.search(pat, line.strip(), re.I)]
-                shown_before = read and any(re.search(pat, t.lstrip(INSIDE), re.I | re.S) for t in known)
+                         if says(pat, line.strip(), re.I)]
+                shown_before = read and any(says(pat, t.lstrip(INSIDE)) for t in known)
                 # (a delete the command shows may be of temporary files only, and the script's of anything: the
                 # script's deleting lines are judged for themselves)
                 if not hits or (shown_before and not (typ == "delete.files" and lines)):

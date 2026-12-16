@@ -824,12 +824,33 @@
             var have = document.getElementById("approval-" + a.id);
             if (have && have.dataset.stamp === a.stamp) { return; }
             var li = have ? have.closest("li") : document.createElement("li");
-            // what he had typed or unticked on a card that has grown meanwhile is kept
+            // What he had typed or unticked on a card that has grown meanwhile is kept, and a step that came while he
+            // was reading comes unticked and marked: his yes is for what he has seen (the review of 1.1.3: it came
+            // ticked, and the press took the card's new version with it).
             var typed = have ? (have.querySelector('textarea[name="text"]') || {}).value : "", off = {};
+            var known = have ? (have.dataset.steps || "").trim().split(/\s+/) : null, late = have && have.dataset.late ? have.dataset.late.split(" ") : [];
             if (have) { have.querySelectorAll('input[name="acts"]').forEach(function (x) { if (!x.checked) { off[x.value] = 1; } }); }
             li.className = "them ask"; li.innerHTML = a.html; localTimes(li);
             var box = li.querySelector('textarea[name="text"]'); if (box && typed) { box.value = typed; }
             li.querySelectorAll('input[name="acts"]').forEach(function (x) { if (off[x.value]) { x.checked = false; } });
+            var fresh = li.querySelector(".approvalcard.urgent");
+            if (fresh && known) {
+              var now = (fresh.dataset.steps || "").trim().split(/\s+/);
+              late = late.filter(function (n) { return now.indexOf(n) >= 0; });
+              now.forEach(function (n) {
+                if (known.indexOf(n) >= 0) { return; }
+                late.push(n);
+                var tick = li.querySelector('input[name="acts"][value="' + n + '"]'); if (tick) { tick.checked = false; }
+              });
+              late.forEach(function (n) { var row = li.querySelector('.jobstep[data-step="' + n + '"]'); if (row) { row.classList.add("late"); } });
+              if (late.length) {
+                fresh.dataset.late = late.join(" ");
+                var say1 = document.createElement("p"); say1.className = "grown"; say1.setAttribute("role", "status");
+                say1.textContent = (late.length > 1 ? "Steps were" : "A step was") + " added while you had this card open. " +
+                  (late.length > 1 ? "They are" : "It is") + " marked new and not ticked: tick what may run too. Approve leaves out what is not ticked.";
+                fresh.insertBefore(say1, fresh.firstChild);
+              }
+            }
             if (!have) { thread.append(li); li.scrollIntoView({ block: "end" }); }
           });
         }).catch(function () {});
