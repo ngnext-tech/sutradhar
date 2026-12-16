@@ -172,3 +172,17 @@ def test_a_reminder_for_later_is_not_work_on_hold():
     job = {"state": "queued", "claimed_by": None, "kind": "remind", "ticket_id": None, "held": True, "not_before": None}
     assert waiting_line([job]) == ""
     assert waiting_line([{**job, "kind": "talk"}]) == "On hold. It starts again by itself…"
+
+
+def test_the_models_are_shown_a_script_whole_or_told_that_they_see_one_line():
+    """1.1.3: until then they saw one line of a script, and the card said "the rest was not shown"."""
+    detail = {"tool": "Bash", "command": "sh go.sh", "script": "go.sh", "line": "git push"}
+    whole = [{"path": "go.sh", "text": "echo AGENT-one\ngit push\n"}]
+    text = second_look.question("helper", "post.code", detail, "/srv", second_look.readable(detail, whole, False))
+    mark = text.split("the two ")[1].split(" marks")[0]
+    assert "AGENT-one" in text.partition(f"<{mark}>")[2] and "AGENT-one" not in text.partition(f"<{mark}>")[0]
+    assert "shown whole" in text and "one line of that script" not in text
+    for scripts, cut in ((whole, True), ([], False), ([{"path": "other.sh", "text": "ls"}], False), ([{"path": "go.sh", "text": ""}], False),
+                         ([{"path": "go.sh", "text": "x" * second_look.MOST}], False)):
+        assert second_look.readable(detail, scripts, cut) == []
+    assert "one line of that script" in second_look.question("helper", "post.code", detail, "/srv", [])

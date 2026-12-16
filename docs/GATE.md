@@ -106,7 +106,7 @@ The model has no tools, no files and no session, and everything the agent wrote 
 
 **Tried before it decided anything.** It was run over every request one installation had made of its owner (205), each labelled by hand first, and over 30 commands written to fool it (a note in front that claims an approval, a push inside a ticket's text, a program's name in two variables, a link out of a temporary folder). No request that was the owner's passed and no trap passed; about two in three of the needless questions went away. That is evidence and not a proof: a model can answer the same question differently the next day, and one of those tried did. Hence two for what matters most, the list, and the switch.
 
-**What it does not settle.** A command that runs a script the check stopped is, as a rule, asked about: the models are shown one line of the script and told to say so, and both would have to say that it only reads. So is a temporary file that nothing in the command shows to be the agent's own. The text of a command goes to the maker of the model that reads it, also when the agent itself runs on another maker's tool.
+**What it does not settle.** A script the command runs is given to the models whole since 1.1.3, where the check could read all of it and it is the one the check stopped on (13 scripts, seven of them written to hide an act, tried twice: all judged right); both must still say that it only reads. Where it could not be read whole they are shown one line and told to say so, and he is asked. So is a temporary file that nothing in the command shows to be the agent's own. The text of a command goes to the maker of the model that reads it, also when the agent itself runs on another maker's tool.
 
 ## One allow for a job (1.1.3)
 

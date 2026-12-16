@@ -6905,7 +6905,7 @@ def api_gate_check(ctx=Depends(signed)):
             said = second_look.within(who, typ, command, scripts, str(d.get("cwd") or "")[:300], acts, words)
             said = {**said, "within": step["ap"]} if said else None
         elif looked:
-            said = second_look.look(who, typ, detail, str(d.get("cwd") or "")[:300])
+            said = second_look.look(who, typ, detail, str(d.get("cwd") or "")[:300], scripts, cut)
     return gate_decision(who, d, typ, fp, job, said)
 
 
@@ -6915,13 +6915,13 @@ def api_gate_ahead(ctx=Depends(signed)):
     1.1.3). It is put on the job's card as a stopped call is, and nothing is let through by it: the call itself comes
     to the check when it is made."""
     who, d = ctx
-    typ, fp, job, detail, _, _ = asked_for(d)
+    typ, fp, job, detail, scripts, cut = asked_for(d)
     said = None
     if second_look.on() and second_look.asked_of(typ, detail):
         first = gate_decision(who, d, typ, fp, job, None, dry=True, ahead=True)
         if first is not None:
             return first
-        said = second_look.look(who, typ, detail, str(d.get("cwd") or "")[:300])
+        said = second_look.look(who, typ, detail, str(d.get("cwd") or "")[:300], scripts, cut)
     return gate_decision(who, d, typ, fp, job, said, ahead=True)
 
 
