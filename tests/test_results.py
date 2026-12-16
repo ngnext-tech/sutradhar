@@ -144,6 +144,7 @@ def test_a_machine_is_on_a_version_only_by_its_own_word():
     me = {"name": "server", "version": "1.0.7", "commit": "a" * 40, "heard": at}
     on = {"name": "laptop", "version": "1.0.7", "commit": "a" * 40, "heard": at}
     assert versions.verdict([me, on]) == (True, "Every machine reports 1.0.7, the same commit.")
+    assert versions.verdict([me, {**on, "commit": ""}]) == (True, "Every machine reports 1.0.7; laptop did not say from which commit.")
     ok, why = versions.verdict([me, {**on, "version": "1.0.6", "commit": "b" * 40}])
     assert not ok and "laptop runs 1.0.6" in why
     ok, why = versions.verdict([me, {**on, "commit": "b" * 40}])

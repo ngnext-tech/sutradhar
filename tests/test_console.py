@@ -3069,6 +3069,8 @@ def test_settings_speak_his_words_and_every_change_can_be_undone(site):
     with console.S.pool.connection() as c:
         long = store.enqueue_job(c, "owner", "call", agent="helper", payload={"instruction": "x"})
         c.execute("update jobs set state = 'claimed', claimed_by = 'runner-u', claimed_at = now() where id = %s", (long,))
+    api.call("POST", f"/api/jobs/{long}/heartbeat", {"version": console.VERSION, "commit": "9" * 40})
+    assert "u runs " + console.VERSION + " from another commit" in client.get("/versions").text       # the same number is not the same commit
     api.call("POST", f"/api/jobs/{long}/heartbeat", {"version": "0.9.79"})
     page = client.get("/versions").text
     assert "<b>0.9.79</b>" in page and "before that, 0.9.79" not in page and "Reported by itself" in page
@@ -3883,7 +3885,13 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
     assert review.judge("1. [can wait] A word is wrong.\nverdict: ship")["verdict"] == "ship"
     assert review.judge("1. app.py:1 prints\nverdict: fix first")["verdict"] == "fix first" and review.judge("1. [can wait] x y")["verdict"] == "fix first"
     f = review.findings("**1. [Must fix]** A thing. **More**: so.\nsecond line\n\n2) [can wait] Other.\n\nDocuments. README.md is true.\n\nverdict: fix first")
-    assert [(x["n"], x["mark"]) for x in f] == [(1, "must fix"), (2, "can wait")] and f[0]["text"].endswith("second line") and f[1]["text"] == "Other."
+    assert [(x["n"], x["mark"]) for x in f] == [(1, "must fix"), (2, "can wait")] and f[0]["text"].endswith("second line") and review.first_sentence(f[1]["text"]) == "Other."
+    # a finding is never dropped for how it is written (a review found it before it shipped: one that opened with "Documents" was, and shipped)
+    assert review.judge("1. [must fix] Documents still name the old section.\nNOW.md line 42.\nverdict: ship")["verdict"] == "fix first"
+    assert review.judge("1. [must fix]\nverdict: ship")["verdict"] == "fix first"
+    # all can wait is a ship whatever the last line says; an item with no mark is not "all"
+    assert review.judge("1. Closed. It is gone.\n\n1. [can wait] A word.\nverdict: fix first")["verdict"] == "ship"
+    assert review.judge("1. [can wait] A word.\n2. The file is lost.\nverdict: fix first")["verdict"] == "fix first"
 
     # 1. the run that asked is still going: it acts on the verdict itself. What can wait is kept on one ticket, once.
     tid, asked = ticket("The photo box")
@@ -3898,6 +3906,10 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
     assert one["agent"] == "helper" and one["payload"]["fix"] == 1 and "photo is lost" in ask and "very long title" not in ask
     assert "/srv/thing" in ask and "sut stuck" in ask and "reply_thread" not in one["payload"] and now(tid)["status"] == "open"
     # 2. it ends without settling it, then fails: the second try, then his card, never a third
+    # (it sets the time the tries are counted from, and then a value that is no time: the count is not the agent's to set)
+    with console.S.pool.connection() as c:
+        store.append(c, remote["helper"], tid, "ticket.changed", {"set": {"fix_from": "2099-01-01T00:00:00+00:00"}, "note": "x"})
+        store.append(c, remote["helper"], tid, "ticket.changed", {"set": {"fix_from": "not a date"}, "note": "x"})
     end(one["id"])
     (two,) = queued(tid)
     assert two["payload"]["fix"] == 2 and now(tid)["status"] == "open"
@@ -3943,8 +3955,15 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
     tid, asked = ticket("The photo box, again")
     verdict(tid, say.format("fix first"), asked)
     assert signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "no"}).status_code == 400
+    other = signing.create_writer("bystander108", with_login=False)
+    store.register_writer(store.default_db(), other.name, other.key_id, other.public_bytes, "agent")
+    console.load_keys()
+    assert signed(client, other, "POST", "/api/reviews/stuck", {"ticket": tid, "why": "I am not on this one at all"}).status_code == 403
     r = signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "Fixing it would drop the button he asked for"})
-    assert r.status_code == 200 and now(tid)["status"] == "waiting-owner"
+    # its run is still going: he is asked when it has ended, not while its files are being changed
+    assert r.status_code == 200 and r.json()["later"] and now(tid)["status"] == "open" and queued(tid) == []
+    api.call("POST", f"/api/jobs/{asked}/finish", {"state": "done", "result": {"chars": 1}})
+    assert queued(tid) == [] and now(tid)["status"] == "waiting-owner"
     assert "helper says: Fixing it would drop the button he asked for" in now(tid)["fields"]["next_step"]
     assert signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "Asking a second time"}).status_code == 409
     seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
@@ -3990,6 +4009,23 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
         store.append(c, console.S.owner, tid, "ticket.changed", {"set": {"status": "open"}, "note": "mine"})
     verdict(tid, say.format("fix first"))
     assert queued(tid) == [] and len(kept(tid)) == 1
+    # two findings that can wait are two, though the words of one stand across the seam of two others
+    with console.S.pool.connection() as c:
+        for x in ("Save the file.", "Now the title wraps.", "The file now.", "Save the file."):
+            console.keep_findings(c, tid, [{"text": x}], "From a review.")
+        held = [e["payload"].get("text", "") for e in c.execute("select payload from events where ticket_id = %s and kind = 'ticket.note'", (kept(tid)[0]["id"],))]
+    assert len(held) == 3 and "The file now." in held[2]
+    # the console itself turned a ship (a submodule no review accepted): the agent and he are told that, not "No findings."
+    tid, asked = ticket("With a part of another place")
+    with console.S.pool.connection() as c:
+        rid = uuid.uuid4()
+        store.enqueue_job(c, "helper", "codereview", agent="reviewer", ticket=tid, job_id=rid, payload={"review": {"asked_in": asked}})
+        c.execute("update jobs set state = 'done' where id = any(%s)", ([rid, uuid.UUID(asked)],))
+        c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, base, requested_by, findings, why, done_at) values "
+                  "(%s, %s, 'done', 'fix first', %s, %s, 'helper', 'No findings.\nverdict: ship', %s, now())",
+                  (rid, tid, head, base, "a submodule moved to a commit no review accepted (abc); review it where it lives first"))
+        assert console.go_on_from_review(c, tid) == "fix"
+    assert "because a submodule moved to a commit no review accepted" in queued(tid)[0]["payload"]["instruction"]
 
 
 def test_a_pass_after_fix_first_reads_only_what_changed_since_and_the_full_review_at_the_end_closes(site, monkeypatch, tmp_path):

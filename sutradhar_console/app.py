@@ -4339,7 +4339,7 @@ def console_reason(why) -> str:
     """The part of a review's line that says why the console itself turned it to fix first, "" when it did not (the
     rest of the line says why a tool was passed over, which is no reason for the verdict)."""
     parts = [p for p in str(why or "").split("; ") if p]
-    return "; ".join(p for p in parts if p.startswith(("a submodule moved", "the review ended without a verdict line")))
+    return "; ".join(p for p in parts if p.startswith(("a submodule moved", "the review ended without a verdict line", "it said ship and marked")))
 
 
 def unresolved_anywhere(c: psycopg.Connection, base: str = "", head: str = "") -> list[dict]:
@@ -4717,7 +4717,11 @@ def api_review_result(rid: uuid.UUID, ctx=Depends(signed)):
         if kept:
             store.append(c, S.console, r["ticket_id"], "ticket.note", {
                 "text": f"{len(judged['wait'])} of the review's findings can wait; they are kept on {kept}."})
-        go_on_from_review(c, r["ticket_id"])
+        try:                                # the verdict stands whatever becomes of the next step
+            with c.transaction():
+                go_on_from_review(c, r["ticket_id"])
+        except Exception as err:
+            print(f"{r['ticket_id']}: its review's verdict could not be moved on: {err}", flush=True)
     return {"ok": True, "line": line, "verdict": verdict}
 
 
@@ -4762,8 +4766,8 @@ def keep_findings(c: psycopg.Connection, tid: str, items: list[dict], why: str) 
     kept = c.execute("select id from tickets where fields->>'kept_from' = %s and status not in ('done', 'dropped') "
                      "order by id limit 1", (tid,)).fetchone()
     if kept:
-        held = " ".join(key(x) for e in c.execute("select payload from events where ticket_id = %s", (kept["id"],))
-                        for x in re.split(r"\n\n- |^- ", str((e["payload"].get("fields") or {}).get("ask") or e["payload"].get("text") or ""), flags=re.M))
+        held = {key(x) for e in c.execute("select payload from events where ticket_id = %s", (kept["id"],))
+                for x in re.split(r"\n\n- |^- ", str((e["payload"].get("fields") or {}).get("ask") or e["payload"].get("text") or ""), flags=re.M)}
         new = [x for x in items if key(x["text"]) not in held]
         if new:
             store.append(c, S.console, kept["id"], "ticket.note", {"text": f"{why}\n\n{lines(new)}"[:60000]})
@@ -4796,8 +4800,10 @@ def ask_him_of_review(c: psycopg.Connection, tid: str, r: dict, why: str) -> Non
     if not t or t["status"] != "open":
         return
     must = review.judge(r["findings"] or "")["must"]
-    listed = "\n".join(f"{i}. {review.first_sentence(f['text'])}" for i, f in enumerate(must[:6], 1)) or \
-        "The review did not say in a readable way what must be fixed; its text is in the record below."
+    turned = console_reason(r.get("why"))
+    listed = "\n".join(f"{i}. {review.first_sentence(f['text'])}" for i, f in enumerate(must[:6], 1)) or (
+        f"The review itself found nothing that must be fixed, but {turned}." if turned else
+        "The review did not say in a readable way what must be fixed; its text is in the record below.")
     live = live_here(r["head"])
     picks = [FIX, FIX_OTHER, ACCEPT] + ([GO_BACK] if version_before(r["head"]) else [])
     store.append(c, S.console, tid, "ticket.changed", {"set": {
@@ -4855,10 +4861,17 @@ def go_on_from_review(c: psycopg.Connection, tid: str, words: str = "", pick: di
         return "go on"
     if accepted_by_him(c, tid, r["head"]):
         return ""
-    since = str(t["fields"].get("fix_from") or "")
-    tried = c.execute("select count(*) as n from jobs where ticket_id = %s and created_by = %s and payload ? 'fix' "
-                      "and created_at > coalesce(nullif(%s, '')::timestamptz, '-infinity')", (tid, S.console.name, since)).fetchone()["n"]
+    # counted from his last choice on a card, read from his own signed event: a field on the ticket can be set by an
+    # agent, which could so keep him from ever being asked (a review found it before it shipped)
+    tried = c.execute("select count(*) as n from jobs where ticket_id = %(t)s and created_by = %(c)s and payload ? 'fix' and created_at > "
+                      "coalesce((select max(recorded_at) from events where ticket_id = %(t)s and writer = %(o)s and "
+                      "payload->'set' ? 'fix_from'), '-infinity')", {"t": tid, "c": S.console.name, "o": S.owner.name}).fetchone()["n"]
     most = max(0, int(settings.get("fix_tries") or 0))
+    stuck = c.execute("select payload->>'why' as why from events where ticket_id = %s and writer = %s and kind = 'ticket.note' "
+                      "and payload->>'stuck' = %s order by seq desc limit 1", (tid, S.console.name, str(r["id"]))).fetchone()
+    if stuck and not his:
+        ask_him_of_review(c, tid, r, stuck["why"])
+        return "asked"
     if not his and tried >= most:
         bad = c.execute("select result->>'error' as e from jobs where ticket_id = %s and payload ? 'fix' and state = 'failed' "
                         "order by created_at desc limit 1", (tid,)).fetchone()
@@ -4867,7 +4880,9 @@ def go_on_from_review(c: psycopg.Connection, tid: str, words: str = "", pick: di
                                       + (f" (the last one did not finish: {' '.join(str(bad['e'] or '').split())[:160]})" if bad else "")))
         return "asked"
     j = review.judge(r["findings"] or "")
-    must = "\n\n".join(f"{i}. {f['text']}" for i, f in enumerate(j["must"], 1)) or (r["findings"] or "")[:20000]
+    turned = console_reason(r.get("why"))
+    must = "\n\n".join(f"{i}. {f['text']}" for i, f in enumerate(j["must"], 1)) or (
+        (f"The verdict is fix first because {turned}.\n\n" if turned else "") + "The review's own text:\n\n" + (r["findings"] or "")[:20000])
     queue_after_review(c, tid, r, agent, FIX_ASK.format(**say, must=must[:40000], words=f"\n\nThe owner adds: {words}" if words else ""),
                        {"fix": tried + 1}, pick)
     return "fix"
@@ -4884,7 +4899,9 @@ def review_choice(c: psycopg.Connection, tid: str, choice: str, words: str, sub:
     """His tap on the card of a review (ask_him_of_review). {seq, said}."""
     t = c.execute("select fields from tickets where id = %s", (tid,)).fetchone()
     r = last_review(c, tid)
-    if not r or str(r["id"]) != str(t["fields"].get("fix_card") or ""):
+    if not r or str(r["id"]) != str(t["fields"].get("fix_card") or "") or not c.execute(
+            "select 1 from events where ticket_id = %s and writer = %s and payload->'set'->>'fix_card' = %s limit 1",
+            (tid, S.console.name, str(r["id"]))).fetchone():
         raise HTTPException(409, f"Another review of {tid} has ended since. Reload the page.")
     text = choice + ("\n\n" + words if words else "")
     now = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -4937,7 +4954,19 @@ def api_review_stuck(ctx=Depends(signed)):
         t = c.execute("select status from tickets where id = %s", (tid,)).fetchone()
         if t["status"] != "open":
             raise HTTPException(409, f"{tid} is {t['status']}, not in the agents' hands")
-        ask_him_of_review(c, tid, r, f"{who} says: {why[:600]}")
+        chief = getattr(profiles.all_profiles().get(who), "chief", False)
+        if who != r["requested_by"] and not chief and not c.execute(
+                "select 1 from jobs where ticket_id = %s and agent = %s and payload ? 'fix' limit 1", (tid, who)).fetchone():
+            raise HTTPException(403, f"only who asked for the review of {tid}, or was given its fixes, says this")
+        said = f"{who} says: {why[:600]}"
+        # While a run on it is going (the caller's own, for one) the owner is not asked yet: what he chose would act on
+        # files that are still being changed. The word is kept, and his card comes when that run has ended.
+        going = work_waiting(c, tid, running=True) or c.execute(
+            "select 1 from jobs where ticket_id = %s and state in ('queued', 'claimed') and payload ? 'after_review' limit 1", (tid,)).fetchone()
+        if going:
+            store.append(c, S.console, tid, "ticket.note", {"text": f"{said} The owner is asked when this run has ended.", "stuck": str(r["id"]), "why": said})
+            return {"ok": True, "later": True}
+        ask_him_of_review(c, tid, r, said)
     return {"ok": True}
 
 
@@ -6158,6 +6187,8 @@ def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
     who = runner_only(ctx[0])
     said = (ctx[1] or {}).get("version") if isinstance(ctx[1], dict) else None
     if said and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,30}", str(said)):
+        sha = str(ctx[1].get("commit") or "")
+        RUNNER_COMMITS[who] = sha if re.fullmatch(r"[0-9a-f]{40}", sha) else RUNNER_COMMITS.get(who, "") if RUNNER_VERSIONS.get(who) == str(said) else ""
         RUNNER_SAID[who] = time.time()
         RUNNER_VERSIONS[who] = str(said)        # a busy runner may not ask for work for hours after a console restart
     extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd", "routing", "ran_model", "ran_effort", "step")} if isinstance(ctx[1], dict) else {}

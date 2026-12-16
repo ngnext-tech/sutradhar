@@ -1426,3 +1426,9 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Expected: an agent asks for a review, reads the verdict and goes on.
 - Happened: the agent's run ended before the review did. The verdict was put on the ticket, correctly, and nothing happened for hours.
 - Rule: whatever a run starts and does not wait for names what happens when it ends, and something that is always there does it. "It is on the ticket" moves nothing.
+
+## 2026-12-16: a count an agent could set back
+
+- Expected: after two tries the owner is asked.
+- Happened: the tries were counted from a time kept in a field of the ticket. Every agent can set a field. One that set it ahead would have been given the work for ever, and he would never have been asked. The acceptance beside it was read from his own signed event, for that very reason; the count was not. The second model's review found it before it shipped.
+- Rule: when a limit holds an agent back, list every value it is worked out from and who can write each. A value the one held back can write is not a limit.

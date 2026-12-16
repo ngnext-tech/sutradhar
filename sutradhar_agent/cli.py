@@ -606,7 +606,8 @@ def main() -> int:
                       f"{j['cli']}{' ' + j['model'] if j['model'] else ''}: {j['how']}. The verdict goes on {a.ticket}.")
         elif a.cmd == "stuck":
             j = api.call("POST", "/api/reviews/stuck", {"ticket": a.ticket, "why": a.why})
-            print(f"{a.ticket} is in the owner's hands with the choices; do nothing more on it until he answers" if j.get("ok") else j)
+            print(f"{a.ticket}: the owner is asked, with the choices, " + ("when this run has ended. End now; change nothing more." if j.get("later")
+                  else "now. Do nothing more on it until he answers."))
         elif a.cmd == "now":
             print(now_text(api.call("GET", "/api/now")))
         elif a.cmd == "tools":

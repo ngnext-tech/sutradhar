@@ -114,7 +114,9 @@ def verdict(machines: list[dict]) -> tuple[bool, str]:
         return False, " ".join(said)
     if not rest:
         return True, f"The console runs {me['version']}. No runner has been seen."
-    return True, f"Every machine reports {me['version']}" + (", the same commit." if all(m["commit"] for m in machines) else ".")
+    quiet = [m["name"] for m in rest if not m["commit"]]           # which commit is not known, and that is said
+    return True, f"Every machine reports {me['version']}" + (
+        f"; {' and '.join(quiet)} did not say from which commit." if quiet else ", the same commit." if me["commit"] else ".")
 
 
 def now() -> dt.datetime:

@@ -237,7 +237,7 @@ def keep_claim(api: Client, jid: str, progress=None) -> threading.Event:
             except Exception:           # reading a transcript must never end the beat
                 step = ""
             try:
-                got = api.call("POST", f"/api/jobs/{jid}/heartbeat", {"version": about.VERSION, **({"step": step} if step else {})})
+                got = api.call("POST", f"/api/jobs/{jid}/heartbeat", {"version": about.VERSION, "commit": about.commit(), **({"step": step} if step else {})})
             except (ApiError, Offline):
                 continue
             if isinstance(got, dict) and got.get("stop") and not stopped:
