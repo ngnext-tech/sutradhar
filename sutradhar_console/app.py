@@ -7121,7 +7121,11 @@ def sign_ins_now() -> list[dict]:
 
 def its_own_word(who: str, row: dict) -> None:
     """What a tool itself says of its account's windows stands in place of what a run of it reported earlier: that can
-    be of another account, signed out since, and its "90%" stood on every page until its own reset (1.2.1)."""
+    be of another account, signed out since, and its "90%" stood on every page until its own reset (1.2.1). Not when
+    the tool could not be read this time: the figures on its row are then those of the last look, and a run since may
+    know better."""
+    if row.get("unread"):
+        return
     said = {w["window"]: w for w in row.get("windows") or [] if not w["model"] and w["resets_at"]}
     changed: dict[str, list] = {}
     for (r, cli, model, win), w in list(WINDOWS.items()):

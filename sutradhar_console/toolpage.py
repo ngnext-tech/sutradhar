@@ -150,7 +150,7 @@ class Desk:
             kept["was_in"] = kept["signed_in"] is True or bool((was or {}).get("was_in"))
             if kept["signed_in"] is None and kept["installed"] and was and was.get("signed_in") is not None:
                 # it could not be read this time: what was known of the sign-in stands, and the page says it could not be read
-                kept = {**kept, **{k: was.get(k) for k in ("signed_in", "account", "plan", "workspace", "ends_at", "windows")}}
+                kept = {**kept, **{k: was.get(k) for k in ("signed_in", "account", "plan", "workspace", "ends_at", "windows")}, "unread": True}
             self.rows.setdefault(runner, {})[kept["cli"]] = kept
         self.save()
         return was, kept
@@ -250,9 +250,11 @@ class Desk:
             if not a or a["state"] != "yours" or not a["paste"] or a["pasted"]:
                 return OVER
             if a["address"]:
-                code = (code or "").strip()
-                if not tools.callback_of(a["url"], code):
+                there = tools.callback_of(a["url"], code)
+                if not there:
                     return NOT_THE_ADDRESS
+                # kept, and given to the signing machine, with the code and the mark only: not as it was pasted
+                code = f"http://127.0.0.1:{there[0]}{there[1]}"
             else:
                 code = tools.wait_for_code(code)
                 if not code:

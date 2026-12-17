@@ -19,7 +19,7 @@ Comments and some file names in `deploy/` still use the first installation's own
 |---|---|---|
 | PostgreSQL | the server | The ledger, the messages, the job queue, the search store |
 | Console | the server | A web app on an address and port you choose at install time (`127.0.0.1` and 8747 unless you say otherwise). The owner's pages, and the API that runners and agents call |
-| Runner | each machine | Takes jobs from the console and starts the official `claude`, `codex` or `grok` CLI. It only dials out |
+| Runner | each machine | Takes jobs from the console and starts the official `claude`, `codex` or `grok` CLI. It only dials out; while a Codex sign-in of another machine waits, it also listens on its own machine's own address (127.0.0.1) for the browser's return (`docs/TOOLS.md`) |
 | Session archive | the server | Raw transcript files, sent by each runner whose machine's owner said so (`copy_transcripts`, section 8). Nothing is sent until then |
 | Working copy, outbox, snapshots | the second machine | A copy of the tickets, profiles and rules; writes made while the server is unreachable; nightly dumps |
 
@@ -35,7 +35,7 @@ See `docs/ARCHITECTURE.md` for the decisions behind this.
 | Python and a virtual environment on the server | The system package for making one (Debian and Ubuntu: `python3-venv`). Packages: `requirements.txt` (`psycopg[binary,pool]>=3.1`, `cryptography>=41`, `fastapi>=0.115`, `uvicorn>=0.30`, `jinja2>=3.1`, `python-multipart>=0.0.9`). For tests also `requirements-dev.txt` (`pytest>=8`, `httpx>=0.27`) | `requirements.txt`, `requirements-dev.txt` |
 | Optional: `pdftoppm` on the server (Debian and Ubuntu: the package `poppler-utils`) | The console shows a finished PDF by its first page. Without it the file is shown by its name and kind |
 | Python on the second machine | Python 3.11 or later (the check before commands is started with `python -P`). Only `cryptography>=41` for a runner. The standby console adds `fastapi`, `uvicorn`, `jinja2`, `python-multipart`. A routine there that runs `tools/mail_watch.py` in a named time zone needs `tzdata` on Windows (UTC works without it) | `deploy/install-laptop.ps1`, `deploy/install-standby.ps1` |
-| The official CLIs | `claude`, `codex` and/or `grok`, installed and signed in by you, as the user the runner runs as. Sutradhar never installs, updates or signs in a CLI, and never reads a login token | `README.md`, `docs/DESIGN.md` (terms guardrails) |
+| The official CLIs | `claude`, `codex` and/or `grok`, installed and signed in by you, as the user the runner runs as. Sutradhar installs none. It updates one or signs one in only at your press on the Tools page, with the tool's own command (`docs/TOOLS.md`), and never reads a login token | `README.md`, `docs/DESIGN.md` (terms guardrails) |
 | `git` | For the checkout, and for the nightly ticket export | `deploy/nightly.sh` |
 | Optional: `tmux` and `systemd-run` (Linux), Windows Terminal (`wt`) and PowerShell 7 (`pwsh`) (Windows) | Only for full interactive sessions (`sut open`) | `sutradhar_agent/sessions.py`, `docs/SESSIONS.md` |
 | Optional: `cloudflared` and a Cloudflare account with Access | Only for a public name | section 9 |
@@ -282,7 +282,7 @@ What the script does: makes `.venv` in the repository folder if missing, install
 | Working copy | `<data folder>\working-copy\` |
 | Snapshots | `<snapshots folder>\dumps\` (14 kept) and `<snapshots folder>\archive\` |
 
-The second machine accepts no incoming connection. Everything is a request it makes to the console.
+The second machine accepts no incoming connection from another machine. Everything is a request it makes to the console. (Its runner listens on the machine's own address, 127.0.0.1, while a Codex sign-in of another machine waits for a browser: `docs/TOOLS.md`.)
 
 ### On a second machine, Linux
 

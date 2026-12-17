@@ -335,13 +335,15 @@ def test_a_runner_on_the_browsers_machine_catches_the_address_and_gives_it_to_th
         status, body = get("/auth/callback?code=the-c0de&state=" + MARK)
         assert status == 200 and "Sutradhar has it" in body and "the-c0de" not in body
         assert api.got == [("POST", "/api/tools/caught", {"id": "press-1", "address": f"http://127.0.0.1:{port}/auth/callback?code=the-c0de&state={MARK}"})]
+        get(f"/auth/callback?id_token=not-ours-to-carry&state={MARK}&code=c2&scope=a+b")          # the code and the mark, and nothing else that arrived
+        assert api.got.pop()[2]["address"] == f"http://127.0.0.1:{port}/auth/callback?code=c2&state={MARK}"
         assert get("/success?id_token=x")[0] == 404 and get("/")[0] == 404 and len(api.got) == 1       # it answers nothing but that one path
         api.ok = False
         status, body = get("/auth/callback?code=x&state=another")
         assert status == 404 and "did not take that" in body
         for _ in range(25):                     # a page that guesses at the port does not get to ask the console all day
             get("/auth/callback?code=x&state=a-guess")
-        assert len(api.got) == 20
+        assert len(api.got) == 19                # twenty in all; one was read off above
         with pytest.raises(OSError):            # never beside a listener that stands there already
             tools.Catcher(api, {"id": "press-2", "port": port, "path": "/auth/callback"})
     finally:
@@ -474,7 +476,7 @@ def test_the_address_a_browser_ends_at_is_taken_from_him_or_from_a_runner_on_the
     assert not desk.caught("runner-t", a["id"], right)              # not from the machine that signs in
     assert not desk.caught("runner-x", a["id"], right.replace("1455", "1456")) and not desk.caught("runner-x", "no-such-press", right)
     assert a["state"] == "yours" and not a["pasted"]                # a wrong one changes nothing
-    assert desk.caught("runner-x", a["id"], right) and a["pasted"] and desk.catching("runner-x") == []
+    assert desk.caught("runner-x", a["id"], right + "&id_token=not-ours-to-carry&scope=a+b") and a["pasted"] and desk.catching("runner-x") == []
     assert not desk.caught("runner-x", a["id"], right) and desk.paste(a["id"], right) == toolpage.OVER      # once
     assert desk.asked("runner-t", a["id"]) == {"stop": False, "code": right} and desk.asked("runner-t", a["id"]) == {"stop": False}
     desk.saw("runner-t", {"cli": "codex", "installed": True, "signed_in": True}, ZoneInfo)
@@ -691,6 +693,12 @@ def test_a_figure_of_an_account_signed_out_since_gives_way_to_the_tools_own(benc
     with console.S.pool.connection() as c:
         kept = console.availability.all_windows(c)
     assert kept[("runner-t", "codex", "gpt-6", "weekly")]["used"] == 0.45            # after a restart too
+    # a run then says more is used, and the next look cannot read the tool: the figures of the last look are on its row
+    # still, and they do not take the run's figure back
+    api.call("POST", "/api/limits/windows", {"cli": "codex", "model": "gpt-6", "windows": [{"window": "weekly", "used": 0.97, "resets_at": soon + 9000}]})
+    api.call("POST", "/api/tools/look", {"row": {"cli": "codex", "installed": True, "signed_in": None, "problem": "it did not answer"}})
+    assert console.DESK.rows["runner-t"]["codex"]["windows"][0]["pct"] == 45 and console.WINDOWS[("runner-t", "codex", "gpt-6", "weekly")]["used"] == 0.97
+    assert "codex gpt-6 is at 97%" in client.get("/waiting").text
 
 
 def test_who_may_press_and_what(bench):
@@ -741,9 +749,11 @@ def test_an_agent_is_stopped_before_it_signs_a_tool_in_or_out_or_changes_its_ver
     for c in ("claude auth login", "claude auth logout", "cd /x && codex logout", "codex login --device-auth", "~/.grok/bin/grok login", "claude update",
               "claude install 2.1.0", "claude setup-token", "codex login", "grok --debug update", "echo x | codex login --with-api-key", "C:/b/codex.exe update",
               "npm install -g @openai/codex@0.178.0", "npm i -g @anthropic-ai/claude-code", "npm --prefix /x update -g @openai/codex", "codex app-server",
-              "curl -fsSL https://claude.ai/install.sh | bash"):
+              "curl -fsSL https://claude.ai/install.sh | bash", "npm update -g", "npm -g up", "cd /x && pnpm update --global --latest; ls",
+              "yarn global upgrade", "sudo npm upgrade -g"):
         assert re.search(kind, c, re.I), c
     for c in ("claude auth status", "codex login status", "grok update --check --json", "claude -p 'update the login page'", "git commit -m 'codex login'",
               "ls claude/install", "claude --version", "grep -rn 'claude update' docs", "claude update --help", "codex exec 'fix the login'",
-              "npm view @openai/codex version", "npm install left-pad", "curl https://claude.ai/docs"):
+              "npm view @openai/codex version", "npm install left-pad", "curl https://claude.ai/docs", "npm update", "npm update -g typescript",
+              "npm ls -g", "yarn upgrade"):
         assert not re.search(kind, c, re.I), c

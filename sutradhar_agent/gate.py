@@ -65,6 +65,9 @@ SHELL = [
                      r"(auth\s+(login|logout)|login(?!\s+(status|--help|-h)\b)|logout|setup-token|(update|upgrade|install)(?!\s+(--check|--help|-h)\b)|app-server)(?![\w-])"
                      # ... or by the package manager or the maker's install script that puts it there
                      r"|\b(npm|pnpm|yarn|bun)\b[^;|&\n]*?\s(install|i|add|update|upgrade|up|uninstall|remove|rm)\b[^;|&\n]*?(@openai/codex|@anthropic-ai/claude-code|@xai-official/grok)\b"
+                     # ... or by bringing every global package up to date, which names none and takes them along
+                     r"|\b(npm|pnpm|bun)\b(?=[^;|&\n]*\s(-g|--global)(\s|$))(\s+-\S+)*\s+(update|upgrade|up)\b(\s+-\S+)*\s*($|(?=[;|&\n)]))"
+                     r"|\byarn\s+global\s+(upgrade|update)\b(\s+-\S+)*\s*($|(?=[;|&\n)]))"
                      r"|https://(\S+\.)?(claude\.ai|claude\.com|anthropic\.com|openai\.com|chatgpt\.com|x\.ai)/\S*install\S*\.(sh|ps1|cmd)\b"),
     ("pay", r"api\.stripe\.com|api\.razorpay\.com|api\.paypal\.com|\bstripe\s+(charges|payment_intents|payouts|transfers)\b"
             r"|/v\d/(payouts|payments|charges|transfers)\b"),

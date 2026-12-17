@@ -381,7 +381,17 @@ def callback_of(page: str, brought: str) -> tuple[int, str] | None:
     # the maker's page may add a word of its own after the mark; the tool decides on that
     if not mark.startswith(door[2]) or len(mark) > len(door[2]) + 64 or not (sent.get("code") or sent.get("error")):
         return None
-    return door[0], door[1] + "?" + urllib.parse.urlencode({k: sent[k][0] for k in SENT_BACK if sent.get(k)})
+    return door[0], door[1] + "?" + sent_back(got.query)
+
+
+def sent_back(query: str) -> str:
+    """Of what a sign-in page sent a browser back with: the code and the mark (or its word for why not), written out
+    again. Whatever else stood in the address goes no further than where it arrived."""
+    try:
+        sent = urllib.parse.parse_qs(query or "")
+    except ValueError:
+        return ""
+    return urllib.parse.urlencode({k: sent[k][0][:4000] for k in SENT_BACK if sent.get(k)})
 
 
 def hand_back(port: int, request: str, wait: float = 45) -> int:
@@ -618,9 +628,9 @@ CAUGHT = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width
 
 class Catcher:
     """While a sign-in on another machine waits for the address a browser is sent to: a listener on this machine's own
-    address at the port that address names, so that a browser on this machine arrives somewhere. What arrives is given
-    to the console, which gives it to the machine that signs in, as if he had pasted it. Nothing of it is logged or
-    kept, and it answers nothing but that one path. `api` is the console's client, or what gives one for each request."""
+    address at the port that address names, so that a browser on this machine arrives somewhere. Of what arrives, the
+    code and the mark are given to the console, which gives them to the machine that signs in, as if he had pasted
+    them. Nothing of it is logged or kept, and it answers nothing but that one path. `api` is the console's client, or what gives one for each request."""
 
     def __init__(self, api, want: dict, host: str = "127.0.0.1"):
         rid, port, path = str(want["id"]), int(want["port"]), str(want["path"])
@@ -633,12 +643,12 @@ class Catcher:
                 pass
 
             def do_GET(self) -> None:
-                took = False
-                if urllib.parse.urlsplit(self.path).path == path and len(self.path) <= 6000 and left[0] > 0:
+                took, asked = False, urllib.parse.urlsplit(self.path)
+                if asked.path == path and len(self.path) <= 6000 and left[0] > 0:
                     left[0] -= 1
                     try:
                         mine = api() if callable(api) else api
-                        took = bool(mine.call("POST", "/api/tools/caught", {"id": rid, "address": f"http://127.0.0.1:{port}{self.path}"}).get("ok"))
+                        took = bool(mine.call("POST", "/api/tools/caught", {"id": rid, "address": f"http://127.0.0.1:{port}{path}?{sent_back(asked.query)}"}).get("ok"))
                     except (ApiError, Offline):
                         pass
                 body = (CAUGHT % (("Sutradhar has it", "Go back to the Tools page: it finishes the sign-in by itself. You can close this tab.") if took else
