@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-1.2.1 (`VERSION`; 1.1.8 was skipped: its digits reduce to 1; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+1.2.2 (`VERSION`; 1.1.8 was skipped: its digits reduce to 1; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -39,6 +39,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## In flight
 
+- **1.2.2, Codex signs in through its page (2026-12-18).** The short code of 1.2.0 did not complete for the owner. Codex's own page in a browser is used instead: it ends by sending the browser to a listener on the signing machine's own address, so the address the browser was sent to is brought there, pasted by him or caught by a runner on the browser's machine, checked against the sign-in that waits and asked of Codex's listener; only the first line of its answer is read (`docs/TOOLS.md`, "Codex: the browser comes back to the machine"). New route `/api/tools/caught`; no migration. Seen with the real program and a made-up sign-in: the page, a refused address, a wrong one, Stop, the earlier sign-in standing after each. Not seen until the owner does it: a sign-in completed.
 - **1.2.1 (2026-12-17).** A usage figure a run reported gives way to the tool's own: one of an account signed out since stood on every page until its reset. The lines at the top name the server as the owner does.
 - **1.2.0, the Tools page (2026-12-17).** Each subscription once with its usage as the tool itself tells it, each machine with its tools, until when they are signed in and their versions. The owner signs a tool in again from the page (a link and a code; codex through its app server, because its login command deletes the sign-in that works as it starts) and updates it (when no work uses it; the check before commands is then tested, and the earlier version can be put back). He is told days before a sign-in ends. What a sign-in shows, and the code he pastes, stays in memory. New kind of action `tool.account`; settings `tools_look_hours`, `signin_notice_days`; no migration.
 - **1.1.9, one voice in a thread, and work that is ready to start (2026-12-17).** Work the owner begins in a thread stays there, whoever does it: requests of any agent, results and questions, from the agent he opened it with. What one agent asks of another comes back to it as a turn of its own; a step's report is folded under its card; what agents tell each other is one folded line; one line at the foot says who is doing what. `sut later` ends a run and looks again at a set time (`docs/THREADS.md`, "One voice"). Work that needs only his tap stands under "Ready to start" on both pages (`docs/CONSOLE.md`).

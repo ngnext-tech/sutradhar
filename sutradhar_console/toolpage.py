@@ -8,8 +8,9 @@ What a machine said (account, plan, when a sign-in ends, usage, versions) is kep
 (`tools-seen.json`, readable by its user alone), so that a restart keeps it.
 
 A press (a sign-in, an update) is kept in memory only. The address and the short code a sign-in shows, and the code he
-pastes, are never in the database, a file, a log or a message: a press that a restart of the console interrupts is
-simply pressed again.
+pastes (for Codex the address his browser is sent to, pasted by him or caught by a runner on the browser's machine), are
+never in the database, a file, a log or a message: a press that a restart of the console interrupts is simply pressed
+again.
 """
 from __future__ import annotations
 
@@ -31,6 +32,11 @@ LIVE = ("asked", "starting", "yours", "waiting", "working", "testing")
 QUIET = {"starting": 120, "yours": 90, "waiting": 90, "working": tools.UPDATE_FOR + 120, "testing": 20 * 60}
 SHOWN_FOR = 30 * 60         # how long the end of a press stays on the page
 STATES = LIVE[1:] + ("done", "failed", "stopped")
+OVER = "That sign-in is over. Start it again for a new code."
+NOT_THE_CODE = "That does not look like the code from the page. Copy it whole and paste it again."
+NOT_THE_ADDRESS = ("That is not the address this sign-in ends at. After you sign in, copy the whole address your browser shows "
+                   "(it starts with 127.0.0.1) and paste it here.")
+PASTE_PROBLEMS = {"over": OVER, "code": NOT_THE_CODE, "address": NOT_THE_ADDRESS}
 
 
 def reset_time(words: str, now: float, zones) -> int:
@@ -162,7 +168,7 @@ class Desk:
                     del self.asks[k]
 
     def _end(self, a: dict, state: str, words: str = "") -> None:
-        a.update(state=state, words=" ".join(words.split())[:400], ended=self.clock(), url="", code="", paste=False, given="")
+        a.update(state=state, words=" ".join(words.split())[:400], ended=self.clock(), url="", code="", paste=False, address=False, given="")
 
     def press(self, runner: str, cli: str, what: str, version: str = "") -> dict:
         """His press. The same tool on the same machine has one at a time: a second press is the first one."""
@@ -175,7 +181,7 @@ class Desk:
                 del self.asks[k]
             now = self.clock()
             a = {"id": str(uuid.uuid4()), "runner": runner, "cli": cli, "what": what, "version": version, "state": "asked", "at": now, "heard": now,
-                 "ended": 0, "url": "", "code": "", "paste": False, "given": "", "pasted": False, "words": "", "jobs": 0, "stop": False}
+                 "ended": 0, "url": "", "code": "", "paste": False, "address": False, "given": "", "pasted": False, "words": "", "jobs": 0, "stop": False}
             self.asks[a["id"]] = a
             return a
 
@@ -220,7 +226,9 @@ class Desk:
                     a["stop"] = True
                     self._end(a, "failed", "the address it gave is not one of its maker's pages, so it is not shown")
                     return a
-                a.update(url=url, code=code if re.fullmatch(r"[A-Z0-9-]{4,20}", code) else "", paste=d.get("paste") is True)
+                # `address`: what he brings back is the address his browser is sent to, on the signing machine's own address
+                a.update(url=url, code=code if re.fullmatch(r"[A-Z0-9-]{4,20}", code) else "", paste=d.get("paste") is True,
+                         address=d.get("paste") is True and d.get("address") is True and bool(tools.back_door(url)))
             if state == "waiting":
                 a["jobs"] = int(d["jobs"]) if isinstance(d.get("jobs"), int) else 0
             return a
@@ -239,13 +247,37 @@ class Desk:
         """The code he pasted. "" when it is on its way, else why not."""
         with self.lock:
             a = self.asks.get(aid)
-            if not a or a["state"] != "yours" or not a["paste"]:
-                return "That sign-in is over. Start it again for a new code."
-            code = tools.wait_for_code(code)
-            if not code:
-                return "That does not look like the code from the page. Copy it whole and paste it again."
+            if not a or a["state"] != "yours" or not a["paste"] or a["pasted"]:
+                return OVER
+            if a["address"]:
+                code = (code or "").strip()
+                if not tools.callback_of(a["url"], code):
+                    return NOT_THE_ADDRESS
+            else:
+                code = tools.wait_for_code(code)
+                if not code:
+                    return NOT_THE_CODE
             a.update(given=code, pasted=True)
             return ""
+
+    def catching(self, runner: str) -> list[dict]:
+        """The sign-ins of other machines that wait for a browser to be sent to the signing machine's own address: where
+        a runner on the browser's machine can stand in. Never the page or its mark, which only the signing runner has."""
+        with self.lock:
+            self.settle()
+            out = []
+            for a in self.asks.values():
+                door = tools.back_door(a["url"]) if a["runner"] != runner and a["state"] == "yours" and a["address"] and not a["pasted"] else None
+                if door:
+                    out.append({"id": a["id"], "port": door[0], "path": door[1]})
+            return out[:3]
+
+    def caught(self, runner: str, aid, address) -> bool:
+        """A runner on another machine caught the address a browser was sent to: taken as if he had pasted it, by the
+        same check. A wrong one changes nothing, so that a page that guesses at the port cannot end his sign-in."""
+        with self.lock:
+            a = self.asks.get(str(aid or ""))
+            return bool(a and a["runner"] != runner and self.paste(a["id"], str(address or "")) == "")
 
     def stop(self, aid: str) -> None:
         with self.lock:

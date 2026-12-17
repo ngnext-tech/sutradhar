@@ -1537,3 +1537,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: he was given a range, worked out from when he had last signed in, and for one machine only. The tool tells the exact minute, and on the other machine the sign-in ended days sooner.
 - Wrong mental model: that a thing looked up once, in an earlier version, cannot be known better.
 - Rule: a date given to the owner comes from the thing that decides it. If it can only be estimated, every place it applies to is named.
+
+## 2026-12-18: a sign-in that was only ever started was the only one offered
+
+- Expected: the owner signs each tool in from the page.
+- Happened: two of three worked. The third was offered through the tool's side way, a short code, because that way needs nothing to come back to the machine. It had been started and stopped many times in a throwaway home and never once completed, since only the owner can complete a sign-in. On his first try it did not complete. The tool's main way, its page in a browser, had been set aside as needing a browser on the machine; it needs only what the browser is sent to at the end, which can be brought to the machine.
+- Wrong mental model: that a step which starts and stops cleanly is tested. What was tested was the part that could be done without him, and the part that could not was the one that mattered.
+- Rule: where only the owner can finish a thing, build on the path most people finish it by, and say plainly that the end of it has not been seen until he has done it once.

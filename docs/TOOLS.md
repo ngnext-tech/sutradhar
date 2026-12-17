@@ -24,15 +24,30 @@ The newest version comes from the tool (`grok update --check`) or its maker's pa
 The owner presses; the runner starts the tool's own sign-in on that machine; the page shows what the tool prints for a person:
 
 - **claude:** a link to its sign-in page, which gives a code to paste back.
-- **codex, grok:** a short code and a link to the page where it is entered. Nothing comes back; the page finishes by itself.
+- **grok:** a short code and a link to the page where it is entered. Nothing comes back; the page finishes by itself.
+- **codex:** a link to its sign-in page (since 1.2.2; see below).
 
-No port is opened for a browser to return to: that works only in a browser on the machine itself. It ends after 15 minutes, or on **Stop**.
+It ends after 15 minutes, or on **Stop**.
+
+### Codex: the browser comes back to the machine
+
+Codex's sign-in page ends by sending the browser to a listener that Codex opens on its machine's own address (`http://127.0.0.1:1455/auth/callback?code=...&state=...`). A browser on that machine arrives there and the sign-in is complete. A browser anywhere else, a phone above all, arrives nowhere. So what the browser was sent to is brought to the machine, one of two ways:
+
+- **He pastes it.** The browser's address bar holds the address, under a page that says it cannot be reached. He copies it into the Tools page.
+- **A runner catches it.** While such a sign-in waits, every other runner listens on its own machine's own address at the same port and path (`Catcher` in `sutradhar_agent/tools.py`), so a browser on a machine that runs Sutradhar arrives at that runner, which gives what arrived to the console as if he had pasted it. The page then finishes by itself. Where the port is taken, nothing is caught and he pastes.
+
+Either way the runner on the signing machine checks it against the sign-in that waits (`callback_of`: this machine's own address, the same port and path, the mark of this sign-in) and asks Codex's listener for it, passing on the code and the mark and nothing else that was pasted. Codex exchanges the code with its maker itself. One address per sign-in: one that Codex or its maker refuses ends it, and the sign-in that worked before still works.
+
+- **Only the first line of the listener's answer is read** (`hand_back`). The rest names the new sign-in, in the address of Codex's closing page; that page is then asked for plainly, without it, which is what ends the listener.
+- **The code is of no use without Codex.** Its maker accepts it only together with a secret that Codex made for this sign-in and keeps. The catching runner and the console are given the port and the path, never the page or its mark, so a page that guesses at the port can bring nothing that passes the check, and what does not pass changes nothing.
+- **Nothing is logged.** The catcher does not write its request lines; the console keeps what was brought in memory until the signing runner has taken it, once.
+- **Why not the short code.** Codex has one (`chatgptDeviceCode`), and it was what 1.2.0 offered. On the first day the owner could not complete a sign-in with it. The page in a browser is Codex's main way and works for any account.
 
 What holds:
 
-- **The sign-in that works is not lost by starting another.** `claude auth login` and `grok login` keep it until the new one is complete. `codex login --device-auth` deletes it as it starts, so codex is asked through its app server (`account/login/start`), which does not. Tried with made-up sign-ins on 2026-12-17 with claude 2.1.346, codex 0.178.0 and grok 1.0.112.
-- **The terms guardrails** (`docs/DESIGN.md`). The unmodified CLI signs itself in and keeps its own login. No token, and no file that holds one, is read, copied, moved or sent. The code the owner pastes is the one-time code the maker's page gives a person to type; it goes to the tool's input.
-- **What passes through is not kept.** The address, the short code and the pasted code are in the console's memory while the sign-in is open: never in the database, a file, a log, a ticket or a message. If the console starts again meanwhile, the owner presses again.
+- **The sign-in that works is not lost by starting another.** `claude auth login` and `grok login` keep it until the new one is complete. `codex login --device-auth` deletes it as it starts, so codex is asked through its app server (`account/login/start`), which does not: neither while it waits, nor after an address it refuses, nor after **Stop**. Tried with made-up sign-ins on 2026-12-17 and 2026-12-18 with claude 2.1.346, codex 0.178.0 and grok 1.0.112.
+- **The terms guardrails** (`docs/DESIGN.md`). The unmodified CLI signs itself in and keeps its own login. No token, and no file that holds one, is read, copied, moved or sent. The code the owner pastes is the one-time code the maker's page gives a person to type (for codex, the one its page sends the browser back with); it goes to the tool's input, or to its own listener.
+- **What passes through is not kept.** The address, the short code and what he pastes or a runner catches are in the console's memory while the sign-in is open: never in the database, a file, a log, a ticket or a message. If the console starts again meanwhile, the owner presses again.
 - **Only a maker's own page is shown as one.** The address must be https on a site in `SITES`, checked by the runner and again by the console.
 - **He hears of every sign-in**, on his phone, with the account's name; one that changes the account says so first. A sign-in he did not make would be seen.
 - Work that was held for the tool may start once it is signed in.

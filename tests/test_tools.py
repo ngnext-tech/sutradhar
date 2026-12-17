@@ -3,13 +3,16 @@
 
 """The Tools page (docs/TOOLS.md): what each tool says of itself, and the owner's presses, with stand-ins that behave as
 the real programs did when tried on 2026-12-17 (made-up accounts, codes and figures)."""
+import http.client
 import json
 import os
 import re
+import socket
 import stat
 import sys
 import threading
 import time
+import urllib.request
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -46,11 +49,34 @@ elif a == ["update"]:
     time.sleep(0.2); open(home + "/v", "w").write("2.2.0"); print("updated")
 elif a[0] == "install": open(home + "/v", "w").write(a[1])
 '''
-CODEX = '''import json, os, sys, time
+MARK = "mark-of-this-sign-in-0123456789abcdefghij"
+CODEX = '''import http.server, json, os, sys, threading, time, urllib.parse
 home = os.environ["FAKE"]
 if sys.argv[1:] == ["--version"]: print("codex-cli 0.178.0"); sys.exit()
 assert sys.argv[1:] == ["app-server"]
-say = lambda d: (sys.stdout.write(json.dumps(d) + "\\n"), sys.stdout.flush())
+lock = threading.Lock()
+def say(d):
+    with lock: sys.stdout.write(json.dumps(d) + "\\n"); sys.stdout.flush()
+MARK = "mark-of-this-sign-in-0123456789abcdefghij"
+class Door(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        open(home + "/asked", "a").write(self.path + "\\n")
+        u = urllib.parse.urlsplit(self.path); q = urllib.parse.parse_qs(u.query)
+        code, head, body = 404, [], b"no"
+        if u.path == "/auth/callback" and q.get("state") != [MARK]: code, body = 400, b"State mismatch"
+        elif u.path == "/auth/callback" and q.get("code") == ["good-code"]:
+            open(home + "/kept", "w").close()
+            code, head, body = 302, [("Location", "http://127.0.0.1:%d/success?id_token=THE-NEW-SIGN-IN" % self.server.server_address[1])], b""
+        elif u.path == "/auth/callback":
+            code, body = 200, b"<title>Codex Sign-in Error</title>"
+            say({"method": "account/login/completed", "params": {"loginId": "l1", "success": False, "error": "Login server error: Token exchange failed: 401 Unauthorized"}})
+        elif u.path == "/success" and os.path.exists(home + "/kept"):
+            code, body = 200, b"Signed in"; open(home + "/cx", "w").close()
+            say({"method": "account/login/completed", "params": {"loginId": "l1", "success": True}})
+        self.send_response(code)
+        for k, v in head: self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 for line in sys.stdin:
     d = json.loads(line); m, i = d.get("method"), d.get("id")
     if m == "initialize": say({"id": i, "result": {}}); say({"method": "remoteControl/status/changed", "params": {}})
@@ -59,12 +85,10 @@ for line in sys.stdin:
         if os.path.exists(home + "/401"): say({"id": i, "error": {"message": "unexpected status 401 Unauthorized"}})
         else: say({"id": i, "result": {"rateLimits": {"primary": {"usedPercent": 0, "windowDurationMins": 300, "resetsAt": 1797525365}, "secondary": {"usedPercent": 45, "windowDurationMins": 10080, "resetsAt": 1797655229}}}})
     if m == "account/login/start":
-        assert d["params"] == {"type": "chatgptDeviceCode"}
-        say({"id": i, "result": {"loginId": "l1", "verificationUrl": "https://auth.openai.com/codex/device", "userCode": "AB12-CD34E"}})
-        for _ in range(100):
-            if os.path.exists(home + "/entered"): open(home + "/cx", "w").close(); say({"method": "account/login/completed", "params": {"loginId": "l1", "success": True}}); break
-            if os.path.exists(home + "/leave"): break
-            time.sleep(0.05)
+        assert d["params"] == {"type": "chatgpt"}
+        door = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Door); threading.Thread(target=door.serve_forever, daemon=True).start()
+        say({"id": i, "result": {"type": "chatgpt", "loginId": "l1", "authUrl": "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_x&redirect_uri="
+             + urllib.parse.quote("http://127.0.0.1:%d/auth/callback" % door.server_address[1], safe="") + "&scope=openid+email&state=" + MARK}})
     if m == "account/login/cancel": open(home + "/cancelled", "w").close(); say({"id": i, "result": {"status": "canceled"}})
 '''
 GROK = '''import json, os, sys, time
@@ -179,17 +203,155 @@ def test_a_page_that_is_not_the_makers_ends_the_sign_in(fakes):
 
 
 @posix
-def test_codex_and_grok_show_a_code_and_finish_by_themselves(fakes):
-    for cli, url, code, mark in (("codex", "https://auth.openai.com/codex/device", "AB12-CD34E", "cx"),
-                                 ("grok", "https://accounts.x.ai/oauth2/device?user_code=2KSG-YGXT", "2KSG-YGXT", "gk")):
-        s = Shown()
+def test_grok_shows_a_code_and_finishes_by_itself(fakes):
+    s = Shown()
 
-        def say(**d):
-            s.say(**d)
-            (fakes / "entered").touch()
-        tools.sign_in(cli, say, lambda: "", lambda: False)
-        assert s.said == [{"url": url, "code": code, "paste": False}] and (fakes / mark).exists()
-        (fakes / "entered").unlink()
+    def say(**d):
+        s.say(**d)
+        (fakes / "entered").touch()
+    tools.sign_in("grok", say, lambda: "", lambda: False)
+    assert s.said == [{"url": "https://accounts.x.ai/oauth2/device?user_code=2KSG-YGXT", "code": "2KSG-YGXT", "paste": False}] and (fakes / "gk").exists()
+
+
+def landed(url: str, code: str = "good-code", mark: str = MARK) -> str:
+    """The address a browser is sent to at the end of that sign-in page, as an address bar shows it."""
+    return f"http://127.0.0.1:{tools.back_door(url)[0]}/auth/callback?code={code}&scope=openid+email&state={mark}&session=x"
+
+
+@posix
+def test_codex_signs_in_through_its_page_and_the_address_the_browser_ends_at_is_brought_to_it(fakes):
+    s = Shown()
+
+    def say(**d):
+        s.say(**d)
+        s.code = landed(d["url"])
+    tools.sign_in("codex", say, lambda: s.code, lambda: False)
+    (d,) = s.said
+    assert d["url"].startswith("https://auth.openai.com/oauth/authorize?") and d["paste"] and d["address"] and not d["code"]
+    assert (fakes / "cx").exists()
+    # its listener was asked for the code and the mark and nothing else he pasted, then for its closing page, plainly
+    assert (fakes / "asked").read_text().split() == ["/auth/callback?code=good-code&state=" + MARK, "/success"]
+
+
+@posix
+def test_a_browser_on_the_machine_itself_ends_codexs_sign_in_with_nothing_pasted(fakes):
+    s = Shown()
+
+    def say(**d):
+        s.say(**d)
+        threading.Thread(target=lambda: urllib.request.urlopen(landed(d["url"]), timeout=10).read(), daemon=True).start()
+    tools.sign_in("codex", say, lambda: "", lambda: False)
+    assert (fakes / "cx").exists()
+
+
+@posix
+def test_an_address_codex_does_not_take_ends_the_sign_in_in_its_words_or_ours(fakes):
+    s = Shown()
+    with pytest.raises(tools.Ended, match="did not accept that address"):   # a code its maker refuses
+        tools.sign_in("codex", lambda **d: setattr(s, "code", landed(d["url"], "old-code")), lambda: s.code, lambda: False)
+    (fakes / "asked").unlink()
+    with pytest.raises(tools.Ended, match="did not take that address"):     # another sign-in's: never asked of the listener
+        tools.sign_in("codex", lambda **d: setattr(s, "code", landed(d["url"], mark="the-mark-of-another-sign-in-0123456789")), lambda: s.code, lambda: False)
+    assert not (fakes / "asked").exists() and (fakes / "cancelled").exists() and not (fakes / "cx").exists()
+
+
+def test_the_address_a_browser_was_sent_to_is_checked_against_the_sign_in_that_waits():
+    page = "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&state=" + MARK
+    assert tools.back_door(page) == (1455, "/auth/callback", MARK)
+    good = "/auth/callback?code=c0de&state=" + MARK
+    for brought in (f"http://127.0.0.1:1455/auth/callback?code=c0de&scope=a+b&state={MARK}", f"  127.0.0.1:1455/auth/callback?state={MARK}&code=c0de\n",
+                    f"http://localhost:1455/auth/callback?code=c0de&state={MARK}&id_token=never-passed-on"):
+        assert tools.callback_of(page, brought) == (1455, good), brought
+    assert tools.callback_of(page, f"http://127.0.0.1:1455/auth/callback?error=access_denied&state={MARK}") == (1455, "/auth/callback?state=" + MARK + "&error=access_denied")
+    assert tools.callback_of(page, f"http://127.0.0.1:1455/auth/callback?code=c0de&state={MARK}_life") == (1455, good + "_life")       # a word the maker's page added
+    for brought in ("", "c0de", f"http://127.0.0.1:1456/auth/callback?code=c0de&state={MARK}", f"http://127.0.0.1:1455/other?code=c0de&state={MARK}",
+                    f"https://127.0.0.1:1455/auth/callback?code=c0de&state={MARK}", f"http://10.0.0.5:1455/auth/callback?code=c0de&state={MARK}",
+                    f"http://evil.example:1455/auth/callback?code=c0de&state={MARK}", f"http://127.0.0.1:1455/auth/callback?code=c0de&state=another-sign-in-0123456789",
+                    f"http://127.0.0.1:1455/auth/callback?state={MARK}", f"http://127.0.0.1:1455/auth/callback?code=c0de HTTP/1.1\r\nX: y&state={MARK}",
+                    f"http://x@127.0.0.1:1455/auth/callback?code=c0de&state={MARK}"):
+        assert tools.callback_of(page, brought) is None, brought
+    for page in ("https://auth.openai.com/codex/device", "https://auth.openai.com/o?redirect_uri=https%3A%2F%2Fexample.org%2Fcb&state=" + MARK,
+                 "https://auth.openai.com/o?redirect_uri=http%3A%2F%2F127.0.0.1%3A80%2Fcb&state=" + MARK, "https://auth.openai.com/o?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fcb&state=short"):
+        assert tools.back_door(page) is None and tools.callback_of(page, f"http://127.0.0.1:1455/cb?code=c&state={MARK}") is None
+
+
+def test_only_the_first_line_of_the_listeners_answer_is_read(monkeypatch):
+    door = socket.socket()
+    door.bind(("127.0.0.1", 0))
+    door.listen(1)
+    asked, got = [], [None]
+
+    def answer() -> None:
+        got[0], _ = door.accept()
+        c = got[0]
+        asked.append(c.recv(4096))
+        c.sendall(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/success?id_token=THE-NEW-SIGN-IN\r\nContent-Length: 0\r\n\r\n")
+        time.sleep(0.3)
+        c.close()
+    threading.Thread(target=answer, daemon=True).start()
+    read, real = [], socket.socket.recv
+
+    def recv(self, n, *a):
+        b = real(self, n, *a)
+        if self is not got[0]:          # what the one who asks reads, not what the listener here does
+            read.append(b)
+        return b
+    monkeypatch.setattr(socket.socket, "recv", recv)
+    assert tools.hand_back(door.getsockname()[1], "/auth/callback?code=c&state=m") == 302
+    monkeypatch.undo()
+    assert b"".join(read) == b"HTTP/1.1 302 Found\r\n" and asked[0].startswith(b"GET /auth/callback?code=c&state=m HTTP/1.1\r\n")
+    door.close()
+    assert tools.hand_back(free_port(), "/x", 1) == 0           # nobody there
+
+
+class Console:
+    """What a catcher is given for a console."""
+
+    def __init__(self, ok=True):
+        self.got, self.ok = [], ok
+
+    def call(self, method, path, body):
+        self.got.append((method, path, body))
+        return {"ok": self.ok}
+
+
+def free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def test_a_runner_on_the_browsers_machine_catches_the_address_and_gives_it_to_the_console(capfd):
+    port, api = free_port(), Console()
+    c = tools.Catcher(api, {"id": "press-1", "port": port, "path": "/auth/callback"})
+    try:
+        def get(path):
+            h = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            h.request("GET", path)
+            r = h.getresponse()
+            return r.status, r.read().decode()
+        status, body = get("/auth/callback?code=the-c0de&state=" + MARK)
+        assert status == 200 and "Sutradhar has it" in body and "the-c0de" not in body
+        assert api.got == [("POST", "/api/tools/caught", {"id": "press-1", "address": f"http://127.0.0.1:{port}/auth/callback?code=the-c0de&state={MARK}"})]
+        assert get("/success?id_token=x")[0] == 404 and get("/")[0] == 404 and len(api.got) == 1       # it answers nothing but that one path
+        api.ok = False
+        status, body = get("/auth/callback?code=x&state=another")
+        assert status == 404 and "did not take that" in body
+        for _ in range(25):                     # a page that guesses at the port does not get to ask the console all day
+            get("/auth/callback?code=x&state=a-guess")
+        assert len(api.got) == 20
+        with pytest.raises(OSError):            # never beside a listener that stands there already
+            tools.Catcher(api, {"id": "press-2", "port": port, "path": "/auth/callback"})
+    finally:
+        c.close()
+    out = capfd.readouterr()
+    assert "the-c0de" not in out.out + out.err      # the request line is not logged
+    for want in ({"id": "p", "port": 80, "path": "/auth/callback"}, {"id": "p", "port": port, "path": "/a b"}, {"id": "p", "port": "x", "path": "/a"}):
+        with pytest.raises((ValueError, OSError)):
+            tools.Catcher(api, want)
+    tools.Catcher(api, {"id": "p", "port": port, "path": "/auth/callback"}).close()        # closed, the port is free again
 
 
 @posix
@@ -299,6 +461,31 @@ def test_a_press_is_handed_out_once_and_what_it_shows_is_never_written_down(desk
     assert b["state"] == "failed" and not b["url"]                  # only a maker's own page reaches his
 
 
+def test_the_address_a_browser_ends_at_is_taken_from_him_or_from_a_runner_on_the_browsers_machine(desk, tmp_path):
+    page = "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&state=" + MARK
+    right = f"http://127.0.0.1:1455/auth/callback?code=the-c0de&state={MARK}"
+    a = desk.press("runner-t", "codex", "signin")
+    desk.take("runner-t")
+    assert desk.catching("runner-x") == []                          # nothing to stand in for before the page is shown
+    desk.said("runner-t", {"id": a["id"], "state": "yours", "url": page, "paste": True, "address": True})
+    assert a["address"] and desk.catching("runner-t") == []         # the signing machine has the tool's own listener
+    assert desk.catching("runner-x") == [{"id": a["id"], "port": 1455, "path": "/auth/callback"}]       # never the page or its mark
+    assert desk.paste(a["id"], "the-c0de") == toolpage.NOT_THE_ADDRESS and desk.paste(a["id"], right.replace(MARK, "another-sign-in-0123456789")) == toolpage.NOT_THE_ADDRESS
+    assert not desk.caught("runner-t", a["id"], right)              # not from the machine that signs in
+    assert not desk.caught("runner-x", a["id"], right.replace("1455", "1456")) and not desk.caught("runner-x", "no-such-press", right)
+    assert a["state"] == "yours" and not a["pasted"]                # a wrong one changes nothing
+    assert desk.caught("runner-x", a["id"], right) and a["pasted"] and desk.catching("runner-x") == []
+    assert not desk.caught("runner-x", a["id"], right) and desk.paste(a["id"], right) == toolpage.OVER      # once
+    assert desk.asked("runner-t", a["id"]) == {"stop": False, "code": right} and desk.asked("runner-t", a["id"]) == {"stop": False}
+    desk.saw("runner-t", {"cli": "codex", "installed": True, "signed_in": True}, ZoneInfo)
+    assert "the-c0de" not in (tmp_path / "seen.json").read_text() and MARK not in (tmp_path / "seen.json").read_text()
+    # a sign-in by a short code is not one to stand in for, whatever its runner says
+    b = desk.press("runner-t", "grok", "signin")
+    desk.take("runner-t")
+    desk.said("runner-t", {"id": b["id"], "state": "yours", "url": "https://accounts.x.ai/oauth2/device", "code": "AB12-CD34", "address": True})
+    assert not b["address"] and desk.catching("runner-x") == []
+
+
 def test_a_press_nobody_answers_ends_by_itself(desk):
     a = desk.press("runner-t", "grok", "signin")
     desk.clock.t += toolpage.ASKED_FOR + 1
@@ -392,6 +579,41 @@ def test_he_signs_in_from_the_page(bench, fakes, capsys):
 
 
 @posix
+def test_he_signs_codex_in_from_the_page_by_bringing_the_address_his_browser_ends_at(bench, fakes, capsys):
+    client, console, api, remote, rung = bench
+    api.call("POST", "/api/tools/look", {"row": tools.look("codex")})
+    log = []
+    client.post("/tools/press", data={"runner": "runner-t", "cli": "codex", "what": "signin"})
+    d = api.call("POST", "/api/tools/wanted", {})
+    want, = d["asks"]
+    assert d["catch"] == []
+    t = threading.Thread(target=tools.one, args=(api, want, log.append), daemon=True)
+    t.start()
+    for _ in range(80):
+        part = client.get("/tools/part").text
+        if "paste it here" in part:
+            break
+        time.sleep(0.1)
+    url = console.DESK.asks[want["id"]]["url"]
+    assert "Open Codex's sign-in page</a>" in part and "starts with 127.0.0.1" in part and "this page finishes by itself" in part
+    assert api.call("POST", "/api/tools/wanted", {})["catch"] == []         # its own machine does not stand in for itself
+    assert api.call("POST", "/api/tools/caught", {"id": want["id"], "address": landed(url)}) == {"ok": False}
+    assert "problem=address" in client.post("/tools/code", data={"id": want["id"], "code": "http://127.0.0.1:1/auth/callback?code=x&state=y"}).headers["location"]
+    assert "not the address this sign-in ends at" in client.get("/tools?problem=address").text
+    client.post("/tools/code", data={"id": want["id"], "code": landed(url)})
+    assert "Giving the sign-in to Codex" in client.get("/tools/part").text
+    t.join(20)
+    part = client.get("/tools/part").text
+    assert "You are signed in as me@example.org" in part
+    assert [a for a, k in rung if a[0] == "Codex is signed in on t"]
+    said = "\n".join(log) + capsys.readouterr().out
+    assert "good-code" not in said and MARK not in said and "oauth" not in said
+    with console.S.pool.connection() as c:          # nor in the database
+        for t in [r["t"] for r in c.execute("select table_name as t from information_schema.tables where table_schema = 'sutradhar' and table_type = 'BASE TABLE'").fetchall()]:
+            assert not c.execute(f"select 1 as n from {t} x where x::text like '%%good-code%%' or x::text like '%%{MARK}%%' limit 1").fetchone(), t
+
+
+@posix
 def test_another_account_is_said_loudly(bench, fakes):
     client, console, api, _, rung = bench
     (fakes / "in").write_text("old@example.org")
@@ -447,7 +669,7 @@ def test_who_may_press_and_what(bench):
     assert press(what="shell") == 400 and press(cli="bash") == 400 and press(runner="runner-zz") == 400 and press(version="0.1.2") == 400
     assert client.post("/tools/press", data={"runner": "runner-t", "cli": "codex", "what": "update"}, headers={"origin": "https://evil.example"}).status_code == 403
     helper = Via(client, remote["helper"])
-    for path in ("wanted", "look", "ask", "said"):      # an agent is no runner
+    for path in ("wanted", "look", "ask", "said", "caught"):      # an agent is no runner
         with pytest.raises(ApiError):
             helper.call("POST", f"/api/tools/{path}", {})
     with pytest.raises(ApiError):

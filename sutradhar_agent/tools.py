@@ -11,18 +11,27 @@ the name of a tool and a version number, each checked here.
 The terms guardrails of docs/DESIGN.md hold: no login token and no file that holds one is read, copied, moved or sent.
 What passes through is what the tool itself prints for a person (the address to open, the short code to type there)
 and, for a tool that asks for one, the one-time code the maker's page gives him, which goes straight to the tool's
-input. None of it is logged, or written to disk, a ticket or the database.
+input (for Codex: inside the address his browser is sent to, which goes straight to Codex's own listener on this
+machine). None of it is logged, or written to disk, a ticket or the database.
 
 A sign-in that is started and left must not cost the one that works. Shown on 2026-12-17, with made-up sign-ins:
 `claude auth login` and `grok login` keep the old one until the new one is complete; `codex login --device-auth`
 deletes it as it starts. So Codex is asked through its app server, whose sign-in keeps the old one.
+
+Codex signs in through its page in a browser, its main way (the short code did not work for the owner on the day it
+shipped, 2026-12-18). That page sends the browser to a listener Codex opens on this machine's own address, so a browser
+on another machine arrives nowhere: the address it was sent to is brought here instead (he pastes it, or a runner on the
+browser's machine catches it), checked against the sign-in that waits, and asked of that listener. Only the first line
+of the listener's answer is read, because what follows names the new sign-in.
 """
 from __future__ import annotations
 
 import json
 import os
+import http.server
 import queue
 import re
+import socket
 import subprocess
 import tempfile
 import threading
@@ -335,6 +344,66 @@ def wait_for_code(text: str) -> str:
     return t if 4 <= len(t) <= 2000 and re.fullmatch(r"[\x21-\x7e]+", t) else ""
 
 
+LOOPBACK = ("127.0.0.1", "localhost")
+SENT_BACK = ("code", "state", "error", "error_description")     # what a sign-in page sends back; nothing else is passed on
+PATH = re.compile(r"/[A-Za-z0-9/_.-]{1,80}")
+
+
+def back_door(page: str) -> tuple[int, str, str] | None:
+    """For a sign-in page that ends at a listener the tool opens on its own machine: (the port of that listener, the
+    path the browser is sent to, the mark of this sign-in). None when the page names no such listener."""
+    try:
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(page or "").query)
+        to, mark = urllib.parse.urlsplit(q["redirect_uri"][0]), q["state"][0]
+        port = to.port or 0
+    except (ValueError, KeyError, IndexError):
+        return None
+    if to.scheme != "http" or to.hostname not in LOOPBACK or not 1024 <= port <= 65535 or not PATH.fullmatch(to.path) or not 16 <= len(mark) <= 200:
+        return None
+    return port, to.path, mark
+
+
+def callback_of(page: str, brought: str) -> tuple[int, str] | None:
+    """The address his browser was sent to after signing in, checked against the page of the sign-in that waits: (the
+    port of the tool's listener here, the request to make of it). None when it is not that sign-in's: another port,
+    path or machine, or the mark of another sign-in. Only the code and the mark are passed on, written out again."""
+    door, t = back_door(page), (brought or "").strip()
+    if not door or not 10 < len(t) <= 6000 or re.search(r"[\s\"'<>\\]", t):
+        return None
+    try:
+        got = urllib.parse.urlsplit(t if "://" in t else "http://" + t)
+        if got.scheme != "http" or got.hostname not in LOOPBACK or got.port != door[0] or got.path != door[1] or got.username or got.password:
+            return None
+        sent = urllib.parse.parse_qs(got.query)
+    except ValueError:
+        return None
+    mark = (sent.get("state") or [""])[0]
+    # the maker's page may add a word of its own after the mark; the tool decides on that
+    if not mark.startswith(door[2]) or len(mark) > len(door[2]) + 64 or not (sent.get("code") or sent.get("error")):
+        return None
+    return door[0], door[1] + "?" + urllib.parse.urlencode({k: sent[k][0] for k in SENT_BACK if sent.get(k)})
+
+
+def hand_back(port: int, request: str, wait: float = 45) -> int:
+    """Makes that request of the listener on this machine's own address and gives the number its answer starts with (0:
+    no answer). Only the first line of the answer is read: what follows can name the new sign-in, which is the tool's
+    to keep and not ours to see."""
+    line = b""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+            s.settimeout(wait)
+            s.sendall(f"GET {request} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode("ascii"))
+            while not line.endswith(b"\n") and len(line) < 40:
+                b = s.recv(1)
+                if not b:
+                    break
+                line += b
+    except (OSError, UnicodeError):
+        pass
+    m = re.match(rb"HTTP/1\.[01] (\d{3})\b", line)
+    return int(m.group(1)) if m else 0
+
+
 def sign_in_by_program(cli: str, argv: list[str], say, pasted, over) -> None:
     """A tool whose own sign-in command prints the address (and a short code to type there, or asks for the one the page
     gives). `say(url=..., code=..., paste=bool)` shows it to him; `pasted()` is the code he gave, or ""; `over()` is true
@@ -390,26 +459,49 @@ def sign_in_by_program(cli: str, argv: list[str], say, pasted, over) -> None:
                 pass
 
 
-def sign_in_codex(exe: str, say, over) -> None:
+def sign_in_codex(exe: str, say, pasted, over) -> None:
+    """Codex's sign-in through its page in a browser. The page sends the browser to Codex's listener on this machine: a
+    browser here ends it by itself; from anywhere else the address it was sent to is brought here (`pasted()`), once."""
     try:
         with CodexServer(exe) as s:
-            d = s.call("account/login/start", {"type": "chatgptDeviceCode"})
-            url, code = makers_page(str(d.get("verificationUrl") or "")), str(d.get("userCode") or "")
-            if not url or not re.fullmatch(r"[A-Z0-9-]{4,20}", code):
-                raise Ended("it gave an address or a code that could not be read, so it was stopped")
-            say(url=url, code=code, paste=False)
+            d = s.call("account/login/start", {"type": "chatgpt"})
+            url = makers_page(str(d.get("authUrl") or ""))
+            if not url or not back_door(url):
+                raise Ended("it gave an address that could not be read, so it was stopped")
+            say(url=url, code="", paste=True, address=True)
+
+            def leave() -> None:
+                try:
+                    s.call("account/login/cancel", {"loginId": d.get("loginId")}, 5)
+                except RuntimeError:
+                    pass
+            handed = 0.0
             while True:
                 if over():
-                    try:
-                        s.call("account/login/cancel", {"loginId": d.get("loginId")}, 5)
-                    except RuntimeError:
-                        pass
+                    leave()
                     raise Ended("")
+                brought = "" if handed else pasted()
+                if brought:
+                    there, handed = callback_of(url, brought), time.time()
+                    n = hand_back(*there) if there else 0
+                    if n == 302:
+                        # Codex has kept the sign-in and now sends the browser to its closing page, which ends its
+                        # listener. That page is asked for plainly, without the address the answer named
+                        hand_back(there[0], "/success", 10)
+                    elif n != 200:          # 200 is its own page that says why not, and it then says so here too
+                        leave()
+                        raise Ended("Codex did not take that address. Start the sign-in again and paste the address your browser ends at")
                 done = s.heard("account/login/completed", 1)
                 if done is not None:
                     if not done.get("success"):
-                        raise Ended(finished_words(str(done.get("error") or "")) or "it was not completed")
+                        why = str(done.get("error") or "")
+                        if handed and "exchange" in why.lower():
+                            raise Ended("OpenAI did not accept that address: it is from an earlier sign-in, or was used already. Start the sign-in again")
+                        raise Ended(finished_words(why) or "it was not completed")
                     return
+                if handed and time.time() - handed > 60:
+                    leave()
+                    raise Ended("Codex took the address but did not say that the sign-in is complete")
     except (OSError, RuntimeError) as e:
         raise Ended(str(e)[:300])
 
@@ -417,7 +509,7 @@ def sign_in_codex(exe: str, say, over) -> None:
 def sign_in(cli: str, say, pasted, over) -> None:
     exe = adapters.find(cli)
     if cli == "codex":
-        sign_in_codex(exe, say, over)
+        sign_in_codex(exe, say, pasted, over)
     else:
         sign_in_by_program(cli, [exe, "auth", "login", "--claudeai"] if cli == "claude" else [exe, "login", "--device-auth"],
                            say, pasted, over)
@@ -520,11 +612,75 @@ def one(api: Client, want: dict, log=print, prove=None) -> None:
         tell(state="failed", words=str(e)[:300])
 
 
+CAUGHT = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Sutradhar</title>"
+          "<body style='font:17px system-ui;margin:15vh auto;max-width:30em;padding:0 1em'><h1 style='font-size:1.3em'>%s</h1><p>%s</p>")
+
+
+class Catcher:
+    """While a sign-in on another machine waits for the address a browser is sent to: a listener on this machine's own
+    address at the port that address names, so that a browser on this machine arrives somewhere. What arrives is given
+    to the console, which gives it to the machine that signs in, as if he had pasted it. Nothing of it is logged or
+    kept, and it answers nothing but that one path."""
+
+    def __init__(self, api, want: dict):
+        rid, port, path = str(want["id"]), int(want["port"]), str(want["path"])
+        if not 1024 <= port <= 65535 or not PATH.fullmatch(path):
+            raise ValueError("not a listener to stand in for")
+        left = [20]             # a sign-in brings one address; a page that guesses at this port does not get to ask the console all day
+
+        class Asked(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a) -> None:      # the request line holds the code
+                pass
+
+            def do_GET(self) -> None:
+                took = False
+                if urllib.parse.urlsplit(self.path).path == path and len(self.path) <= 6000 and left[0] > 0:
+                    left[0] -= 1
+                    try:
+                        mine = Client(api.w.name) if isinstance(api, Client) else api
+                        took = bool(mine.call("POST", "/api/tools/caught", {"id": rid, "address": f"http://127.0.0.1:{port}{self.path}"}).get("ok"))
+                    except (ApiError, Offline):
+                        pass
+                body = (CAUGHT % (("Sutradhar has it", "Go back to the Tools page: it finishes the sign-in by itself. You can close this tab.") if took else
+                                  ("Sutradhar did not take that", "Go back to the Tools page and paste this page's address there, or start the sign-in again."))).encode()
+                self.send_response(200 if took else 404)
+                for k, v in (("Content-Type", "text/html; charset=utf-8"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
+                             ("Referrer-Policy", "no-referrer"), ("Connection", "close")):
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+
+        class Listener(http.server.ThreadingHTTPServer):
+            # Never beside the tool's own listener: where that stands, he pastes. On Windows the option that lets a
+            # closed port be taken again at once also lets a second listener in beside the first, so it is off there
+            allow_reuse_address = os.name == "posix"
+            daemon_threads = True
+
+        self.port, self.server = port, Listener(("127.0.0.1", port), Asked)
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.3}, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
 def run_forever(api: Client, name: str, log=print, stop: threading.Event | None = None, prove=None) -> None:
     """Asks the console every few seconds what the owner wants of this machine's tools: a look, a sign-in, an update.
     One at a time for each tool. Nothing here ever stops a runner."""
-    told, busy, looking = "", {}, []
+    told, busy, looking, catching = "", {}, [], {}
     stop = stop or threading.Event()
+
+    def catch(wants: list) -> None:
+        """Stands in, on this machine's own address, for the sign-ins of other machines that wait for a browser."""
+        wants = {str(w.get("id")): w for w in wants[:3] if isinstance(w, dict)}
+        for k in [k for k in catching if k not in wants]:
+            catching.pop(k).close()
+        for k, w in wants.items():
+            if k not in catching:
+                try:
+                    catching[k] = Catcher(api, w)
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass            # the port is taken, by the tool's own sign-in here perhaps: he pastes the address
 
     def guarded(want: dict) -> None:
         try:
@@ -556,7 +712,9 @@ def run_forever(api: Client, name: str, log=print, stop: threading.Event | None 
             if str(e) != told:
                 told = str(e)
                 log(f"tools: the console could not be asked ({e}); will keep asking")
+            catch([])
             continue
+        catch(d.get("catch") if isinstance(d.get("catch"), list) else [])
         clis = [c for c in d.get("look") or [] if c in CLIS]
         if clis and not any(t.is_alive() for t in looking):
             looking = [threading.Thread(target=looked, args=(clis,), daemon=True)]
@@ -567,3 +725,4 @@ def run_forever(api: Client, name: str, log=print, stop: threading.Event | None 
                 continue
             busy[cli] = threading.Thread(target=guarded, args=(want,), daemon=True)
             busy[cli].start()
+    catch([])

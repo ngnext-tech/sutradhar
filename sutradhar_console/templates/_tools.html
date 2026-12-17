@@ -26,7 +26,11 @@
   {% if a %}<div class="task" role="status">
     {% if a.stop and a.live %}<p>Stopping…</p>
     {% elif a.state in ("asked", "starting") %}<p>{% if a.what == "signin" %}Asking {{ r.name }} for its sign-in page…{% else %}Starting…{% endif %}</p>
-    {% elif a.state == "yours" and a.pasted %}<p>Checking the code with {{ r.name }}…</p>
+    {% elif a.state == "yours" and a.pasted %}<p>{{ "Giving the sign-in to " ~ r.name if a.address else "Checking the code with " ~ r.name }}…</p>
+    {% elif a.state == "yours" and a.address %}
+    <ol><li><a class="btn" href="{{ a.url }}" target="_blank" rel="noopener noreferrer">Open {{ r.name }}'s sign-in page</a></li>
+    <li><form method="post" action="/tools/code" class="paste"><input type="hidden" name="id" value="{{ a.id }}"><label for="code-{{ a.id }}">After you sign in, your browser shows an address that starts with 127.0.0.1, and may say it can't be reached. Paste that address here</label><span><input id="code-{{ a.id }}" name="code" type="text" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="url"><button type="submit">Finish</button></span></form></li></ol>
+    <p class="hint">In a browser on a machine that runs Sutradhar, this page finishes by itself.</p>
     {% elif a.state == "yours" and a.paste %}
     <ol><li><a class="btn" href="{{ a.url }}" target="_blank" rel="noopener noreferrer">Open {{ r.name }}'s sign-in page</a></li>
     <li><form method="post" action="/tools/code" class="paste"><input type="hidden" name="id" value="{{ a.id }}"><label for="code-{{ a.id }}">Paste the code it gives you</label><span><input id="code-{{ a.id }}" name="code" type="text" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button type="submit">Finish</button></span></form></li></ol>

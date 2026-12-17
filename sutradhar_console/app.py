@@ -7211,8 +7211,7 @@ def tool_of_his(runner: str, cli: str) -> dict:
     return row
 
 
-PASTE_PROBLEMS = {"over": "That sign-in is over. Start it again for a new code.",
-                  "code": "That does not look like the code from the page. Copy it whole and paste it again."}
+PASTE_PROBLEMS = toolpage.PASTE_PROBLEMS
 
 
 @app.post("/tools/look")
@@ -7254,7 +7253,7 @@ def tools_stop(request: Request, id: str = Form(...), _: str = Depends(owner)): 
 def api_tools_wanted(ctx=Depends(signed)):
     """What the owner wants of this runner's tools now: which to look at, and his presses, each handed out once."""
     who = runner_only(ctx[0])
-    return {"look": DESK.look_due(who, settings.get("tools_look_hours")), "asks": DESK.take(who)}
+    return {"look": DESK.look_due(who, settings.get("tools_look_hours")), "asks": DESK.take(who), "catch": DESK.catching(who)}
 
 
 @app.post("/api/tools/look")
@@ -7271,6 +7270,14 @@ def api_tools_look(ctx=Depends(signed)):
 def api_tools_ask(ctx=Depends(signed)):
     """A runner at a press asks whether he stopped it, and for the code he pasted: given once, never kept."""
     return DESK.asked(runner_only(ctx[0]), (ctx[1] or {}).get("id"))
+
+
+@app.post("/api/tools/caught")
+def api_tools_caught(ctx=Depends(signed)):
+    """A runner on another machine caught the address a browser was sent to at the end of a sign-in (toolpage.Desk.caught):
+    given to the signing machine as if he had pasted it, never kept."""
+    d = ctx[1] or {}
+    return {"ok": DESK.caught(runner_only(ctx[0]), d.get("id"), d.get("address"))}
 
 
 @app.post("/api/tools/said")
