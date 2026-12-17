@@ -1005,6 +1005,7 @@ def waiting(request: Request, _: str = Depends(owner)):
         answered = c.execute(APPROVAL_ROWS + "where a.state in ('approved', 'used', 'refused') "
                              "and a.decided_at >= now() - interval '1 day' order by a.decided_at desc limit 30").fetchall()
         passed_n = c.execute("select count(*) as n from looks where passed and at >= now() - interval '1 day'").fetchone()["n"]
+        not_shipped = stopped_by_review(c)
         # a sentence read from his words on a request he has answered: it waits for his yes or no where he is
         offers = [r for r in spoken_rules(c, ("offered",)) if r["approval"] and r["approval"] not in {a["id"] for a in approvals}]
     later = sorted((r for r in rows_left if r["later"]), key=lambda r: (r["later"], r["num"]))
@@ -1031,7 +1032,7 @@ def waiting(request: Request, _: str = Depends(owner)):
     # list under a row of marks, one for each area, of which two fitted on a phone.
     week = [r for r in listed if r["priority"] == "urgent" or r["due_soon"] or r["due_late"]]
     # ... then what an agent gave fixed answers for: one tap each (1.0.1)
-    ready = [r for r in listed if is_ready(r["choices"]) and r not in week]         # the agents' work, waiting only for his tap
+    ready = [r for r in listed if is_ready(r["choices"]) and r["id"] not in not_shipped and r not in week]         # the agents' work, waiting only for his tap
     tap = [r for r in listed if r["choices"] and r not in week and r not in ready]
     rest: dict[str, list] = {}
     for r in listed:
@@ -2406,6 +2407,14 @@ def is_ready(choices) -> bool:
     return bool(got) and bool(READY.match(got[0]))
 
 
+def stopped_by_review(c: psycopg.Connection) -> set[str]:
+    """Tickets on his list whose last review said fix first, and which he has not accepted so: whatever answers an agent
+    wrote for one, it is not work that only needs a tap to begin (1.2.0)."""
+    last = c.execute("select distinct on (r.ticket_id) r.ticket_id, r.verdict, r.head from code_reviews r join tickets t on t.id = r.ticket_id "
+                     "where t.status = 'waiting-owner' and r.state = 'done' order by r.ticket_id, coalesce(r.done_at, r.created_at) desc").fetchall()
+    return {r["ticket_id"] for r in last if r["verdict"] == "fix first" and not accepted_by_him(c, r["ticket_id"], r["head"])}
+
+
 @app.get("/work", response_class=HTMLResponse)
 def work(request: Request, _: str = Depends(owner)):
     """What his agents hold, by area, with what is stuck first (0.9.99). A ticket is stuck when nothing has moved on
@@ -2429,7 +2438,8 @@ def work(request: Request, _: str = Depends(owner)):
         list_marks(c, rows)
         # what is his agents' to do and needs only his tap to begin stands here too, as on his own list (1.1.9)
         day = dt.datetime.now(routines.zone()).date()
-        ready = [waiting_row(dict(r), day) for r in c.execute(WAITING_ROWS).fetchall() if is_ready(r["choices"])]
+        not_shipped = stopped_by_review(c)
+        ready = [waiting_row(dict(r), day) for r in c.execute(WAITING_ROWS).fetchall() if is_ready(r["choices"]) and r["id"] not in not_shipped]
         ready = [r for r in ready if not r["later"]]
         list_marks(c, ready)
         for r in ready:

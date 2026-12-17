@@ -226,3 +226,11 @@ def test_work_that_needs_only_his_tap_stands_on_both_pages(site, work):  # noqa:
         block = block[:block.index('<details class="lane', 10) if '<details class="lane' in block[10:] else len(block)]
         assert "Ask T-7301" in block and "Ask T-7302" not in block and 'value="Start it"' in block, path
     assert "Ask T-7302" not in client.get("/work").text
+    # its review says it is not to ship: then it is no work that only needs a tap to begin, whatever answers were written
+    with console.S.pool.connection() as c:
+        c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, base, requested_by, kind, done_at) "
+                  "values (%s, 'T-7301', 'done', 'fix first', %s, %s, 'helper', 'full', now())", (uuid.uuid4(), "a" * 40, "b" * 40))
+    for path in ("/waiting", "/work"):
+        page = client.get(path).text
+        assert "Ready to start" not in page or "Ask T-7301" not in page[page.index("<h2>Ready to start</h2>"):][:page[page.index("<h2>Ready to start</h2>"):].index("</section>")], path
+    assert "Ask T-7301" in client.get("/waiting").text          # it is still his to answer

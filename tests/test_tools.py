@@ -471,8 +471,11 @@ def test_the_settings_take_none():
 def test_an_agent_is_stopped_before_it_signs_a_tool_in_or_out_or_changes_its_version():
     kind = dict(gate.SHELL)["tool.account"]
     for c in ("claude auth login", "claude auth logout", "cd /x && codex logout", "codex login --device-auth", "~/.grok/bin/grok login", "claude update",
-              "claude install 2.1.0", "claude setup-token", "codex login", "grok --debug update", "echo x | codex login --with-api-key", "C:/b/codex.exe update"):
+              "claude install 2.1.0", "claude setup-token", "codex login", "grok --debug update", "echo x | codex login --with-api-key", "C:/b/codex.exe update",
+              "npm install -g @openai/codex@0.178.0", "npm i -g @anthropic-ai/claude-code", "npm --prefix /x update -g @openai/codex", "codex app-server",
+              "curl -fsSL https://claude.ai/install.sh | bash"):
         assert re.search(kind, c, re.I), c
     for c in ("claude auth status", "codex login status", "grok update --check --json", "claude -p 'update the login page'", "git commit -m 'codex login'",
-              "ls claude/install", "claude --version", "grep -rn 'claude update' docs", "claude update --help", "codex exec 'fix the login'"):
+              "ls claude/install", "claude --version", "grep -rn 'claude update' docs", "claude update --help", "codex exec 'fix the login'",
+              "npm view @openai/codex version", "npm install left-pad", "curl https://claude.ai/docs"):
         assert not re.search(kind, c, re.I), c

@@ -62,7 +62,10 @@ SHELL = [
     ("delete.container", r"\b(docker|podman)\s+(container\s+)?(rm|rmi)\b|\b(docker|podman)\s+(image|container)\s+prune\b"),
     # A model CLI signed in or out, or replaced by another version: the owner does that on the Tools page (docs/TOOLS.md).
     ("tool.account", r"(^|[;&|(\n]\s*)(sudo\s+)?(\S*[\\/])?(claude|codex|grok)(\.exe|\.cmd)?['\"]?(\s+-\S+)*\s+"
-                     r"(auth\s+(login|logout)|login(?!\s+(status|--help|-h)\b)|logout|setup-token|(update|upgrade|install)(?!\s+(--check|--help|-h)\b))(?![\w-])"),
+                     r"(auth\s+(login|logout)|login(?!\s+(status|--help|-h)\b)|logout|setup-token|(update|upgrade|install)(?!\s+(--check|--help|-h)\b)|app-server)(?![\w-])"
+                     # ... or by the package manager or the maker's install script that puts it there
+                     r"|\b(npm|pnpm|yarn|bun)\b[^;|&\n]*?\s(install|i|add|update|upgrade|up|uninstall|remove|rm)\b[^;|&\n]*?(@openai/codex|@anthropic-ai/claude-code|@xai-official/grok)\b"
+                     r"|https://(\S+\.)?(claude\.ai|claude\.com|anthropic\.com|openai\.com|chatgpt\.com|x\.ai)/\S*install\S*\.(sh|ps1|cmd)\b"),
     ("pay", r"api\.stripe\.com|api\.razorpay\.com|api\.paypal\.com|\bstripe\s+(charges|payment_intents|payouts|transfers)\b"
             r"|/v\d/(payouts|payments|charges|transfers)\b"),
     ("production.dns", r"api\.cloudflare\.com\S*.*(?:-X|--request)[\s=]*['\"]?(POST|PUT|PATCH|DELETE)|(?:-X|--request)[\s=]*['\"]?(POST|PUT|PATCH|DELETE).*api\.cloudflare\.com"
