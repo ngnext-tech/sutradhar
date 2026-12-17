@@ -22,6 +22,8 @@ When a message of the owner's in a thread is handled, the runner asks the consol
 
 A session that fails to continue (an error that is not a usage limit) is forgotten, so the next turn starts from the notes rather than failing again.
 
+A turn that was ended from outside is not such a failure: the owner stopped it, or (since 1.1.4) the time limit for one job did (`job_timeout_seconds`, `docs/SETTINGS.md`). Its session is whole up to where it was cut, so the thread keeps it and the next message carries on in it. That next turn is told that the last one was cut off, that what it did stands, and to look at what is done before doing it again. If the session cannot be continued after all (the rules changed, another tool), the new one is told where the record of the cut turn is, when it is a `claude` session on that machine. Until 1.1.4 a turn the time limit ended was forgotten: the next message started from notes written before the work, and could do all of it again. A `grok` run that is cut names no session: a first turn of it leaves only the notes.
+
 The thread records the tool of every turn, even one that leaves no session to continue (`codex`, `grok`), so a later turn never resumes an older session of another tool past the turns that came after it. It records a fingerprint of the profile and rules a session started with (migration `0014_thread_rules.sql`): when the owner changes them, the next turn starts from the notes under the new ones.
 
 Only a notes block that ends the answer is taken as the notes. A block earlier in the answer, an example or a quotation, is part of the answer and is shown.

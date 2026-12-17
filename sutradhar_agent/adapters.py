@@ -90,11 +90,51 @@ STOPPED: set = set()        # job ids whose process the owner stopped
 _RUNNING_LOCK = threading.Lock()
 
 
+def _below(pid: int) -> list[int]:
+    """Every process under `pid`, whatever group or session it put itself in."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    children: dict[int, list[int]] = {}
+    for line in out.splitlines():
+        a = line.split()
+        if len(a) == 2 and a[0].isdigit() and a[1].isdigit():
+            children.setdefault(int(a[1]), []).append(int(a[0]))
+    found, todo = [], [pid]
+    while todo:
+        for c in children.get(todo.pop(), []):
+            if c not in found and c != pid:
+                found.append(c)
+                todo.append(c)
+    return found
+
+
+def _signal(pids, sig) -> None:
+    for x in pids:
+        try:
+            os.kill(x, sig)
+        except OSError:
+            pass
+
+
 def _kill_tree(p: subprocess.Popen) -> None:
-    """The process and everything it started: a CLI's own children (a test run, a build) must not outlive it."""
+    """The process and everything it started: a CLI's own children (a test run, a build) must not outlive it. claude
+    starts each command in a session of its own, which a signal to the group does not reach: until 1.1.4 the command
+    that was running when a run was stopped went on to its end. So the tree is held still, read, and ended whole.
+    What a command deliberately set loose (its parent has ended) is no longer under it and goes on."""
     try:
         if os.name == "posix":
+            held: list[int] = []
+            _signal([p.pid], signal.SIGSTOP)            # nothing new is started while the tree is read
+            for _ in range(5):
+                new = [x for x in _below(p.pid) if x not in held]
+                if not new:
+                    break
+                _signal(new, signal.SIGSTOP)
+                held += new
             os.killpg(p.pid, signal.SIGKILL)
+            _signal(held, signal.SIGKILL)
         else:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
     except (OSError, ProcessLookupError):

@@ -1476,3 +1476,22 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Expected: a yes is for the card the owner saw; the server refuses one that names an older version.
 - Happened: the page in the thread draws a card again when it changes, with the new version in its form and a new step ticked. A press a second later carried the new version, so the refusal never ran. The test posted an old version by hand and passed; the review found it.
 - Rule: a rule about what a person saw is kept by the page that shows it. Test it through that page, with the change arriving while it is open.
+
+## 2026-12-17: the limit taken off one machine
+
+- Expected: the owner asked for no time limit on jobs, and long work runs to its end.
+- Happened: the limit was taken off for the runner whose job had just been cut, and the change was reported as done. The other runner kept the default and went on cutting long jobs, one of them at its final step. The gap was seen and written in a state file, and he was not told; he found it when another long job was cut.
+- Wrong mental model: that a setting belongs to the machine on which the fault was seen. He asked for a behaviour of the tool, not of one runner.
+- Rule: when the owner asks for a behaviour, apply it wherever it holds, or say in the same answer where it was not applied. A gap found later goes to him at once, not only into a file.
+
+## 2026-12-17: a run ended from outside was treated as a broken one
+
+- Expected: after a job is cut, the next message goes on with the work.
+- Happened: any run that did not end well made the thread forget its session, so that a broken session is not tried for ever. A run the time limit ended is not broken, and the next message would have started from notes older than the work. The same had been found and put right for the owner's own Stop, and only for that.
+- Rule: when a fault is put right for one way of ending, list the other ways a thing can end and say for each what should happen.
+
+## 2026-12-17: Stop ended the agent and not its command
+
+- Expected: Stop ends a job and everything it started; the code said so and a test passed.
+- Happened: a real agent was cut while a command ran, and the command finished five seconds later. The CLI starts each command in a process session of its own, which a signal to the group does not reach. The test's stand-in for the CLI did not do that.
+- Rule: a stand-in for another program must do what that program does in the matter being tested. For a brake, look at what is still moving after it was pulled.

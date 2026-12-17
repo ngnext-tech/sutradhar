@@ -3796,12 +3796,20 @@ MOVED = {"notes": "from the thread's notes", "fresh": ""}
 
 @app.get("/api/threads/state")
 def api_thread_state(thread: str, ctx=Depends(signed)):
-    """What a runner needs to carry a thread on: its notes and the model session it last ran in."""
+    """What a runner needs to carry a thread on: its notes, the model session it last ran in, and `cut` when its last
+    turn was ended by the time limit or by the owner, so that the next one is told (1.1.4)."""
     if not THREAD_NAME.fullmatch(thread):
         raise HTTPException(400, "not a thread name")
     with S.pool.connection() as c:
         r = c.execute(f"select {', '.join(THREAD_KEEPS)} from threads where name = %s", (thread,)).fetchone() or {}
-    return {k: (v.isoformat() if isinstance(v, dt.datetime) else v) for k, v in r.items()}
+        last = c.execute("select result from jobs where payload->>'thread' = %s and finished_at is not null "
+                         "and state in ('done', 'failed') order by finished_at desc limit 1", (thread,)).fetchone()
+    out = {k: (v.isoformat() if isinstance(v, dt.datetime) else v) for k, v in r.items()}
+    was = (last or {}).get("result") or {}
+    why = str(was.get("error") or "")
+    if "stopped by the owner" in why or re.search(r"stopped after \d+ seconds", why):
+        out["cut"] = {"why": why[-200:], **{k: str(was.get(k) or "") for k in ("session", "cwd", "cli")}}
+    return out
 
 
 @app.post("/api/threads/state")

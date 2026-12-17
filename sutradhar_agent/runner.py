@@ -505,6 +505,38 @@ def keep_thread(api: Client, thread: str, what: dict) -> None:
         log(f"the notes and session of {thread} were not recorded: {e}")
 
 
+CUT = re.compile(r"stopped after (\d+) seconds")
+
+
+def cut_by_limit(res) -> str:
+    """How long a run had when the runner's own time limit for one job ended it ("30 minutes"); "" when it ended any
+    other way. The run did nothing wrong, and its session is whole up to where it was cut."""
+    m = CUT.search(res.error or "") if res.exit_code == -9 else None
+    if not m:
+        return ""
+    n = int(m.group(1))
+    n, unit = (n // 3600, "hour") if n and n % 3600 == 0 else (n // 60, "minute") if n and n % 60 == 0 else (n, "second")
+    return f"{n} {unit}" + ("" if n == 1 else "s")
+
+
+def cut_part(cut, continued: bool) -> str:
+    """What the turn after a cut-off one is told: that the last turn did not end by itself, and that what it did
+    stands. A new session does not remember that turn: it is told where the record of it is, when it is on this machine."""
+    if not isinstance(cut, dict) or not cut.get("why"):
+        return ""
+    by = ("the owner stopped it" if "stopped by the owner" in str(cut["why"])
+          else "the time limit for one job on its machine ended it")
+    out = (f"## Your last turn here was cut off\n\nYour last turn in this thread did not end by itself: {by}. What it did "
+           "up to then stands: files it wrote, results it saved, steps already carried out. Do what the owner asks now; "
+           "where that is the same work, first look at what is already done and do not do it twice.")
+    sid, cwd = str(cut.get("session") or ""), str(cut.get("cwd") or "")
+    if continued or not sid or not cwd or cut.get("cli") != "claude":
+        return out
+    record = adapters.claude_transcript(cwd, sid)
+    return out + (f" You are in a new session and do not remember that turn; its record is `{record}`: read the end of it "
+                  "before you start." if record.is_file() else "")
+
+
 def rules_mark(pr) -> str:
     """A short fingerprint of what the agent is told at the start of a session: who it is and its standing
     rules. A session started under other rules is not continued, so a changed rule reaches the next turn."""
@@ -1504,11 +1536,11 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     # one ask split out of a message of his.
     to = "owner" if job.get("kind") == "routine" or p.get("for_owner") else job["created_by"]
 
-    def fail(reason: str) -> None:
+    def fail(reason: str, said: str = "") -> None:
         log(f"job {jid[:8]} failed: {reason}")
         if thread:      # the script that hit the problem reports it, under its own name
             try:
-                api.message(to, thread, f"{agent or 'the job'} did not finish: {reason}",
+                api.message(to, thread, f"{agent or 'the job'} did not finish: {said or reason}",
                             job.get("ticket_id") or "")
             except (ApiError, Offline):
                 pass
@@ -1771,6 +1803,9 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
         prompt = again(ask, p, pr, job, subjects_part(api, job))
         log(f"job {jid[:8]} continues the {pr.cli} session {str(st['session'])[:8]} of {thread}")
+    cut = cut_part(st.get("cut"), go_on)
+    if cut:
+        prompt = f"{prompt}\n\n{cut}"
     # What the run is doing now, read from its own session file, goes with each heartbeat (claude: the session's file
     # is known before it starts; codex and grok name theirs only when they end, so they show no step).
     # Only on a machine whose owner said its session transcripts may go to the server (copy_transcripts all): the step
@@ -1823,13 +1858,21 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                                          if held.get("carried") else
                                          f"held for {held['minutes']} minutes: the {pr.cli} limit was reached ({lim.get('how')})"))
                 return
-        stopped = res.exit_code == -15 and "stopped by the owner" in (res.error or "")
+        limit = cut_by_limit(res)
+        stopped = bool(limit) or (res.exit_code == -15 and "stopped by the owner" in (res.error or ""))
         if go_on and not stopped:   # a session that cannot be continued is not tried again: the next turn starts from the notes
             keep_thread(api, thread, {"forget": True})
         if stopped and in_thread and res.session_id:
-            # A turn he stopped is whole up to where it stopped: the session it ran in (a new one too) is the thread's
-            # now, and his next message carries on in it. A tool that named no session leaves the next turn to the notes.
+            # A turn he stopped, or the time limit ended (1.1.4), is whole up to where it stopped: the session it ran in
+            # (a new one too) is the thread's now, and his next message carries on in it. A tool that named no session
+            # leaves the next turn to the notes.
             keep_thread(api, thread, {"session": res.session_id, "cli": pr.cli, "cwd": cwd, "rules": rules_mark(pr)})
+        if limit:
+            kept = in_thread and (go_on or bool(res.session_id))
+            return fail(res.error, f"it was stopped after {limit}, the time limit for one job on "
+                                   f"{name.removeprefix('runner-')}. What it did up to then stands"
+                                   + (", and the next message here carries on from there" if kept else "")
+                                   + ". The limit is in Settings, under \"When something hangs\".")
         return fail(res.error or res.text or f"{pr.cli} exited with {res.exit_code} and said nothing")
     said = res.text
     if in_thread:

@@ -7789,6 +7789,80 @@ def test_a_stopped_turn_of_a_thread_leaves_the_thread_in_its_session(site, monke
 
 
 
+def test_a_turn_cut_by_the_time_limit_leaves_the_thread_in_its_session(site, monkeypatch, tmp_path):
+    """Found in use (1.1.3): a turn of 30 minutes was ended by the runner's time limit at its last step, the thread forgot
+    the session, and a "go" would have started from notes written before the work. Now it is kept as a stopped turn is,
+    the next turn is told that the last was cut off, and the thread says so in plain words. A run that failed by itself
+    is forgotten as before."""
+    from sutradhar_agent import adapters, runner
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    monkeypatch.setattr(runner, "split_message", lambda *a: False)
+    r = client.post("/talk/helper/new")
+    t = r.headers["location"].rsplit("=", 1)[1]
+    thread = f"agent/helper/{t}"
+    api = Via(client, remote["runner-t"])
+    given, prompts, ends = [], [], []
+    monkeypatch.setattr(runner, "session_here", lambda cwd, sid, cli="claude": sid in given)
+    notes = "Answer.\n<thread-notes>\nGoal: the count.\n</thread-notes>"
+    ENDS = {"limit": lambda sid: adapters.Result(False, "", -9, sid, error="stopped after 1800 seconds"),
+            "broke": lambda sid: adapters.Result(False, "", 1, sid, error="No conversation found"),
+            "killed": lambda sid: adapters.Result(False, "", -9, sid, error="out of memory"),
+            "well": lambda sid: adapters.Result(True, notes, 0, sid)}
+
+    def a_run(pr, prompt, cwd, env, timeout):
+        sid = env.get("NG_NEXT_SUTRADHAR_RESUME") or env.get("NG_NEXT_SUTRADHAR_SESSION_ID")
+        given.append(sid)
+        prompts.append(prompt)
+        return ENDS[ends.pop(0)](sid)
+    monkeypatch.setitem(adapters.ADAPTERS, "claude", a_run)
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+
+    def turn(text, end):
+        ends.append(end)
+        assert client.post(f"/talk/helper?t={t}", data={"text": text}).status_code == 303
+        job = api.call("POST", "/api/jobs/claim")["job"]
+        runner.handle(job, api, "runner-t", 1800)
+        said = client.get(f"/talk/helper/messages?t={t}").json()["messages"][-1]["body"]
+        return signed(client, remote["runner-t"], "GET", f"/api/threads/state?thread={thread}").json(), said
+
+    st, _said = turn("Ask the sixteen questions.", "well")
+    first = given[-1]
+    assert "cut" not in st and "cut off" not in prompts[-1]
+    st, said = turn("Now write the report.", "limit")                # a later turn, cut
+    assert st["session"] == first and "stopped after 1800 seconds" in st["cut"]["why"], st
+    assert "stopped after 30 minutes" in said and "carries on from there" in said and "1800" not in said, said
+    st, said = turn("go", "well")                                    # his next message is in that session, and is told
+    assert given[-1] == first and "time limit for one job on its machine ended it" in prompts[-1], prompts[-1]
+    assert "new session" not in prompts[-1] and "cut" not in st, st
+    turn("And the summary.", "well")
+    assert "cut off" not in prompts[-1]                              # said once, not for ever
+    for end in ("killed", "broke"):                                  # ended some other way: forgotten, as before
+        st, said = turn("Once more.", end)
+        assert st["session"] == "" and "cut" not in st and "time limit" not in said, (end, st, said)
+    # the first turn of a session, cut: the session it started is the thread's
+    st, _said = turn("Start again.", "limit")
+    assert given[-1] != first and st["session"] == given[-1], (given, st)
+
+    # when that session cannot be continued (the rules changed), the new one is told where the record of it is
+    record = tmp_path / "record.jsonl"
+    record.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(adapters, "claude_transcript", lambda cwd, sid: record)
+    monkeypatch.setattr(runner, "rules_mark", lambda pr: "other rules")
+    cut_session = given[-1]
+    turn("go", "well")
+    assert given[-1] != cut_session and str(record) in prompts[-1] and "do not remember that turn" in prompts[-1]
+
+
+def test_how_long_a_cut_run_had_is_said_in_plain_words():
+    from sutradhar_agent import adapters, runner
+    said = lambda code, err: runner.cut_by_limit(adapters.Result(False, "", code, error=err))
+    assert [said(-9, f"noise\nstopped after {n} seconds") for n in (1800, 60, 3600, 7200, 90)] \
+        == ["30 minutes", "1 minute", "1 hour", "2 hours", "90 seconds"]
+    assert said(-15, "stopped by the owner") == said(1, "stopped after 1800 seconds") == said(-9, "") == ""
+
+
 def _claude_limit_record(window_key: str) -> str:
     """The recorded claude limit, with the window it rejected changed to `window_key`."""
     import json as _j

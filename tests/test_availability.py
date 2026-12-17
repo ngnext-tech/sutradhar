@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Whether a tool can run now is found by code: a runner's test call, read from the tool's own report."""
+import os
 import threading
 
 import pytest
@@ -283,3 +284,39 @@ def test_the_catalog_report_is_made_once_per_interval_and_a_change_once(tmp_path
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_JOB", "job-2")
     modelwatch.main(["--if-due"])
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups; on Windows taskkill /T ends the tree")
+def test_a_stopped_run_takes_the_command_it_was_running_with_it(tmp_path):
+    """Found with a real agent (1.1.4): claude starts each command in a session of its own, so ending the run's group left
+    the command running to its end. Its time limit and his Stop end both."""
+    import sys
+    import threading
+    import time
+    from sutradhar_agent import adapters
+    cmd = "for i in $(seq 40); do echo x >> {f}; sleep 0.1; done"
+    cli = ("import subprocess, sys, time; subprocess.Popen(['sh', '-c', sys.argv[1]], start_new_session=True); "
+           "time.sleep(30)")
+    env = dict(os.environ)
+    size = lambda f: len(f.read_text().split()) if f.is_file() else 0
+
+    late = tmp_path / "late"
+    code, _, err = adapters.run_process([sys.executable, "-c", cli, cmd.format(f=late)], "", str(tmp_path), env, 1)
+    n = size(late)
+    time.sleep(0.6)
+    assert code == -9 and "stopped after 1 seconds" in err and 0 < size(late) == n < 40, (n, size(late))
+
+    his = tmp_path / "his"
+    got = []
+    t = threading.Thread(target=lambda: got.append(adapters.run_process(
+        [sys.executable, "-c", cli, cmd.format(f=his)], "", str(tmp_path), {**env, "NG_NEXT_SUTRADHAR_JOB": "job-tree"}, 60)))
+    t.start()
+    for _ in range(50):
+        if size(his):
+            break
+        time.sleep(0.1)
+    assert adapters.stop_job("job-tree")
+    t.join(10)
+    n = size(his)
+    time.sleep(0.6)
+    assert got and got[0][0] == -15 and 0 < size(his) == n < 40, (got, n, size(his))
