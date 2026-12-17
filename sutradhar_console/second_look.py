@@ -40,7 +40,7 @@ from sutradhar_agent import gate, settings
 
 FIRST, SECOND = "claude-sonnet-5-5", "claude-haiku-5-5"
 ONE_IS_ENOUGH = ("delete.files", "delete.temp", "delete.container", "delete.git")
-NEVER_LOOKED_AT = ("trust.folder",)
+NEVER_LOOKED_AT = ("trust.folder", "protect.keys")
 MOST = 24_000           # characters of a command the model is given; a longer one is not read in part, he is asked
 LIMIT = 11.0            # seconds; the hook waits 15 for the console's answer
 AT_ONCE = 6             # looks under way at the same time; one more is not waited for, he is asked

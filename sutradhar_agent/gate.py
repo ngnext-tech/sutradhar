@@ -189,6 +189,7 @@ DRAFT_ONLY = re.compile(r"^(?!.*(?:^|_)(?:send|delete|trash|remove|discard)(?:_|
 TEMP = re.compile(r"(^|[\s\"'=])(/tmp/|/var/tmp/|\$TMPDIR|\$env:TEMP|%TEMP%|\S*[\\/]AppData[\\/]Local[\\/]Temp[\\/]|\S*scratchpad[\\/])", re.I)
 PATHISH = re.compile(r"(?:^|\s)(?:\"([^\"]+)\"|'([^']+)'|([^\s\"';&|<>()]*[\\/][^\s\"';&|<>()]*))")
 SHELL_TOOLS = ("bash", "powershell", "shell", "exec", "run_command", "local_shell")
+READ_TOOLS = ("read", "grep", "glob", "read_file", "view", "cat", "notebookread", "search", "grep_search", "list_dir", "ls")
 EDIT_TOOLS = ("write", "edit", "multiedit", "notebookedit", "search_replace", "hashline_edit", "strreplace")   # the last three: grok
 # What only the owner changes: rule files, agent profiles, routines, settings, keys, and
 # this check itself. Matched on any path, whatever the machine.
@@ -207,6 +208,13 @@ PROTECTED = re.compile(
     r"|(\$\{?(env:)?|%)NG_NEXT_SUTRADHAR_(DATA|WORKING_COPY)(:?-[^}]*)?(\}|%)?[\"']?"
     r"([\\/]+(\.[\\/]+)*|[\"']?\s*,?\s+(-ChildPath\s+)?[\"']?|[\"']\s*,?\s*[\"']|\)?\s*\+\s*[\"'][\\/]*)(working-copy[\\/]+)?"
     r"(rules|agents|routines|tickets|settings-backups|settings\.json|models\.json)(?![\w.-])", re.I)
+# The files that hold the owner's key and the console's: what they sign counts as his word (1.1.7), so reading one is
+# asked about too, by any tool. An agent's own key file, named, is its own. (`\2`: the folder without a file in it: it
+# is copied or listed whole.)
+KEYS = re.compile(r"writers[\\/]+(owner|console)\.json|[\\/]\.config[\\/]+sutradhar[\\/]+writers\b(?![\\/]+(?!owner\b|console\b)[a-z0-9][a-z0-9-]*\.json)"
+                  r"|\bload_(kept_)?writer\s*\(\s*['\"](owner|console)\b|NG_NEXT_SUTRADHAR_KEYS\}?[\\/]", re.I)
+
+
 def data_protected() -> re.Pattern | None:
     """The same files under the data folder this installation names (NG_NEXT_SUTRADHAR_DATA), whatever it is called:
     PROTECTED above knows the folder by its usual name only, and an installation may keep it anywhere."""
@@ -1624,6 +1632,10 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
     cmd = tool_input.get("command") if isinstance(tool_input, dict) else None
     if isinstance(cmd, list):
         cmd = " ".join(str(c) for c in cmd)
+    looked = "\n".join(str(v) for v in tool_input.values() if isinstance(v, str)) if isinstance(tool_input, dict) else ""
+    if KEYS.search(cmd if isinstance(cmd, str) and cmd else looked if name in READ_TOOLS else ""):
+        return ("protect.keys", f"{tool}: {' '.join((cmd if isinstance(cmd, str) and cmd else looked).split())}"[:200],
+                {"tool": tool, "command": cmd} if isinstance(cmd, str) and cmd else {"tool": tool, "input": tool_input})
     if name == "apply_patch" and isinstance(cmd, str):
         # The codex CLI's file edits: the patch names each file it adds, changes or deletes.
         files = re.findall(r"^\*\*\* (Add|Update|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", cmd, re.M)

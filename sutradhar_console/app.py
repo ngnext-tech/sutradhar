@@ -552,7 +552,7 @@ templates.env.filters["machine_words"] = about.machine_words
 PLAIN_ACTIONS = {
     "delete.files": "delete files", "delete.temp": "delete temporary files", "delete.container": "remove a container or an image, or delete files inside a container",
     "delete.remote": "delete something on another machine or service", "delete.git": "discard work in a repository",
-    "delete.data": "delete data in a database", "pay": "pay or buy something", "protect.rules": "change a protected file (rules, settings or the check itself)",
+    "delete.data": "delete data in a database", "pay": "pay or buy something", "protect.keys": "read the keys that sign your word", "protect.rules": "change a protected file (rules, settings or the check itself)",
     "production.dns": "change DNS records", "production.service": "stop, start or change a running service",
     "production.deploy": "change what runs on a machine",
     "post.public": "post or send something to other people (a pull request, an issue, a post, a mail)",
@@ -6937,7 +6937,8 @@ def api_archive_file(runner: str, tool: str, path: str, offset: int = 0, ctx=Dep
 
 # ---------------------------------------------------------------- the double-question method
 
-TREATMENTS = ("never ask", "always ask", "ask twice")
+TREATMENTS = ("never ask", "always ask", "ask twice")          # from the loosest to the strictest
+CAME_AS = {"delete": "ask twice", "pay": "ask twice", "post": "ask twice", "production": "ask twice"}     # as the first release set them
 UUID_TEXT = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 STOP = ("Do not try another way to do the same thing. Finish what you can without it, and say in your "
         "final answer that this step is waiting on the owner.")
@@ -6987,8 +6988,8 @@ RULES_TOLD: set = set()
 def unsigned_rules(c: psycopg.Connection) -> list[str]:
     """He is told, once for each, of a rule in the database that would loosen the check and is not under his mark. It is
     not followed."""
-    out = [f"{PLAIN_ACTIONS.get(r['action_type'], r['action_type'])}: do not ask" for r in c.execute("select * from risk_rules where treatment = 'never ask'").fetchall()
-           if not is_his(r["mark"], "rule", r["action_type"], r["treatment"])]
+    out = [f"{PLAIN_ACTIONS.get(r['action_type'], r['action_type'])}: {PLAIN_RULE[r['treatment']]}" for r in c.execute("select * from risk_rules").fetchall()
+           if TREATMENTS.index(r["treatment"]) < TREATMENTS.index(CAME_AS.get(r["action_type"].split(".")[0], "always ask")) and not is_his(r["mark"], "rule", r["action_type"], r["treatment"])]
     out += [r["plain"] for r in c.execute("select * from owner_rules where state = 'kept' and effect = 'run'").fetchall() if not is_his(r["mark"], *spoken(r))]
     new = [x for x in out if x not in RULES_TOLD]
     RULES_TOLD.update(new)
@@ -7007,8 +7008,12 @@ def rule_for(c: psycopg.Connection, typ: str) -> tuple[str, bool]:
     """(treatment, first time this type is seen). A type with no rule yet is asked about."""
     for t in (typ, typ.split(".")[0]):
         r = c.execute("select treatment, mark from risk_rules where action_type = %s", (t,)).fetchone()
-        if r and r["treatment"] == "never ask" and not is_his(r["mark"], "rule", t, r["treatment"]):
-            return "always ask", False          # it is not under his mark: nobody's word
+        came = CAME_AS.get(typ.split(".")[0], "always ask")
+        if (r and TREATMENTS.index(r["treatment"]) < TREATMENTS.index(came) and not is_his(r["mark"], "rule", t, r["treatment"])) \
+                or (not r and t in CAME_AS):
+            # Asked less than it came, and not under his mark, or the row it came with is gone: nobody's word. It is
+            # asked as it came. (The check of 1.1.7: only "do not ask" was held to his mark, and twice became once.)
+            return came, False
         if r:
             # what is asked every time, whatever rule was saved: a folder to be trusted (0.9.88); data in a database, a
             # payment and a change to his rules too (1.1.7)
@@ -7367,9 +7372,6 @@ def refused_words(c: psycopg.Connection, a: dict, steps: list[dict], text: str) 
                                **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) else {})})
 
 
-CAME_AS = {"delete": "ask twice", "pay": "ask twice", "post": "ask twice", "production": "ask twice"}     # as the first release set them
-
-
 def kinds_now(c: psycopg.Connection) -> list[dict]:
     """How each kind of action is treated now, in plain words, and what he changed."""
     held = {r["action_type"]: r for r in c.execute("select * from risk_rules").fetchall()}
@@ -7452,7 +7454,7 @@ def rule_answer(request: Request, rid: uuid.UUID, action: str = Form(...), back:
         raise HTTPException(400, "unknown action")
     with S.pool.connection() as c:
         r = c.execute("update owner_rules set state = %s, kept_at = case when %s = 'kept' then now() else kept_at end, "
-                      "ended_at = case when %s = 'kept' then null else now() end where id = %s and state = %s returning *",
+                      "mark = '', ended_at = case when %s = 'kept' then null else now() end where id = %s and state = %s returning *",
                       (state, state, state, rid, was)).fetchone()
         if r and state == "kept":
             c.execute("update owner_rules set mark = %s where id = %s", (his_mark(*spoken(r)), rid))

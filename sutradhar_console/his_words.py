@@ -28,7 +28,7 @@ from sutradhar_agent import settings
 
 from . import second_look
 
-ALWAYS = ("delete.data", "pay", "protect.rules", "trust.folder")
+ALWAYS = ("delete.data", "pay", "protect.rules", "protect.keys", "trust.folder")
 EFFECTS = ("run", "ask", "tell")
 MOST_WORDS = 2000
 RULES_MOST = 12             # rules of one kind the models are given with a command; more are not weighed, he is asked

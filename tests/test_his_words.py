@@ -144,6 +144,9 @@ def test_a_rule_is_read_back_and_holds_only_after_his_yes(site, work, words):  #
     keep(client, o["id"], "take_back")
     assert not work.ask("rm -rf /tmp/sutradhar-job-12/out", job=other)["allow"] and words["rows"]()[-1]["state"] == "taken back"
     keep(client, o["id"], "take_back")                                  # said twice: nothing more happens
+    with console.S.pool.connection() as c:                              # and put in force again by another door, it lets nothing run
+        c.execute("update owner_rules set state = 'kept' where id = %s", (o["id"],))
+    assert not work.ask("rm -rf /tmp/sutradhar-job-13/out", job=other)["allow"]
 
 
 def test_however_wide_the_model_calls_a_rule_his_sentence_is_weighed(site, work, words):  # noqa: F811
@@ -315,10 +318,16 @@ def test_what_loosens_the_check_counts_only_under_his_own_signature(site, work, 
     with console.S.pool.connection() as c:
         for sql, args in forged:
             c.execute(sql, args)
-        assert console.rule_for(c, "post.code")[0] == "always ask"
+        assert console.rule_for(c, "post.code")[0] == "ask twice"       # as it came
         told = console.unsigned_rules(c)
         assert len(told) == 2 and console.unsigned_rules(c) == []           # he is told, once
         assert "were not made by you" in c.execute("select body from messages where body like 'These rules are in the database%%' limit 1").fetchone()["body"]
+        # fewer presses than it came with, and the row it came with taken out, are asked as it came
+        for sql in ("update risk_rules set treatment = 'always ask', decided_by = 'owner' where action_type = 'post'", "delete from risk_rules where action_type like 'post%%'"):
+            with c.transaction(force_rollback=True):
+                c.execute(sql)
+                c.execute("delete from risk_rules where action_type = 'post.code'")
+                assert console.rule_for(c, "post.code") == ("ask twice", False), sql
     said = work.ask(PUSH)
     assert not said["allow"] and not words["judged"]
     aid = said["approval"]
@@ -360,6 +369,21 @@ def test_writing_to_his_rules_by_another_door_is_asked(command):
     "psql sutradhar -c \"copy (select 1) to stdout\""])
 def test_reading_them_is_not(command):
     assert gate.classify("Bash", {"command": command}) is None
+
+
+@pytest.mark.parametrize("tool, given", [
+    ("Read", {"file_path": "/home/x/.config/sutradhar/writers/owner.json"}), ("Grep", {"pattern": "private", "path": "/home/x/.config/sutradhar/writers"}),
+    *(("Bash", {"command": c}) for c in ("cat ~/.config/sutradhar/writers/owner.json", "jq .private_key ~/.config/sutradhar/writers/console.json",
+                                         "d=~/.config/sutradhar; strings $d/writers/owner.json", "tar cf /tmp/k.tar ~/.config/sutradhar/writers", "cat ~/.config/sutradhar/writers/*.json",
+                                         "python -c \"from sutradhar_db import signing; print(signing.load_writer('owner').private)\""))])
+def test_reading_the_keys_that_sign_for_him_is_asked(tool, given):
+    assert gate.classify(tool, given)[0] == "protect.keys"
+
+
+@pytest.mark.parametrize("tool, given", [("Read", {"file_path": "/home/x/.config/sutradhar/writers/helper.json"}), ("Bash", {"command": "ls -la ~/.config/sutradhar"}),
+                                         ("Read", {"file_path": "/srv/app/sutradhar_db/signing.py"}), ("Bash", {"command": "grep -n writers docs/INSTALL.md"})])
+def test_an_agents_own_key_and_the_code_are_not(tool, given):
+    assert gate.classify(tool, given) is None
 
 
 def test_an_answer_of_the_model_in_another_form_is_no_reading():
