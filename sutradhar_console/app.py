@@ -635,13 +635,23 @@ def colour(name: str) -> str:
     return COLOURS[sum(map(ord, name)) % len(COLOURS)]
 
 
+# The thread a job is a turn of, or answers in.
+JOB_THREAD = "coalesce(j.payload->>'thread', j.payload->>'reply_thread')"
+
+
 def sidebar(c: psycopg.Connection) -> dict:
     """The sidebar: every agent with its runner's state, what waits on the owner from it, whether it is
     working, and when it was last spoken with; pinned ones first in the owner's order, then the rest by activity."""
     agents = profiles.all_profiles()
-    last = {r["agent"]: r["at"] for r in c.execute(
-        "select split_part(thread, '/', 2) as agent, max(recorded_at) as at from messages "
-        "where thread like 'agent/%%' group by 1")}
+    # when each was last spoken with, and in which thread: the row opens that one, not the agent's first (1.1.6)
+    said = {r["agent"]: r for r in c.execute(
+        "select distinct on (split_part(thread, '/', 2)) split_part(thread, '/', 2) as agent, thread, recorded_at as at "
+        "from messages m where thread like 'agent/%%' and (split_part(thread, '/', 3) = '' "
+        "or exists (select 1 from threads t where t.name = m.thread)) order by split_part(thread, '/', 2), recorded_at desc")}
+    last = {a: r["at"] for a, r in said.items()}
+    inside = {r["agent"]: r["thread"] for r in c.execute(      # a thread an agent works in now is the one that is active
+        f"select distinct on (j.agent) j.agent, {JOB_THREAD} as thread from jobs j join threads t on t.name = {JOB_THREAD} "
+        "where j.state = 'claimed' and j.kind <> 'routine' and t.agent = j.agent order by j.agent, j.claimed_at desc")}
     asks = {r["requested_by"]: r["n"] for r in c.execute(
         "select requested_by, count(*) as n from approvals where state = 'pending' group by 1")}
     tickets = {r["w"]: r["n"] for r in c.execute(       # who put each waiting ticket in his hands (as pending_for decides)
@@ -657,7 +667,8 @@ def sidebar(c: psycopg.Connection) -> dict:
         st = runner_state(pr.runner, now)
         rows[name] = {"name": name, "title": pr.title, "initials": marks[name], "colour": colour(name), "runner": pr.runner,
                       "state": st, "state_words": STATE_WORDS[st], "waits": asks.get(name, 0) + tickets.get(name, 0),
-                      "busy": busy.get(name, 0), "last_at": last.get(name), "ago": ago(last.get(name))}
+                      "busy": busy.get(name, 0), "last_at": last.get(name), "ago": ago(last.get(name)),
+                      "href": thread_page(inside.get(name) or (said[name]["thread"] if name in said else thread_of(name)))}
     chief = [rows[n] for n, pr in agents.items() if pr.chief]
     pins = [rows[n] for n in pinned() if n in rows and not agents[n].chief]
     never = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
@@ -843,8 +854,9 @@ def side_counts(_: str = Depends(owner)):
         n = c.execute("select (select count(*) from tickets where status = 'waiting-owner' and " + not_later() + ") + "
                       "(select count(*) from approvals where state = 'pending') as n").fetchone()["n"]
         side = sidebar(c)
-    return {"waiting": n, "agents": {name: {"waits": r["waits"], "busy": r["busy"], "state": r["state"]}
-                                     for name, r in side["rows"].items()}}
+    return {"waiting": n, "order": [r["name"] for r in side["recent"]],
+            "agents": {name: {"waits": r["waits"], "busy": r["busy"], "state": r["state"], "ago": r["ago"], "href": r["href"]}
+                       for name, r in side["rows"].items()}}
 
 
 @app.get("/welcome", response_class=HTMLResponse)
@@ -2464,22 +2476,31 @@ def thread_page(thread: str) -> str:
     return f"/talk/{m.group(1)}" + (f"?t={m.group(2)}" if m.group(2) else "")
 
 
-def agent_threads(c: psycopg.Connection, agent: str) -> list[dict]:
-    """An agent's threads, the one spoken in last first. Its first thread is always there; a thread's
-    title is the one it was given, else how his first message in it begins."""
+def agent_threads(c: psycopg.Connection, agent: str, here: str = "") -> list[dict]:
+    """An agent's threads, the last active first: one it works in now, then by the last word said or the last request
+    for his yes, whichever is later (1.1.6). Its first thread is always there; one opened and never written in only
+    while it is the one open (`here`). A thread's title is the one it was given, else how his first message in it begins."""
     first = thread_of(agent)
     rows = c.execute(
+        "select *, coalesce(case when busy then now() else greatest(last_at, asked_at) end, "
+        "  case when given = '' and name <> %(first)s and name <> %(here)s then null else made end) as active from ("
         "select n.name, coalesce(th.title, '') as given, th.notes, th.notes_at, th.session_cli, th.session_runner, "
         f"  (select left(regexp_replace(m.body, %(given)s, '', 'g'), {TITLE_FROM}) from messages m "
         "   where m.thread = n.name and m.sender = 'owner' order by m.recorded_at limit 1) as first_said, "
         "  (select m.body ~ %(given)s from messages m "
         "   where m.thread = n.name and m.sender = 'owner' order by m.recorded_at limit 1) as first_gave, "
         "  (select max(m.recorded_at) from messages m where m.thread = n.name) as last_at, "
-        "  coalesce(th.created_at, 'epoch'::timestamptz) as created "
+        f"  exists (select 1 from jobs j where j.state = 'claimed' and j.kind <> 'routine' and {JOB_THREAD} = n.name) as busy, "
+        "  a.n as asks, a.at as asked_at, th.created_at as made "
         "from (select %(first)s::text as name union select name from threads where agent = %(agent)s) n "
         "left join threads th on th.name = n.name "
-        "order by coalesce((select max(m.recorded_at) from messages m where m.thread = n.name), th.created_at) desc nulls last",
-        {"first": first, "agent": agent, "given": GIVEN_SQL}).fetchall()
+        # what waits for his yes, in the thread it came from; with no thread known, in the agent's first
+        "left join lateral (select count(*) as n, max(p.requested_at) as at from approvals p left join jobs j on j.id = p.job_id "
+        f"  where p.state = 'pending' and p.requested_by = %(agent)s and case when exists (select 1 from threads x where x.name = {JOB_THREAD} "
+        f"  and x.agent = %(agent)s) then {JOB_THREAD} else %(first)s end = n.name) a on true) q "
+        "order by active desc nulls last, last_at desc nulls last, name",
+        {"first": first, "agent": agent, "given": GIVEN_SQL, "here": here}).fetchall()
+    rows = [r for r in rows if r["active"] is not None or r["name"] in (first, here)]
     out = []
     for r in rows:
         t = r["name"][len(first) + 1:] if r["name"] != first else ""
@@ -2780,7 +2801,7 @@ def talk(request: Request, agent: str, t: str = "", _: str = Depends(owner)):
     with S.pool.connection() as c:
         if not thread_exists(c, thread):
             raise HTTPException(404, "no such thread")
-        threads = agent_threads(c, agent)
+        threads = agent_threads(c, agent, thread)
         msgs = thread_messages(c, thread)
         pending = waiting_html(waiting_jobs(c, agent), pr.cwd)
         cards = approvals_of(c, agent, msgs[0]["recorded_at"] if msgs else None, thread if t else "")
@@ -2953,7 +2974,7 @@ def talk_poll(agent: str, after: str = "", t: str = "", _: str = Depends(owner))
         jobs = waiting_jobs(c, agent)
         # An agent's approval requests stand in its first thread.
         cards = approvals_of(c, agent, dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1), thread if t else "")
-        threads = agent_threads(c, agent)
+        threads = agent_threads(c, agent, thread)
         pr = profiles.all_profiles().get(agent)
         panel = agent_panel(c, pr) if pr else None
     card = templates.get_template("_approval.html")

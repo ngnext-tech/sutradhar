@@ -4774,7 +4774,8 @@ def test_a_review_that_cannot_run_ends_as_failed_and_says_so(site, monkeypatch, 
             c.execute("update jobs set state = 'cancelled' where id = any(%s)", ([waiting, other],))
         # the sidebar's counts, for an open page
         j = client.get("/side/counts").json()
-        assert "waiting" in j and "helper" in j["agents"] and set(j["agents"]["helper"]) == {"waits", "busy", "state"}
+        assert "waiting" in j and "helper" in j["agents"] and set(j["agents"]["helper"]) == {"waits", "busy", "state", "ago", "href"}
+        assert "helper" in j["order"] and j["agents"]["helper"]["href"].startswith("/talk/helper")
     finally:
         (agents / "code-reviewer.md").unlink(missing_ok=True)
 
@@ -7787,6 +7788,59 @@ def test_a_stopped_turn_of_a_thread_leaves_the_thread_in_its_session(site, monke
     assert given[-1] == first, given
     assert st["session"] == first, st                                # stopped again: not forgotten
 
+
+
+def test_threads_stand_by_their_last_activity_and_an_agent_opens_at_the_active_one(site):
+    """17 Dec 2026: the owner asked for the threads to move as the agents do, the last active first. An agent's row led to
+    its first thread, however old; a thread the agent works in now did not count as active; threads opened and never
+    written in stayed in the list."""
+    client, console, remote, _ = site
+    client.post("/login", data={"password": "a long password"})
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        c.execute("update approvals set state = 'withdrawn' where state = 'pending'")
+
+    def new():
+        return client.post("/talk/helper/new").headers["location"].rsplit("=", 1)[1]
+
+    def names(here=""):
+        with console.S.pool.connection() as c:
+            return console.agent_threads(c, "helper", f"agent/helper/{here}" if here else "agent/helper")
+    row = lambda: client.get("/side/counts").json()["agents"]["helper"]                          # noqa: E731
+    say = lambda t, text: client.post(f"/talk/helper?t={t}", data={"text": text})                 # noqa: E731
+    one, two = new(), new()
+    say(one, "First of two.")
+    say(two, "Second of two.")
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    assert [x["t"] for x in names()][:2] == [two, one] and row()["href"] == f"/talk/helper?t={two}"
+    say(one, "Once more.")                                           # spoken in again: first, and where the row leads
+    assert [x["t"] for x in names()][:2] == [one, two] and row()["href"] == f"/talk/helper?t={one}"
+    assert f'data-agent="helper" href="/talk/helper?t={one}"' in client.get("/waiting").text
+    # an agent at work in a thread: that one is active, whatever was said elsewhere since; a scheduled run is not work in it
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        for kind, t, key in (("talk", two, "thread"), ("routine", one, "reply_thread")):
+            jid = store.enqueue_job(c, "owner", kind, agent="helper", payload={key: f"agent/helper/{t}"})
+            c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now(), heartbeat_at = now() where id = %s", (jid,))
+    top = names()
+    assert [(x["t"], x["busy"]) for x in top[:2]] == [(two, True), (one, False)] and row()["href"] == f"/talk/helper?t={two}"
+    assert '<span class="busy">working</span>' in client.get(f"/talk/helper/messages?t={one}").json()["threads_html"]
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        # what waits for his yes is said on its thread and counts as activity there
+        jid = store.enqueue_job(c, "owner", "talk", agent="helper", payload={"thread": f"agent/helper/{two}"})
+        c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
+        aid = uuid.uuid4()
+        c.execute("insert into approvals (id, requested_by, action_type, summary, detail, fingerprint, needed, job_id) "
+                  "values (%s, 'helper', 'delete', 'Delete it', '{}', %s, 1, %s)", (aid, aid.hex, jid))
+    assert [(x["t"], x["asks"]) for x in names()[:2]] == [(two, 1), (one, 0)]
+    with console.S.pool.connection() as c:
+        c.execute("update approvals set state = 'withdrawn' where id = %s", (aid,))
+    # one opened and never written in is listed only while it is the one open
+    empty = new()
+    assert names(empty)[0]["t"] == empty and empty not in [x["t"] for x in names()] and "" in [x["t"] for x in names()]
+    assert client.get(f"/talk/helper?t={empty}").status_code == 200
 
 
 def test_a_turn_cut_by_the_time_limit_leaves_the_thread_in_its_session(site, monkeypatch, tmp_path):

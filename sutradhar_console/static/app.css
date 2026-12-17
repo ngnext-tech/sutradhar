@@ -264,6 +264,8 @@ body.nopanel .panel { display: none; }
 .th.on { background: var(--paper); }
 .th b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .th small { display: block; color: var(--soft); font-size: 0.76rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.th { position: relative; } .th .busy { color: var(--ok); font-weight: 600; }
+.th .n { position: absolute; right: 0.75rem; bottom: 0.5rem; background: var(--accent); color: var(--accent-ink); border-radius: 99px; padding: 0 0.5rem; font-size: 0.75rem; line-height: 1.35rem; }
 .th .st { font-size: 0.7rem; padding: 0 0.4rem; }
 .list .hint { margin: 0; padding: 0.6rem 0.75rem; }
 .list .notes { margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; }

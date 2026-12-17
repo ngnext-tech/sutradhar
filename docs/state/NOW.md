@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-1.1.5 (`VERSION`; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+1.1.6 (`VERSION`; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -38,6 +38,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## In flight
 
+- **1.1.6, the last active first, by itself (2026-12-17).** An agent's threads stand by their last activity, work under way and requests for a yes included, and an agent's row opens the last active one. Both lists, agents and threads, move while the page stands open. Threads never written in are not listed. `docs/CONSOLE.md`, "The frame".
 - **1.1.5, the lists open in their groups again (2026-12-17).** A sort was kept on the device, so one sort took the groups away for every later visit. Now each visit to For you, Work and Finished begins in the groups; a sort or a narrowing lasts for that visit, and for the way back from a ticket opened in it. The menu has "Keep areas together", which gives the sorted or narrowed rows under their areas. `docs/CONSOLE.md`, "Sort and filter on every list".
 - **1.1.4, a job cut by the time limit carries on (2026-12-17).** A chat turn the runner's time limit ended keeps its session, as a turn the owner stopped does; the next message carries on in it and is told that the last turn was cut off and that what it did stands (`docs/THREADS.md`). The thread says in plain words how long the job had and where the limit is. Stop and the time limit now also end the command that was running (`claude` starts each in a session of its own, which the old stop did not reach).
 - **1.1.3, one allow for a job (2026-12-16).** Every step of a job the check stops, and each the agent names ahead with `sut allow`, stands on one card with one answer; the owner is told when the job ends, can leave a step out, and a yes is only taken for the card he saw. With the setting `named_acts` on, a command that had to change runs in the step made for his yes when two models agree it is one of the acts he approved, on the same target (`docs/GATE.md`, "One allow for a job"). His words with a yes are now given to the step. The check now also sees an act behind an option (`git -C FOLDER push`, `systemctl --user restart`, `docker compose -f FILE up`), which it had not since it was written.

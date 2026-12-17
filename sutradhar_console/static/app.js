@@ -844,7 +844,7 @@
           var list = document.getElementById("threadlist"), title = document.getElementById("ttitle");
           if (list && j.threads_html && list.dataset.was !== j.threads_html) {
             var keep = list.querySelector("details.notes"), open = keep && keep.open;
-            list.innerHTML = j.threads_html; list.dataset.was = j.threads_html; localTimes(list);
+            glide(list, ".th", function () { list.innerHTML = j.threads_html; }); list.dataset.was = j.threads_html; localTimes(list);
             list.querySelectorAll(".md").forEach(formatted); nameCommits(list);
             var again = list.querySelector("details.notes"); if (again && open) { again.open = true; }
           }
@@ -1083,6 +1083,18 @@
     });
   }
 
+  // Rows that change places slide to their new ones, so the eye can follow (not for who asked for less motion).
+  function glide(root, sel, change) {
+    var tops = {}, key = function (r) { return r.dataset.agent || r.getAttribute("href"); };
+    root.querySelectorAll(sel).forEach(function (r) { tops[key(r)] = r.offsetTop; });
+    change();
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) { return; }
+    root.querySelectorAll(sel).forEach(function (r) {
+      var by = tops[key(r)] === undefined ? 0 : tops[key(r)] - r.offsetTop;
+      if (by && r.animate) { r.animate([{ transform: "translateY(" + by + "px)" }, { transform: "none" }], { duration: 240, easing: "ease-out" }); }
+    });
+  }
+
   // The sidebar's counts follow what happens while a page stands open: "Waiting on you", each agent's count, its dot.
   function badge(row, n) {
     var b = row.querySelector("b.n");
@@ -1099,13 +1111,21 @@
         var a = j.agents[row.dataset.agent]; if (!a) { return; }
         var dot = row.querySelector(".dot"); if (dot && a.state) { dot.className = "dot " + a.state; }
         var small = row.querySelector(":scope > small");
-        if (small && small.dataset.was === undefined) { small.dataset.was = small.className === "busy" ? "" : small.textContent; }
+        if (!small && a.ago) { small = document.createElement("small"); row.append(small); }
+        if (a.href) { row.setAttribute("href", a.href); }
         if (a.waits) { if (small) { small.hidden = true; } badge(row, a.waits); }
         else {
           badge(row, 0);
-          if (small) { small.hidden = false; small.className = a.busy ? "busy" : ""; small.textContent = a.busy ? "working" : small.dataset.was; }
+          if (small) { small.hidden = false; small.className = a.busy ? "busy" : ""; small.textContent = a.busy ? "working" : a.ago; }
         }
       });
+      // the one spoken with last moves up by itself, as its threads do (1.1.6); the chief and the pinned ones stay put
+      var nav = side.querySelector("nav.agents"), up = {}; (j.order || []).forEach(function (n) { up[n] = 1; });
+      var rows = nav ? Array.prototype.filter.call(nav.querySelectorAll("a.row[data-agent]"), function (r) { return up[r.dataset.agent]; }) : [];
+      var now = rows.map(function (r) { return r.dataset.agent; }), then = (j.order || []).filter(function (n) { return now.indexOf(n) >= 0; });
+      if (now.join() !== then.join()) {
+        glide(nav, "a.row[data-agent]", function () { then.forEach(function (n) { nav.append(rows[now.indexOf(n)]); }); });
+      }
     }).catch(function () {});
   }
   setInterval(counts, 15000);

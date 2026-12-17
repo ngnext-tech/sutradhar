@@ -7,6 +7,7 @@ script: a line of it could be taken out and the suite still passed. These tests 
 They need the `playwright` package and its Chromium (`requirements-dev.txt`; `python -m playwright install chromium`).
 Where either is missing the tests are skipped, and they say so."""
 import os
+import pathlib
 import secrets
 import socket
 import threading
@@ -526,3 +527,31 @@ def test_one_card_for_a_job_is_answered_once_in_the_thread_and_on_waiting(live, 
     with console.S.pool.connection() as c:
         c.execute("update approvals set state = 'withdrawn', decided_at = now() where state = 'pending'")
         c.execute("update jobs set state = 'cancelled', finished_at = now() where state in ('queued', 'claimed') and agent = 'helper'")
+
+
+def test_agents_and_threads_move_up_by_themselves(live, page):
+    """1.1.6: the last active first, in both lists, while the page stands open."""
+    base, console = live
+    for n in ("alpha", "beta"):
+        (pathlib.Path(os.environ["NG_NEXT_SUTRADHAR_DATA"]) / "agents" / f"{n}.md").write_text(f"---\nname: {n}\ntitle: T\nrunner: runner-t\n---\nHelps.\n", encoding="utf-8")
+    for t in ("aaaaaaaa", "bbbbbbbb"):                  # each in a transaction of its own: its time is the message's
+        with console.S.pool.connection() as c:
+            c.execute("insert into threads (name, agent) values (%s, 'alpha')", (f"agent/alpha/{t}",))
+            store.say(c, console.S.owner, "alpha", f"agent/alpha/{t}", f"Thread {t[0]}.")
+    with console.S.pool.connection() as c:
+        store.say(c, console.S.owner, "beta", "agent/beta", "Beta, hello.")
+    agents = "Array.from(document.querySelectorAll('nav.agents a.row')).map(r => r.dataset.agent).filter(n => n === 'alpha' || n === 'beta').join()"
+    threads = "Array.from(document.querySelectorAll('#threadlist .th b')).map(b => b.textContent).slice(0, 2).join()"
+    page.set_viewport_size({"width": 1280, "height": 900})                                  # on a phone both are in drawers
+    page.goto(base + "/talk/alpha?t=aaaaaaaa")
+    assert page.evaluate(agents) == "beta,alpha" and page.evaluate(threads) == "Thread b.,Thread a."
+    with console.S.pool.connection() as c:
+        store.say(c, console.S.owner, "alpha", "agent/alpha/aaaaaaaa", "And again.")
+    page.wait_for_function(f"() => {threads} === 'Thread a.,Thread b.'")                   # by itself, in seconds
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")                  # the sidebar asks every 15 s
+    page.wait_for_function(f"() => {agents} === 'alpha,beta'")
+    page.goto(base + "/waiting")
+    page.locator('nav.agents a.row[data-agent="alpha"]').click()                            # the row opens the active thread
+    page.wait_for_url("**/talk/alpha?t=aaaaaaaa")
+    page.locator('nav.agents a.row[data-agent="beta"]').click()
+    page.wait_for_url("**/talk/beta")

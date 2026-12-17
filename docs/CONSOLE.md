@@ -11,7 +11,7 @@ Until 0.9.67 the console was four tabs at the foot of the screen (Waiting, Talk,
 - **Sidebar**, on every page:
   - "Waiting on you", with how many tickets and approvals wait on the owner;
   - the agents he pinned, in the order he pinned them;
-  - then every other agent, the one spoken with last first.
+  - then every other agent, the one spoken with last first; the list moves by itself while a page stands open (1.1.6). A row opens the agent's last active thread; until 1.1.6 it opened its first, however old.
   - Each agent row shows:
     - a dot for its runner: **awake** (it asked for work in the last 30 seconds), **asleep** (in the last three hours: a laptop with its lid shut), or **down**;
     - how many things of its wait on the owner;
@@ -32,7 +32,7 @@ Until 0.9.67 the console was four tabs at the foot of the screen (Waiting, Talk,
   - the message box pinned at the foot. Enter sends where there is a keyboard, Shift+Enter makes a new line; on a touch screen the send button sends.
 - **Panel** of the agent, opened from the title pill:
   - its role;
-  - **Threads**: the thread list and this thread's notes;
+  - **Threads**: the thread list and this thread's notes. The last active stands first and the list moves by itself: a thread the agent is working in now ("working"), then by the last word said or the last request for the owner's yes, whichever is later; a thread with such a request says how many. A scheduled run is not counted as work in a thread; what it says there is. A thread opened and never written in is listed only while it is the one open (1.1.6);
   - **Activity**: its work, running, waiting and lately ended;
   - **Files**: files named in what it said lately;
   - its machine and whether it is awake;
