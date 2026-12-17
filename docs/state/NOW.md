@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-1.2.0 (`VERSION`; 1.1.8 was skipped: its digits reduce to 1; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+1.2.1 (`VERSION`; 1.1.8 was skipped: its digits reduce to 1; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -39,6 +39,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## In flight
 
+- **1.2.1 (2026-12-17).** A usage figure a run reported gives way to the tool's own: one of an account signed out since stood on every page until its reset. The lines at the top name the server as the owner does.
 - **1.2.0, the Tools page (2026-12-17).** Each subscription once with its usage as the tool itself tells it, each machine with its tools, until when they are signed in and their versions. The owner signs a tool in again from the page (a link and a code; codex through its app server, because its login command deletes the sign-in that works as it starts) and updates it (when no work uses it; the check before commands is then tested, and the earlier version can be put back). He is told days before a sign-in ends. What a sign-in shows, and the code he pastes, stays in memory. New kind of action `tool.account`; settings `tools_look_hours`, `signin_notice_days`; no migration.
 - **1.1.9, one voice in a thread, and work that is ready to start (2026-12-17).** Work the owner begins in a thread stays there, whoever does it: requests of any agent, results and questions, from the agent he opened it with. What one agent asks of another comes back to it as a turn of its own; a step's report is folded under its card; what agents tell each other is one folded line; one line at the foot says who is doing what. `sut later` ends a run and looks again at a set time (`docs/THREADS.md`, "One voice"). Work that needs only his tap stands under "Ready to start" on both pages (`docs/CONSOLE.md`).
 - **1.1.7, the owner's words count (2026-12-17).** What he writes on a request is read: words that change it hold back the command he was shown, a doubt is asked back on the same card, and words for the future are read back as one sentence that is a rule only after his yes. A page holds all his rules, each with "Take back". Data, payments, his rules and new folders are asked every time whatever is saved. Now asked about, when a command says it (a file of SQL given to a database client is not opened): writing to the console's own tables, and changing a setting through the tool's own function; a settings change made outside the console is told to him (`docs/GATE.md`, "Your words"). Migration 0034.

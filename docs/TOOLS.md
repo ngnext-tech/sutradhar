@@ -8,7 +8,7 @@ The work runs on the model CLIs of each machine, each signed in with a subscript
 
 ## What it shows
 
-- **Each subscription once**, however many machines use it: the account, the plan, and how full each usage window is with its reset. The figures are the tool's own answer, not a count of what Sutradhar ran.
+- **Each subscription once**, however many machines use it: the account, the plan, and how full each usage window is with its reset. The figures are the tool's own answer, not a count of what Sutradhar ran; where a run reported another figure for the same window of the account, the tool's own replaces it everywhere (1.2.1).
 - **Each machine** with its tools: until when the tool is signed in, its version, and a newer one if there is one.
 
 | Tool | Asked with | Says |

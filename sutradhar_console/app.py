@@ -550,7 +550,8 @@ def ago(at: dt.datetime | None, now: dt.datetime | None = None) -> str:
 
 templates.env.globals["ago"] = ago
 templates.env.filters["short_runner"] = lambda name: str(name or "").removeprefix("runner-")
-templates.env.filters["machine_words"] = about.machine_words
+# each machine as he calls it: the server by its name, any other by its runner's name without "runner-"
+templates.env.filters["machine_words"] = lambda text: re.sub(r"\brunner-[\w.-]*\w", lambda m: machine_name(m.group(0)), str(text or ""))
 
 # What a page says in place of the ledger's own short words (0.9.90). The short word stays in the record and beside it.
 PLAIN_ACTIONS = {
@@ -7118,6 +7119,23 @@ def sign_ins_now() -> list[dict]:
             for e in DESK.ending(settings.get("signin_notice_days"))]
 
 
+def its_own_word(who: str, row: dict) -> None:
+    """What a tool itself says of its account's windows stands in place of what a run of it reported earlier: that can
+    be of another account, signed out since, and its "90%" stood on every page until its own reset (1.2.1)."""
+    said = {w["window"]: w for w in row.get("windows") or [] if not w["model"] and w["resets_at"]}
+    changed: dict[str, list] = {}
+    for (r, cli, model, win), w in list(WINDOWS.items()):
+        if (r, cli) == (who, row["cli"]) and win in said and account_window(cli, win):
+            own = {"used": said[win]["pct"] / 100, "resets_at": said[win]["resets_at"], "stopped": w["stopped"] and said[win]["pct"] >= 100}
+            if own != w:
+                WINDOWS[(r, cli, model, win)] = own
+                changed.setdefault(model, [])
+    with S.pool.connection() as c:
+        for model in changed:
+            availability.seen_windows(c, who, row["cli"], model, [{"window": win, **w} for (r, cli, m, win), w in list(WINDOWS.items())
+                                                                  if (r, cli, m) == (who, row["cli"], model)])
+
+
 def tell_sign_ins() -> None:
     """On his phone, once for each sign-in: that it ends soon, and that it has ended."""
     for e in DESK.to_tell(settings.get("signin_notice_days")):
@@ -7242,8 +7260,10 @@ def api_tools_wanted(ctx=Depends(signed)):
 @app.post("/api/tools/look")
 def api_tools_look(ctx=Depends(signed)):
     who, d = runner_only(ctx[0]), ctx[1] or {}
-    if not DESK.saw(who, d.get("row"), ZoneInfo)[1]:
+    kept = DESK.saw(who, d.get("row"), ZoneInfo)[1]
+    if not kept:
         raise HTTPException(400, "row must say what one tool is")
+    its_own_word(who, kept)
     return {"ok": True}
 
 
@@ -7263,6 +7283,8 @@ def api_tools_said(ctx=Depends(signed)):
         raise HTTPException(409, "that press is over")
     if a["state"] in ("done", "failed") and isinstance(d.get("row"), dict) and d["row"].get("cli") == a["cli"]:
         was, now = DESK.saw(who, d["row"], ZoneInfo)
+        if now:
+            its_own_word(who, now)
         if a["state"] == "done" and a["what"] == "signin" and now:
             tool, where = TOOL_NAMES[a["cli"]], machine_name(who)
             before = str((was or {}).get("account") or "")

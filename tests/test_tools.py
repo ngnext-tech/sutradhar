@@ -425,6 +425,21 @@ def test_the_page_shows_a_subscription_once_and_warns_before_it_ends(bench, monk
     assert got[0]["windows"][0]["pct"] == 32 and "example.org" not in json.dumps(got)            # the account's name is his page's
 
 
+def test_a_figure_of_an_account_signed_out_since_gives_way_to_the_tools_own(bench, monkeypatch):
+    client, console, api, _, _ = bench
+    monkeypatch.setattr(console, "WINDOWS", {})
+    soon = int(time.time() + 86400)
+    for cli, model in (("codex", "gpt-6"), ("claude", "Fable")):
+        api.call("POST", "/api/limits/windows", {"cli": cli, "model": model, "windows": [{"window": "weekly", "used": 0.95, "resets_at": soon}]})
+    assert "codex gpt-6 is at 95%" in client.get("/waiting").text
+    api.call("POST", "/api/tools/look", {"row": {"cli": "codex", "installed": True, "signed_in": True, "windows": [{"window": "weekly", "pct": 45, "resets_at": soon + 9000}]}})
+    page = client.get("/waiting").text
+    assert "codex gpt-6 is at" not in page and "claude Fable is at 95%" in page      # another tool's figure is left alone
+    with console.S.pool.connection() as c:
+        kept = console.availability.all_windows(c)
+    assert kept[("runner-t", "codex", "gpt-6", "weekly")]["used"] == 0.45            # after a restart too
+
+
 def test_who_may_press_and_what(bench):
     client, console, api, remote, _ = bench
     api.call("POST", "/api/tools/look", {"row": {"cli": "codex", "installed": True, "signed_in": True}})
