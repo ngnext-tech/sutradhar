@@ -122,9 +122,11 @@ def is_due(schedule: str, at: dt.datetime) -> bool:
 
 
 def parse_when(text: str, now: dt.datetime) -> dt.datetime:
-    """When a reminder is due: `2026-12-08 09:00`, `2026-12-08` (09:00 that day), `tomorrow 09:00`,
-    or `+3h`, `+2d`, `+45m` from now. In the owner's time zone. Must be in the future."""
+    """When a reminder is due: `2026-12-08 09:00`, `2026-12-08` (09:00 that day), `tomorrow 09:00`, `09:15` (the next time
+    it is that), or `+3h`, `+2d`, `+45m` from now. In the owner's time zone. Must be in the future."""
     t = " ".join(text.strip().lower().split())
+    if re.fullmatch(r"\d{1,2}:\d{2}", t):
+        t = ("today " if dt.time(*map(int, t.split(":"))) > now.time() else "tomorrow ") + t
     m = re.fullmatch(r"\+(\d+)([mhd])", t)
     if m:
         when = now + dt.timedelta(**{{"m": "minutes", "h": "hours", "d": "days"}[m.group(2)]: int(m.group(1))})

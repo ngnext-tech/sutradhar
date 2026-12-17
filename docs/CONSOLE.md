@@ -293,6 +293,10 @@ Settings opens with one line: the version, and whether every machine reports it.
 
 **The history** is read from the repository the console runs from (`sutradhar_console/versions.py`): each version with its day, what it brought in the words of its commit, the commits that followed it, and when each machine started on it. A copy that is not a checkout has no history to show and says so.
 
+## Ready to start (1.1.9)
+
+Some work is the agents' own and needs nothing from the owner but his go. It used to stand among the questions, or lie open on Work where nobody began it. It now has a group of its own, **Ready to start**, on "For you" and on "Work" at once, so that he meets it wherever he looks: the title says what would be done, and one tap begins it. An agent puts a ticket there by giving it an answer that starts with "Start": `status=waiting-owner choices="Start it | Not needed"`.
+
 ## Sort and filter on every list (1.1.2)
 
 The owner had asked for sorting and narrowing, got them in 0.9.90, and three days later asked where they had gone. 0.9.99 had taken them out with the row of marks that did not fit a phone, and the two pages it added had neither, nor a find box.

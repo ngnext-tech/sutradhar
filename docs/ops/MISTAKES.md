@@ -1516,3 +1516,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the model that read his words also sent a mark, "no limit", and the kinds of action; the page showed the sentence alone. With the mark set, a command ran on the kinds without the sentence being weighed. A narrow sentence with a wrong mark would have let every delete run. The trial with the real model had marked all thirty rightly, so nothing showed it; the review found it by reading.
 - Wrong mental model: that what a model gets right in a trial is a limit. It is a habit.
 - Rule: whatever a model fills in beside what the person reads may only make the result stricter. What makes it wider stands in front of him in words, or is not used.
+
+## 2026-12-17: everyone spoke to the owner, and nobody answered him
+
+- Expected: he asks one agent for something and hears from that agent what came of it.
+- Happened: the work passed through four agents. Each wrote to him from its own thread, each step he approved sent a report, and each agent took another to be the one who would tell him the end. The check he had asked for first was behind a code change and three reviews, and was not run.
+- Wrong mental model: that to show every step is to keep him informed. It gives him the work of putting the story together, and lets everyone believe it has been told.
+- Rule: a piece of work has one voice, named when it begins. Whatever is asked of others comes back to that voice, and the thing he asked for comes before what the agents would like to do first.

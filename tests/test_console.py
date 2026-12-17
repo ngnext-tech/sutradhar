@@ -907,8 +907,10 @@ def test_an_approval_is_asked_in_the_agents_thread_and_reads_the_same_in_both_pl
     runner.handle(job, api, "runner-t", 60)
     assert seen[0][:2] == (session, "1") and seen[0][2].startswith("The owner approved this action")
     assert "rm -rf other-lab-in-the-chat/" in seen[0][2] and "Standing rules" not in seen[0][2]
-    last = client.get("/talk/helper/messages").json()["messages"][-1]
-    assert last["sender"] == "helper" and last["body"] == "Removed the folder."
+    # since 1.1.9 what the step reported stands under its card, and is not one more message
+    polled = client.get("/talk/helper/messages").json()
+    assert not any(m["body"] == "Removed the folder." for m in polled["messages"])
+    assert "helper reports: Removed the folder." in next(a["html"] for a in polled["approvals"] if a["id"] == str(two))
     # 1.0.7: the session goes on writing the thread's notes at the end of its answer; they are kept for the thread and
     # never sent to him (the page would take them out of an old answer, so the stored message itself is read)
     with console.S.pool.connection() as c:

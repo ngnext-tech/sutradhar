@@ -251,3 +251,14 @@ def test_the_install_guide_says_one_thing_about_an_old_standbys_answer():
     assert "is refused the same way" not in text and "may be refused or only recorded" not in text
     assert "never refuses it" in text
 
+
+def test_no_name_is_given_to_two_functions_of_one_file():
+    """1.1.9: a new function took the name of one far above it in the same long file, and every caller of the old one
+    called the new. Python says nothing."""
+    import ast
+    import collections
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parent.parent
+    for f in sorted(p for d in ("sutradhar_agent", "sutradhar_console", "sutradhar_db", "sutradhar_memory") for p in (root / d).rglob("*.py")):
+        n = collections.Counter(x.name for x in ast.parse(f.read_text(encoding="utf-8")).body if isinstance(x, (ast.FunctionDef, ast.ClassDef)))
+        assert not [k for k, v in n.items() if v > 1], f

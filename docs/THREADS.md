@@ -32,6 +32,21 @@ A short reply ("yes", "2") is bound to a pending ticket only in the agent's firs
 
 This is how a person carries work from one assistant to another with a state file: the notes are the thread's memory, and a session is a faster way to the same place.
 
+## One voice (1.1.9)
+
+Work the owner begins in a thread stays in that thread, whoever does it. On one morning a single request of his had reached him through four agents in six threads, each step he approved had sent a long report of its own, and a check he had asked for at 08:39 was never run. The rule since: **the agent he opened the thread with speaks to him about the work; everyone it brings in reports to that agent.** It holds for every agent, not only for the chief.
+
+- **Where work belongs.** Each job made from a message of his carries that thread (`home` in its payload), and so does everything asked for on the way: a call to another agent (`sut call`, a `TO agent:` line), work the chief hands on, a step he approved, a reminder. Only the console writes it.
+- **Requests.** A request of any of these agents stands as a card in his thread, in the order of time, with the name of the agent that asks; the notification leads there. It counts on the agent he speaks to.
+- **A step's report is folded under its card**, its first line in sight, open when it ends in a question. It is not one more message, and another agent's report does not ring his phone: the agent he speaks to tells him what came of it.
+- **What agents tell each other** is in the thread's record as one folded line. It is not said to him.
+- **Results come back.** When what one agent asked of another has ended, steps he had to approve included, and nothing else it asked for is still going, the one that asked is started once, in its own thread, with all the results. It goes on with the work, or tells him what came of it, or says nothing when there is nothing he should know. An agent that is still at work when the result arrives is not started again. A refusal goes back the same way.
+- **A look at a set time.** An agent that must wait ends its run with `sut later +30m "what to look at"` (or a time of day) and is started again in the same thread then. It does not wait inside its run. A second one takes the place of the first.
+- **One line says what is going on**, at the foot of the thread, and changes in place: who works on what, for how long, and, where the machine's transcripts may go to the server, the step in hand.
+- **Not for ever.** Agents that keep answering each other are stopped after twelve turns since his last word in the thread (`COMES_BACK_MOST`), and he is told.
+
+The setting `handoff_wakes_chief` turns the coming back off, for the chief's handoffs and for calls alike. Work that began on a ticket and not in a thread is as it was: its outcome comes back on the ticket.
+
 ## An agent that cannot reach the console
 
 A tool whose sandbox has no network cannot run `sut`, so it cannot call another agent. A line of an agent's final answer that begins `TO <agent>: ` is delivered by the runner as a call to that agent, signed by the agent that wrote it, as `sut call` would be (`relay` in `sutradhar_agent/runner.py`): at most three lines from one answer, never to itself, never to an agent that does not exist, never from a code block or anything after one: only lines before the first line that holds a fence (three backticks or tildes anywhere on it) are read; a line indented as code is not. The owner sees the whole answer, those lines included. In a run that answers a question of his (marked read-only, see `docs/QUESTIONS.md`) no such line is delivered: the answer may show what would be said, and only his go starts it.

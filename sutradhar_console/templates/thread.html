@@ -12,6 +12,8 @@
 <ol id="thread" class="thread" data-agent="{{ agent.name }}" data-t="{{ t }}" data-cursor="{{ msgs[-1].recorded_at.isoformat() if msgs else '' }}">
 {% for kind, m in items %}{% if kind == "asks" %}{% set a = m %}
   <li class="them ask">{% include "_approval.html" %}</li>
+{% elif m.aside %}
+  <li class="sys aside" data-id="{{ m.id }}"><details><summary><time datetime="{{ m.at.isoformat() }}">{{ m.at.strftime("%Y-%m-%d %H:%M") }}</time> {{ m.sender if m.sender != "console" else "Sutradhar" }} to {{ m.recipient }}: {{ m.body.split("\n")[0][:140] }}</summary>{% if m.ticket_id %}<a class="about" href="/ticket/{{ m.ticket_id }}">{{ m.ticket_id }}</a>{% endif %}<div class="pre md">{{ m.body }}</div>{% if m.cards %}{% set cards = m.cards %}{% include "_cards.html" %}{% endif %}</details></li>
 {% elif m.sender == "console" %}
   <li class="sys" data-id="{{ m.id }}"><time datetime="{{ m.at.isoformat() }}">{{ m.at.strftime("%Y-%m-%d %H:%M") }}</time> <span class="pre md">{{ m.body }}</span></li>
 {% else %}

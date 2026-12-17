@@ -356,6 +356,8 @@ def main() -> int:
     p = sub.add_parser("rules"); p.add_argument("area", nargs="?", default="")
     p = sub.add_parser("remind"); p.add_argument("when"); p.add_argument("text")
     p.add_argument("--as", dest="face", default=""); p.add_argument("--ticket", default="")
+    p = sub.add_parser("later", help="end your run and look again at a set time, in the thread the owner opened")
+    p.add_argument("when"); p.add_argument("what")
     p = sub.add_parser("reminders"); p.add_argument("--cancel", default="")
     p = sub.add_parser("usage"); p.add_argument("--days", type=int, default=7)
     p = sub.add_parser("approvals"); p.add_argument("--withdraw", default=""); p.add_argument("--why", default="")
@@ -556,8 +558,13 @@ def main() -> int:
         elif a.cmd == "remind":
             face = a.face or api.w.name
             j = api.call("POST", "/api/jobs", {"agent": face, "kind": "remind", "when": a.when, "ticket": a.ticket,
-                                               "payload": {"text": a.text, "reply_thread": f"agent/{face}"}})
+                                               "payload": {"text": a.text, "reply_thread": f"agent/{face}"},
+                                               "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")})
             print(f"reminder set for {j['due']}, to be said under {face} (id {j['id'][:8]})")
+        elif a.cmd == "later":
+            j = api.call("POST", "/api/later", {"when": a.when, "what": a.what, "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")})
+            print(f"you are started again in this thread at {j['due']} (a look set before for this thread is taken back). "
+                  "End your run now, and tell the owner when you look again.")
         elif a.cmd == "reminders":
             if a.cancel:
                 full = [r["id"] for r in api.call("GET", "/api/reminders")["reminders"] if r["id"].startswith(a.cancel)]
@@ -707,7 +714,8 @@ def main() -> int:
         elif a.cmd == "call":
             payload = {"instruction": a.instruction, "reply_thread": f"agent/{a.agent}", **({"cli": a.tool.lower()} if a.tool else {}),
                        **({"model": a.model.lower()} if a.model else {}), **({"effort": a.effort} if a.effort else {})}
-            j = api.call("POST", "/api/jobs", {"agent": a.agent, "kind": "call", "ticket": a.ticket, "payload": payload})
+            j = api.call("POST", "/api/jobs", {"agent": a.agent, "kind": "call", "ticket": a.ticket, "payload": payload,
+                                               "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")})
             print(f"queued for {a.agent}{' with ' + a.tool.lower() if a.tool else ''}{' on ' + a.model.lower() if a.model else ''}: job {j['id']}")
         sys.stdout.flush()              # so a closed pipe shows here, not at exit
     except ApiError as e:

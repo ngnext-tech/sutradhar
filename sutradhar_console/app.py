@@ -261,6 +261,7 @@ def sweep(c, now: float) -> dict:
     did["told"] = tell_cards(c)
     did["settings"] = settings_moved(c)
     did["unsigned"] = unsigned_rules(c)
+    did["back"] = results_left(c)
     # An ended job whose ticket could not hear of it then: tried again now.
     for j in c.execute("select id, state, result from jobs where result->>'outcome_due' = 'true' "
                        "and state in ('done', 'failed')").fetchall():
@@ -565,6 +566,7 @@ PLAIN_RULE = {"ask twice": "needs your yes twice", "always ask": "needs your yes
 templates.env.filters["plain_action"] = lambda t: PLAIN_ACTIONS.get(str(t), str(t).replace(".", " "))
 templates.env.filters["card_stamp"] = lambda a: (f"{a['state']}-{a['confirmations']}" + (f"-v{a['version']}" if a["version"] > 1 else "")
                                                    + ("-working" if a.get("working") and a["state"] == "pending" else "")
+                                                   + (f"-said{len(a['report'])}" if a.get("report") else "")
                                                    + ("-asked" if a.get("question") else "") + ("-chosen" if a.get("wanted") else "")
                                                    + (f"-{a['offer']['id'][:8]}-{a['offer']['state']}" if a.get("offer") else ""))
 templates.env.filters["plain_kinds"] = lambda ks: " and ".join(dict.fromkeys(PLAIN_ACTIONS.get(k, k) for k in ks or []))
@@ -677,6 +679,29 @@ def colour(name: str) -> str:
 
 # The thread a job is a turn of, or answers in.
 JOB_THREAD = "coalesce(j.payload->>'thread', j.payload->>'reply_thread')"
+# The thread of his that a piece of work began in (`home`; docs/THREADS.md, "One voice"), else the job's own.
+JOB_HOME = f"coalesce(nullif(j.payload->>'home', ''), {JOB_THREAD})"
+
+
+def home_of(job: dict | None) -> str:
+    """The thread of the owner's that this job's work began in: carried from job to job, and begun by his own message."""
+    p = (job or {}).get("payload") or {}
+    home = str(p.get("home") or "") or (str(p.get("thread") or "") if job and job.get("kind") == "talk" and job.get("created_by") == "owner" else "")
+    return home if THREAD_NAME.fullmatch(home) else ""
+
+
+def voice_of(home: str) -> str:
+    """The agent he opened that thread with: the one that speaks to him about the work."""
+    m = THREAD_NAME.fullmatch(home or "")
+    return m.group(1) if m else ""
+
+
+def asking_job(c: psycopg.Connection, who: str, jid) -> dict | None:
+    """The running job of this agent that a request of its names as the one it comes from; None when it is not that."""
+    if not UUID_TEXT.fullmatch(str(jid or "")):
+        return None
+    return c.execute("select id, kind, created_by, ticket_id, payload from jobs where id = %s and agent = %s and state = 'claimed'",
+                     (str(jid), who)).fetchone()
 
 
 def sidebar(c: psycopg.Connection) -> dict:
@@ -690,10 +715,11 @@ def sidebar(c: psycopg.Connection) -> dict:
         "or exists (select 1 from threads t where t.name = m.thread)) order by split_part(thread, '/', 2), recorded_at desc")}
     last = {a: r["at"] for a, r in said.items()}
     inside = {r["agent"]: r["thread"] for r in c.execute(      # a thread an agent works in now is the one that is active
-        f"select distinct on (j.agent) j.agent, {JOB_THREAD} as thread from jobs j join threads t on t.name = {JOB_THREAD} "
-        "where j.state = 'claimed' and j.kind <> 'routine' and t.agent = j.agent order by j.agent, j.claimed_at desc")}
-    asks = {r["requested_by"]: r["n"] for r in c.execute(
-        "select requested_by, count(*) as n from approvals where state = 'pending' group by 1")}
+        f"select distinct on (t.agent) t.agent, t.name as thread from jobs j join threads t on t.name = {JOB_HOME} "
+        "where j.state = 'claimed' and j.kind <> 'routine' order by t.agent, j.claimed_at desc")}
+    asks = {r["voice"]: r["n"] for r in c.execute(          # under the agent he opened the thread with, whoever asks
+        "select coalesce(split_part(nullif(j.payload->>'home', ''), '/', 2), a.requested_by) as voice, count(*) as n "
+        "from approvals a left join jobs j on j.id = a.job_id where a.state = 'pending' group by 1")}
     tickets = {r["w"]: r["n"] for r in c.execute(       # who put each waiting ticket in his hands (as pending_for decides)
         "select (select e.writer from events e where e.ticket_id = t.id and "
         " (e.payload->'set'->>'status' = 'waiting-owner' or e.payload->'fields'->>'status' = 'waiting-owner') "
@@ -934,16 +960,19 @@ def list_marks(c: psycopg.Connection, rows: list[dict]) -> None:
                    "agent": str(r.get("asker") or x["agent"] or "").lower()}
 
 
+WAITING_ROWS = (
+    "select id, title, lane, priority, fields->>'next_step' as needs, last_seq as seen, "
+    "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked, fields->>'due' as due, "
+    "fields->'proposal' as proposal, fields->'choices' as choices, fields->>'later_until' as later_until, "
+    "(select e.writer from events e where e.ticket_id = tickets.id and (e.payload->'set'->>'status' = 'waiting-owner' "
+    " or e.payload->'fields'->>'status' = 'waiting-owner') order by e.seq desc limit 1) as asker "
+    "from tickets where status = 'waiting-owner' order by lane, id")
+
+
 @app.get("/waiting", response_class=HTMLResponse)
 def waiting(request: Request, _: str = Depends(owner)):
     with S.pool.connection() as c:
-        rows = c.execute(
-            "select id, title, lane, priority, fields->>'next_step' as needs, last_seq as seen, "
-            "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked, fields->>'due' as due, "
-            "fields->'proposal' as proposal, fields->'choices' as choices, fields->>'later_until' as later_until, "
-            "(select e.writer from events e where e.ticket_id = tickets.id and (e.payload->'set'->>'status' = 'waiting-owner' "
-            " or e.payload->'fields'->>'status' = 'waiting-owner') order by e.seq desc limit 1) as asker "
-            "from tickets where status = 'waiting-owner' order by lane, id").fetchall()
+        rows = c.execute(WAITING_ROWS).fetchall()
         work_n = c.execute("select count(*) as n from tickets where status in ('open', 'waiting-outside')").fetchone()["n"]
         agents = set(profiles.all_profiles())
         for r in rows:          # an agent that put it in his hands is named; a machine's writer or the console is not
@@ -995,10 +1024,11 @@ def waiting(request: Request, _: str = Depends(owner)):
     # list under a row of marks, one for each area, of which two fitted on a phone.
     week = [r for r in listed if r["priority"] == "urgent" or r["due_soon"] or r["due_late"]]
     # ... then what an agent gave fixed answers for: one tap each (1.0.1)
-    tap = [r for r in listed if r["choices"] and r not in week]
+    ready = [r for r in listed if is_ready(r["choices"]) and r not in week]         # the agents' work, waiting only for his tap
+    tap = [r for r in listed if r["choices"] and r not in week and r not in ready]
     rest: dict[str, list] = {}
     for r in listed:
-        if r not in week and r not in tap:
+        if r not in week and r not in tap and r not in ready:
             rest.setdefault(r["lane"], []).append(r)
     areas = sorted(rest.items(), key=lambda kv: (-len(kv[1]), kv[0]))
     # the notice says only what the ledger shows he did in the last minutes: an address cannot make it claim more
@@ -1020,7 +1050,7 @@ def waiting(request: Request, _: str = Depends(owner)):
     return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) - len(later) + len(approvals), later=later,
                 listed=listed, lane_counts=sorted(lane_counts.items()), due_count=sum(1 for r in rows if r["due_soon"]),
                 approvals=approvals, answered=answered, offers=offers, passed_n=passed_n, back="/waiting", groups=groups, urgent_count=len(urgent) + urgent_proposed,
-                week=week, tap=tap, areas=areas, work_n=work_n,
+                week=week, ready=ready, tap=tap, areas=areas, work_n=work_n,
                 applied=", ".join(applied) + (f" and {more_n} more" if applied and more_n else ""),
                 skipped=request.query_params.get("skipped", "")[:6000])
 
@@ -2360,6 +2390,15 @@ def ticket(request: Request, tid: str, _: str = Depends(owner)):
                 later=str(t["fields"].get("later_until") or "") if str(t["fields"].get("later_until") or "") > today.isoformat() else "")
 
 
+READY = re.compile(r"\s*start\b", re.I)
+
+
+def is_ready(choices) -> bool:
+    """Work that is the agents' and needs only his tap to begin: the first of its fixed answers starts it (1.1.9)."""
+    got = choices_of(choices)
+    return bool(got) and bool(READY.match(got[0]))
+
+
 @app.get("/work", response_class=HTMLResponse)
 def work(request: Request, _: str = Depends(owner)):
     """What his agents hold, by area, with what is stuck first (0.9.99). A ticket is stuck when nothing has moved on
@@ -2381,6 +2420,13 @@ def work(request: Request, _: str = Depends(owner)):
             "from tickets t where t.status in ('open', 'waiting-outside') order by t.updated_at",
             {"kinds": list(WORK_KINDS)}).fetchall()
         list_marks(c, rows)
+        # what is his agents' to do and needs only his tap to begin stands here too, as on his own list (1.1.9)
+        day = dt.datetime.now(routines.zone()).date()
+        ready = [waiting_row(dict(r), day) for r in c.execute(WAITING_ROWS).fetchall() if is_ready(r["choices"])]
+        ready = [r for r in ready if not r["later"]]
+        list_marks(c, ready)
+        for r in ready:
+            r["asker"] = str(r["asker"] or "").capitalize() if r.get("asker") in profiles.all_profiles() else ""
     now = dt.datetime.now(dt.timezone.utc)
     today = dt.datetime.now(routines.zone()).date()
     agents = set(profiles.all_profiles())
@@ -2405,7 +2451,7 @@ def work(request: Request, _: str = Depends(owner)):
         group.sort(key=lambda r: (not r["stuck"], r["updated_at"]))
         shown.append((lane, group, sum(1 for r in group if r["stuck"])))
     shown.sort(key=lambda a: (-a[2], -len(a[1]), a[0]))
-    return page(request, "work.html", areas=shown, total=len(rows), stuck_n=sum(a[2] for a in shown), days=days,
+    return page(request, "work.html", ready=ready, areas=shown, total=len(rows), stuck_n=sum(a[2] for a in shown), days=days,
                 work_n=len(rows))
 
 
@@ -2532,14 +2578,14 @@ def agent_threads(c: psycopg.Connection, agent: str, here: str = "") -> list[dic
         "  (select m.body ~ %(given)s from messages m "
         "   where m.thread = n.name and m.sender = 'owner' order by m.recorded_at limit 1) as first_gave, "
         "  (select max(m.recorded_at) from messages m where m.thread = n.name) as last_at, "
-        f"  exists (select 1 from jobs j where j.state = 'claimed' and j.kind <> 'routine' and {JOB_THREAD} = n.name) as busy, "
+        f"  exists (select 1 from jobs j where j.state = 'claimed' and j.kind <> 'routine' and (j.payload->>'home' = n.name or {JOB_THREAD} = n.name)) as busy, "
         "  a.n as asks, a.at as asked_at, th.created_at as made "
         "from (select %(first)s::text as name union select name from threads where agent = %(agent)s) n "
         "left join threads th on th.name = n.name "
         # what waits for his yes, in the thread it came from; with no thread known, in the agent's first
         "left join lateral (select count(*) as n, max(p.requested_at) as at from approvals p left join jobs j on j.id = p.job_id "
-        f"  where p.state = 'pending' and p.requested_by = %(agent)s and case when exists (select 1 from threads x where x.name = {JOB_THREAD} "
-        f"  and x.agent = %(agent)s) then {JOB_THREAD} else %(first)s end = n.name) a on true) q "
+        f"  where p.state = 'pending' and case when coalesce(j.payload->>'home', '') <> '' then j.payload->>'home' when p.requested_by <> %(agent)s then '' "
+        f"  when exists (select 1 from threads x where x.name = {JOB_THREAD} and x.agent = %(agent)s) then {JOB_THREAD} else %(first)s end = n.name) a on true) q "
         "order by active desc nulls last, last_at desc nulls last, name",
         {"first": first, "agent": agent, "given": GIVEN_SQL, "here": here}).fetchall()
     rows = [r for r in rows if r["active"] is not None or r["name"] in (first, here)]
@@ -2564,9 +2610,11 @@ def thread_exists(c: psycopg.Connection, thread: str) -> bool:
 WORKING_ON = {"talk": "your message", "routine": "a scheduled run", "session": "opening a session"}
 
 
-def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
-    """Every job of this agent that has not ended, of every kind: the running ones first."""
-    return c.execute("select id, state, claimed_by, kind, ticket_id, not_before > now() as held, result->>'cwd' as folder, "
+def waiting_jobs(c: psycopg.Connection, agent: str, thread: str = "") -> list[dict]:
+    """Every job of this agent that has not ended, of every kind: the running ones first; and, in a thread, the work
+    other agents do for what was begun there."""
+    return c.execute("select id, agent, agent <> %(agent)s as other, result->>'step' as step, "
+                     "state, claimed_by, kind, ticket_id, not_before > now() as held, result->>'cwd' as folder, "
                      "claimed_at, heartbeat_at, not_before, result->>'held_cli' as held_cli, result->>'held_by' as held_by, "
                      "result->>'waits_window' as waits_window, "
                      "payload->>'routine' as routine, payload ? 'approval' as approved, "
@@ -2574,8 +2622,9 @@ def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
                      "payload ? 'review' as review, left(payload->>'instruction', 200) as instruction, "
                      "left(payload->>'text', 200) as reminder, "
                      "(select left(m.body, 200) from messages m where m.id::text = jobs.payload->>'message') as said "
-                     "from jobs where agent = %s "
-                     "and state in ('queued', 'claimed') order by (state = 'claimed') desc, created_at", (agent,)).fetchall()
+                     "from jobs where (agent = %(agent)s or (%(thread)s <> '' and payload->>'home' = %(thread)s)) "
+                     "and state in ('queued', 'claimed') order by (agent = %(agent)s) desc, (state = 'claimed') desc, created_at",
+                     {"agent": agent, "thread": thread}).fetchall()
 
 
 APPROVAL_ROWS = ("select a.*, (select what from looks k where k.approval = a.id order by k.at desc limit 1) as what, case when t.rule = 'never ask' and a.action_type = 'trust.folder' then 'always ask' "
@@ -2620,25 +2669,44 @@ def approvals_of(c: psycopg.Connection, agent: str, since: dt.datetime | None = 
     an open page learns its outcome). A request withdrawn more than a day ago is left out.
     `thread`: a thread he opened, which shows the requests made in it; the agent's first thread shows all."""
     since = since or dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)
-    only = ("and exists (select 1 from jobs j where j.id = a.job_id and coalesce(j.payload->>'thread', "
-            "j.payload->>'reply_thread') = %s) " if thread else "")
+    # In any thread, the first too, the requests of other agents for work he began there (1.1.9).
+    mine = "a.requested_by = %s " + (f"and exists (select 1 from jobs j where j.id = a.job_id and {JOB_THREAD} = %s) " if thread else "")
+    only = f"({mine}or exists (select 1 from jobs j where j.id = a.job_id and j.payload->>'home' = %s)) "
     # Every request that still waits (one pressed once of two is still waiting), however many there are, and the
     # thirty newest of the others. Until 0.9.96 the thirty newest of all: a request pressed once went out of the thread
     # when thirty newer were made.
-    args = (agent, *([thread] if thread else []))
-    waiting = c.execute(APPROVAL_ROWS + "where a.requested_by = %s " + only + "and a.state = 'pending'", args).fetchall()
+    args = (agent, *([thread] if thread else []), thread or thread_of(agent))
+    waiting = c.execute(APPROVAL_ROWS + "where " + only + "and a.state = 'pending'", args).fetchall()
     others = c.execute(
-        APPROVAL_ROWS + "where a.requested_by = %s " + only + "and a.state <> 'pending' and (a.requested_at >= %s "
+        APPROVAL_ROWS + "where " + only + "and a.state <> 'pending' and (a.requested_at >= %s "
         "or a.decided_at >= now() - interval '1 hour' or a.used_at >= now() - interval '1 hour') "
         "and not (a.state = 'withdrawn' and a.decided_at < now() - interval '1 day') "
         "order by a.requested_at desc limit 30", (*args, since)).fetchall()
     return sorted(waiting + others, key=lambda r: r["requested_at"])
 
 
+def fold_reports(c: psycopg.Connection, cards: list[dict], msgs: list[dict]) -> list[dict]:
+    """What a step of his yes reported stands under its card, not as one more message (1.1.9): it is put on the card
+    (`report`) and taken out of the messages. A report of a card that is not shown here stays a message."""
+    if not cards:
+        return msgs
+    said = {}
+    for j in c.execute("select id, payload->>'approval' as card from jobs where payload->>'approval' = any(%s)", ([str(a["id"]) for a in cards],)).fetchall():
+        said[uuid.uuid5(j["id"], "reply")] = j["card"]           # the id the runner gives a job's own answer
+    by = {}
+    for m in c.execute("select id, sender, body, at from messages where id = any(%s) order by recorded_at", (list(said),)).fetchall():
+        by.setdefault(said[m["id"]], []).append(take_notes(m["body"])[0] or "")
+    for a in cards:
+        a["report"] = "\n\n".join(by.get(str(a["id"]), [])).strip()
+    return [m for m in msgs if m["id"] not in said]
+
+
 def card_page(c: psycopg.Connection, who: str, job: str | None) -> str:
     """Where a request of `who` stands: the thread its job came from, if he opened that thread; else its first thread."""
     j = c.execute("select payload from jobs where id = %s", (job,)).fetchone() if job else None
     p = (j or {}).get("payload") or {}
+    if THREAD_NAME.fullmatch(str(p.get("home") or "")) and thread_exists(c, p["home"]):
+        return thread_page(p["home"])           # where he began the work, whoever asks
     m = THREAD_NAME.fullmatch(str(p.get("thread") or p.get("reply_thread") or ""))
     return thread_page(f"agent/{who}/{m.group(2)}") if m and m.group(1) == who and m.group(2) else f"/talk/{who}"
 
@@ -2695,6 +2763,14 @@ def waiting_parts(jobs: list[dict], home: str = "", now: dt.datetime | None = No
     says where."""
     same = lambda p: (p or "").replace("/", "\\").rstrip("\\").lower()
     now = now or dt.datetime.now(dt.timezone.utc)
+    if any(j.get("other") for j in jobs):           # the work of others for this thread, each in a few words, in the same line
+        line = waiting_parts([j for j in jobs if not j.get("other")], home, now)
+        for j in (j for j in jobs if j.get("other")):
+            about = _short(j.get("instruction") or j.get("said") or "") or job_name(j)[0]
+            how = (f"{_for((now - j['claimed_at']).total_seconds())}" + (f", now: {_short(j['step'])}" if j.get("step") else "")
+                   if j["state"] == "claimed" and j.get("claimed_at") else "waiting for its turn")
+            line += [((" " if line else "") + f"{j['agent']}: ", ""), (f"“{about}”", f"/activity#job-{j['id']}"), (f" ({how}).", "")]
+        return line
     running = [j for j in jobs if j["state"] == "claimed"]
     queued = [j for j in jobs if j["state"] == "queued"
               # a reminder set for later is no work that waits (1.1.0: one set for next year had an idle agent shown as
@@ -2772,6 +2848,8 @@ def thread_messages(c: psycopg.Connection, thread: str, after: str = "", limit: 
                 ran[s["job"]].append(s["q"])
     for r in rows:
         r["who"] = shown_as(r["sender"], face)
+        # what one agent, or the console, tells another is in the record of the thread and is not said to him: folded
+        r["aside"] = r["sender"] != "owner" and r["recipient"] != "owner"
         r["searched"] = ran.get(str(r["id"]), [])[:12]
         r["cards"] = []
         if r["sender"] not in ("owner", "console"):
@@ -2847,8 +2925,9 @@ def talk(request: Request, agent: str, t: str = "", _: str = Depends(owner)):
             raise HTTPException(404, "no such thread")
         threads = agent_threads(c, agent, thread)
         msgs = thread_messages(c, thread)
-        pending = waiting_html(waiting_jobs(c, agent), pr.cwd)
+        pending = waiting_html(waiting_jobs(c, agent, thread), pr.cwd)
         cards = approvals_of(c, agent, msgs[0]["recorded_at"] if msgs else None, thread if t else "")
+        msgs = fold_reports(c, cards, msgs)
         panel = agent_panel(c, pr)
     here = next((x for x in threads if x["name"] == thread), {})
     # A request that still waits for him stands at the foot of the thread, where he reads and
@@ -2884,10 +2963,12 @@ def agent_panel(c: psycopg.Connection, pr) -> dict:
         "select t.id, t.title, t.updated_at from tickets t where t.status = 'waiting-owner' and "
         "(select e.writer from events e where e.ticket_id = t.id and (e.payload->'set'->>'status' = 'waiting-owner' or "
         " e.payload->'fields'->>'status' = 'waiting-owner') order by e.seq desc limit 1) = %s order by t.updated_at",
-        (pr.name,))] + [{"href": f"{thread_of(pr.name).replace('agent/', '/talk/')}#approval-{r['id']}", "what": f"Your yes for {r['steps']} steps of one job" if r["steps"] > 1 else r["what"] or r["summary"],
+        (pr.name,))] + [{"href": f"{thread_page(r['home'] or thread_of(pr.name))}#approval-{r['id']}", "what": f"Your yes for {r['steps']} steps of one job" if r["steps"] > 1 else r["what"] or r["summary"],
                          "id": "approval", "at": r["requested_at"]} for r in c.execute(
-        "select a.id, a.summary, a.requested_at, count(x.n) as steps, coalesce(min(x.what), '') as what from approvals a left join "
-        "approval_acts x on x.approval = a.id and x.dropped_at is null where a.state = 'pending' and a.requested_by = %s "
+        "select a.id, a.summary, a.requested_at, count(x.n) as steps, coalesce(min(x.what), '') as what, "
+        "coalesce(min(j.payload->>'home'), '') as home from approvals a left join jobs j on j.id = a.job_id left join "
+        "approval_acts x on x.approval = a.id and x.dropped_at is null where a.state = 'pending' and "
+        "coalesce(split_part(nullif(j.payload->>'home', ''), '/', 2), a.requested_by) = %s "
         "group by a.id order by a.requested_at", (pr.name,))]
     st = runner_state(pr.runner)
     return {"jobs": jobs, "files": named, "state": st, "state_words": STATE_WORDS[st], "waits": waits,
@@ -3015,9 +3096,10 @@ def talk_poll(agent: str, after: str = "", t: str = "", _: str = Depends(owner))
     thread = thread_named(agent, t)
     with S.pool.connection() as c:
         msgs = thread_messages(c, thread, after)
-        jobs = waiting_jobs(c, agent)
+        jobs = waiting_jobs(c, agent, thread)
         # An agent's approval requests stand in its first thread.
         cards = approvals_of(c, agent, dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1), thread if t else "")
+        msgs = fold_reports(c, cards, msgs)
         threads = agent_threads(c, agent, thread)
         pr = profiles.all_profiles().get(agent)
         panel = agent_panel(c, pr) if pr else None
@@ -3030,7 +3112,7 @@ def talk_poll(agent: str, after: str = "", t: str = "", _: str = Depends(owner))
             # console has changed under it, and loads itself again.
             "version": VERSION,
             "messages": [{"id": str(m["id"]), "sender": m["sender"], "who": m["who"], "body": m["body"], "searched": m["searched"],
-                          "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat(), "ticket": m["ticket_id"] or "",
+                          "aside": m["aside"], "to": m["recipient"], "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat(), "ticket": m["ticket_id"] or "",
                           "cards": templates.get_template("_cards.html").render(cards=m["cards"]) if m["cards"] else ""} for m in msgs],
             "pending": [{"state": j["state"], "runner": j["claimed_by"], "kind": j["kind"], "ticket": j["ticket_id"]} for j in jobs],
             # The cards of this agent's approval requests, as the page draws them: a card that
@@ -3411,6 +3493,10 @@ def api_message(ctx=Depends(signed)):
         named = THREAD_NAME.fullmatch(m["thread"])
         agent = named.group(1) if named else ""
         script = agent and m["sender"].startswith("runner-")
+        # What another agent reports in a thread of his stands folded under its card, and the agent he speaks to there
+        # tells him what came of it: his phone rings for that one, not for both (1.1.9).
+        if agent and m["sender"] != agent and m["sender"] in profiles.all_profiles():
+            return {"id": str(m["id"]), "thread": m["thread"]}
         S.push.notify(agent.capitalize() if script else f"{m['sender']} replied", " ".join(m["body"].split()),
                       thread_page(m["thread"]), tag=m["thread"])
     return {"id": str(m["id"]), "thread": m["thread"]}
@@ -3969,6 +4055,7 @@ def api_handoff(ctx=Depends(signed)):
         tid = str(d.get("ticket") or "").strip()
         if tid and not c.execute("select 1 from tickets where id = %s", (tid,)).fetchone():
             raise HTTPException(404, f"there is no ticket {tid} to hand this work on for")
+        home = home_of(asking_job(c, who, d.get("job"))) or src
         if not tid and UUID_TEXT.fullmatch(str(d.get("job") or "")):
             mine = c.execute("select ticket_id, kind, created_by, payload from jobs where id = %s and agent = %s "
                              "and state = 'claimed'", (str(d["job"]), who)).fetchone()
@@ -3991,7 +4078,7 @@ def api_handoff(ctx=Depends(signed)):
         # work handed on that names a card of his starts where that work lives, when this agent is on that machine
         handed = name_subjects(c, "\n".join([title, str(body.get("text") or ""), notes]),
                                {"thread": thread, "message": str(msg["id"]), "handoff": {"by": who, "from": src},
-                                **({"for_ticket": tid} if tid else {})}, target, tid)
+                                **({"home": home} if home else {}), **({"for_ticket": tid} if tid else {})}, target, tid)
         store.enqueue_job(c, who, "talk", agent=target.name, runner=target.runner or None, payload=handed,
                           job_id=uuid.UUID(str(msg["id"])))
     # The console's lines after the chief's message, not in the same moment: a thread reads in order.
@@ -5233,7 +5320,7 @@ SETTING_ROWS = {
     "refuse_browser_name": ("Refuse a fetch that gives a browser's name as its own", "choice", ("yes", "no")),
     "questions_answer_first": ("A message of yours with a question mark is answered, not acted on", "choice", ("yes", "no")),
     "answer_starts_work": ("Your answer on a ticket is sent to an agent who acts on it", "choice", ("yes", "no")),
-    "handoff_wakes_chief": ("Work the chief handed on comes back to the chief when it ends", "choice", ("yes", "no")),
+    "handoff_wakes_chief": ("What one agent asks of another comes back to the one that asked when it ends", "choice", ("yes", "no")),
     "called_work_waits_minutes": ("A ticket left open by work an agent called waits for that agent for (none: comes to me at once)",
                                   "number", "minutes"),
     "stuck_after_days": ("Work an agent holds is called stuck when nothing has moved for", "number", "days"),
@@ -5766,7 +5853,7 @@ def api_enqueue(ctx=Depends(signed)):
         except HTTPException:
             raise HTTPException(400, "route_as is set only by a runner, for an ask split from the owner's message")
     reserved = sorted({"approval", "resume_session", "beside", "keep_model", "script", "routine", "found", "handed_back",
-                       "for_ticket", "draft", *SUBJECT_KEYS} & set(payload))
+                       "for_ticket", "draft", "home", "asked_in", "asked_thread", *SUBJECT_KEYS} & set(payload))
     if reserved:            # only the console queues these, for a step the owner approved (docs/GATE.md)
         raise HTTPException(400, f"{', '.join(reserved)} is set only by the console or a runner, not by a caller")
     if "answer" in payload:  # the job made for his Answer on a ticket, and only that one, carries it (docs/INTAKE.md)
@@ -5798,6 +5885,14 @@ def api_enqueue(ctx=Depends(signed)):
         if d.get("kind", "call") == "call" and str(payload.get("instruction") or "").strip():
             # called work that names a card of his is told it, and starts where that work lives (docs/SUBJECTS.md)
             payload = name_subjects(c, str(payload["instruction"]), payload, pr, str(d.get("ticket") or ""))
+        # Work asked for in a run that itself belongs to a thread of his belongs there too: what it has for him goes
+        # there, and what it finds goes back to the one that asked (docs/THREADS.md, "One voice").
+        mine = asking_job(c, who, d.get("job")) if d.get("kind", "call") in ("call", "remind") else None
+        if home_of(mine):
+            p = mine["payload"] or {}
+            at = THREAD_NAME.fullmatch(str(p.get("thread") or p.get("reply_thread") or ""))
+            payload = {**payload, "home": home_of(mine), "asked_in": str(mine["id"]),
+                       "asked_thread": at.group(0) if at and at.group(1) == who else thread_of(who)}
         jid = store.enqueue_job(c, who, d.get("kind", "call"), agent=pr.name, ticket=d.get("ticket") or None,
                                 runner=runner, payload=payload,
                                 job_id=uuid.UUID(d["id"]) if d.get("id") else None, not_before=when)
@@ -6597,7 +6692,9 @@ def handed_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict)
     j = c.execute("select agent, payload from jobs where id = %s", (jid,)).fetchone()
     h = (j["payload"] or {}).get("handoff") if j else None
     if not isinstance(h, dict) or not h.get("by"):
-        return None
+        return results_come_back(c, jid)
+    if state == "done" and under_way(c, jid):
+        return None         # it waits for work it asked of others: its turn after that reports, once
     chief, src = str(h["by"]), str(h.get("from") or f"agent/{h['by']}")      # else the chief's own first thread
     m = THREAD_NAME.fullmatch(src)
     if not m or m.group(1) != chief or chief not in profiles.all_profiles():
@@ -6613,13 +6710,126 @@ def handed_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict)
         said = said[:12000] + "\n\n[... the middle of the report is in its thread ...]\n\n" + said[-8000:]
     text = (f"{j['agent']} has {'finished' if state == 'done' else 'stopped, failed,'} the work you handed on"
             + (f" ([its thread]({thread_page(thread)}))" if thread else "") + ":\n\n" + (said or "nothing was said")
-            + "\nMove it on: start the next step, hand it to whoever does it, or tell the owner what waits on him.")
+            + "\nMove it on: start the next step, hand it to whoever does it, or tell the owner what waits on him." + BACK_RULE)
+    home = str((j["payload"] or {}).get("home") or src)
+    if not may_come_back(c, home, chief):
+        return None
     msg = store.say(c, S.console, chief, src, text)
     tid = str((j["payload"] or {}).get("for_ticket") or "")
     return store.enqueue_job(c, "console", "talk", agent=chief, runner=profiles.all_profiles()[chief].runner or None,
-                             payload={"thread": src, "message": str(msg["id"]), "handed_back": str(jid),
+                             payload={"thread": src, "message": str(msg["id"]), "handed_back": str(jid), "home": home,
                                       **({"for_ticket": tid} if tid else {})},
                              job_id=uuid.UUID(str(msg["id"])))
+
+
+BACK_RULE = (" You are the one who speaks to him about this work. If there is something he should know or decide now, say it in a "
+             "few sentences, with the result first. If there is not, answer only: NOTHING")
+COMES_BACK_MOST = 12        # turns the console starts by itself for one thread of his after his last word in it
+
+
+def under_way(c: psycopg.Connection, jid) -> bool:
+    """Whether work this job asked of others has not ended yet: a job of it is there, or a request of one waits for his
+    answer (the agent that asked is not started to say only that he has been asked: the card says it)."""
+    return c.execute("select 1 from jobs j where j.payload->>'asked_in' = %s and j.kind = 'call' and (j.state in ('queued', 'claimed') or exists "
+                     "(select 1 from approvals a where a.job_id = j.id and a.state = 'pending')) limit 1", (str(jid),)).fetchone() is not None
+
+
+def results_left(c: psycopg.Connection) -> int:
+    """Once a minute: called work that ended while something of it still waited (a request he has refused since, or that
+    was withdrawn) goes back to the agent that asked, as it would have at its end."""
+    return sum(1 for r in c.execute("select id from jobs where kind = 'call' and payload ? 'asked_in' and payload ? 'home' and state in ('done', 'failed') "
+                                    "and finished_at > now() - interval '1 day' order by finished_at").fetchall() if results_come_back(c, r["id"]))
+
+
+def may_come_back(c: psycopg.Connection, home: str, voice: str) -> bool:
+    """Agents that answer each other could go on for ever: after so many turns since his last word he is told, once."""
+    n = c.execute("select count(*) as n from jobs where kind = 'talk' and created_by = 'console' and payload ? 'handed_back' and "
+                  "payload->>'home' = %s and created_at > coalesce((select max(recorded_at) from messages where thread = %s and sender = 'owner'), 'epoch')",
+                  (home, home)).fetchone()["n"]
+    if n >= COMES_BACK_MOST and not c.execute("select 1 from messages where thread = %s and sender = %s and body like 'The agents have passed this work%%' and "
+                                              "recorded_at > coalesce((select max(recorded_at) from messages where thread = %s and sender = 'owner'), 'epoch') limit 1",
+                                              (home, S.console.name, home)).fetchone():
+        tell_owner_in(c, home, f"The agents have passed this work between them {n} times since your last word here, so I stopped it. "
+                               f"Say how to go on, or ask {voice} where it stands.")
+    return n < COMES_BACK_MOST
+
+
+def tell_owner_in(c: psycopg.Connection, thread: str, text: str) -> None:
+    store.say(c, S.console, "owner", thread, text)
+    S.push.notify(voice_of(thread).capitalize() or "Sutradhar", " ".join(text.split())[:300], thread_page(thread), tag=thread)
+
+
+def results_come_back(c: psycopg.Connection, jid: uuid.UUID) -> uuid.UUID | None:
+    """Work one agent asked of another, for something the owner began in a thread, has ended: when the one that asked is
+    no longer at it, and nothing else it asked for is still under way, it gets one turn in its own thread with all of
+    the results. Until 1.1.9 the answer lay in the other agent's thread: the asker waited in its run until a limit cut
+    it, or nobody came back to it."""
+    j = c.execute("select kind, agent, created_by, payload from jobs where id = %s", (jid,)).fetchone()
+    p = (j or {}).get("payload") or {}
+    home, at = str(p.get("home") or ""), str(p.get("asked_thread") or "")
+    asker = voice_of(at)                    # whose thread it was asked from (a step of his yes is queued in the owner's name)
+    if not j or j["kind"] != "call" or not home or not p.get("asked_in") or asker not in profiles.all_profiles() or not THREAD_NAME.fullmatch(at):
+        return None
+    was = c.execute("select state, finished_at, payload from jobs where id = %s for update", (p["asked_in"],)).fetchone()
+    if not was or was["state"] in ("queued", "claimed") or under_way(c, p["asked_in"]):
+        return None
+    ended = c.execute("select id, agent, state, payload, result from jobs j where payload->>'asked_in' = %s and kind = 'call' and state in ('done', 'failed') "
+                      "and finished_at >= %s and not exists (select 1 from jobs b where b.payload->'brought' ? j.id::text) order by finished_at",
+                      (p["asked_in"], was["finished_at"])).fetchall()
+    if not ended:
+        return None
+    if not may_come_back(c, home, asker):
+        return None
+    parts = []
+    for x in ended:
+        m = c.execute("select body from messages where id = %s", (uuid.uuid5(x["id"], "reply"),)).fetchone()
+        said = (str(m["body"]) if m else str((x["result"] or {}).get("said") or (x["result"] or {}).get("error") or "")).strip()
+        step = bool((x["payload"] or {}).get("approval"))
+        parts.append((f"{x['agent']} has {'carried out' if x['state'] == 'done' else 'stopped, failed, in'} the step the owner approved (he has read this under its card):\n\n" if step else
+                      f"{x['agent']} has {'finished' if x['state'] == 'done' else 'stopped, failed,'} what you asked "
+                      f"(“{_short((x['payload'] or {}).get('instruction') or '')}”):\n\n")
+                     + (said[:12000] + "\n\n[... cut ...]\n\n" + said[-6000:] if len(said) > 18000 else said or "nothing was said"))
+    msg = store.say(c, S.console, asker, at, "\n\n".join(parts) + "\n\nGo on with the work from here." + (BACK_RULE if at == home else
+                    f" Your answer goes to {voice_of(home)}, who speaks to the owner about this work: say what came of it and what is left."))
+    q = was["payload"] or {}
+    return store.enqueue_job(c, "console", "talk", agent=asker, runner=profiles.all_profiles()[asker].runner or None,
+                             payload={"thread": at, "message": str(msg["id"]), "handed_back": str(jid), "brought": [str(x["id"]) for x in ended], "home": home,
+                                      **({"handoff": q["handoff"]} if isinstance(q.get("handoff"), dict) else {}),
+                                      **({"for_ticket": q["for_ticket"]} if q.get("for_ticket") else {})},
+                             job_id=uuid.UUID(str(msg["id"])))
+
+
+@app.post("/api/later")
+def api_look_again(ctx=Depends(signed)):
+    """An agent that must wait for something (a check that runs at a set time, a build) ends its run and looks again at
+    the time it names, in the same thread of his (`sut later`; 1.1.9). Until then it waited inside its run."""
+    who, d = ctx
+    what = " ".join(str(d.get("what") or "").split())[:1000]
+    if not what:
+        raise HTTPException(400, "say what to look at then")
+    try:
+        when = routines.parse_when(str(d.get("when", "")), dt.datetime.now(routines.zone()))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    with S.pool.connection() as c:
+        mine = asking_job(c, who, d.get("job"))
+        home = home_of(mine)
+        p = (mine or {}).get("payload") or {}
+        at = THREAD_NAME.fullmatch(str(p.get("thread") or p.get("reply_thread") or ""))
+        if not home or not at or at.group(1) != who:
+            raise HTTPException(400, "sut later is for work the owner began in a thread; on a ticket, use sut remind")
+        if not may_come_back(c, home, who):
+            raise HTTPException(409, "this thread has had as many turns by itself as are allowed since his last word: tell him where it stands")
+        # one look is set for a thread at a time: a new one takes the place of the one before it (a time set wrong)
+        c.execute("update jobs set state = 'cancelled', finished_at = now() where agent = %s and state = 'queued' and payload ? 'later' and payload->>'thread' = %s",
+                  (who, at.group(0)))
+        msg = store.say(c, S.console, who, at.group(0), f"To look at on {when.strftime('%d %b, %H:%M')}: {what}\n\nThat time has come when you read this as your message. "
+                        "Look now, and go on with the work." + (BACK_RULE if at.group(0) == home else ""))
+        jid = store.enqueue_job(c, "console", "talk", agent=who, runner=profiles.all_profiles()[who].runner or None, not_before=when,
+                                payload={"thread": at.group(0), "message": str(msg["id"]), "handed_back": "later", "home": home, "later": what,
+                                         **({"handoff": p["handoff"]} if isinstance(p.get("handoff"), dict) else {}),
+                                         **({"for_ticket": p["for_ticket"]} if p.get("for_ticket") else {})}, job_id=uuid.UUID(str(msg["id"])))
+    return {"id": str(jid), "due": when.strftime("%Y-%m-%d %H:%M %Z")}
 
 
 @app.get("/api/approvals")
@@ -7367,8 +7577,9 @@ def refused_words(c: psycopg.Connection, a: dict, steps: list[dict], text: str) 
     what = "; ".join(s["what"] or PLAIN_ACTIONS.get(s["action_type"], s["action_type"]) for s in steps[:5]) or a["summary"]
     said, mid = f"I refused your request ({what[:400]})" + (f", on {j['ticket_id']}" if j and j["ticket_id"] else "") + f". {text}", uuid.uuid4()
     store.say(c, S.owner, pr.name, thread, said, message_id=mid)
+    home = home_of({"payload": p})
     store.enqueue_job(c, "owner", "talk", agent=pr.name, runner=pr.runner or None, job_id=mid,
-                      payload={"thread": thread, "message": str(mid),
+                      payload={"thread": thread, "message": str(mid), **({"home": home} if home else {}),
                                **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) else {})})
 
 
@@ -7718,7 +7929,9 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                                    + ("" if j["ticket_id"] else " If this finishes work recorded on a ticket, write what "
                                       "happened on that ticket (sut note), so he is never asked about work already done."),
                     "reply_thread": p.get("thread") or p.get("reply_thread") or f"agent/{j['agent']}",
-                    "approval": str(aid), **how,
+                    "approval": str(aid), **how, **({"home": home_of(j)} if home_of(j) else {}),
+                    # a step of work another agent asked for is that work still: its end goes back with the rest (1.1.9)
+                    **({k: p[k] for k in ("asked_in", "asked_thread") if p.get(k)}),
                     # the tool the stopped job ran on: its session is that tool's, and a choice beside Send or a
                     # routing rule must not send the step to another tool's store (found by the review of 0.9.81)
                     # (the runner records it when the job starts; a choice beside Send is on the job's payload too)

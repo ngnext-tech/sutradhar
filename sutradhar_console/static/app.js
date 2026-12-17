@@ -824,6 +824,16 @@
       if (thread.querySelector('[data-id="' + m.id + '"]')) { return; }
       var none = thread.querySelector(".empty-thread"); if (none) { none.remove(); }
       var li = document.createElement("li"); li.dataset.id = m.id;
+      if (m.aside) {                                  // what agents tell each other: one folded line
+        li.className = "sys aside";
+        var fold = document.createElement("details"), head = document.createElement("summary"), at0 = document.createElement("time"), all0 = document.createElement("div");
+        at0.setAttribute("datetime", m.at); all0.className = "pre md"; all0.textContent = m.body; formatted(all0);
+        head.append(at0, " " + (m.sender === "console" ? "Sutradhar" : m.sender) + " to " + m.to + ": " + m.body.split("\n")[0].slice(0, 140));
+        fold.append(head, all0); li.append(fold);
+        var below = thread.querySelector("li.ask article.urgent");
+        thread.insertBefore(li, below ? below.closest("li") : null); localTimes(li); nameCommits(li);
+        return;
+      }
       if (m.sender === "console") {                   // what the console itself says: a line in the stream, not a bubble
         li.className = "sys";
         var st = document.createElement("time"); st.setAttribute("datetime", m.at);
@@ -894,7 +904,7 @@
             var typed = have ? (have.querySelector('textarea[name="text"]') || {}).value : "", off = {};
             var known = have ? (have.dataset.steps || "").trim().split(/\s+/) : null, late = have && have.dataset.late ? have.dataset.late.split(" ") : [];
             if (have) { have.querySelectorAll('input[name="acts"]').forEach(function (x) { if (!x.checked) { off[x.value] = 1; } }); }
-            li.className = "them ask"; li.innerHTML = a.html; localTimes(li);
+            li.className = "them ask"; li.innerHTML = a.html; localTimes(li); li.querySelectorAll(".md").forEach(formatted); nameCommits(li);
             var box = li.querySelector('textarea[name="text"]'); if (box && typed) { box.value = typed; }
             li.querySelectorAll('input[name="acts"]').forEach(function (x) { if (off[x.value]) { x.checked = false; } });
             var fresh = li.querySelector(".approvalcard.urgent");

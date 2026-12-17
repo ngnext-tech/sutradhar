@@ -80,6 +80,10 @@
   {% else %}
   <p class="needs outcome"><b>Withdrawn</b>{% if a.decided_at %} <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}. Nothing to answer. {{ a.answer }}</p>
   {% endif %}
+  {% if a.report %}
+  {# what the step reported, under the card it belongs to; open when it asks him something #}
+  <details class="stepreport"{% if "?" in a.report[-400:] %} open{% endif %}><summary>{{ a.requested_by }} reports: {{ (a.report.split("\n")[0] | replace("**", ""))[:180] }}</summary><div class="pre md">{{ a.report }}</div></details>
+  {% endif %}
   {% if a.state != 'pending' and a.state != 'withdrawn' and a.offer and a.offer.state != 'declined' %}{% set o = a.offer %}{% include "_offer.html" %}{% endif %}
   {% for s in a.acts or [] if s.dropped and s.by == 'owner' %}<p class="needs outcome">You left out: {{ s.what or (s.type | plain_action) }}.</p>{% endfor %}
 </article>
