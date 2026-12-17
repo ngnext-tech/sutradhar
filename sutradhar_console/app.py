@@ -485,7 +485,8 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
                                                       "catalog_bad": routing.catalog_unreadable(),
                                                       "broken_on": broken_files(),
                                                       "tools_offered": TOOLS_OFFERED, "side": side, "usage": usage_now(),
-                                                      "grown": request.query_params.get("grown", ""), **ctx})
+                                                      "grown": request.query_params.get("grown", ""),
+                                                      "had": request.query_params.get("had", "").split("."), **ctx})
 
 
 # ---------------------------------------------------------------- the frame of every page
@@ -7006,7 +7007,7 @@ def api_gate_check(ctx=Depends(signed)):
 def his_rules(typ: str, detail: dict, scripts: list, cut: bool) -> dict:
     """The rules in his own words that may speak of this call: those for any kind of act found in it, not only for the
     one it was stopped on. `held`: he wants to be asked of it, until a model has read that the rule does not speak of it
-    (None: not weighed yet). `free`: whole kinds he said need no asking, and everything found in the call is of them."""
+    (None: not weighed yet)."""
     command = detail.get("command") if isinstance(detail.get("command"), str) else ""
     whole = "\n".join([command, *(str(s.get("text") or "") for s in scripts)])
     kinds = {typ} | ({t for t, pat in gate.SHELL if gate.says(pat, whole)} if command else set())
@@ -7019,14 +7020,10 @@ def his_rules(typ: str, detail: dict, scripts: list, cut: bool) -> dict:
     seen = bool(command) and not cut and not detail.get("unread") and not detail.get("unseen") and not gate.protected(whole)
     closed = any(his_words.always(k) for k in kinds)
     runs = [r for r in kept if r["effect"] == "run"] if not closed and (seen or not command) else []
-    free = [r for r in runs if r["whole"]]
-    if kinds - set().union(*map(of, free), set()):
-        free = []
     if kinds - set().union(*map(of, runs), set()):          # something in it is of a kind no rule of his speaks of
         runs = []
     sure = [r for r in asks if r["whole"]]
-    return {"rules": [r for r in asks + runs if not r["whole"]] if not sure and not (free and not asks) else [],
-            "asks": asks, "runs": runs, "free": free if not asks else [], "held": True if sure else None if asks else False,
+    return {"rules": asks + runs if not sure else [], "asks": asks, "runs": runs, "held": True if sure else None if asks else False,
             "by": sure[0] if sure else None, "said": None}
 
 
@@ -7110,7 +7107,7 @@ def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: d
     is not being made now: what would let it run is said and not spent. `his`: the rules in his own words that speak of
     it (his_rules, weigh_rules)."""
     scripts = asked_for(d)[4]
-    his = his or {"asks": [], "runs": [], "free": [], "held": False, "by": None, "said": None}
+    his = his or {"asks": [], "runs": [], "held": False, "by": None, "said": None}
     if his["said"] and not his["held"]:                 # his own sentence lets it run
         said = {**his["said"], "rules": [r["id"] for r in his["runs"]]}
     elif his["held"] and said and said["passed"]:       # a sentence of his wants him asked, whatever a look found
@@ -7135,8 +7132,8 @@ def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: d
         refused = (a and (a["state"] == "refused" or left_out)
                    and (a["act_dropped"] or a["decided_at"]) > dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
         # a refusal of this exact action outranks the rule, and so does a sentence of his that wants him asked
-        if not refused and ((treatment == "never ask" and his["held"] is False) or his["free"]):
-            return {"allow": True, "treatment": "never ask"}
+        if not refused and treatment == "never ask" and his["held"] is False:
+            return {"allow": True, "treatment": treatment}
         if left_out and not refused:
             a = None
         fresh = bool(a and a["state"] in ("approved", "used") and not refused and (
@@ -7278,8 +7275,7 @@ def offer_rule(c: psycopg.Connection, aid, words: str, rule: dict, of_card: list
         c.execute("update owner_rules set state = 'declined', ended_at = now() where approval = %s and state in ('offered', 'closed')", (aid,))
     kinds, whole = rule["kinds"], rule["whole"]
     if rule["effect"] == "run" and kinds:
-        more = his_words.widened(kinds, of_card)
-        kinds, whole = more, whole and more == kinds
+        kinds, whole = his_words.widened(kinds, of_card), False
     rid = uuid.uuid4()
     nothing = rule["effect"] == "run" and not kinds         # he named only what is asked every time
     # a rule he has already, or one that waits for his answer on the page, is not put to him a second time
@@ -7483,7 +7479,7 @@ def step_words(a: dict, steps: list[dict], aid, words: str) -> str:
 def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), text: str = Form(""),
                     treat: str = Form(""), treat_on: str = Form(""), seen_n: str = Form(""), back: str = Form(""),
                     seen_v: str = Form(""), picked: str = Form(""), acts: list[str] = Form([]), treat_type: str = Form(""),
-                    _: str = Depends(owner)):
+                    had: str = Form(""), _: str = Depends(owner)):
     """The owner's answer to one request, from "Waiting on you" or from the card in the agent's
     thread: the same record, so the two places cannot disagree."""
     # "From now on" is his only when he ticked the box that shows the choice (0.9.90): the choice stands folded away
@@ -7536,7 +7532,9 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
             if request.headers.get("x-requested-with") == "fetch":
                 raise HTTPException(409, "Not counted: this card has changed since your page showed it. Load the page again, "
                                          "then press on the card as it stands.")
-            return RedirectResponse(f"{back}{'&' if '?' in back else '?'}grown={aid}#approval-{aid}", status_code=303)
+            # which steps that page showed him: what came since stands on the next page marked new and not ticked
+            seen = ".".join(re.findall(r"[0-9]+", had)[:ACTS_MOST])
+            return RedirectResponse(f"{back}{'&' if '?' in back else '?'}grown={aid}&had={seen}#approval-{aid}", status_code=303)
         if action == "approve" and picked == "1" and len(steps) > 1:
             ticked = set(re.findall(r"[0-9]+", " ".join(acts)))
             out = [s["n"] for s in steps if str(s["n"]) not in ticked]

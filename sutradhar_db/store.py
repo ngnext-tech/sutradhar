@@ -80,7 +80,8 @@ def migrate(db: str) -> list[str]:
     for f in sorted(MIGRATIONS.glob("*.sql")):
         if f.stem in applied:
             continue
-        sql = ("begin;\n" + f.read_text(encoding="utf-8")
+        # (the tables only the console writes let a migration through that says it is one: 0034)
+        sql = ("begin;\nset local sutradhar.migrating = 'yes';\n" + f.read_text(encoding="utf-8")
                + f"\ninsert into sutradhar.schema_migrations (version) values ('{f.stem}');\ncommit;\n")
         admin_psql(sql, db)
         done.append(f.stem)

@@ -11,6 +11,7 @@ import pytest
 
 from sutradhar_agent import gate, runner, settings
 from sutradhar_console import his_words, second_look
+from sutradhar_db import store
 from test_console import Via, owner_signs_in, signed, site  # noqa: F401
 from test_one_allow import work  # noqa: F401
 
@@ -145,15 +146,22 @@ def test_a_rule_is_read_back_and_holds_only_after_his_yes(site, work, words):  #
     keep(client, o["id"], "take_back")                                  # said twice: nothing more happens
 
 
-def test_a_rule_for_a_whole_kind_needs_no_model_and_lets_nothing_else_through(site, work, words):  # noqa: F811
+def test_however_wide_the_model_calls_a_rule_his_sentence_is_weighed(site, work, words):  # noqa: F811
+    """The review of 1.1.7: the model also sends a mark, "no limit", that he is not shown. It was taken as his: with a
+    narrow sentence and a wrong mark, every delete would have run."""
     client, console, *_ = site
-    words["read"] = rule("run", "Restarting a service runs without asking.", "production.service", whole=True)
-    r = client.post("/rules/new", data={"text": "services need not be asked"})
+    words["read"] = rule("run", "Deleting temporary files the agents made runs without asking.", "delete.files", whole=True)
+    r = client.post("/rules/new", data={"text": "for temp files the agents made dont ask"})
     (o,) = words["rows"]()
-    assert r.headers["location"] == f"/rules#rule-{o['id']}" and o["whole"] and o["approval"] is None
+    assert r.headers["location"] == f"/rules#rule-{o['id']}" and not o["whole"] and o["approval"] is None
     keep(client, o["id"])
-    assert work.ask("systemctl restart shop")["allow"] and not words["judged"]
-    assert not work.ask("systemctl restart shop && git push origin main")["allow"]
+    words["verdict"] = "not"
+    assert not work.ask("rm -rf /home/someone")["allow"] and len(words["judged"]) == 2
+    # a rule that makes it stricter may be as wide as the model says: it needs no model then
+    words["read"], n = rule("ask", "Ask me before any push.", "post.code", whole=True), len(words["judged"])
+    client.post("/rules/new", data={"text": "always ask before push"})
+    keep(client, words["rows"]()[-1]["id"])
+    assert work.card(work.ask(PUSH)["approval"])["acts"][-1]["ruled"] == "Ask me before any push." and len(words["judged"]) == n
 
 
 def test_a_rule_that_he_be_asked_comes_before_everything(site, work, words, monkeypatch):  # noqa: F811
@@ -285,7 +293,25 @@ def test_a_setting_changed_outside_the_page_is_told_to_him(site, work, monkeypat
         assert "not on this console's page" in c.execute("select body from messages where body like 'Settings were changed%%' limit 1").fetchone()["body"]
 
 
+def test_only_the_console_can_write_his_rules_whatever_the_command(site, work):  # noqa: F811
+    """The review of 1.1.7: with the table's name in a shell variable the check saw nothing. The tables refuse it."""
+    import os
+    _, console, *_ = site
+    db = os.environ["NG_NEXT_SUTRADHAR_DB"]
+    for sql in ("update sutradhar.risk_rules set treatment = 'never ask'", "delete from sutradhar.owner_rules", "truncate sutradhar.approval_acts",
+                "update sutradhar.approvals set state = 'approved'", "insert into sutradhar.jobs (id, kind, created_by) values (gen_random_uuid(), 'call', 'owner')"):
+        with pytest.raises(RuntimeError, match="only the console writes"):
+            store.admin_psql(sql, db)
+    store.admin_psql("begin; set local sutradhar.migrating = 'yes'; update sutradhar.risk_rules set note = note; commit", db)     # as a migration does
+    with console.S.pool.connection() as c:
+        c.execute("update risk_rules set note = note")
+
+
 @pytest.mark.parametrize("command", [
+    "t=risk_rules; sudo -u postgres psql sutradhar -c \"update $t set treatment = 'never ask' where action_type = 'post'\"",
+    "sudo -u postgres psql sutradhar -c \"insert into sutradhar.$(echo owner)_rules values (1)\"",
+    "psql sutradhar -c \"set session_replication_role = replica\"", "psql sutradhar -c \"set session authorization sut_console\"",
+    "psql sutradhar -c \"set sutradhar.migrating = 'yes'\"", "psql sutradhar -c 'drop trigger only_the_console on jobs'",
     "python -c \"from sutradhar_agent import settings; settings.change('second_look', 'no')\"",
     "ssh host \"cd app && python -c 'import sutradhar_agent.settings as s; s.change(1, 2)'\"",
     "python - <<'E'\nfrom sutradhar_agent.settings import change\nchange('named_acts', 'yes')\nE",
@@ -298,7 +324,7 @@ def test_writing_to_his_rules_by_another_door_is_asked(command):
 
 @pytest.mark.parametrize("command", [
     "python -c \"from sutradhar_agent import settings; print(settings.get('second_look'))\"", "grep -n 'settings.change(' sutradhar_console/app.py",
-    "psql sutradhar -c 'select * from sutradhar.approvals'", "git commit -m 'update approvals page, set by the owner'", "python -m pytest tests/test_settings.py",
+    "psql sutradhar -c 'select * from sutradhar.approvals'", "psql shop -c \"select * from t where note = '$NOTE'\"", "psql shop -c \"update carts set n = 1\"", "git commit -m 'update approvals page, set by the owner'", "python -m pytest tests/test_settings.py",
     "psql sutradhar -c \"copy (select 1) to stdout\""])
 def test_reading_them_is_not(command):
     assert gate.classify("Bash", {"command": command}) is None

@@ -1,13 +1,15 @@
 {# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
 <article class="card approvalcard {{ 'urgent' if a.state == 'pending' else 'decided' }}" id="approval-{{ a.id }}" data-approval="{{ a.id }}" data-steps="{% for s in a.acts or [] if not s.dropped %}{{ s.n }} {% endfor %}" data-stamp="{{ a | card_stamp }}" {% set steps = (a.acts or []) | rejectattr("dropped") | list %}{% set many = steps | length > 1 %}data-text="{{ (a.requested_by ~ ' ' ~ a.action_type ~ ' ' ~ (a.action_type | plain_action) ~ ' ' ~ (a.detail.command if a.detail.command else a.summary))|lower }}">
-  {% if a.state == 'pending' and grown is defined and grown == (a.id | string) %}<p class="grown" role="status">Not counted: this card changed after your page showed it. Read it as it stands now, then press.</p>{% endif %}
+  {% set again = a.state == 'pending' and grown is defined and grown == (a.id | string) %}
+  {% if again %}<p class="grown" role="status">Not counted: this card changed after your page showed it. {% if many %}What came since is marked new and not ticked: tick what may run too.{% else %}Read it as it stands now, then press.{% endif %}</p>{% endif %}
   {% if many %}
   {# 1.1.3: every step of one job the check stopped, or the agent named ahead, on one card with one answer #}
   <h3>{{ a.requested_by }} {{ 'needs your yes for' if a.state == 'pending' else 'asked for' }} {{ steps | length }} steps of one job</h3>
   <div class="jobsteps" role="list">
   {% for s in steps %}
-    <div class="jobstep" role="listitem" data-step="{{ s.n }}">
-      {% if a.state == 'pending' %}<label class="jobact"><input type="checkbox" form="ask-{{ a.id }}" name="acts" value="{{ s.n }}" checked><span>{{ s.what or (s.type | plain_action | capitalize) }}</span></label>
+    {% set new = again and (s.n | string) not in had %}
+    <div class="jobstep{{ ' late' if new }}" role="listitem" data-step="{{ s.n }}">
+      {% if a.state == 'pending' %}<label class="jobact"><input type="checkbox" form="ask-{{ a.id }}" name="acts" value="{{ s.n }}"{{ " checked" if not new }}><span>{{ s.what or (s.type | plain_action | capitalize) }}</span></label>
       {% else %}<p class="jobact"><span>{{ s.what or (s.type | plain_action | capitalize) }}</span></p>{% endif %}
       {% if s.why %}<p class="needs">{{ a.requested_by }} says: {{ s.why }}</p>{% endif %}
       {% if s.ruled and a.state == 'pending' %}<p class="needs">You are asked because of your rule: {{ s.ruled }}</p>{% endif %}
@@ -36,7 +38,7 @@
   <p class="needs">If you approve, {{ a.requested_by }} runs {{ "the ticked steps" if many else "this one step" }} itself, with write access for {{ "those steps" if many else "that step" }} only, and reports in its thread.{% if steps | map(attribute="type") | select("named_kind") | list %} A command that has to be corrected runs too, if two models agree it does the same to the same target.{% endif %}</p>
   {% endif %}
   <form class="approval" id="ask-{{ a.id }}" method="post" action="/approval/{{ a.id }}">
-    <input type="hidden" name="seen_v" value="{{ a.version }}">{% if many %}<input type="hidden" name="picked" value="1">{% endif %}
+    <input type="hidden" name="seen_v" value="{{ a.version }}"><input type="hidden" name="had" value="{% for s in steps %}{{ s.n }} {% endfor %}">{% if many %}<input type="hidden" name="picked" value="1">{% endif %}
     <input type="hidden" name="back" value="{{ back }}">
     <input type="hidden" name="seen_n" value="{{ a.confirmations }}">
     {% if a.confirmations and a.answer and not a.question %}<p class="needs">You wrote: {{ a.answer }}{% if a.settled == "change" %} It is changed to fit that before it runs.{% endif %}</p>{% endif %}

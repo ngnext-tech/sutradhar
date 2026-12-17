@@ -115,7 +115,9 @@ def understood(text: str, kinds: dict[str, str]) -> dict | None:
     if a.get("later") == "rule" and effect in EFFECTS and plain and (said or effect == "tell"):
         free = [k for k in said if not always(k)] if effect == "run" else said
         # `closed`: he asked for something no rule can give; said to him in words, and nothing is offered for it
-        out["rule"] = {"effect": effect, "kinds": free, "whole": a.get("whole") is True and effect != "tell", "plain": plain,
+        # "whole" is the model's word and he does not see it: it may only make a rule stricter. A sentence that lets
+        # things run is always weighed against the command, however wide the model called it (the review of 1.1.7).
+        out["rule"] = {"effect": effect, "kinds": free, "whole": a.get("whole") is True and effect == "ask", "plain": plain,
                        "closed": [k for k in said if k not in free]}
     return out
 

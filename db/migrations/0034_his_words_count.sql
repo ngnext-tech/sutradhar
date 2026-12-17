@@ -47,6 +47,25 @@ create table settings_seen (
   at   timestamptz not null default now()
 );
 
+-- Only the console writes his rules, his approvals and the queue. The check before commands asks about a command that
+-- would write them by another door, but a command can be written in more ways than a pattern knows (a name in a shell
+-- variable, a file of SQL, a program). So the tables refuse every login but the console's own: the superuser's too,
+-- which an agent with sudo can use. A migration says that it is one.
+create function only_the_console() returns trigger language plpgsql as $$
+begin
+  if coalesce(current_setting('sutradhar.migrating', true), '') <> 'yes' and not exists (
+      select 1 from pg_auth_members m join pg_roles r on r.oid = m.roleid join pg_roles u on u.oid = m.member
+      where r.rolname = 'sutradhar_relay' and u.rolname = session_user) then
+    raise exception 'only the console writes %: the owner changes his rules and answers requests there', tg_table_name;
+  end if;
+  return null;
+end $$;
+create trigger only_the_console before insert or update or delete or truncate on risk_rules for each statement execute function only_the_console();
+create trigger only_the_console before insert or update or delete or truncate on owner_rules for each statement execute function only_the_console();
+create trigger only_the_console before insert or update or delete or truncate on approvals for each statement execute function only_the_console();
+create trigger only_the_console before insert or update or delete or truncate on approval_acts for each statement execute function only_the_console();
+create trigger only_the_console before insert or update or delete or truncate on jobs for each statement execute function only_the_console();
+
 reset role;
 grant select on sutradhar.owner_rules to sutradhar_writer;
 grant insert, update on sutradhar.owner_rules to sutradhar_relay;

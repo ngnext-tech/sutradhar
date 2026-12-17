@@ -1509,3 +1509,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the check knew the files by their paths. The rules and approvals had moved into the database weeks before, and settings had a function of their own; neither was a path, so neither was asked about. It was found by asking the check about each way in, not from anything an agent did.
 - Wrong mental model: that a thing is protected because it once was. The guard stayed with the place; the thing had moved.
 - Rule: when what is guarded moves, or gets a second way in, the guard moves in the same change. Keep a list of every way to write it, and ask the guard about each in a test.
+
+## 2026-12-17: a field the owner never saw decided how far his yes went
+
+- Expected: he says yes to one sentence, and that sentence is the rule.
+- Happened: the model that read his words also sent a mark, "no limit", and the kinds of action; the page showed the sentence alone. With the mark set, a command ran on the kinds without the sentence being weighed. A narrow sentence with a wrong mark would have let every delete run. The trial with the real model had marked all thirty rightly, so nothing showed it; the review found it by reading.
+- Wrong mental model: that what a model gets right in a trial is a limit. It is a habit.
+- Rule: whatever a model fills in beside what the person reads may only make the result stricter. What makes it wider stands in front of him in words, or is not used.
