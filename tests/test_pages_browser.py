@@ -383,9 +383,30 @@ def test_every_list_is_sorted_both_ways_and_narrowed(live, page):
     assert mine() == ["T-8199", "T-8103", "T-8102", "T-8101"]
     page.select_option("#lshow", "lane:money")
     assert mine() == ["T-8102"] and "Money. Sorted by ticket number, highest first." in page.inner_text("#wshown")
-    # the sort stays on this device; a narrowing does not, so nothing that waits on him is hidden at the next visit
+    # every visit begins in the groups, with all of it: no choice made before takes them away (1.1.5)
+    stands = "Array.from(document.querySelectorAll('#wlist details.lane')).map(d => [d.className, d.open, d.querySelectorAll('.wrow').length])"
+    page.evaluate("localStorage.setItem('sort:waiting', 'num.down')")                     # as 1.1.2 left it on his devices
     page.reload()
-    assert mine() == ["T-8199", "T-8103", "T-8102", "T-8101"] and page.input_value("#lshow") == "all"
+    assert page.locator("#lflat").is_hidden() and groups == page.evaluate(stands) and page.input_value("#lshow") == "all"
+    assert page.evaluate("localStorage.getItem('sort:waiting')") is None
+    page.get_by_text("Sort and filter").click()
+    assert page.locator("#larea").is_hidden()                                            # nothing chosen: it is in areas already
+    # sorted, with the areas kept: each area's rows in the order, the area of the first row first
+    sort("num")
+    way("Highest first")
+    page.get_by_label("Keep areas together").check()
+    heads = lambda: page.evaluate("Array.from(document.querySelectorAll('#lflat .byarea')).filter(s => s.offsetParent)"      # noqa: E731
+                                  ".map(s => [s.querySelector('h2').firstChild.textContent, +s.querySelector('.acount').textContent,"
+                                  " Array.from(s.querySelectorAll('.wrow')).filter(r => !r.hidden).map(r => r.dataset.ticket).filter(t => t.startsWith('T-81'))])")
+    at = [h for h in heads() if h[2]]
+    assert [(h[0], h[2]) for h in at] == [("Web", ["T-8199", "T-8103", "T-8101"]), ("Money", ["T-8102"])], at
+    assert all(h[1] >= len(h[2]) for h in at) and "highest first, in each area." in page.inner_text("#wshown") and no_sideways_scroll(page)
+    page.select_option("#lshow", "lane:money")
+    assert [h[0] for h in heads()] == ["Money"] and mine() == ["T-8102"]
+    page.select_option("#lshow", "all")
+    page.get_by_label("Keep areas together").uncheck()
+    assert heads() == [] and mine() == ["T-8199", "T-8103", "T-8102", "T-8101"] and page.locator("#lflat .byarea").count() == 0
+    page.keyboard.press("Escape")
     page.get_by_role("button", name="Reset").click()
     assert page.locator("#lflat").is_hidden() and page.locator("#wshown").is_hidden()
     assert groups == page.evaluate("Array.from(document.querySelectorAll('#wlist details.lane')).map(d => [d.className, d.open, d.querySelectorAll('.wrow').length])")
@@ -398,6 +419,18 @@ def test_every_list_is_sorted_both_ways_and_narrowed(live, page):
     assert mine() == ["T-8112", "T-8113", "T-8111"]
     way("Oldest first")
     assert mine() == ["T-8111", "T-8113", "T-8112"] and no_sideways_scroll(page)
+    # a ticket opened from the list leads back to the list as it was left; a tab opens it afresh
+    page.keyboard.press("Escape")
+    for back in (lambda: page.locator(".crumb a").click(), lambda: page.go_back()):
+        page.locator('.card.wk[data-ticket="T-8113"] a').first.click()
+        page.wait_for_url("**/ticket/T-8113")
+        back()
+        page.wait_for_url("**/work")
+        assert mine() == ["T-8111", "T-8113", "T-8112"] and page.input_value("#lsort") == "created"
+    page.goto(base + "/work")
+    assert page.locator("#lflat").is_hidden() and page.input_value("#lsort") == ""
+    page.get_by_text("Sort and filter").click()
+    sort("created")
     page.select_option("#lshow", "stuck")
     assert mine() == ["T-8111"]
     page.select_option("#lshow", "agent:helper")

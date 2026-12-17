@@ -1495,3 +1495,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Expected: Stop ends a job and everything it started; the code said so and a test passed.
 - Happened: a real agent was cut while a command ran, and the command finished five seconds later. The CLI starts each command in a process session of its own, which a signal to the group does not reach. The test's stand-in for the CLI did not do that.
 - Rule: a stand-in for another program must do what that program does in the matter being tested. For a brake, look at what is still moving after it was pulled.
+
+## 2026-12-17: a remembered choice that replaced the page
+
+- Expected: a sort is a look at the list in another order, and the page with its groups stays what it is.
+- Happened: the sort was kept on the device. One sort, and every later visit opened as one long list; the groups looked as if they had been taken out, though nothing had removed them.
+- Wrong mental model: that remembering a choice is always a kindness. It made a passing look into the page's new default.
+- Rule: keep a choice between visits only when the person would say "always". Otherwise it lasts as long as the visit, and the way back from a page opened in it.

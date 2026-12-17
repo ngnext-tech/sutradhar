@@ -474,9 +474,13 @@ body.js .lbar { display: flex; }
                font-weight: 500; font-size: 0.88rem; line-height: 1.2; }
 .ldir button[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
 .ldir i { font-style: normal; }
+.lpanel label.larea { display: flex; align-items: center; gap: 0.6rem; min-height: 44px; margin: 0; color: var(--ink); font-size: 1rem; } .lpanel label.larea[hidden] { display: none; }
+.larea input { width: 1.2rem; height: 1.2rem; margin: 0; accent-color: var(--ink); }
+#lflat .byarea > h2 .acount { margin-left: 0.4rem; color: var(--soft); font-weight: 400; }
 .wshown { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; margin: 0 0 0.3rem; color: var(--soft); font-size: 0.85rem; }
 .wshown button { flex: 0 0 auto; min-height: 44px; margin: 0; }
 .chips.inflat, .chip.inflat { display: none; } #lflat .chips.inflat { display: flex; margin: 0.2rem 0 0.4rem; } #lflat .chip.inflat { display: inline-block; }
+#lflat .byarea .inflat.lane, #lflat .byarea .inflat .chip.lane { display: none; }
 #lflat { margin-top: 0.6rem; }
 .card.wk[hidden], .wshown[hidden] { display: none; }
 details.wrow { padding: 0; overflow: hidden; }

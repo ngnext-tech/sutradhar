@@ -567,9 +567,21 @@
     });
   });
 
+  // The way back from a ticket is the list as he left it, sorted or narrowed, when he came from that list in this tab
+  // and sent nothing here since; else the list afresh.
+  var crumb = document.querySelector(".crumb a"), sent = false;
+  if (crumb) {
+    document.addEventListener("submit", function () { sent = true; }, true);
+    crumb.addEventListener("click", function (ev) {
+      if (sent || history.length < 2 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button) { return; }
+      if (document.referrer.split(/[?#]/)[0] === crumb.href) { ev.preventDefault(); history.back(); }
+    });
+  }
+
   // Every list of tickets (For you, Work, Finished; the standby's list, with its find box alone): find by a word or a
   // ticket's number, sort either way, narrow to one kind (1.1.2). With nothing chosen the page stands in its groups.
-  // With a sort, a find or a narrowing the rows stand in one list (#lflat), and go back to their places after it.
+  // With a sort, a find or a narrowing the rows stand in one list (#lflat), or in that list by area when he asks for it
+  // ("Keep areas together"), and go back to their places after it.
   var filter = document.getElementById("filter"), wlist = document.getElementById("wlist");
   if (filter) {
     var shown = document.getElementById("wshown"), lflat = document.getElementById("lflat"), lmenu = document.getElementById("lmenu");
@@ -586,13 +598,23 @@
       urgent: { key: function (d) { return [d.urgent === "1" ? 1 : 0, d.due ? 1 : 0, d.due ? -Date.parse(d.due) : 0]; },
                 up: "Least urgent first", down: "Most urgent first", first: "down" }
     };
-    // The sort he chose is kept on this device, for each page its own. A narrowing is not: every visit begins with all
-    // of it, so nothing that waits on him is out of sight because of a choice made on an earlier visit.
-    var show = "all", sort = "", dir = "down", kept = lmenu ? "sort:" + lmenu.dataset.page : "", marked = 0;
+    // Every visit begins in the page's groups with all of it (1.1.5; from 1.1.2 a sort was kept on the device, so one
+    // sort took the groups away for good). What he chose is kept with this entry of the browser's history alone: it is
+    // there again when he comes back to the list from a ticket he opened in it.
+    var show = "all", sort = "", dir = "down", byArea = false, marked = 0, areaBox = document.getElementById("larea"), lby = document.getElementById("lby");
     if (lsort) {
-      var was = String(recall(kept) || "").split(".");
-      if (SORTS[was[0]] && lsort.querySelector('option[value="' + was[0] + '"]')) { sort = was[0]; dir = was[1] === "up" ? "up" : "down"; }
-      lsort.value = sort;
+      forget("sort:" + lmenu.dataset.page);
+      var nav = window.performance && performance.getEntriesByType ? performance.getEntriesByType("navigation")[0] : null;
+      var was = nav && nav.type === "back_forward" && history.state && history.state.list;
+      if (was) {
+        if (SORTS[was.sort] && lsort.querySelector('option[value="' + was.sort + '"]')) { sort = was.sort; dir = was.dir === "up" ? "up" : "down"; }
+        show = String(was.show || "all"); byArea = !!was.byArea; filter.value = String(was.q || "");
+      }
+      lsort.value = sort; lby.checked = byArea;
+    }
+    function keepView() {
+      if (!lmenu) { return; }
+      try { history.replaceState({ list: { sort: sort, dir: dir, show: show, byArea: byArea, q: filter.value } }, "", location.href); } catch (e) { /* kept for this view only */ }
     }
     function cmp(a, b) { for (var i = 0; i < a.length; i++) { if (a[i] < b[i]) { return -1; } if (a[i] > b[i]) { return 1; } } return 0; }
     function inOrder(rows) {
@@ -634,15 +656,29 @@
         r.place = document.createComment(""); r.placeNo = marked++; r.group = r.closest("details.lane, section.area");
         r.parentNode.insertBefore(r.place, r);
       });
+      var parts = {};
       if (flat || sort) {
         inOrder(rows).forEach(function (r) {
           var keep = r.group && r.group.classList.contains("keep");
-          if (keep && sort) { r.group.append(r); } else if (keep) { r.place.parentNode.insertBefore(r, r.place.nextSibling); } else { lflat.append(r); }
+          if (keep && sort) { r.group.append(r); } else if (keep) { r.place.parentNode.insertBefore(r, r.place.nextSibling); } else if (byArea) { part(parts, r).append(r); } else { lflat.append(r); }
         });
+        // the area whose first ticket comes first in the order stands first, and one with nothing in sight is not drawn
+        Object.keys(parts).forEach(function (k) { lflat.append(parts[k]); });
       } else {
         rows.forEach(function (r) { r.place.parentNode.insertBefore(r, r.place.nextSibling); });
       }
+      // a heading of the order before this one holds no row any more
+      all(".byarea", lflat).forEach(function (p) { if (!p.querySelector(ROW)) { p.remove(); } });
       lflat.hidden = !(flat || sort);
+    }
+    function part(parts, r) {
+      var lane = r.dataset.lane || "", k = "lane:" + lane;
+      if (!parts[k]) {
+        var s = document.createElement("section"), h = document.createElement("h2"), b = document.createElement("b");
+        s.className = "area byarea"; b.className = "acount"; h.append(lane ? lane.charAt(0).toUpperCase() + lane.slice(1) : "Other", b);
+        s.append(h); parts[k] = s;
+      }
+      return parts[k];
     }
     function option(value, text, n, into) {
       if (!n && value !== "all" && value !== show) { return; }
@@ -702,10 +738,11 @@
       var total = live.length + cards.length + props.length, inSight = seen + aseen + pseen;
       if (shown) {
         shown.hidden = !narrowed && !sort;
+        if (areaBox) { areaBox.hidden = !narrowed && !sort; }
         var said = document.getElementById("wsaid"), what = lshow && show !== "all" ? lshow.options[lshow.selectedIndex] : null;
         var name = !narrowed || show === "all" || !what ? "" : what.textContent.replace(/ \(\d+\)$/, "");
         var by = sort ? lsort.options[lsort.selectedIndex].textContent + ", " + SORTS[sort][dir].toLowerCase() : "";
-        said.textContent = (narrowed ? "Showing " + inSight + " of " + total + (name ? ": " + name : "") + "." : "") + (by ? (narrowed ? " " : "") + "Sorted by " + by.charAt(0).toLowerCase() + by.slice(1) + "." : "");
+        said.textContent = (narrowed ? "Showing " + inSight + " of " + total + (name ? ": " + name : "") + "." : "") + (by ? (narrowed ? " " : "") + "Sorted by " + by.charAt(0).toLowerCase() + by.slice(1) + (byArea ? ", in each area" : "") + "." : "");
       }
       if (lmenu) { lmenu.classList.toggle("on", !!sort || show !== "all"); }
       if (ldir) {
@@ -716,7 +753,9 @@
         });
       }
       if (wnone) { wnone.hidden = !narrowed || inSight > 0 || rows.some(function (r) { return !r.hidden; }); }
+      all("#lflat .byarea").forEach(function (p) { p.querySelector(".acount").textContent = all(ROW, p).filter(function (r) { return !r.hidden && !r.classList.contains("gone"); }).length; });
       groupCounts();
+      if (!answered) { keepView(); }
       // the heading counts as the list does; on the standby, each lane's heading too
       var items = live.concat(props), urgentNow = items.filter(function (r) { return r.dataset.urgent === "1"; }).length;
       if (wurgent) { wurgent.textContent = urgentNow ? ", " + urgentNow + " urgent" : ""; }
@@ -730,13 +769,13 @@
     }
     filter.addEventListener("input", wapply);
     document.addEventListener("waiting-changed", wapply);
-    var keepSort = function () { remember(kept, sort ? sort + "." + dir : ""); wapply(); };
     var clear = function () { filter.value = ""; show = "all"; };
     if (lmenu) {
-      lsort.addEventListener("change", function () { sort = lsort.value; if (sort) { dir = SORTS[sort].first; } keepSort(); });
-      ldir.addEventListener("click", function (ev) { var b = ev.target.closest("button"); if (b) { dir = b.dataset.dir; keepSort(); } });
+      lsort.addEventListener("change", function () { sort = lsort.value; if (sort) { dir = SORTS[sort].first; } wapply(); });
+      ldir.addEventListener("click", function (ev) { var b = ev.target.closest("button"); if (b) { dir = b.dataset.dir; wapply(); } });
+      lby.addEventListener("change", function () { byArea = lby.checked; wapply(); });
       lshow.addEventListener("change", function () { show = lshow.value; wapply(); });
-      document.getElementById("lreset").addEventListener("click", function () { clear(); sort = lsort.value = ""; keepSort(); });
+      document.getElementById("lreset").addEventListener("click", function () { clear(); sort = lsort.value = ""; byArea = lby.checked = false; wapply(); });
       document.addEventListener("click", function (ev) { if (lmenu.open && !lmenu.contains(ev.target)) { lmenu.open = false; } });
       lmenu.addEventListener("keydown", function (ev) { if (ev.key === "Escape" && lmenu.open) { lmenu.open = false; lmenu.querySelector("summary").focus(); } });
     }
@@ -920,11 +959,12 @@
   var side = document.getElementById("side"), panel = document.getElementById("panel"), scrim = document.querySelector(".scrim");
   var wide = window.matchMedia("(min-width: 1181px)"), roomy = window.matchMedia("(min-width: 901px)");
   function remember(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } }
+  function forget(k) { try { localStorage.removeItem(k); } catch (e) { /* private mode */ } }
   function recall(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function shut() {
     [side, panel].forEach(function (el) { if (el) { el.classList.remove("open"); } });
     if (scrim) { scrim.classList.remove("on"); }
-    if (/^#(side|panel)$/.test(location.hash)) { history.replaceState(null, "", location.pathname + location.search); }
+    if (/^#(side|panel)$/.test(location.hash)) { history.replaceState(history.state, "", location.pathname + location.search); }
   }
   if (recall("rail") === "1") { document.body.classList.add("rail"); }
   if (panel && recall("panel") === "0") { document.body.classList.add("nopanel"); }
