@@ -620,9 +620,9 @@ class Catcher:
     """While a sign-in on another machine waits for the address a browser is sent to: a listener on this machine's own
     address at the port that address names, so that a browser on this machine arrives somewhere. What arrives is given
     to the console, which gives it to the machine that signs in, as if he had pasted it. Nothing of it is logged or
-    kept, and it answers nothing but that one path."""
+    kept, and it answers nothing but that one path. `api` is the console's client, or what gives one for each request."""
 
-    def __init__(self, api, want: dict):
+    def __init__(self, api, want: dict, host: str = "127.0.0.1"):
         rid, port, path = str(want["id"]), int(want["port"]), str(want["path"])
         if not 1024 <= port <= 65535 or not PATH.fullmatch(path):
             raise ValueError("not a listener to stand in for")
@@ -637,7 +637,7 @@ class Catcher:
                 if urllib.parse.urlsplit(self.path).path == path and len(self.path) <= 6000 and left[0] > 0:
                     left[0] -= 1
                     try:
-                        mine = Client(api.w.name) if isinstance(api, Client) else api
+                        mine = api() if callable(api) else api
                         took = bool(mine.call("POST", "/api/tools/caught", {"id": rid, "address": f"http://127.0.0.1:{port}{self.path}"}).get("ok"))
                     except (ApiError, Offline):
                         pass
@@ -656,7 +656,7 @@ class Catcher:
             allow_reuse_address = os.name == "posix"
             daemon_threads = True
 
-        self.port, self.server = port, Listener(("127.0.0.1", port), Asked)
+        self.port, self.server = port, Listener((host, port), Asked)
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.3}, daemon=True).start()
 
     def close(self) -> None:
@@ -678,7 +678,7 @@ def run_forever(api: Client, name: str, log=print, stop: threading.Event | None 
         for k, w in wants.items():
             if k not in catching:
                 try:
-                    catching[k] = Catcher(api, w)
+                    catching[k] = Catcher((lambda: Client(api.w.name)) if isinstance(api, Client) else api, w)
                 except (OSError, ValueError, KeyError, TypeError):
                     pass            # the port is taken, by the tool's own sign-in here perhaps: he pastes the address
 

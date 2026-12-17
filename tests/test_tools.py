@@ -614,6 +614,37 @@ def test_he_signs_codex_in_from_the_page_by_bringing_the_address_his_browser_end
 
 
 @posix
+def test_a_browser_on_another_of_his_machines_ends_codexs_sign_in_with_nothing_pasted(bench, fakes):
+    """The whole way: the browser, the runner on its machine, the console, the runner that signs in, Codex's listener."""
+    client, console, api, remote, rung = bench
+    other = Via(client, remote["runner-u"])
+    api.call("POST", "/api/tools/look", {"row": tools.look("codex")})
+    client.post("/tools/press", data={"runner": "runner-t", "cli": "codex", "what": "signin"})
+    want, = api.call("POST", "/api/tools/wanted", {})["asks"]
+    t = threading.Thread(target=tools.one, args=(api, want, lambda s: None), daemon=True)
+    t.start()
+    for _ in range(80):
+        catch = other.call("POST", "/api/tools/wanted", {})["catch"]
+        if catch:
+            break
+        time.sleep(0.1)
+    url = console.DESK.asks[want["id"]]["url"]
+    assert catch == [{"id": want["id"], "port": tools.back_door(url)[0], "path": "/auth/callback"}]
+    try:        # both machines are one here, so the other one's own address is the next one along
+        c = tools.Catcher(lambda: other, catch[0], host="127.0.0.2")
+    except OSError:
+        pytest.skip("this machine has one address of its own only")
+    try:
+        body = urllib.request.urlopen(landed(url).replace("//127.0.0.1:", "//127.0.0.2:"), timeout=20).read().decode()
+        assert "Sutradhar has it" in body
+        t.join(20)
+    finally:
+        c.close()
+    assert "You are signed in as me@example.org" in client.get("/tools/part").text and other.call("POST", "/api/tools/wanted", {})["catch"] == []
+    assert (fakes / "asked").read_text().split() == ["/auth/callback?code=good-code&state=" + MARK, "/success"]
+
+
+@posix
 def test_another_account_is_said_loudly(bench, fakes):
     client, console, api, _, rung = bench
     (fakes / "in").write_text("old@example.org")
