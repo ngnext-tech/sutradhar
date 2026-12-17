@@ -117,6 +117,11 @@ DEFAULTS: dict = {
     "probe_tools": "yes",               # "yes" or "no"
     # Minutes between those test calls, one after another while the tool stays out; the last repeats.
     "probe_minutes": "15, 30, 60, 120",
+    # How often a runner asks the model CLIs on its machine what they are signed in as, until when, how much is used and
+    # whether a newer version is out (docs/TOOLS.md). No model runs for it. 0: only when the Tools page is opened.
+    "tools_look_hours": 6,
+    # How many days before a sign-in ends the owner is told. 0: never.
+    "signin_notice_days": 3,
     # Work nobody waits on (not the owner's own message) waits for its model's usage window to reset once the window
     # is this full, in percent, rather than start and use up the rest; no other model is chosen for it. The rest of
     # the window is the owner's. 0 (none): never waits (docs/ROUTING.md, "Whether a tool can run now").
@@ -228,7 +233,7 @@ def get(key: str, runner: str = ""):
                   data.get(key)):
         if found is None or found == "":
             continue
-        if key in ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes", "fix_tries") \
+        if key in NONE_IS_ZERO \
                 and str(found).strip().lower() in ("none", "never", "no limit"):
             return 0                    # the words the page and this file take for "no limit", read as the parser reads them
         try:
@@ -333,7 +338,11 @@ def copy_transcripts(runner: str = "") -> str:
 # ---------------------------------------------------------------- changing a setting
 
 WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds", "review_small_lines",
-                 "long_job_minutes", "model_catalog_every", "called_work_waits_minutes", "stuck_after_days", "later_days", "fix_tries")
+                 "long_job_minutes", "model_catalog_every", "called_work_waits_minutes", "stuck_after_days", "later_days", "fix_tries",
+                 "tools_look_hours", "signin_notice_days")
+# Where "none" (kept as 0) means no limit, or never.
+NONE_IS_ZERO = ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes", "fix_tries",
+                "tools_look_hours", "signin_notice_days")
 REVIEW_WITH = ("auto", "claude", "codex", "grok")
 KEPT_COPIES = 30
 # The largest whole number a setting takes: far beyond any sensible value, and within what the database can count in
@@ -357,7 +366,7 @@ def parse(key: str, text: str):
     if key not in DEFAULTS:
         raise ValueError(f"there is no setting {key!r}")
     t = " ".join(str(text).split())
-    if key in ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes", "fix_tries") \
+    if key in NONE_IS_ZERO \
             and t.lower() in ("none", "0", "never", "no limit"):
         return 0
     if key == "window_wait_at":

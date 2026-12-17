@@ -1523,3 +1523,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the work passed through four agents. Each wrote to him from its own thread, each step he approved sent a report, and each agent took another to be the one who would tell him the end. The check he had asked for first was behind a code change and three reviews, and was not run.
 - Wrong mental model: that to show every step is to keep him informed. It gives him the work of putting the story together, and lets everyone believe it has been told.
 - Rule: a piece of work has one voice, named when it begins. Whatever is asked of others comes back to that voice, and the thing he asked for comes before what the agents would like to do first.
+
+## 2026-12-17: the command that signs a tool in signed it out first
+
+- Expected: starting a sign-in and leaving it changes nothing.
+- Happened: of three tools, two keep the sign-in that works until the new one is complete. The third deletes it as its sign-in command starts. Behind a button on a phone that is one press and a closed page away from all its work standing still. It was found before anything was built on it, by starting each sign-in in an empty home that held a made-up one, and looking at the file while it waited.
+- Wrong mental model: that commands with the same name in three tools do the same thing at the same moment.
+- Rule: before a button is put on someone else's command, run the command in a throwaway home, leave it half done, and look at what is left.
+
+## 2026-12-17: a date that could be asked for was estimated
+
+- Expected: the owner knows by when he must sign in again.
+- Happened: he was given a range, worked out from when he had last signed in, and for one machine only. The tool tells the exact minute, and on the other machine the sign-in ended days sooner.
+- Wrong mental model: that a thing looked up once, in an earlier version, cannot be known better.
+- Rule: a date given to the owner comes from the thing that decides it. If it can only be estimated, every place it applies to is named.

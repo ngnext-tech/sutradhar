@@ -1,0 +1,55 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% macro press(r, what, words, cls="", version="") %}<form method="post" action="/tools/press"><input type="hidden" name="runner" value="{{ r.runner }}"><input type="hidden" name="cli" value="{{ r.cli }}"><input type="hidden" name="what" value="{{ what }}">{% if version %}<input type="hidden" name="version" value="{{ version }}">{% endif %}<button type="submit"{% if cls %} class="{{ cls }}"{% endif %}>{{ words }}</button></form>{% endmacro %}
+<div id="tools" data-moving="{{ 1 if moving else 0 }}">
+<section class="tsec" aria-label="Your subscriptions">
+{% for s in subs %}
+<div class="card tsub" data-part="sub-{{ s.cli }}-{{ loop.index }}" data-stamp="{{ s.stamp }}">
+  <h2>{{ s.name }}{% if s.plan %} <small>{{ s.plan }}</small>{% endif %}</h2>
+  <p class="needs">{% if s.account %}{{ s.account }}{% if s.workspace %}, {{ s.workspace }}{% endif %}. {% endif %}Used on {{ s.on | join(" and ") }}.</p>
+  {% for w in s.windows %}
+  <div class="twin{{ ' warn' if w.full and not w.over }}"><span>{{ w.words }}</span><b>{{ "reset" if w.over else w.pct ~ "%" }}</b>
+    <meter min="0" max="100" value="{{ 0 if w.over else w.pct }}" high="89" optimum="0" aria-label="{{ w.words }}">{{ w.pct }}%</meter>
+    {% if w.when %}<small>Resets {{ w.when }}</small>{% elif w.over %}<small>It has reset since; the new figure comes with the next look</small>{% endif %}</div>
+  {% else %}<p class="hint">{{ s.note or "It has not said how much is used." }}{% if s.note %}.{% endif %}</p>{% endfor %}
+</div>
+{% else %}<p class="empty">{% if moving %}Asking your machines…{% else %}No machine has said yet which tools it has. It says so within a minute of being on.{% endif %}</p>{% endfor %}
+</section>
+{% for p in places %}
+<section class="tsec" aria-label="{{ p.name }}">
+<div class="card tplace">
+<h2 class="place">{{ p.name }}<small>{% if p.looking %}looking…{% elif p.state != "awake" %}{{ "asleep" if p.state == "asleep" else "off" }}{% if p.asked %}; as it was {{ p.asked }}{% endif %}{% endif %}</small></h2>
+{% for r in p.rows %}{% set a = r.ask %}{% set r = dict(r, runner=p.runner) %}
+<div class="trow" id="{{ p.runner | short_runner }}-{{ r.cli }}" data-part="{{ p.runner }}-{{ r.cli }}" data-stamp="{{ r.stamp }}">
+  {% set free = p.state == "awake" and not (a and a.live) %}
+  <div class="thead"><h3>{{ r.name }} <small>{{ r.version }}</small></h3>{% if free and not r.out and not r.soon %}{{ press(r, "signin", "Sign in again", "quiet") }}{% endif %}</div>
+  <p class="needs{{ ' bad' if r.out }}">{% if r.out %}Signed out{% if r.problem %}: {{ r.problem }}{% endif %}. It does no work here until you sign in.{% elif r.signed_in %}Signed in{% if r.ends %}{% if r.soon %} only <b class="bad">until {{ r.ends }}</b>{% else %} until {{ r.ends }}{% endif %}{% endif %}.{% else %}{{ r.problem or "It did not say whether it is signed in" }}.{% endif %}</p>
+  {% if a %}<div class="task" role="status">
+    {% if a.stop and a.live %}<p>Stopping…</p>
+    {% elif a.state in ("asked", "starting") %}<p>{% if a.what == "signin" %}Asking {{ r.name }} for its sign-in page…{% else %}Starting…{% endif %}</p>
+    {% elif a.state == "yours" and a.pasted %}<p>Checking the code with {{ r.name }}…</p>
+    {% elif a.state == "yours" and a.paste %}
+    <ol><li><a class="btn" href="{{ a.url }}" target="_blank" rel="noopener noreferrer">Open {{ r.name }}'s sign-in page</a></li>
+    <li><form method="post" action="/tools/code" class="paste"><input type="hidden" name="id" value="{{ a.id }}"><label for="code-{{ a.id }}">Paste the code it gives you</label><span><input id="code-{{ a.id }}" name="code" type="text" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button type="submit">Finish</button></span></form></li></ol>
+    {% elif a.state == "yours" %}
+    <ol><li>Copy this code: <b class="dcode">{{ a.code }}</b> <button type="button" class="quiet" data-code="{{ a.code }}">Copy</button></li>
+    <li><a class="btn" href="{{ a.url }}" target="_blank" rel="noopener noreferrer">Open {{ r.name }}'s sign-in page</a></li></ol>
+    <p class="hint">Enter the code there. This page finishes by itself.</p>
+    {% elif a.state == "waiting" %}<p>Updates as soon as {{ r.name }} is free: {{ a.jobs }} {{ "piece" if a.jobs == 1 else "pieces" }} of work {{ "is" if a.jobs == 1 else "are" }} using it.</p>
+    {% elif a.state == "working" %}<p>{{ "Putting " ~ a.version ~ " back" if a.version else "Updating" }}…</p>
+    {% elif a.state == "testing" %}<p>The new version is in. Testing that it still asks before it acts…</p>
+    {% elif a.state == "done" and a.what == "signin" %}<p class="good">You are signed in{% if r.account %} as {{ r.account }}{% endif %}{% if a.changed_from %}. Before, it was {{ a.changed_from }}{% endif %}.</p>
+    {% elif a.state == "done" and a.before == a.after %}<p class="good">{{ a.after }} is the newest already.</p>
+    {% elif a.state == "done" and a.proven is sameas false %}<p class="bad">{{ r.name }} is now {{ a.after }}, but the check before commands did not pass its test on it, so no work starts on it here.</p>{{ press(r, "update", "Put " ~ a.back ~ " back", version=a.back) if a.back }}
+    {% elif a.state == "done" %}<p class="good">{{ "Put back" if a.version else "Updated" }}: {{ a.before }} to {{ a.after }}.{% if a.proven is none %} The check before commands could not be tested now; it is tested before the next work.{% endif %}</p>
+    {% elif a.state == "stopped" %}<p>Stopped{% if a.words %}: {{ a.words }}{% endif %}.{% if a.what == "signin" and not r.out %} The sign-in you had still works.{% endif %}</p>
+    {% else %}<p class="bad">{{ "The sign-in" if a.what == "signin" else "The update" }} did not go through{% if a.words %}: {{ a.words }}{% endif %}{% if not a.words or a.words[-1] not in ".!?" %}.{% endif %}</p>{% endif %}
+    {% if a.live and not a.stop and a.state not in ("working", "testing") and not a.pasted %}<form method="post" action="/tools/stop"><input type="hidden" name="id" value="{{ a.id }}"><button type="submit" class="quiet">Stop</button></form>{% endif %}
+  </div>{% endif %}
+  {% if free and (r.out or r.soon or r.behind) %}<div class="acts">{% if r.out or r.soon %}{{ press(r, "signin", "Sign in" if r.out else "Sign in again") }}{% endif %}{% if r.behind %}{{ press(r, "update", "Update to " ~ r.newest, "alt") }}{% endif %}</div>{% endif %}
+</div>
+{% else %}<p class="empty">{{ "Looking…" if p.looking else "It has not said which tools it has." }}</p>{% endfor %}
+{% if p.rows and p.state != "awake" %}<p class="hint">Sign in and update when it is on.</p>{% endif %}
+</div>
+</section>
+{% endfor %}
+</div>

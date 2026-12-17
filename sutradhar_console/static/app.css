@@ -699,3 +699,19 @@ details.lane.more > summary { color: var(--soft); text-decoration: underline; mi
 .grown { margin: 0 0 0.6rem; padding: 0.5rem 0.7rem; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn); font-size: 0.92rem; }
 .jobstep.late .jobact span::before { content: "New"; display: inline-block; margin-right: 0.45rem; padding: 0 0.45rem; border-radius: 99px; background: var(--warn); color: var(--paper);
                                      font-size: 0.76rem; font-weight: 600; }
+
+/* The Tools page (1.2.0) */
+.tsec { margin: 0 0 1rem; display: grid; gap: 0.7rem; grid-template-columns: minmax(0, 1fr); } .tsec .card { margin: 0; }
+.place { margin: 0; } .place small, .tsub h2 small, .trow h3 small { font-family: var(--sans); font-size: 0.82rem; font-weight: 400; color: var(--soft); margin-left: 0.35rem; }
+.tsub h2, .trow h3 { margin: 0; } .tsub .needs, .trow .needs { margin: 0.1rem 0 0.4rem; overflow-wrap: anywhere; } .tsub .hint { margin: 0; }
+.twin { display: grid; grid-template-columns: 1fr auto; gap: 0.1rem 0.75rem; padding: 0.35rem 0; font-size: 0.95rem; }
+.twin meter { grid-column: 1 / -1; width: 100%; height: 0.6rem; } .twin small { grid-column: 1 / -1; color: var(--soft); } .twin.warn b { color: var(--warn); }
+.trow { border-top: 1px solid var(--line); padding: 0.55rem 0 0.35rem; scroll-margin-top: 5rem; } .place + .trow { border-top: 0; }
+.thead { display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 44px; } .trow .thead button { padding-inline: 0; white-space: nowrap; }
+.trow .bad { color: var(--warn); } .trow .good { color: var(--ok); } .trow .acts { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 0.4rem 0; } .trow form { margin: 0; }
+.trow button, .trow .btn { min-height: 44px; }
+.task { border-left: 3px solid var(--accent); margin: 0.5rem 0; padding: 0.2rem 0 0.2rem 0.8rem; } .task > form .quiet { padding-inline: 0; } .task p { margin: 0 0 0.5rem; } .task ol { margin: 0; padding-left: 1.3rem; } .task li { margin: 0 0 0.8rem; }
+.task .btn { display: inline-flex; align-items: center; padding: 0 1rem; border-radius: 8px; background: var(--accent); color: var(--accent-ink); text-decoration: none; font-weight: 600; }
+.dcode { font-size: 1.35rem; letter-spacing: 0.06em; font-variant-numeric: tabular-nums; user-select: all; white-space: nowrap; }
+.paste label { display: block; } .paste span { display: flex; gap: 0.5rem; margin-top: 0.3rem; } .paste input[type=text] { flex: 1; min-width: 0; min-height: 44px; font-size: 16px; }
+.limit .limgo { white-space: nowrap; color: inherit; text-decoration: underline; }

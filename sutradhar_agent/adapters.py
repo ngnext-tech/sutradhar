@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -160,7 +161,70 @@ def stop_job(job_id: str) -> bool:
     return True
 
 
+USING: dict = {}            # tool -> how many runs of it are going now in this runner
+_BEING_CHANGED: set = set()  # tools being updated at this moment: no run of one starts until it is done
+_USE = threading.Condition()
+
+
+def tool_of(argv: list[str]) -> str:
+    """The model CLI a command line starts, or ""."""
+    name = re.split(r"[\\/]", str(argv[0] if argv else ""))[-1].lower()
+    name = re.sub(r"\.(exe|cmd|ps1|js)$", "", name)
+    return name if name in INSTALL_DIRS else ""
+
+
+@contextmanager
+def using(cli: str):
+    """One run of a tool. While the tool is being updated (`kept_free`, a minute or so) it waits to start."""
+    if not cli:
+        yield
+        return
+    with _USE:
+        while cli in _BEING_CHANGED:
+            _USE.wait(5)
+        USING[cli] = USING.get(cli, 0) + 1
+    try:
+        yield
+    finally:
+        with _USE:
+            USING[cli] -= 1
+            _USE.notify_all()
+
+
+@contextmanager
+def kept_free(cli: str, over=lambda: False, say=lambda n: None):
+    """Waits for a moment when no run of the tool is going, then keeps it so until the block ends; gives True. It
+    gives False when `over()` became true first. `say(n)` is told how many runs it waits for, when that changes."""
+    told = None
+    while True:
+        with _USE:
+            n = USING.get(cli, 0)
+            if not n and cli not in _BEING_CHANGED:
+                _BEING_CHANGED.add(cli)
+                break
+        if n != told:
+            told = n
+            say(n)
+        if over():
+            yield False
+            return
+        with _USE:
+            _USE.wait(1)
+    try:
+        yield True
+    finally:
+        with _USE:
+            _BEING_CHANGED.discard(cli)
+            _USE.notify_all()
+
+
 def run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int | None) -> tuple[int, str, str]:
+    """`_run_process`, counted as a run of its tool, so that an update of the tool waits for it and it for the update."""
+    with using(tool_of(argv)):
+        return _run_process(argv, prompt, cwd, env, timeout)
+
+
+def _run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int | None) -> tuple[int, str, str]:
     """Runs one CLI. `timeout` 0 or None: no time limit (the setting job_timeout_seconds, "none"); the owner can still
     stop it (`stop_job`, by the job named in NG_NEXT_SUTRADHAR_JOB)."""
     kw = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

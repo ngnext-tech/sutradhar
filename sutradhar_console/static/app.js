@@ -1165,6 +1165,38 @@
     }).catch(function () {});
   }
   setInterval(counts, 15000);
+
+  // The Tools page follows what is under way: only a part whose stamp changed is drawn again, so a code being pasted,
+  // or a page being read aloud, is left alone.
+  var bench = document.getElementById("tools");
+  if (bench) {
+    var follow = function () {
+      setTimeout(function () {
+        if (document.hidden) { return follow(); }
+        fetch("/tools/part", { credentials: "same-origin" }).then(function (r) { return r.ok && !r.redirected ? r.text() : ""; }).then(function (t) {
+          var now = t ? new DOMParser().parseFromString(t, "text/html").getElementById("tools") : null;
+          if (!now) { return; }
+          var parts = function (root) { return Array.prototype.map.call(root.querySelectorAll("[data-part]"), function (p) { return p.dataset.part; }).join(); };
+          if (parts(now) !== parts(bench)) { bench.innerHTML = now.innerHTML; }
+          else {
+            now.querySelectorAll("[data-part]").forEach(function (p) {
+              var was = bench.querySelector('[data-part="' + p.dataset.part + '"]');
+              if (was.dataset.stamp !== p.dataset.stamp) { was.replaceWith(document.importNode(p, true)); }
+            });
+            var old = bench.querySelectorAll(".place"), fresh = now.querySelectorAll(".place");
+            old.forEach(function (h, i) { if (fresh[i] && h.innerHTML !== fresh[i].innerHTML) { h.innerHTML = fresh[i].innerHTML; } });
+          }
+          bench.dataset.moving = now.dataset.moving;
+        }).catch(function () {}).then(follow);
+      }, bench.dataset.moving === "1" ? 2000 : 30000);
+    };
+    follow();
+    document.addEventListener("visibilitychange", function () { if (!document.hidden) { bench.dataset.moving = "1"; } });
+    bench.addEventListener("click", function (ev) {
+      var b = ev.target.closest("button[data-code]"); if (!b || !navigator.clipboard) { return; }
+      navigator.clipboard.writeText(b.dataset.code).then(function () { b.textContent = "Copied"; }, function () {});
+    });
+  }
   document.addEventListener("visibilitychange", counts);
   document.addEventListener("submit", function () { setTimeout(counts, 1500); }, true);
 

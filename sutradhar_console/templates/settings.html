@@ -72,6 +72,7 @@
     <div class="setcontrol">{% if u.used is not none %}<meter min="0" max="100" value="{{ u.pct }}" high="89" optimum="0">{{ u.pct }}%</meter>{% endif %}</div></div>
   {% endfor %}
   </div>
+  <p class="hint"><a href="/tools">Tools</a>: every subscription's usage as the tool itself tells it, sign in again, and updates.</p>
   {% if held %}<p class="lbl"><span>Waiting for a limit</span></p><div class="setcard">{% for l in held %}<div class="setrow"><p class="help">{{ l.text | machine_words }}</p></div>{% endfor %}</div>{% endif %}
   <p class="lbl"><span>Carried on with another tool</span></p>
   <div class="setcard">{% for r in carries_now %}<div class="setrow"><p class="help">{{ r.cli | capitalize }}{{ " " ~ r.model if r.model }} is carried on with {{ r.tool | capitalize }} until about {{ r.until_words }}. Stop it from the line at the top of any page.</p></div>{% else %}<div class="setrow"><p class="help">Nothing. When a tool reaches its limit, the line at the top of the page offers to carry its work on with another.</p></div>{% endfor %}</div>

@@ -2255,6 +2255,9 @@ def main() -> int:
         from . import bring
         log(f"files: when the owner asks this machine for a file, it sends one from: {settings.files_from(a.name)}")
         threading.Thread(target=bring.run_forever, args=(Client(a.name), a.name, log), daemon=True).start()
+        from . import tools              # sign-in, versions and usage of the model CLIs here (docs/TOOLS.md)
+        threading.Thread(target=tools.run_forever, args=(Client(a.name), a.name, log), kwargs={"prove": gate_unproven},
+                         daemon=True).start()
     offline = False
     active: dict = {}                    # job id -> (thread, agent, kind)
     told_file = ""                       # what the log last said about this machine's settings file

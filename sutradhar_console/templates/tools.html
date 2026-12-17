@@ -1,0 +1,9 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "tools" %}
+{% block title %}Tools · Sutradhar{% endblock %}
+{% block main %}
+<div class="head"><h1>Tools</h1><form method="post" action="/tools/look"><button type="submit" class="quiet">Look again</button></form></div>
+{% if problem %}<p class="notice warn" role="alert">{{ problem }}</p>{% endif %}
+{% include "_tools.html" %}
+{% endblock %}

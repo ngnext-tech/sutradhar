@@ -24,6 +24,7 @@
   {% if not self.bar() | trim and not standby %}<a class="icon find" href="/search" aria-label="Search, or go to a ticket by its number"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></a>{% endif %}
 </header>
 {% set notices = (limits | length) + (carrying | length) + (warnings | length) %}
+{% for e in sign_ins %}<p class="limit" role="status"><span class="lt">{{ e.text }} <a class="limgo" href="{{ e.href }}">Sign in</a></span></p>{% endfor %}
 {% for l in limits %}<form class="limit" role="status" method="post" action="/limits/release"><span class="lt" title="{{ l.text | machine_words }}">{{ l.text | machine_words }}</span>
   <input type="hidden" name="runner" value="{{ l.runner }}"><input type="hidden" name="cli" value="{{ l.cli }}"><input type="hidden" name="model" value="{{ l.model }}">
   <button type="submit" class="quiet" title="If the limit is already over (credits bought, or reset), the held jobs start now. If it is not, they are held again.">Try now</button>

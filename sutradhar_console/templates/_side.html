@@ -23,9 +23,10 @@
   <summary class="row" title="Usage, settings, sign out"><span class="av owner"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></span><span class="nm">You<small>{% for u in usage if u.used is not none %}{{ u.cli }} {{ u.pct }}%{{ " · " if not loop.last }}{% endfor %}</small></span></summary>
   <div class="sheet" role="menu">
     <p class="lbl"><span>Usage</span></p>
-    {% for u in usage %}<div class="use{{ ' warn' if u.warn }}"><span>{{ u.cli }}</span>{% if u.used is not none %}<meter min="0" max="100" value="{{ u.pct }}" low="0" high="{{ 89 }}" optimum="0" aria-label="{{ u.cli }} usage">{{ u.pct }}%</meter><small>{{ u.pct }}% of its {{ u.window }} window{% if u.resets %}, resets {{ u.resets }}{% endif %}</small>{% else %}<small>not reported since the console started</small>{% endif %}</div>
+    {% for u in usage %}<div class="use{{ ' warn' if u.warn }}"><span>{{ u.cli }}</span>{% if u.used is not none %}<meter min="0" max="100" value="{{ u.pct }}" low="0" high="{{ 89 }}" optimum="0" aria-label="{{ u.cli }} usage">{{ u.pct }}%</meter><small>{{ u.pct }}% of its {{ u.window }} window{% if u.resets %}, resets {{ u.resets }}{% endif %}</small>{% else %}<small>{{ "its own window shows it" if u.cli == "grok" else "not told yet" }}</small>{% endif %}</div>
     {% endfor %}
     <a class="row" role="menuitem" href="/subjects">Clients and projects</a>
+    <a class="row{{ ' on' if tab == 'tools' }}" role="menuitem" href="/tools">Tools</a>
     <a class="row" role="menuitem" href="/rules">Your rules</a>
     <a class="row" role="menuitem" href="/settings">Settings</a>
     <a class="row" role="menuitem" href="/settings#notifications">Notifications on this device</a>

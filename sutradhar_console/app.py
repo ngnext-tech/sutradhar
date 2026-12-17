@@ -24,6 +24,7 @@ import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import psycopg
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
@@ -41,7 +42,7 @@ from sutradhar_db import export, signing, store
 
 from sutradhar_agent import about, intake, limits, platforms, settings, subjects
 from sutradhar_memory import load as memload, search as memsearch
-from . import access, archive, auth, availability, commits, decisions, files, his_words, proof, push, results, routines, second_look, versions
+from . import access, archive, auth, availability, commits, decisions, files, his_words, proof, push, results, routines, second_look, toolpage, versions
 from sutradhar_agent import gittree, review
 from sutradhar_agent.notes import take_notes
 
@@ -260,6 +261,7 @@ def sweep(c, now: float) -> dict:
     did["stale"] = stale_approvals(c)
     did["told"] = tell_cards(c)
     did["settings"] = settings_moved(c)
+    tell_sign_ins()
     did["unsigned"] = unsigned_rules(c)
     did["back"] = results_left(c)
     # An ended job whose ticket could not hear of it then: tried again now.
@@ -483,6 +485,7 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
                              f"{when_words(dt.datetime.fromtimestamp(r['until'], dt.timezone.utc))}, by your choice."} for r in carries()]
     return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(),
                                                       "limits": held, "warnings": warnings_now(), "carrying": carrying,
+                                                      "sign_ins": sign_ins_now() if name != "tools.html" else [],
                                                       "settings_broken": settings.unreadable(), "zone_bad": routines.zone_problem(),
                                                       "catalog_bad": routing.catalog_unreadable(),
                                                       "broken_on": broken_files(),
@@ -559,6 +562,7 @@ PLAIN_ACTIONS = {
     "post.public": "post or send something to other people (a pull request, an issue, a post, a mail)",
     "post.message": "send a message to someone", "post.code": "send code or a package out, or make a repository (a push, a publish, a release)",
     "trust.folder": "open a session in a folder it has not used before",
+    "tool.account": "sign a tool in or out, or change its version",
 }
 PLAIN_STATUS = {"waiting-owner": "Waiting on you", "waiting-outside": "Waiting on someone else", "open": "In hand",
                 "done": "Done", "dropped": "Dropped"}
@@ -749,7 +753,10 @@ def usage_now() -> list[dict]:
     not yet reset, with when it resets. For the profile menu."""
     now = time.time()
     best: dict[str, dict] = {}
+    asked = {cli: x for cli in TOOLS_OFFERED if (x := fullest_window(cli, now))}       # asked of the tool itself (1.2.0)
     for (runner, cli, model, window), w in WINDOWS.items():
+        if cli in asked:
+            continue
         if w["resets_at"] and w["resets_at"] <= now:
             continue
         used = 1.0 if w["stopped"] else w["used"]
@@ -757,7 +764,7 @@ def usage_now() -> list[dict]:
             best[cli] = {"cli": cli, "model": model, "window": window, "runner": runner, "used": used,
                          "pct": round(used * 100), "warn": used >= limits.WARN_AT,
                          "resets": when_words(dt.datetime.fromtimestamp(w["resets_at"], dt.timezone.utc)) if w["resets_at"] else ""}
-    return [best.get(t) or {"cli": t, "used": None} for t in TOOLS_OFFERED]
+    return [asked.get(t) or best.get(t) or {"cli": t, "used": None} for t in TOOLS_OFFERED]
 
 
 def set_cookie(resp: Response, request: Request, token: str) -> None:
@@ -5334,6 +5341,8 @@ SETTING_ROWS = {
     "model_catalog_every": ("Check the model catalog against the makers' own pages every", "number", "days"),
     "probe_tools": ("Test a tool that is out, to know when it can run again", "choice", ("yes", "no")),
     "probe_minutes": ("Minutes between those tests (the last repeats)", "text", ""),
+    "tools_look_hours": ("Ask each tool about its sign-in, usage and version every (none: only when I open Tools)", "number", "hours"),
+    "signin_notice_days": ("Tell me before a tool's sign-in ends, by (none: never)", "number", "days"),
     "window_wait_at": ("Work you are not waiting on waits for a usage window to reset once it is this full (0: never)",
                        "number", "percent"),
     "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
@@ -5359,7 +5368,8 @@ SETTING_SECTIONS = (
                                                         "called_work_waits_minutes", "stuck_after_days", "later_days", "tool_area")),
                         ("Which model does the work", ("model_never", "fast_when", "maker_by_need", "makers_on",
                                                        "model_catalog_every", "window_wait_at")),
-                        ("Whether a tool can run now", ("probe_tools", "probe_minutes")))),
+                        ("Whether a tool can run now", ("probe_tools", "probe_minutes")),
+                        ("The Tools page", ("tools_look_hours", "signin_notice_days")))),
     ("permissions", "Permissions", (("What I am asked", ("second_look", "named_acts", "read_words")),
                                     ("What runners may reach", ("blocked_sites", "refuse_browser_name")),
                                     ("Session transcripts", ("copy_transcripts",)),
@@ -5379,7 +5389,7 @@ def review_pick_words() -> str:
     return f"Now, for a change written with Claude: {tool_words(p['cli'], p['model'])} ({p['how']})."
 
 
-NONE_IS_ZERO = ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes", "fix_tries")   # where "none" (kept as 0) means no limit
+NONE_IS_ZERO = settings.NONE_IS_ZERO        # where "none" (kept as 0) means no limit, or never
 NONE_WORDS = ("none", "never", "no limit", "0")
 TIME_UNITS = {"seconds": (("seconds", 1), ("minutes", 60), ("hours", 3600)), "minutes": (("minutes", 1), ("hours", 60))}
 # The settings a runner reads for itself (settings.get with its name, or an accessor that takes one). Only these are
@@ -6623,16 +6633,22 @@ def limits_carry(request: Request, cli: str = Form(...), model: str = Form(""), 
     return RedirectResponse(request.headers.get("referer") or "/activity", status_code=303)
 
 
+def let_go(c: psycopg.Connection, runner: str, cli: str, model: str = "", all_models: bool = False) -> int:
+    """He says a tool can run again (refilled, lifted, signed in anew): the next run decides, and the jobs held for it
+    may start now. Returns how many."""
+    availability.owner_try(c, runner, cli, model)
+    # The tool's own line (no model) is its account: every job held for its credits starts too, whatever model.
+    return c.execute("update jobs set not_before = now() where state = 'queued' and not_before > now() and result->>'held_by' = %s "
+                     "and result->>'held_cli' = %s and (%s or coalesce(result->>'held_model', '') = %s "
+                     "or (%s = '' and result->>'held_how' = 'credits'))", (runner, cli, all_models, model, model)).rowcount
+
+
 @app.post("/limits/release")
 def limits_release(request: Request, runner: str = Form(...), cli: str = Form(...), model: str = Form(""), _: str = Depends(owner)):
     """The owner says a limit is over sooner (he bought credits, or reset it): the held jobs of that
     tool on that runner may start now. If it is not over, the first of them is held again."""
     with S.pool.connection() as c:
-        availability.owner_try(c, runner, cli, model)     # he says it is refilled or lifted: the next run decides
-        # The tool's own line (no model) is its account: every job held for its credits starts too, whatever model.
-        n = c.execute("update jobs set not_before = now() where state = 'queued' and not_before > now() and result->>'held_by' = %s "
-                      "and result->>'held_cli' = %s and (coalesce(result->>'held_model', '') = %s "
-                      "or (%s = '' and result->>'held_how' = 'credits'))", (runner, cli, model, model)).rowcount
+        n = let_go(c, runner, cli, model)
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"released": n})
     return RedirectResponse(request.headers.get("referer") or "/activity", status_code=303)
@@ -7028,7 +7044,226 @@ def api_tools(ctx=Depends(signed)):
             r["acts_as"] = "usable"
             r["note"] = (f"you pressed Try now at {when_words(r['checked_at'])}; the next run decides" if r["source"] == "owner"
                          else f"its limit reset at {when_words(r['until'])}; not yet confirmed by a run or a test call")
-    return {"tools": [jsonable({k: local(v) for k, v in r.items()}) for r in rows]}
+    # what each tool says of itself, for `sut tools`: never the account's name, which is his page's
+    seen = [{"runner": r, **{k: v.get(k) for k in ("cli", "installed", "signed_in", "ends_at", "plan", "version", "newest", "behind", "windows",
+                                                   "usage_note", "at")}} for r, x in sorted(list(DESK.rows.items()), key=lambda i: i[0]) for v in list(x.values())]
+    return {"tools": [jsonable({k: local(v) for k, v in r.items()}) for r in rows], "seen": seen}
+
+
+
+# ---------------------------------------------------------------- the Tools page
+# docs/TOOLS.md. What each machine's model CLIs are signed in as, until when, how much is used and which version runs;
+# and the owner's presses: sign in again, update. The runner does them with the tool's own commands
+# (sutradhar_agent/tools.py); what a sign-in shows, and the code he pastes, stays in memory (toolpage.py).
+DESK = toolpage.Desk(auth.conf_dir() / "tools-seen.json")
+TOOL_NAMES = {"claude": "Claude", "codex": "Codex", "grok": "Grok"}
+LOOK_AGAIN = 600                # seconds after which opening the page asks the machines again
+
+
+def machine_name(runner: str) -> str:
+    """A runner's machine as he calls it: the server by its name, for the runner that works on the server."""
+    mine = settings.file_id()
+    return settings.server() if mine and RUNNER_FILE_ID.get(runner) == mine else short_runner(runner)
+
+
+def plan_words(plan: str) -> str:
+    """"max_20x" as Max 20x, "team" as Team."""
+    return " ".join(plan.replace("_", " ").split()).capitalize()
+
+
+def window_words(w: dict) -> str:
+    span = {"weekly": "This week", "5-hour": "This 5-hour window"}.get(w["window"], w["window"].capitalize() or "Now")
+    return span + (f", {w['model']}" if w["model"] else ", all models" if w["window"] == "weekly" else "")
+
+
+def day_words(ts: float) -> str:
+    return when_words(dt.datetime.fromtimestamp(ts, dt.timezone.utc)) if ts else ""
+
+
+def window_view(w: dict, now: float) -> dict:
+    over = bool(w["resets_at"] and w["resets_at"] <= now)
+    return {**w, "words": window_words(w), "over": over, "full": w["pct"] >= round(limits.WARN_AT * 100),
+            "when": "" if over else day_words(w["resets_at"]) or w["resets"]}
+
+
+def fullest_window(cli: str, now: float) -> dict | None:
+    """For the owner's menu: the fullest window a tool itself told of in the last day, over all machines."""
+    best = None
+    for runner, rows in list(DESK.rows.items()):
+        r = rows.get(cli) or {}
+        if not r.get("signed_in") or now - r.get("at", 0) > 86400:
+            continue
+        for w in r.get("windows") or []:
+            if (w["resets_at"] and w["resets_at"] <= now) or (best and w["pct"] <= best["pct"]):
+                continue
+            best = {"cli": cli, "model": w["model"], "window": w["window"], "runner": runner, "used": w["pct"] / 100, "pct": w["pct"],
+                    "warn": w["pct"] >= round(limits.WARN_AT * 100), "resets": day_words(w["resets_at"]) or w["resets"]}
+    return best
+
+
+def sign_ins_now() -> list[dict]:
+    """The line at the top of every page for a sign-in that has ended or is about to."""
+    return [{**e, "href": f"/tools#{short_runner(e['runner'])}-{e['cli']}", "text": f"{TOOL_NAMES[e['cli']]} is signed out on {machine_name(e['runner'])}, so it does no work there." if e["out"]
+             else f"{TOOL_NAMES[e['cli']]}'s sign-in on {machine_name(e['runner'])} ends {day_words(e['ends_at'])}."}
+            for e in DESK.ending(settings.get("signin_notice_days"))]
+
+
+def tell_sign_ins() -> None:
+    """On his phone, once for each sign-in: that it ends soon, and that it has ended."""
+    for e in DESK.to_tell(settings.get("signin_notice_days")):
+        where, tool = machine_name(e["runner"]), TOOL_NAMES[e["cli"]]
+        S.push.notify(f"{tool} is signed out on {where}" if e["out"] else f"{tool}'s sign-in on {where} ends {day_words(e['ends_at'])}",
+                      "Sign in again on the Tools page.", "/tools", tag=f"signin-{e['runner']}-{e['cli']}")
+
+
+def ask_view(a: dict | None) -> dict | None:
+    """A press as the page shows it. `stamp` changes whenever what is shown does."""
+    if not a:
+        return None
+    a = {**a, "given": "", "name": TOOL_NAMES[a["cli"]], "where": machine_name(a["runner"]), "live": a["state"] in toolpage.LIVE}
+    a["back"] = a.get("before") if a["what"] == "update" and a["state"] == "done" and a.get("proven") is False and a.get("before") != a.get("after") else ""
+    a["stamp"] = f"{a['id'][:8]}-{a['state']}-{a['jobs']}-{int(a['pasted'])}-{int(a['stop'])}"
+    return a
+
+
+def tools_view() -> dict:
+    """The page: his subscriptions once each, however many machines use them, then each machine with its tools."""
+    now, subs, places = time.time(), {}, []
+    names = sorted(runner_names(), key=lambda r: (machine_name(r) != settings.server(), machine_name(r)))
+    for runner in names:
+        seen, rows, state = DESK.rows.get(runner) or {}, [], runner_state(runner)
+        for cli in TOOLS_OFFERED:
+            r = seen.get(cli)
+            if not r or not r.get("installed"):
+                continue
+            ask = ask_view(DESK.of(runner, cli))
+            ended = r["signed_in"] is False or 0 < r["ends_at"] <= now
+            rows.append({**r, "name": TOOL_NAMES[cli], "ask": ask, "out": ended, "ends": day_words(r["ends_at"]),
+                         "soon": not ended and 0 < r["ends_at"] and r["ends_at"] - now < settings.get("signin_notice_days") * 86400,
+                         "stamp": f"{int(r['at'])}-{state}-{ask['stamp'] if ask else ''}"})
+            if ended or r["signed_in"] is None:
+                continue
+            sub = subs.setdefault((TOOLS_OFFERED.index(cli), r["account"].lower(), r["workspace"].lower()),
+                                  {"name": TOOL_NAMES[cli], "cli": cli, "account": r["account"], "plan": "", "workspace": r["workspace"], "on": [], "at": 0, "windows": [], "note": ""})
+            sub["on"].append(machine_name(runner))
+            sub["plan"] = sub["plan"] or plan_words(r["plan"])
+            # the same subscription on two machines has one usage: the machine that asked last says it
+            if r["windows"] and (r["at"] > sub["at"] or not sub["windows"]):
+                sub.update(windows=[window_view(w, now) for w in r["windows"]], at=r["at"], note="")
+            elif not sub["windows"]:
+                sub["note"] = r["usage_note"]
+        places.append({"runner": runner, "name": machine_name(runner), "state": state, "rows": rows, "looking": state == "awake" and DESK.looking(runner),
+                       "at": min((r["at"] for r in rows), default=0)})
+    subs = [{**s, "stamp": f"{int(s['at'])}-{len(s['on'])}"} for _, s in sorted(subs.items())]
+    for p in places:
+        p["asked"] = day_words(p["at"])
+    return {"subs": subs, "places": places,
+            "moving": any(p["looking"] or any(r["ask"] and r["ask"]["live"] for r in p["rows"]) for p in places)}
+
+
+@app.get("/tools", response_class=HTMLResponse)
+def tools_page(request: Request, problem: str = "", _: str = Depends(owner)):
+    for r in runner_names():
+        DESK.want_look(r, LOOK_AGAIN)       # what is shown is at most ten minutes old once the machines have answered
+    return page(request, "tools.html", problem=PASTE_PROBLEMS.get(problem, ""), **tools_view())
+
+
+@app.get("/tools/part", response_class=HTMLResponse)
+def tools_part(request: Request, _: str = Depends(owner)):
+    """The page's moving part, which its script asks for again while something is under way."""
+    out = templates.TemplateResponse(request, "_tools.html", tools_view())
+    out.headers["Cache-Control"] = "no-store"
+    return out
+
+
+def tool_of_his(runner: str, cli: str) -> dict:
+    row = (DESK.rows.get(runner) or {}).get(cli)
+    if runner not in runner_names() or not row or not row.get("installed"):
+        raise HTTPException(400, "that tool is not on that machine")
+    return row
+
+
+PASTE_PROBLEMS = {"over": "That sign-in is over. Start it again for a new code.",
+                  "code": "That does not look like the code from the page. Copy it whole and paste it again."}
+
+
+@app.post("/tools/look")
+def tools_look(request: Request, _: str = Depends(owner)):
+    for r in runner_names():
+        DESK.want_look(r)
+    return RedirectResponse("/tools", status_code=303)
+
+
+@app.post("/tools/press")
+def tools_press(request: Request, runner: str = Form(...), cli: str = Form(...), what: str = Form(...), version: str = Form(""),
+                _: str = Depends(owner)):
+    """His press: one of two fixed things. A version is named only to put back the one his last update replaced."""
+    tool_of_his(runner, cli)
+    if what not in ("signin", "update"):
+        raise HTTPException(400, "there is no such press")
+    if version:
+        last = ask_view(DESK.of(runner, cli))
+        if what != "update" or not last or last["back"] != version:
+            raise HTTPException(400, "that version is not the one the last update replaced")
+    DESK.press(runner, cli, what, version)
+    print(f"tools: the owner pressed {what} for {cli} on {runner}", flush=True)
+    return RedirectResponse(f"/tools#{short_runner(runner)}-{cli}", status_code=303)
+
+
+@app.post("/tools/code")
+def tools_code(request: Request, id: str = Form(...), code: str = Form(""), _: str = Depends(owner)):  # noqa: A002
+    why = DESK.paste(id, code)
+    return RedirectResponse("/tools" + (f"?problem={next(k for k, v in PASTE_PROBLEMS.items() if v == why)}" if why else ""), status_code=303)
+
+
+@app.post("/tools/stop")
+def tools_stop(request: Request, id: str = Form(...), _: str = Depends(owner)):  # noqa: A002
+    DESK.stop(id)
+    return RedirectResponse("/tools", status_code=303)
+
+
+@app.post("/api/tools/wanted")
+def api_tools_wanted(ctx=Depends(signed)):
+    """What the owner wants of this runner's tools now: which to look at, and his presses, each handed out once."""
+    who = runner_only(ctx[0])
+    return {"look": DESK.look_due(who, settings.get("tools_look_hours")), "asks": DESK.take(who)}
+
+
+@app.post("/api/tools/look")
+def api_tools_look(ctx=Depends(signed)):
+    who, d = runner_only(ctx[0]), ctx[1] or {}
+    if not DESK.saw(who, d.get("row"), ZoneInfo)[1]:
+        raise HTTPException(400, "row must say what one tool is")
+    return {"ok": True}
+
+
+@app.post("/api/tools/ask")
+def api_tools_ask(ctx=Depends(signed)):
+    """A runner at a press asks whether he stopped it, and for the code he pasted: given once, never kept."""
+    return DESK.asked(runner_only(ctx[0]), (ctx[1] or {}).get("id"))
+
+
+@app.post("/api/tools/said")
+def api_tools_said(ctx=Depends(signed)):
+    """How a press goes. When a sign-in is complete he is told on his phone as whom, so that one he did not make would
+    be seen; and the work held for that tool may start."""
+    who, d = runner_only(ctx[0]), ctx[1] or {}
+    a = DESK.said(who, d)
+    if not a:
+        raise HTTPException(409, "that press is over")
+    if a["state"] in ("done", "failed") and isinstance(d.get("row"), dict) and d["row"].get("cli") == a["cli"]:
+        was, now = DESK.saw(who, d["row"], ZoneInfo)
+        if a["state"] == "done" and a["what"] == "signin" and now:
+            tool, where = TOOL_NAMES[a["cli"]], machine_name(who)
+            before = str((was or {}).get("account") or "")
+            changed = bool(before and now["account"] and before.lower() != now["account"].lower())
+            a["changed_from"] = before if changed else ""
+            S.push.notify(f"{tool} is signed in on {where}" + (" to another account" if changed else ""),
+                          (f"As {now['account']}" if now["account"] else "Done") + (f", until {day_words(now['ends_at'])}" if now["ends_at"] else "")
+                          + (f". It was {before}." if changed else "."), "/tools", tag=f"signin-{who}-{a['cli']}", urgent=changed)
+            with S.pool.connection() as c:
+                let_go(c, who, a["cli"], all_models=True)
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- session archive

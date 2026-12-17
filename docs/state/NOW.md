@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-1.1.9 (`VERSION`; 1.1.8 was skipped: its digits reduce to 1; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+1.2.0 (`VERSION`; 1.1.8 was skipped: its digits reduce to 1; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -17,6 +17,7 @@ The state of a particular installation (what runs where, since when, what waits 
 | Review | `sut review` has a second model read a change (another tool, else another model, else a fresh session), read-only; the verdict on the ticket; an agent cannot close it on fix first | `docs/REVIEW.md` |
 | Chief | An agent marked `chief: true` stands first, confirms a request before starting, hands agreed work to another agent in a new thread (`sut handoff`), writes new agents on the owner's yes (`sut agent-new`) | `docs/CHIEF.md` |
 | Threads | Each agent has threads; a thread keeps notes the agent writes and continues its session from one message to the next (`claude`, `codex` and `grok`), and starts from the notes when it cannot, saying so | `docs/THREADS.md` |
+| Tools page | What each machine's model CLIs are signed in as, until when, how much is used and which version runs, by the tools' own answers; sign in again and update from the console | `docs/TOOLS.md` |
 | Installing | By the owner's own agent, from `SETUP-PROMPT.md`: it asks, runs the steps of the guide and checks each one. One command says pass or fail per check (`python -m sutradhar_agent.doctor`). The console listens on its own machine only unless the owner chooses a wider address | `SETUP-PROMPT.md`, `docs/INSTALL.md` |
 | Sign-in | A password set with a one-time code, or Cloudflare Access verified by the console itself | `docs/INSTALL.md`, `sutradhar_console/access.py` |
 | Runners | One per machine; they take jobs and start the official `claude`, `codex` or `grok` CLI | `docs/SURVIVE.md` |
@@ -38,6 +39,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## In flight
 
+- **1.2.0, the Tools page (2026-12-17).** Each subscription once with its usage as the tool itself tells it, each machine with its tools, until when they are signed in and their versions. The owner signs a tool in again from the page (a link and a code; codex through its app server, because its login command deletes the sign-in that works as it starts) and updates it (when no work uses it; the check before commands is then tested, and the earlier version can be put back). He is told days before a sign-in ends. What a sign-in shows, and the code he pastes, stays in memory. New kind of action `tool.account`; settings `tools_look_hours`, `signin_notice_days`; no migration.
 - **1.1.9, one voice in a thread, and work that is ready to start (2026-12-17).** Work the owner begins in a thread stays there, whoever does it: requests of any agent, results and questions, from the agent he opened it with. What one agent asks of another comes back to it as a turn of its own; a step's report is folded under its card; what agents tell each other is one folded line; one line at the foot says who is doing what. `sut later` ends a run and looks again at a set time (`docs/THREADS.md`, "One voice"). Work that needs only his tap stands under "Ready to start" on both pages (`docs/CONSOLE.md`).
 - **1.1.7, the owner's words count (2026-12-17).** What he writes on a request is read: words that change it hold back the command he was shown, a doubt is asked back on the same card, and words for the future are read back as one sentence that is a rule only after his yes. A page holds all his rules, each with "Take back". Data, payments, his rules and new folders are asked every time whatever is saved. Closed: writing to the console's own tables, and changing a setting through the tool's own function, were not asked about; a settings change made outside the console is told to him (`docs/GATE.md`, "Your words"). Migration 0034.
 - **1.1.6, the last active first, by itself (2026-12-17).** An agent's threads stand by their last activity, work under way and requests for a yes included, and an agent's row opens the last active one. Both lists, agents and threads, move while the page stands open. Threads never written in are not listed. `docs/CONSOLE.md`, "The frame".

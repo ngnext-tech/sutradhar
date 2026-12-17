@@ -65,6 +65,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 import uuid
 
@@ -645,7 +646,8 @@ def main() -> int:
         elif a.cmd == "now":
             print(now_text(api.call("GET", "/api/now")))
         elif a.cmd == "tools":
-            rows = api.call("GET", "/api/tools")["tools"]
+            got = api.call("GET", "/api/tools")
+            rows = got["tools"]
             words = {"usable": "can run", "limited": "at its limit", "credits": "out of credits", "broken": "broken"}
             for r in rows:
                 acts = r.get("acts_as") or r["state"]       # what routing acts on, not only what was last recorded
@@ -662,6 +664,16 @@ def main() -> int:
                       + (f"\n{'':<14} it said: {said[:140]}" if said and acts != "usable" else ""))
             if not rows:
                 print("nothing on record yet: a tool is recorded when a run on it ends")
+            for r in got.get("seen") or []:         # what each tool says of itself (docs/TOOLS.md)
+                if not r.get("installed"):
+                    continue
+                say = "signed out" if r.get("signed_in") is False else "signed in" if r.get("signed_in") else "sign-in not known"
+                if r.get("signed_in") and r.get("ends_at"):
+                    say += f" until {time.strftime('%Y-%m-%d %H:%M', time.localtime(r['ends_at']))}"
+                say += f"; version {r.get('version') or '?'}" + (f", {r['newest']} is out" if r.get("behind") else "")
+                for w in r.get("windows") or []:
+                    say += f"; {w['window']}{' ' + w['model'] if w.get('model') else ''} {w['pct']}% used"
+                print(f"{r['runner']:<14} {r['cli']:<12} {say}")
         elif a.cmd == "agents":
             for g in api.call("GET", "/api/agents")["agents"]:
                 print(f"{g['name']:<14} {g['cli']}{' · ' + g['model'] if g['model'] else ''} on {g['runner'] or '-'}"

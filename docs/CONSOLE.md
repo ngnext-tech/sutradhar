@@ -20,7 +20,7 @@ Until 0.9.67 the console was four tabs at the foot of the screen (Waiting, Talk,
   - The agents scroll; below them, always in view: Search, Activity, Routines.
   - At the foot, the owner's menu:
     - usage per tool (the fullest window each runner last reported, and when it resets);
-    - Settings, notifications, sign out.
+    - Tools (each subscription's usage, sign in again, update: `docs/TOOLS.md`), his rules, Settings, notifications, sign out.
   - On a wide screen the sidebar narrows to a rail of avatars, remembered on that device.
   - The standby console on the second machine (`docs/INSTALL.md`) draws the same frame with less in it: "Waiting on you" counts tickets only, there are no agents, approvals, usage or owner's menu, and the other pages are listed as needing the server (or lead to the main console while it is reachable), with Sign out at the foot.
 - **Centre**: the page. On an agent's thread:
