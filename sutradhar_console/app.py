@@ -260,6 +260,7 @@ def sweep(c, now: float) -> dict:
     did["stale"] = stale_approvals(c)
     did["told"] = tell_cards(c)
     did["settings"] = settings_moved(c)
+    did["unsigned"] = unsigned_rules(c)
     # An ended job whose ticket could not hear of it then: tried again now.
     for j in c.execute("select id, state, result from jobs where result->>'outcome_due' = 'true' "
                        "and state in ('done', 'failed')").fetchall():
@@ -486,7 +487,8 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
                                                       "broken_on": broken_files(),
                                                       "tools_offered": TOOLS_OFFERED, "side": side, "usage": usage_now(),
                                                       "grown": request.query_params.get("grown", ""),
-                                                      "had": request.query_params.get("had", "").split("."), **ctx})
+                                                      "had": request.query_params.get("had", "").split("."),
+                                                      "ticked": request.query_params.get("on", "").split("."), **ctx})
 
 
 # ---------------------------------------------------------------- the frame of every page
@@ -6874,7 +6876,8 @@ def api_sync(since: str = "", ctx=Depends(signed)):
             for f in sorted((data / folder).glob("*.md")):
                 files.append({"path": f"{folder}/{f.name}", "text": f.read_text(encoding="utf-8")})
     with S.pool.connection() as c:
-        gate = {r["action_type"]: r["treatment"] for r in c.execute("select action_type, treatment from risk_rules")}
+        gate = {r["action_type"]: r["treatment"] if r["treatment"] != "never ask" else rule_for(c, r["action_type"])[0]
+                for r in c.execute("select action_type, treatment from risk_rules").fetchall()}
         # a machine that cannot reach the server asks nobody: where a sentence of his wants him asked, and for what is
         # asked every time, no "never ask" goes with it
         told = {k for r in c.execute("select kinds from owner_rules where state = 'kept' and effect = 'ask'") for k in r["kinds"]}
@@ -6948,10 +6951,64 @@ COVERED_FOR = 24            # hours a yes covers a changed command, and only in 
 COVERED_MOST = 30           # changed commands that run within one piece of work before he is asked again
 
 
+def his_mark(*said) -> str:
+    """The owner's signature under what he has just decided on the console (1.1.7). The database is open to whoever can
+    use its administrator's login, agents with sudo among them: what loosens the check counts only with this mark."""
+    return base64.b64encode(S.owner.sign(signing.canonical([str(x) for x in said]))).decode()
+
+
+def is_his(mark: str, *said) -> bool:
+    try:
+        sig = base64.b64decode(mark or "", validate=True)
+    except ValueError:
+        return False
+    return bool(sig) and signing.verify(S.owner.public_bytes, signing.canonical([str(x) for x in said]), sig)
+
+
+def save_rule(c: psycopg.Connection, kind: str, treatment: str, note: str = "", by: str = "owner") -> None:
+    """How a kind of action is treated from now on, by his word, under his mark."""
+    c.execute("insert into risk_rules (action_type, treatment, decided_by, note, mark) values (%s, %s, %s, %s, %s) on conflict (action_type) "
+              "do update set treatment = excluded.treatment, decided_by = excluded.decided_by, decided_at = now(), note = excluded.note, mark = excluded.mark",
+              (kind, treatment, by, note, his_mark("rule", kind, treatment)))
+
+
+def yes_of(a: dict, steps: list[dict]) -> tuple:
+    """What his yes is given for: this request, how his words stand to it, and each step as it was shown to him."""
+    return ("yes", a["id"], a["settled"], a["answer"], *(f"{s['n']} {s['action_type']} {s['fingerprint']}" for s in steps if not s["dropped_at"]))
+
+
+def is_his_yes(c: psycopg.Connection, a: dict) -> bool:
+    return is_his(a["mark"], *yes_of(a, c.execute("select * from approval_acts where approval = %s order by n", (a["id"],)).fetchall()))
+
+
+RULES_TOLD: set = set()
+
+
+def unsigned_rules(c: psycopg.Connection) -> list[str]:
+    """He is told, once for each, of a rule in the database that would loosen the check and is not under his mark. It is
+    not followed."""
+    out = [f"{PLAIN_ACTIONS.get(r['action_type'], r['action_type'])}: do not ask" for r in c.execute("select * from risk_rules where treatment = 'never ask'").fetchall()
+           if not is_his(r["mark"], "rule", r["action_type"], r["treatment"])]
+    out += [r["plain"] for r in c.execute("select * from owner_rules where state = 'kept' and effect = 'run'").fetchall() if not is_his(r["mark"], *spoken(r))]
+    new = [x for x in out if x not in RULES_TOLD]
+    RULES_TOLD.update(new)
+    if new:
+        tell_owner(c, next((n for n, pr in profiles.all_profiles().items() if pr.chief), ""), "These rules are in the database and were not made by you on the console, "
+                   "so they are not followed:\n" + "\n".join(f"- {x}" for x in new[:20]) + "\nIf you did make them (before 1.1.7), say them again on the page of your rules.",
+                   title="A rule that is not yours", urgent=True)
+    return new
+
+
+def spoken(r: dict) -> tuple:
+    return ("sentence", r["id"], r["effect"], r["whole"], r["plain"], *r["kinds"])
+
+
 def rule_for(c: psycopg.Connection, typ: str) -> tuple[str, bool]:
     """(treatment, first time this type is seen). A type with no rule yet is asked about."""
     for t in (typ, typ.split(".")[0]):
-        r = c.execute("select treatment from risk_rules where action_type = %s", (t,)).fetchone()
+        r = c.execute("select treatment, mark from risk_rules where action_type = %s", (t,)).fetchone()
+        if r and r["treatment"] == "never ask" and not is_his(r["mark"], "rule", t, r["treatment"]):
+            return "always ask", False          # it is not under his mark: nobody's word
         if r:
             # what is asked every time, whatever rule was saved: a folder to be trusted (0.9.88); data in a database, a
             # payment and a change to his rules too (1.1.7)
@@ -7015,7 +7072,8 @@ def his_rules(typ: str, detail: dict, scripts: list, cut: bool) -> dict:
         kinds.discard("delete.files")
     of = lambda r: {k for k in kinds if any(k == x or k.startswith(x + ".") for x in r["kinds"])}      # noqa: E731
     with S.pool.connection() as c:
-        kept = [r for r in c.execute("select * from owner_rules where state = 'kept' and effect in ('run', 'ask') order by kept_at").fetchall() if of(r)]
+        kept = [r for r in c.execute("select * from owner_rules where state = 'kept' and effect in ('run', 'ask') order by kept_at").fetchall()
+                if of(r) and (r["effect"] == "ask" or is_his(r["mark"], *spoken(r)))]
     asks = [r for r in kept if r["effect"] == "ask"]
     seen = bool(command) and not cut and not detail.get("unread") and not detail.get("unseen") and not gate.protected(whole)
     closed = any(his_words.always(k) for k in kinds)
@@ -7085,9 +7143,11 @@ def covered_acts(c: psycopg.Connection, who: str, job: str | None, typ: str) -> 
     if not step or not step["work"] or not step["root"]:
         return [], []
     rows = c.execute(
-        "select x.*, a.state as asked_state, a.answer from approval_acts x join approvals a on a.id = x.approval where a.root_job = %s "
+        "select x.*, a.state as asked_state, a.answer, a.id as card from approval_acts x join approvals a on a.id = x.approval where a.root_job = %s "
         "and a.requested_by = %s and (a.state = 'refused' or (a.state in ('approved', 'used') and a.decided_at > now() - make_interval(hours => %s))) "
         "order by a.decided_at, x.n", (step["root"], who, COVERED_FOR)).fetchall()
+    his = {i: is_his_yes(c, c.execute("select * from approvals where id = %s", (i,)).fetchone()) for i in {r["card"] for r in rows if r["asked_state"] != "refused"}}
+    rows = [r for r in rows if r["asked_state"] == "refused" or his[r["card"]]]
     no = {r["action_type"] for r in rows if r["asked_state"] == "refused" or r["dropped_by"] == "owner"}
     acts = [r for r in rows if r["asked_state"] != "refused" and r["dropped_at"] is None
             and r["action_type"] in second_look.NAMED and r["action_type"] not in no]
@@ -7128,6 +7188,8 @@ def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: d
                       "where a.requested_by = %(who)s and a.state <> 'withdrawn' and (x.n is not null or (a.fingerprint = %(fp)s and not exists "
                       "(select 1 from approval_acts y where y.approval = a.id))) and (x.dropped_at is null or x.dropped_by = 'owner') "
                       "order by a.requested_at desc, x.n desc limit 1 for update of a", {"who": who, "fp": fp}).fetchone()
+        if a and a["state"] in ("approved", "used") and not a["act_dropped"] and not is_his_yes(c, a):
+            a = None                                    # a yes that is not under his mark, or for other steps than he was shown, is none
         left_out = bool(a and a["act_dropped"])          # he said yes to the card without this step
         refused = (a and (a["state"] == "refused" or left_out)
                    and (a["act_dropped"] or a["decided_at"]) > dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
@@ -7373,9 +7435,7 @@ def rule_kind(request: Request, kind: str = Form(...), treat: str = Form(""), _:
     with S.pool.connection() as c:
         family = kind.split(".")[0]
         if treat or kind in CAME_AS:
-            c.execute("insert into risk_rules (action_type, treatment, decided_by, note) values (%s, %s, %s, %s) on conflict (action_type) "
-                      "do update set treatment = excluded.treatment, decided_by = excluded.decided_by, decided_at = now(), note = excluded.note",
-                      (kind, treat or CAME_AS[kind], "owner" if treat else "seed", "Set on the page of your rules" if treat else ""))
+            save_rule(c, kind, treat or CAME_AS[kind], "Set on the page of your rules" if treat else "", "owner" if treat else "seed")
         else:
             c.execute("delete from risk_rules where action_type = %s", (kind,))
         now = rule_for(c, kind)[0]
@@ -7394,6 +7454,8 @@ def rule_answer(request: Request, rid: uuid.UUID, action: str = Form(...), back:
         r = c.execute("update owner_rules set state = %s, kept_at = case when %s = 'kept' then now() else kept_at end, "
                       "ended_at = case when %s = 'kept' then null else now() end where id = %s and state = %s returning *",
                       (state, state, state, rid, was)).fetchone()
+        if r and state == "kept":
+            c.execute("update owner_rules set mark = %s where id = %s", (his_mark(*spoken(r)), rid))
         if r:               # in his name, signed, as every decision of his is
             store.say(c, S.owner, "console", f"rules/{rid}", {"keep": "From now on: ", "decline": "Not a rule, this time only: ", "take_back": "Taken back: "}[action]
                       + r["plain"] + (f" | he wrote: {r['words']}" if r["words"] else ""))
@@ -7533,8 +7595,8 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                 raise HTTPException(409, "Not counted: this card has changed since your page showed it. Load the page again, "
                                          "then press on the card as it stands.")
             # which steps that page showed him: what came since stands on the next page marked new and not ticked
-            seen = ".".join(re.findall(r"[0-9]+", had)[:ACTS_MOST])
-            return RedirectResponse(f"{back}{'&' if '?' in back else '?'}grown={aid}&had={seen}#approval-{aid}", status_code=303)
+            seen, on = (".".join(re.findall(r"[0-9]+", x)[:ACTS_MOST]) for x in (had, " ".join(acts) if picked == "1" else had))
+            return RedirectResponse(f"{back}{'&' if '?' in back else '?'}grown={aid}&had={seen}&on={on}#approval-{aid}", status_code=303)
         if action == "approve" and picked == "1" and len(steps) > 1:
             ticked = set(re.findall(r"[0-9]+", " ".join(acts)))
             out = [s["n"] for s in steps if str(s["n"]) not in ticked]
@@ -7579,6 +7641,8 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
             a = c.execute("update approvals set confirmations = %s, answer = %s, state = %s, decided_at = %s, settled = %s, question = '' "
                           "where id = %s returning *", (n, text or a["answer"], "approved" if done else "pending",
                                                        dt.datetime.now(dt.timezone.utc) if done else None, settled, aid)).fetchone()
+            if done:
+                c.execute("update approvals set mark = %s where id = %s", (his_mark(*yes_of(a, steps)), aid))
             outcome = "approved" if done else "approved once"
         else:
             raise HTTPException(400, "unknown action")
@@ -7597,9 +7661,7 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
         if treat == "never ask" and his_words.always(ruled):
             treat = ""          # asked every time, whatever is saved (a folder to be trusted: 0.9.88; data, payments, his rules: 1.1.7)
         if treat in TREATMENTS:
-            c.execute("insert into risk_rules (action_type, treatment, decided_by, note) values (%s, %s, 'owner', %s) "
-                      "on conflict (action_type) do update set treatment = excluded.treatment, decided_by = 'owner', "
-                      "decided_at = now(), note = excluded.note", (ruled, treat, text))
+            save_rule(c, ruled, treat, text)
         # The decision is recorded in the owner's name, signed.
         said = f"{outcome}: " + (" || ".join(f"{s['n']}. {s['summary']}" for s in steps) if len(steps) > 1 else steps[0]["summary"] if steps else a["summary"]) \
                + (f" | rule for {ruled} from now on: {treat}" if treat in TREATMENTS else "") \

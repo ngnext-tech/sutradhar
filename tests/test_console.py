@@ -1130,8 +1130,7 @@ def test_a_review_never_asks_the_owner(site, monkeypatch):
         assert c.execute("select count(*) as n from approvals").fetchone()["n"] == before
     # Nor does a "never ask" rule, nor an approval given for another run, let a review act (found by the review of 0.9.81)
     with console.S.pool.connection() as c:
-        c.execute("insert into risk_rules (action_type, treatment, decided_by) values ('delete.temp', 'never ask', 'owner') "
-                  "on conflict (action_type) do update set treatment = 'never ask'")
+        console.save_rule(c, "delete.temp", "never ask")
     t_typ, t_sum, t_det = classify("Bash", {"command": "rm /tmp/review-probe.log"})
     t_ask = {"type": t_typ, "summary": t_sum, "detail": t_det, "fingerprint": fingerprint(t_typ, t_det)}
     assert helper.call("POST", "/api/gate/check", {**t_ask, "job": str(talk)})["allow"] is True
@@ -8549,11 +8548,10 @@ def test_fixes_of_the_second_review_of_0988(site):
         assert c.execute("select job_id from approvals where id = %s", (uuid.UUID(v["approval"]),)).fetchone()["job_id"] is None
     # the card for a folder offers no "never ask", and a saved one is read as "always ask"
     assert 'value="never ask"' not in client.get("/waiting").text.split(v["approval"])[1].split("</form>")[0]
-    with console.S.pool.connection() as c:        # a saved never ask, read through the same function the check uses
-        real = c.execute
-        c.execute = lambda q, a=None: (real("select 'never ask' as treatment") if "from risk_rules" in q else real(q, a))
+    with console.S.pool.connection() as c, c.transaction(force_rollback=True):      # a saved never ask, read as the check reads it
+        for kind in ("trust.folder", "delete.files"):
+            console.save_rule(c, kind, "never ask")
         assert console.rule_for(c, "trust.folder")[0] == "always ask" and console.rule_for(c, "delete.files")[0] == "never ask"
-        c.execute = real
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
 

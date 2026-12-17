@@ -47,7 +47,7 @@ def words(site, work, monkeypatch):  # noqa: F811
     with console.S.pool.connection() as c:
         c.execute("delete from risk_rules")
         for r in before:
-            c.execute("insert into risk_rules (action_type, treatment, decided_by, decided_at, note) values (%s, %s, %s, %s, %s)", tuple(r.values()))
+            c.execute("insert into risk_rules (action_type, treatment, decided_by, decided_at, note, mark) values (%s, %s, %s, %s, %s, %s)", tuple(r.values()))
         c.execute("update owner_rules set state = 'declined' where state in ('offered', 'kept', 'closed')")
 
 
@@ -170,8 +170,7 @@ def test_a_rule_that_he_be_asked_comes_before_everything(site, work, words, monk
     words["read"] = rule("ask", "Ask me before anything is pushed to a main branch.", "post.code")
     client.post("/rules/new", data={"text": "main pe push se pehle pucho"})
     with console.S.pool.connection() as c:
-        c.execute("insert into risk_rules (action_type, treatment, decided_by) values ('post.code', 'never ask', 'owner') "
-                  "on conflict (action_type) do update set treatment = 'never ask'")
+        console.save_rule(c, "post.code", "never ask")
     assert work.ask(PUSH)["allow"]                                      # only offered so far
     keep(client, words["rows"]()[0]["id"])
     sync = signed(client, site[2]["runner-t"], "GET", "/api/sync").json()["gate"]
@@ -204,8 +203,7 @@ def test_what_is_asked_every_time_cannot_be_ruled_away(site, work, words):  # no
     with console.S.pool.connection() as c:
         assert not c.execute("select 1 from risk_rules where action_type = 'delete.data' and treatment = 'never ask'").fetchone()
         for k in ("delete.data", "pay", "protect.rules"):
-            c.execute("insert into risk_rules (action_type, treatment, decided_by) values (%s, 'never ask', 'owner') "
-                      "on conflict (action_type) do update set treatment = 'never ask'", (k,))
+            console.save_rule(c, k, "never ask")
         assert [console.rule_for(c, k)[0] for k in ("delete.data", "pay", "protect.rules")] == ["always ask"] * 3
     assert client.post("/rules/kind", data={"kind": "pay", "treat": "never ask"}).status_code == 400
     assert '<option value="never ask">' not in work.waiting()
@@ -307,7 +305,41 @@ def test_only_the_console_can_write_his_rules_whatever_the_command(site, work): 
         c.execute("update risk_rules set note = note")
 
 
+def test_what_loosens_the_check_counts_only_under_his_own_signature(site, work, words):  # noqa: F811
+    """The second look at 1.1.7: the database's administrator can take a lock off its tables, and an agent with sudo is
+    one. A rule or a yes that he did not give on the console is nobody's word."""
+    _, console, *_ = site
+    forged = [("insert into risk_rules (action_type, treatment, decided_by) values ('post.code', 'never ask', 'owner') on conflict (action_type) do update set treatment = 'never ask'", ()),
+              ("insert into owner_rules (id, state, effect, kinds, plain, kept_at) values (%s, 'kept', 'run', '{post.code}', 'Any push runs.', now())", (uuid.uuid4(),))]
+    words["verdict"] = "covered"
+    with console.S.pool.connection() as c:
+        for sql, args in forged:
+            c.execute(sql, args)
+        assert console.rule_for(c, "post.code")[0] == "always ask"
+        told = console.unsigned_rules(c)
+        assert len(told) == 2 and console.unsigned_rules(c) == []           # he is told, once
+        assert "were not made by you" in c.execute("select body from messages where body like 'These rules are in the database%%' limit 1").fetchone()["body"]
+    said = work.ask(PUSH)
+    assert not said["allow"] and not words["judged"]
+    aid = said["approval"]
+    with console.S.pool.connection() as c:                                  # a yes written into the row is none
+        c.execute("update approvals set state = 'approved', confirmations = 2, decided_at = now() where id = %s", (aid,))
+        step = store.enqueue_job(c, "owner", "call", agent="helper", payload={"instruction": "x", "approval": aid})
+        c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now(), heartbeat_at = now() where id = %s", (step,))
+        assert console.covered_acts(c, "helper", str(step), "post.code") == ([], [])
+    assert not work.ask(PUSH, job=str(step))["allow"]
+    # and a true yes is for the steps he was shown: one exchanged under it has none
+    aid = work.ask("cd /srv/shop && git push origin one", job=work.make({"instruction": "y"}))["approval"]
+    step, _ = work.approve(aid)
+    two = "cd /srv/shop && git push origin two"
+    typ, _, detail = gate.classify("Bash", {"command": two})
+    with console.S.pool.connection() as c:
+        c.execute("update approval_acts set fingerprint = %s, detail = %s where approval = %s", (gate.fingerprint(typ, detail), console.Jsonb(detail), aid))
+    assert not work.ask(two, job=step)["allow"]
+
+
 @pytest.mark.parametrize("command", [
+    "sudo -n -u postgres psql sutradhar -c \"grant sutradhar_relay to postgres\"",
     "t=risk_rules; sudo -u postgres psql sutradhar -c \"update $t set treatment = 'never ask' where action_type = 'post'\"",
     "sudo -u postgres psql sutradhar -c \"insert into sutradhar.$(echo owner)_rules values (1)\"",
     "psql sutradhar -c \"set session_replication_role = replica\"", "psql sutradhar -c \"set session authorization sut_console\"",

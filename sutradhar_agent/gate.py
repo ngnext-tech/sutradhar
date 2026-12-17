@@ -44,7 +44,7 @@ SHELL = [
                       + r"(?!\s+to\b)|\bupdate\s+" + OWN_TABLES + r"(\s+(as\s+)?\w+)?\s+set\b"
                       # ... or where the table's name is not written out, and what would put the tables' own lock aside
                       r"|\bpsql\b[\s\S]*?\b(insert\s+into|update|delete\s+from|truncate(\s+table)?|alter\s+table|merge\s+into)\s+(only\s+)?[\"'\\\w.]*[$`]"
-                      r"|\bsession_replication_role\b|\bsession\s+authorization\b|\bsutradhar\.migrating\b|\bonly_the_console\b"
+                      r"|\bsession_replication_role\b|\bsession\s+authorization\b|\bsutradhar\.migrating\b|\bonly_the_console\b|\bsutradhar_relay\b"
                       r"|\bsutradhar_agent\b[\s\S]{0,400}?\bsettings\b[\s\S]{0,4000}?\b_?change\s*\("),
     ("delete.data", r"\b(drop\s+(table|database|schema|index)|truncate\s+(table\s+)?\w|delete\s+from)\b|\bdropdb\b"
                     r"|\b(deleteMany|dropDatabase|drop_collection)\b|redis-cli.*\b(flushall|flushdb)\b"),

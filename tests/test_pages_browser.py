@@ -515,14 +515,14 @@ def test_one_card_for_a_job_is_answered_once_in_the_thread_and_on_waiting(live, 
     ask(job, "rm -rf /srv/two")
     page.goto(base + "/waiting")
     card = page.locator(f"#approval-{aid}")
+    card.locator('input[name="acts"]').nth(0).uncheck()
     ask(job, "rm -rf /srv/three")                          # added after the page was drawn: the press is not counted, and it says so
     card.get_by_role("button", name="Approve").click()
     page.wait_for_load_state()
     assert "Not counted: this card changed" in card.inner_text() and card.locator(".jobstep").count() == 3
     # what came since is marked and not ticked, so that the next press is for what he had read (the review of 1.1.7)
-    assert [card.locator('input[name="acts"]').nth(i).is_checked() for i in range(3)] == [True, True, False]
+    assert [card.locator('input[name="acts"]').nth(i).is_checked() for i in range(3)] == [False, True, False]       # and what he had unticked stays so
     assert card.locator(".jobstep.late").count() == 1 and "/srv/three" in card.locator(".jobstep.late").text_content()
-    card.locator('input[name="acts"]').nth(0).uncheck()
     card.get_by_role("button", name="Approve").click()
     page.wait_for_load_state()
     assert page.locator(f"#approval-{aid} .jobsteps").count() == 0 and "/srv/two" in page.locator(f"#approval-{aid}").inner_text()

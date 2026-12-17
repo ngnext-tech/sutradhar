@@ -9,7 +9,7 @@
   {% for s in steps %}
     {% set new = again and (s.n | string) not in had %}
     <div class="jobstep{{ ' late' if new }}" role="listitem" data-step="{{ s.n }}">
-      {% if a.state == 'pending' %}<label class="jobact"><input type="checkbox" form="ask-{{ a.id }}" name="acts" value="{{ s.n }}"{{ " checked" if not new }}><span>{{ s.what or (s.type | plain_action | capitalize) }}</span></label>
+      {% if a.state == 'pending' %}<label class="jobact"><input type="checkbox" form="ask-{{ a.id }}" name="acts" value="{{ s.n }}"{{ " checked" if not again or (s.n | string) in ticked }}><span>{{ s.what or (s.type | plain_action | capitalize) }}</span></label>
       {% else %}<p class="jobact"><span>{{ s.what or (s.type | plain_action | capitalize) }}</span></p>{% endif %}
       {% if s.why %}<p class="needs">{{ a.requested_by }} says: {{ s.why }}</p>{% endif %}
       {% if s.ruled and a.state == 'pending' %}<p class="needs">You are asked because of your rule: {{ s.ruled }}</p>{% endif %}

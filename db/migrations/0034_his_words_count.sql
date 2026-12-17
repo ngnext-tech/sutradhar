@@ -41,6 +41,12 @@ alter table approvals add column wanted jsonb;
 alter table approval_acts add column ruled text not null default '';
 alter table looks add column rules uuid[] not null default '{}';
 
+-- The owner's signature, made by the console with his key when he presses: of a "do not ask" for a kind, of a sentence
+-- he kept, and of a yes with the steps it was given for. Without it such a row counts for nothing, whoever wrote it.
+alter table risk_rules add column mark text not null default '';
+alter table owner_rules add column mark text not null default '';
+alter table approvals add column mark text not null default '';
+
 create table settings_seen (
   one  boolean primary key default true check (one),
   held jsonb not null,
