@@ -22,6 +22,7 @@ import threading
 import time
 import urllib.parse
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import psycopg
@@ -33,14 +34,14 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from sutradhar_agent import profiles
+from sutradhar_agent import gate, profiles
 from sutradhar_agent import questions
 from sutradhar_agent import routing
 from sutradhar_db import export, signing, store
 
 from sutradhar_agent import about, intake, limits, platforms, settings, subjects
 from sutradhar_memory import load as memload, search as memsearch
-from . import access, archive, auth, availability, commits, decisions, files, proof, push, results, routines, second_look, versions
+from . import access, archive, auth, availability, commits, decisions, files, his_words, proof, push, results, routines, second_look, versions
 from sutradhar_agent import gittree, review
 from sutradhar_agent.notes import take_notes
 
@@ -115,6 +116,37 @@ def tell_owner(c, agent: str, text: str, ticket: str = "", title: str = "Sutradh
     thread = f"agent/{agent}" if agent else "system"
     store.say(c, S.console, "owner", thread, text, ticket or "")
     S.push.notify(title, " ".join(text.split()), f"/talk/{agent}" if agent else "/activity", tag=tag or thread, urgent=urgent)
+
+
+def settings_moved(c, by_page: bool = False) -> list[str]:
+    """Says to him what changed in the settings other than by his own hand on the console (1.1.7): the settings are a file,
+    and the check before commands cannot know every way to write one. `by_page`: he has just changed them there himself,
+    so they are only remembered. Returns the sentences, for tests."""
+    if settings.unreadable():
+        return []
+    now = settings.load()
+    was = c.execute("select held from settings_seen for update").fetchone()
+    if was and was["held"] == now:
+        return []
+    c.execute("insert into settings_seen (held) values (%s) on conflict (one) do update set held = excluded.held, at = now()", (Jsonb(now),))
+    if by_page or not was:
+        return []
+
+    def flat(d: dict) -> dict:
+        own = {("", k): v for k, v in d.items() if k != "runners"}
+        return {**own, **{(r, k): v for r, vs in (d.get("runners") or {}).items() if isinstance(vs, dict) for k, v in vs.items()}}
+    old, new = flat(was["held"]), flat(now)
+    said = []
+    for at in sorted(set(old) | set(new)):
+        if old.get(at) != new.get(at):
+            unit = isinstance((SETTING_ROWS.get(at[1]) or ("", "", ""))[2], str)
+            shown = ["as it comes" if v in (None, "") else " ".join(x for x in in_units(at[1], v) if x) if unit else str(v)[:120]
+                     for v in (old.get(at), new.get(at))]
+            said.append(f"{(SETTING_ROWS.get(at[1]) or (at[1],))[0]}{' on ' + short_runner(at[0]) if at[0] else ''}: {shown[0]} -> {shown[1]}")
+    if said:
+        tell_owner(c, next((n for n, pr in profiles.all_profiles().items() if pr.chief), ""), "Settings were changed, and not on this console's page:\n" + "\n".join(f"- {x}" for x in said[:20])
+                   + "\nIf that was not you or done at your word, set them back on the Settings page.", title="Settings changed", urgent=True)
+    return said
 
 
 def limits_now(c) -> list[dict]:
@@ -227,6 +259,7 @@ def sweep(c, now: float) -> dict:
     # later starts nothing (the work it was part of is over).
     did["stale"] = stale_approvals(c)
     did["told"] = tell_cards(c)
+    did["settings"] = settings_moved(c)
     # An ended job whose ticket could not hear of it then: tried again now.
     for j in c.execute("select id, state, result from jobs where result->>'outcome_due' = 'true' "
                        "and state in ('done', 'failed')").fetchall():
@@ -516,7 +549,7 @@ templates.env.filters["machine_words"] = about.machine_words
 PLAIN_ACTIONS = {
     "delete.files": "delete files", "delete.temp": "delete temporary files", "delete.container": "remove a container or an image, or delete files inside a container",
     "delete.remote": "delete something on another machine or service", "delete.git": "discard work in a repository",
-    "delete.data": "delete data", "protect.rules": "change a protected file (rules, settings or the check itself)",
+    "delete.data": "delete data in a database", "pay": "pay or buy something", "protect.rules": "change a protected file (rules, settings or the check itself)",
     "production.dns": "change DNS records", "production.service": "stop, start or change a running service",
     "production.deploy": "change what runs on a machine",
     "post.public": "post or send something to other people (a pull request, an issue, a post, a mail)",
@@ -528,7 +561,11 @@ PLAIN_STATUS = {"waiting-owner": "Waiting on you", "waiting-outside": "Waiting o
 PLAIN_RULE = {"ask twice": "needs your yes twice", "always ask": "needs your yes each time", "never ask": "runs without asking"}
 templates.env.filters["plain_action"] = lambda t: PLAIN_ACTIONS.get(str(t), str(t).replace(".", " "))
 templates.env.filters["card_stamp"] = lambda a: (f"{a['state']}-{a['confirmations']}" + (f"-v{a['version']}" if a["version"] > 1 else "")
-                                                   + ("-working" if a.get("working") and a["state"] == "pending" else ""))
+                                                   + ("-working" if a.get("working") and a["state"] == "pending" else "")
+                                                   + ("-asked" if a.get("question") else "") + ("-chosen" if a.get("wanted") else "")
+                                                   + (f"-{a['offer']['id'][:8]}-{a['offer']['state']}" if a.get("offer") else ""))
+templates.env.filters["plain_kinds"] = lambda ks: " and ".join(dict.fromkeys(PLAIN_ACTIONS.get(k, k) for k in ks or []))
+templates.env.tests["always_kind"] = lambda k: his_words.always(str(k))
 templates.env.tests["named_kind"] = lambda k: second_look.named() and str(k) in second_look.NAMED
 templates.env.filters["plain_status"] = lambda s: PLAIN_STATUS.get(str(s), str(s))
 templates.env.filters["plain_rule"] = lambda s: PLAIN_RULE.get(str(s), str(s))
@@ -929,6 +966,8 @@ def waiting(request: Request, _: str = Depends(owner)):
         answered = c.execute(APPROVAL_ROWS + "where a.state in ('approved', 'used', 'refused') "
                              "and a.decided_at >= now() - interval '1 day' order by a.decided_at desc limit 30").fetchall()
         passed_n = c.execute("select count(*) as n from looks where passed and at >= now() - interval '1 day'").fetchone()["n"]
+        # a sentence read from his words on a request he has answered: it waits for his yes or no where he is
+        offers = [r for r in spoken_rules(c, ("offered",)) if r["approval"] and r["approval"] not in {a["id"] for a in approvals}]
     later = sorted((r for r in rows_left if r["later"]), key=lambda r: (r["later"], r["num"]))
     rows_left = [r for r in rows_left if not r["later"]]
     urgent = [r for r in rows_left if r["priority"] == "urgent"]
@@ -977,7 +1016,7 @@ def waiting(request: Request, _: str = Depends(owner)):
                                            + APPROVED, (applied, [S.owner.name, S.console.name])).fetchone()["n"])
     return page(request, "waiting.html", urgent=urgent, lanes=lanes, total=len(rows) - len(later) + len(approvals), later=later,
                 listed=listed, lane_counts=sorted(lane_counts.items()), due_count=sum(1 for r in rows if r["due_soon"]),
-                approvals=approvals, answered=answered, passed_n=passed_n, back="/waiting", groups=groups, urgent_count=len(urgent) + urgent_proposed,
+                approvals=approvals, answered=answered, offers=offers, passed_n=passed_n, back="/waiting", groups=groups, urgent_count=len(urgent) + urgent_proposed,
                 week=week, tap=tap, areas=areas, work_n=work_n,
                 applied=", ".join(applied) + (f" and {more_n} more" if applied and more_n else ""),
                 skipped=request.query_params.get("skipped", "")[:6000])
@@ -2539,7 +2578,9 @@ def waiting_jobs(c: psycopg.Connection, agent: str) -> list[dict]:
 APPROVAL_ROWS = ("select a.*, (select what from looks k where k.approval = a.id order by k.at desc limit 1) as what, case when t.rule = 'never ask' and a.action_type = 'trust.folder' then 'always ask' "
                  "else t.rule end as treatment, (select coalesce(jsonb_agg(jsonb_build_object('n', x.n, 'type', x.action_type, 'summary', x.summary, "
                  "'command', x.detail->>'command', 'what', x.what, 'why', x.why, 'used', x.used_at is not null, 'dropped', x.dropped_at is not null, "
-                 "'by', x.dropped_by) order by x.n), '[]'::jsonb) from approval_acts x where x.approval = a.id) as acts, "
+                 "'by', x.dropped_by, 'ruled', x.ruled) order by x.n), '[]'::jsonb) from approval_acts x where x.approval = a.id) as acts, "
+                 "(select to_jsonb(o) from (select id, state, effect, plain, kinds, closed from owner_rules w where w.approval = a.id "
+                 "order by w.offered_at desc limit 1) o) as offer, "
                  "exists (select 1 from jobs j where j.id = a.job_id and j.state = 'claimed' and j.kind <> 'session') as working "
                  "from approvals a cross join lateral (select coalesce("   # a folder is asked
                  "(select treatment from risk_rules r where r.action_type = a.action_type), "            # every time (0.9.88)
@@ -5207,6 +5248,7 @@ SETTING_ROWS = {
                        "number", "percent"),
     "copy_transcripts": ("Copy this machine's session transcripts to the server", "choice", ("all", "none", "ask")),
     "second_look": ("A model reads a stopped command once more, and only what would really change something comes to me", "choice", ("yes", "no")),
+    "read_words": ("What I write on a request is read: a change to it holds the command back, and a rule is read back to me", "choice", ("yes", "no")),
     "named_acts": ("After my yes to a job, a changed command of it runs when two models agree it is one of the acts I approved", "choice", ("yes", "no")),
     "files_from": ("When I ask this machine for a file from a file's page, it sends one from", "choice", ("work", "home", "never")),
     "review_with": ("Who reviews a release", "choice", ("auto", "claude", "codex", "grok")),
@@ -5228,7 +5270,7 @@ SETTING_SECTIONS = (
                         ("Which model does the work", ("model_never", "fast_when", "maker_by_need", "makers_on",
                                                        "model_catalog_every", "window_wait_at")),
                         ("Whether a tool can run now", ("probe_tools", "probe_minutes")))),
-    ("permissions", "Permissions", (("What I am asked", ("second_look", "named_acts")),
+    ("permissions", "Permissions", (("What I am asked", ("second_look", "named_acts", "read_words")),
                                     ("What runners may reach", ("blocked_sites", "refuse_browser_name")),
                                     ("Session transcripts", ("copy_transcripts",)),
                                     ("Files on another machine", ("files_from",)))),
@@ -5560,6 +5602,15 @@ def runner_names() -> list[str]:
     return sorted(n for n in names if n and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", n))
 
 
+def settings_known() -> None:
+    """What he has just changed on the page is not told to him as a change made elsewhere."""
+    try:
+        with S.pool.connection() as c:
+            settings_moved(c, by_page=True)
+    except psycopg.Error:
+        pass                    # the change is made; at worst he is told of it once
+
+
 @app.post("/settings/set")
 def settings_set(request: Request, key: str = Form(...), value: str = Form(""), where: str = Form(""), _: str = Depends(owner)):
     """The owner changes one setting from the Settings page: in this server's file, or for one runner
@@ -5576,6 +5627,7 @@ def settings_set(request: Request, key: str = Form(...), value: str = Form(""), 
         elif isinstance(base, str) and base in TIME_UNITS and value.strip():
             value = parse_duration(value, base)
         settings.change(key, settings.parse(key, value) if value.strip() else None, where)
+        settings_known()
     except ValueError as e:                        # said on the page itself; the reason never travels in a link
         if request.headers.get("x-requested-with") == "fetch":
             return JSONResponse({"detail": refusal(key, str(e))}, status_code=400)
@@ -5595,6 +5647,7 @@ def settings_reset(request: Request, key: str = Form(...), where: str = Form("")
         raise HTTPException(400, "no such setting or runner")
     try:
         settings.change(key, None, where)
+        settings_known()
     except ValueError as e:
         resp = settings_view(request, refused=key, why=str(e), on=where)
         resp.status_code = 400
@@ -5629,6 +5682,7 @@ def settings_undo(request: Request, at: str = Form(...), key: str = Form(...), w
             settings.parse(key, before if isinstance(before, str) else json.dumps(before) if isinstance(before, (list, dict))
                            else str(before).lower() if isinstance(before, bool) else str(before))
         settings.change(key, before, where)
+        settings_known()
     except ValueError as e:
         resp = settings_view(request, refused=key, why=f"{e} (the value before, {value_words(key, before)}, is not one it takes now)", on=on)
         resp.status_code = 400
@@ -6820,6 +6874,11 @@ def api_sync(since: str = "", ctx=Depends(signed)):
                 files.append({"path": f"{folder}/{f.name}", "text": f.read_text(encoding="utf-8")})
     with S.pool.connection() as c:
         gate = {r["action_type"]: r["treatment"] for r in c.execute("select action_type, treatment from risk_rules")}
+        # a machine that cannot reach the server asks nobody: where a sentence of his wants him asked, and for what is
+        # asked every time, no "never ask" goes with it
+        told = {k for r in c.execute("select kinds from owner_rules where state = 'kept' and effect = 'ask'") for k in r["kinds"]}
+        gate.update({k: "always ask" for k in {*PLAIN_ACTIONS, *gate, *his_words.ALWAYS} if his_words.always(k) or any(k == x or k.startswith(x + ".") for x in told)
+                     if (gate.get(k) or gate.get(k.split(".")[0])) == "never ask"})
     # The installation's model catalog, so every runner chooses from the same one: None when the server keeps none
     # (a runner then uses its own or the shipped one), and a reason when it keeps one that cannot be read, so a runner
     # keeps the copy it has rather than taking a broken file for "none".
@@ -6893,8 +6952,9 @@ def rule_for(c: psycopg.Connection, typ: str) -> tuple[str, bool]:
     for t in (typ, typ.split(".")[0]):
         r = c.execute("select treatment from risk_rules where action_type = %s", (t,)).fetchone()
         if r:
-            # a folder a session would trust is asked every time, whatever rule was saved (0.9.88)
-            return ("always ask" if typ == "trust.folder" and r["treatment"] == "never ask" else r["treatment"]), False
+            # what is asked every time, whatever rule was saved: a folder to be trusted (0.9.88); data in a database, a
+            # payment and a change to his rules too (1.1.7)
+            return ("always ask" if his_words.always(typ) and r["treatment"] == "never ask" else r["treatment"]), False
     return "always ask", True
 
 
@@ -6920,23 +6980,66 @@ def api_gate_check(ctx=Depends(signed)):
     # Only where a card would be made now: a rule, an answer, a refusal, a card that waits and a review all decide
     # before any model is asked. The database is not held while the models read.
     said, acts = None, []
-    command = detail.get("command")
+    command, cwd = detail.get("command"), str(d.get("cwd") or "")[:300]
     could = second_look.named() and second_look.could_cover(typ, command, scripts, cut, detail)
     looked = second_look.on() and bool(second_look.asked_of(typ, detail))
-    if could or looked:
-        first = gate_decision(who, d, typ, fp, job, None, dry=True)
+    his = his_rules(typ, detail, scripts, cut)
+    if could or looked or his["rules"]:
+        first = gate_decision(who, d, typ, fp, job, None, dry=True, his=his)
         if first is not None:
             return first
         if could:
             with S.pool.connection() as c:
                 acts, words = covered_acts(c, who, job, typ)
                 step = step_of(c, who, job)
-        if acts and step:       # inside a step he approved: is it one of the acts he said yes to? (reading is always within)
-            said = second_look.within(who, typ, command, scripts, str(d.get("cwd") or "")[:300], acts, words)
-            said = {**said, "within": step["ap"]} if said else None
-        elif looked:
-            said = second_look.look(who, typ, detail, str(d.get("cwd") or "")[:300], scripts, cut)
-    return gate_decision(who, d, typ, fp, job, said)
+        with ThreadPoolExecutor(1) as pool:
+            weighed = pool.submit(weigh_rules, who, typ, detail, scripts, cwd, his)
+            if acts and step:       # inside a step he approved: is it one of the acts he said yes to? (reading is always within)
+                said = second_look.within(who, typ, command, scripts, cwd, acts, words)
+                said = {**said, "within": step["ap"]} if said else None
+            elif looked:
+                said = second_look.look(who, typ, detail, cwd, scripts, cut)
+            his = weighed.result()
+    return gate_decision(who, d, typ, fp, job, said, his=his)
+
+
+def his_rules(typ: str, detail: dict, scripts: list, cut: bool) -> dict:
+    """The rules in his own words that may speak of this call: those for any kind of act found in it, not only for the
+    one it was stopped on. `held`: he wants to be asked of it, until a model has read that the rule does not speak of it
+    (None: not weighed yet). `free`: whole kinds he said need no asking, and everything found in the call is of them."""
+    command = detail.get("command") if isinstance(detail.get("command"), str) else ""
+    whole = "\n".join([command, *(str(s.get("text") or "") for s in scripts)])
+    kinds = {typ} | ({t for t, pat in gate.SHELL if gate.says(pat, whole)} if command else set())
+    if typ == "delete.temp":            # the check found every deleted thing in a temporary place
+        kinds.discard("delete.files")
+    of = lambda r: {k for k in kinds if any(k == x or k.startswith(x + ".") for x in r["kinds"])}      # noqa: E731
+    with S.pool.connection() as c:
+        kept = [r for r in c.execute("select * from owner_rules where state = 'kept' and effect in ('run', 'ask') order by kept_at").fetchall() if of(r)]
+    asks = [r for r in kept if r["effect"] == "ask"]
+    seen = bool(command) and not cut and not detail.get("unread") and not detail.get("unseen") and not gate.protected(whole)
+    closed = any(his_words.always(k) for k in kinds)
+    runs = [r for r in kept if r["effect"] == "run"] if not closed and (seen or not command) else []
+    free = [r for r in runs if r["whole"]]
+    if kinds - set().union(*map(of, free), set()):
+        free = []
+    if kinds - set().union(*map(of, runs), set()):          # something in it is of a kind no rule of his speaks of
+        runs = []
+    sure = [r for r in asks if r["whole"]]
+    return {"rules": [r for r in asks + runs if not r["whole"]] if not sure and not (free and not asks) else [],
+            "asks": asks, "runs": runs, "free": free if not asks else [], "held": True if sure else None if asks else False,
+            "by": sure[0] if sure else None, "said": None}
+
+
+def weigh_rules(who: str, typ: str, detail: dict, scripts: list, cwd: str, his: dict) -> dict:
+    """`his` with what two models found: whether one of his sentences wants him asked (no answer, or a doubt, is yes),
+    and whether his sentences let all of it run."""
+    if not his["rules"] or len(his["rules"]) > his_words.RULES_MOST:
+        return {**his, "held": his["held"] is not False}
+    command = detail["command"] if isinstance(detail.get("command"), str) and detail["command"].strip() else json.dumps(detail, ensure_ascii=False)
+    w = his_words.weigh(who, typ, command, scripts, cwd, his["rules"])
+    asks = bool(his["asks"])
+    held = asks and (w is None or w["verdict"] in ("asks", "unclear"))
+    return {**his, "held": held, "by": his["asks"][0] if held else None, "said": w if w and w["passed"] and his["runs"] else None}
 
 
 @app.post("/api/gate/ahead")
@@ -6946,13 +7049,17 @@ def api_gate_ahead(ctx=Depends(signed)):
     to the check when it is made."""
     who, d = ctx
     typ, fp, job, detail, scripts, cut = asked_for(d)
-    said = None
-    if second_look.on() and second_look.asked_of(typ, detail):
-        first = gate_decision(who, d, typ, fp, job, None, dry=True, ahead=True)
+    said, cwd = None, str(d.get("cwd") or "")[:300]
+    looked, his = second_look.on() and bool(second_look.asked_of(typ, detail)), his_rules(typ, detail, scripts, cut)
+    if looked or his["rules"]:
+        first = gate_decision(who, d, typ, fp, job, None, dry=True, ahead=True, his=his)
         if first is not None:
             return first
-        said = second_look.look(who, typ, detail, str(d.get("cwd") or "")[:300], scripts, cut)
-    return gate_decision(who, d, typ, fp, job, said, ahead=True)
+        with ThreadPoolExecutor(1) as pool:
+            weighed = pool.submit(weigh_rules, who, typ, detail, scripts, cwd, his)
+            said = second_look.look(who, typ, detail, cwd, scripts, cut) if looked else None
+            his = weighed.result()
+    return gate_decision(who, d, typ, fp, job, said, ahead=True, his=his)
 
 
 def work_root(c: psycopg.Connection, job: str | None) -> str | None:
@@ -6997,11 +7104,17 @@ def covered_acts(c: psycopg.Connection, who: str, job: str | None, typ: str) -> 
 
 
 def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: dict | None, dry: bool = False,
-                  ahead: bool = False) -> dict | None:
+                  ahead: bool = False, his: dict | None = None) -> dict | None:
     """The answer to one check. `said`: what the models said of it, if they were asked (second_look.py). With `dry`,
     None in place of a new card: nothing has decided this request yet, and nothing is written. With `ahead`, the call
-    is not being made now: what would let it run is said and not spent."""
+    is not being made now: what would let it run is said and not spent. `his`: the rules in his own words that speak of
+    it (his_rules, weigh_rules)."""
     scripts = asked_for(d)[4]
+    his = his or {"asks": [], "runs": [], "free": [], "held": False, "by": None, "said": None}
+    if his["said"] and not his["held"]:                 # his own sentence lets it run
+        said = {**his["said"], "rules": [r["id"] for r in his["runs"]]}
+    elif his["held"] and said and said["passed"]:       # a sentence of his wants him asked, whatever a look found
+        said = {**said, "passed": False}
     with S.pool.connection() as c:
         # A review reads; it never acts and never asks him. Any step the check classifies is refused at once, before
         # any rule or approval could let it through: a "never ask" rule and an approval given for another run are not
@@ -7021,8 +7134,9 @@ def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: d
         left_out = bool(a and a["act_dropped"])          # he said yes to the card without this step
         refused = (a and (a["state"] == "refused" or left_out)
                    and (a["act_dropped"] or a["decided_at"]) > dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
-        if treatment == "never ask" and not refused:     # a refusal of this exact action outranks the rule
-            return {"allow": True, "treatment": treatment}
+        # a refusal of this exact action outranks the rule, and so does a sentence of his that wants him asked
+        if not refused and ((treatment == "never ask" and his["held"] is False) or his["free"]):
+            return {"allow": True, "treatment": "never ask"}
         if left_out and not refused:
             a = None
         fresh = bool(a and a["state"] in ("approved", "used") and not refused and (
@@ -7044,6 +7158,10 @@ def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: d
                     c.execute("update approvals set state = 'withdrawn', answer = concat_ws(' | ', answer, "
                               "'withdrawn: its step ended without carrying it out') where id = %s", (a["id"],))   # his words kept
                 a, fresh = None, False
+            elif a["settled"] == "change" and not ahead:
+                return {"allow": False, "approval": ap, "reason":
+                        f"BLOCKED by Sutradhar: the owner said yes to this '{typ}' action with a change: {json.dumps(a['answer'], ensure_ascii=False)}. "
+                        "As he was shown it, it does not run. Change the command to fit his words, then run that."}
             elif second_look.named() and not ahead and scripts and scripts != (a["act_scripts"] or []) and a["act_n"]:
                 fresh = False           # the same words, and the script they run is not the one he said yes to
         if fresh:
@@ -7071,10 +7189,10 @@ def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: d
             said = {**said, "passed": False}            # what covered it has gone while the models read
         if said:
             lid, within = uuid.uuid4(), said.get("within") if said["passed"] else None
-            c.execute("insert into looks (id, action_type, fingerprint, summary, detail, requested_by, job_id, passed, what, answers, within) "
-                      "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            c.execute("insert into looks (id, action_type, fingerprint, summary, detail, requested_by, job_id, passed, what, answers, within, rules) "
+                      "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::uuid[])",
                       (lid, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), who, job,
-                       said["passed"] and not ahead, said["what"], Jsonb(said["answers"]), within))
+                       said["passed"] and not ahead, said["what"], Jsonb(said["answers"]), within, [str(x) for x in said.get("rules") or []]))
             if within:          # his yes is being carried out, in another form than he saw
                 c.execute("update approvals set state = 'used', used_at = coalesce(used_at, now()) where id = %s and state = 'approved'", (within,))
             if said["passed"]:
@@ -7098,11 +7216,11 @@ def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: d
                       "first_of_type, needed, root_job, told_at) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                       (aid, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), who, job, first, needed,
                        work_root(c, job), None if whole else dt.datetime.now(dt.timezone.utc)))
-        c.execute("insert into approval_acts (approval, n, action_type, fingerprint, summary, detail, scripts, cwd, why, what, needed) "
-                  "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        c.execute("insert into approval_acts (approval, n, action_type, fingerprint, summary, detail, scripts, cwd, why, what, needed, ruled) "
+                  "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                   (aid, n, typ, fp, str(d.get("summary", ""))[:300], Jsonb(d.get("detail") or {}), Jsonb(scripts),
                    str(d.get("cwd") or "")[:300], " ".join(str(d.get("why") or "").split())[:300] if ahead else "",
-                   said["what"] if said else "", needed))
+                   said["what"] if said else "", needed, his["by"]["plain"] if his["held"] and his["by"] else ""))
         if said:
             c.execute("update looks set approval = %s where id = %s", (aid, lid))
         where = card_page(c, who, job) if who in profiles.all_profiles() else ""
@@ -7137,6 +7255,172 @@ def tell_cards(c: psycopg.Connection, jid=None) -> int:
         tell_card(r["id"], r["requested_by"], r["action_type"],
                   card_page(c, r["requested_by"], r["job_id"]) if r["requested_by"] in profiles.all_profiles() else "", r["steps"])
     return len(rows)
+
+
+def read_words(aid: uuid.UUID, action: str, text: str, settle: str) -> dict | None:
+    """What his words on a request mean (his_words.py), read before anything is locked or counted. None: there are no
+    words, they are the ones read with the first press, the setting is off, or no model answered; his words then go with
+    the step as they are."""
+    if not text or action not in ("approve", "refuse") or not his_words.on():
+        return None
+    with S.pool.connection() as c:
+        a = c.execute("select state, answer, confirmations, question from approvals where id = %s", (aid,)).fetchone()
+        if not a or a["state"] != "pending" or (a["answer"] == text and (a["confirmations"] or settle)):
+            return None
+        steps = c.execute("select action_type as type, what, coalesce(detail->>'command', summary) as command from approval_acts "
+                          "where approval = %s and dropped_at is null order by n", (aid,)).fetchall()
+    return his_words.read(text, action, steps, PLAIN_ACTIONS)
+
+
+def offer_rule(c: psycopg.Connection, aid, words: str, rule: dict, of_card: list[str]) -> str:
+    """A rule read from his words, put to him as one sentence: nothing is in force until he says yes to it."""
+    if aid:
+        c.execute("update owner_rules set state = 'declined', ended_at = now() where approval = %s and state in ('offered', 'closed')", (aid,))
+    kinds, whole = rule["kinds"], rule["whole"]
+    if rule["effect"] == "run" and kinds:
+        more = his_words.widened(kinds, of_card)
+        kinds, whole = more, whole and more == kinds
+    rid = uuid.uuid4()
+    nothing = rule["effect"] == "run" and not kinds         # he named only what is asked every time
+    # a rule he has already, or one that waits for his answer on the page, is not put to him a second time
+    if aid and c.execute("select 1 from owner_rules where state = 'kept' and effect = %s and lower(plain) = lower(%s)", (rule["effect"], rule["plain"])).fetchone():
+        return ""
+    c.execute("insert into owner_rules (id, state, effect, kinds, whole, plain, words, closed, approval) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+              (rid, "closed" if nothing else "offered", rule["effect"], kinds, whole, rule["plain"], words[:his_words.MOST_WORDS], rule["closed"], aid))
+    return str(rid)
+
+
+def refused_words(c: psycopg.Connection, a: dict, steps: list[dict], text: str) -> None:
+    """He refused and wrote why, or what he wants in its place: his words go to the agent that asked, in the thread it
+    asked from, as his message there (1.1.7: until then the agent read them only if it tried the same thing again)."""
+    pr = profiles.all_profiles().get(a["requested_by"])
+    if not pr:
+        return
+    j = c.execute("select payload, ticket_id from jobs where id = %s", (a["job_id"],)).fetchone() if a["job_id"] else None
+    p = (j or {}).get("payload") or {}
+    thread = str(p.get("thread") or p.get("reply_thread") or "")
+    if thread.split("/")[:2] != ["agent", pr.name] or not thread_exists(c, thread):
+        thread = thread_of(pr.name)
+    what = "; ".join(s["what"] or PLAIN_ACTIONS.get(s["action_type"], s["action_type"]) for s in steps[:5]) or a["summary"]
+    said, mid = f"I refused your request ({what[:400]})" + (f", on {j['ticket_id']}" if j and j["ticket_id"] else "") + f". {text}", uuid.uuid4()
+    store.say(c, S.owner, pr.name, thread, said, message_id=mid)
+    store.enqueue_job(c, "owner", "talk", agent=pr.name, runner=pr.runner or None, job_id=mid,
+                      payload={"thread": thread, "message": str(mid),
+                               **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) else {})})
+
+
+CAME_AS = {"delete": "ask twice", "pay": "ask twice", "post": "ask twice", "production": "ask twice"}     # as the first release set them
+
+
+def kinds_now(c: psycopg.Connection) -> list[dict]:
+    """How each kind of action is treated now, in plain words, and what he changed."""
+    held = {r["action_type"]: r for r in c.execute("select * from risk_rules").fetchall()}
+    out = []
+    for k, plain in PLAIN_ACTIONS.items():
+        if "." not in k and any(x.startswith(k + ".") for x in PLAIN_ACTIONS):
+            continue                                        # a family stands by its kinds
+        r = held.get(k)
+        now, family = rule_for(c, k)[0], k.split(".")[0]
+        came = held[family]["treatment"] if family != k and family in held else CAME_AS.get(k, "always ask")
+        out.append({"kind": k, "plain": plain, "now": now, "always": his_words.always(k), "note": r["note"] if r else "",
+                    "his": bool(r and r["decided_by"] == "owner"), "at": r["decided_at"] if r else None, "came": came})
+    return out
+
+
+def spoken_rules(c: psycopg.Connection, states=("kept",)) -> list[dict]:
+    return c.execute("select w.*, a.requested_by, (select count(*) from looks k where k.passed and w.id = any(k.rules)) as used from owner_rules w "
+                     "left join approvals a on a.id = w.approval where w.state = any(%s) order by coalesce(w.kept_at, w.offered_at) desc",
+                     (list(states),)).fetchall()
+
+
+@app.get("/rules", response_class=HTMLResponse)
+def rules_page(request: Request, _: str = Depends(owner)):
+    """Every rule of his on one page, in plain words, each with a way to take it back."""
+    with S.pool.connection() as c:
+        kinds, kept, offered = kinds_now(c), spoken_rules(c), spoken_rules(c, ("offered",))
+        closed = spoken_rules(c, ("closed",))
+    try:
+        models = json.loads((profiles.data_dir() / "routing-rules.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        models = []
+    models = [r for r in models if isinstance(r, dict) and str(r.get("owner_words") or "").strip()] if isinstance(models, list) else []
+    folder = profiles.data_dir() / "rules"
+    given = [{"name": f.name, "path": str(f)} for f in sorted(folder.glob("*.md"))] if folder.is_dir() else []
+    said = {"unread": "Your words could not be read just now: no model answered. Nothing was saved. Try again in a minute.",
+            "none": "That did not read as a rule, so nothing was saved. Say what should run, be asked, or be done from now on."}.get(request.query_params.get("said", ""), "")
+    day = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)
+    return page(request, "rules.html", kinds=kinds, kept=kept, offered=offered, closed=[r for r in closed if not r["approval"] and r["offered_at"] > day],
+                models=models, given=given, said=said, reads=his_words.on())
+
+
+@app.post("/rules/new")
+def rule_new(request: Request, text: str = Form(""), _: str = Depends(owner)):
+    """A rule in his own words: read, and put back to him as one sentence."""
+    text = text.strip()
+    if not text:
+        raise HTTPException(400, "Write the rule in your words.")
+    got = his_words.read(text, "", [], PLAIN_ACTIONS) if his_words.on() else None
+    if not got or not got["rule"]:
+        return RedirectResponse("/rules?said=" + ("none" if got else "unread"), status_code=303)
+    with S.pool.connection() as c:
+        rid = offer_rule(c, None, text, got["rule"], [])
+    return RedirectResponse(f"/rules#rule-{rid}", status_code=303)
+
+
+@app.post("/rules/kind")
+def rule_kind(request: Request, kind: str = Form(...), treat: str = Form(""), _: str = Depends(owner)):
+    """One kind of action: how he wants it asked, or (no `treat`) taken back to how it came."""
+    if kind not in PLAIN_ACTIONS or (treat and treat not in TREATMENTS):
+        raise HTTPException(400, "no such kind, or no such way to treat it")
+    if treat == "never ask" and his_words.always(kind):
+        raise HTTPException(400, "This is asked every time, whatever is saved.")
+    with S.pool.connection() as c:
+        family = kind.split(".")[0]
+        if treat or kind in CAME_AS:
+            c.execute("insert into risk_rules (action_type, treatment, decided_by, note) values (%s, %s, %s, %s) on conflict (action_type) "
+                      "do update set treatment = excluded.treatment, decided_by = excluded.decided_by, decided_at = now(), note = excluded.note",
+                      (kind, treat or CAME_AS[kind], "owner" if treat else "seed", "Set on the page of your rules" if treat else ""))
+        else:
+            c.execute("delete from risk_rules where action_type = %s", (kind,))
+        now = rule_for(c, kind)[0]
+        store.say(c, S.owner, "console", f"rules/{family}", f"{PLAIN_ACTIONS[kind]}: {PLAIN_RULE[now]}" + ("" if treat else " (taken back to how it came)"))
+    return RedirectResponse(f"/rules#kind-{kind}", status_code=303)
+
+
+@app.post("/rules/{rid}")
+def rule_answer(request: Request, rid: uuid.UUID, action: str = Form(...), back: str = Form(""), _: str = Depends(owner)):
+    """His Yes or No to a sentence read back to him, or a rule of his taken back."""
+    back = back if re.fullmatch(r"/talk/[A-Za-z0-9_.-]+(\?t=[0-9a-f]{8})?|/waiting", back) else "/rules"
+    state, was = {"keep": ("kept", "offered"), "decline": ("declined", "offered"), "take_back": ("taken back", "kept")}.get(action, ("", ""))
+    if not state:
+        raise HTTPException(400, "unknown action")
+    with S.pool.connection() as c:
+        r = c.execute("update owner_rules set state = %s, kept_at = case when %s = 'kept' then now() else kept_at end, "
+                      "ended_at = case when %s = 'kept' then null else now() end where id = %s and state = %s returning *",
+                      (state, state, state, rid, was)).fetchone()
+        if r:               # in his name, signed, as every decision of his is
+            store.say(c, S.owner, "console", f"rules/{rid}", {"keep": "From now on: ", "decline": "Not a rule, this time only: ", "take_back": "Taken back: "}[action]
+                      + r["plain"] + (f" | he wrote: {r['words']}" if r["words"] else ""))
+    if request.headers.get("x-requested-with") == "fetch":
+        if not r:
+            raise HTTPException(409, "This was answered already. Load the page again.")
+        return JSONResponse({"state": state})
+    return RedirectResponse(back + (f"#approval-{r['approval']}" if r and r["approval"] and back != "/rules" else f"#rule-{rid}"), status_code=303)
+
+
+@app.get("/api/rules/told")
+def api_rules_told(since: str = "", ctx=Depends(signed)):
+    """What he said of how work is to be done, and what he always wants to be asked, for an agent's run. With `since`,
+    only what was kept or taken back after it: a session that goes on was told the rest."""
+    try:
+        when = dt.datetime.fromisoformat(since) if since else None
+    except ValueError:
+        raise HTTPException(400, "bad time")
+    with S.pool.connection() as c:
+        rows = c.execute("select effect, plain, words, state from owner_rules where effect in ('tell', 'ask') and "
+                         "((state = 'kept' and (%s::timestamptz is null or kept_at > %s)) or (state = 'taken back' and ended_at > %s)) "
+                         "order by kept_at", (when, when, when)).fetchall()
+    return {"rules": [{"effect": r["effect"], "plain": r["plain"], "holds": r["state"] == "kept"} for r in rows]}
 
 
 LET_THROUGH_SHOWN = 200
@@ -7178,8 +7462,11 @@ def step_words(a: dict, steps: list[dict], aid, words: str) -> str:
              + "\n".join(f"{i}. {shown(s['detail'])}" + (f" ({s['why']})" if s["why"] else "") for i, s in enumerate(steps, 1)) + "\n")
             + f"This is your owner's own answer on the console, recorded and signed in his name (approval {aid}); it is not "
               "relayed by another agent. "
-            + (f"He wrote with it: {shown(words)}. Keep to that. " if words else "")
-            + ("This run has write access for this step. Carry out exactly that action now, unchanged (it will pass the check "
+            + (f"He wrote with it: {shown(words)}. " + ("That changes what he was shown: as it stands it does not run. Change it to fit his words, "
+                "then run the changed form; a part he does not want is left out, and a thing he wants first is done first. If that form is "
+                "stopped, it is asked of him once more, with the change in it. " if a.get("settled") == "change" else "Keep to that. ") if words else "")
+            + ("This run has write access for " + ("this step. " if one else "these steps. ") + "Then report what happened. " if a.get("settled") == "change" else
+               "This run has write access for this step. Carry out exactly that action now, unchanged (it will pass the check "
                "once), then report what happened. " if one else
                "This run has write access for these steps. Carry them out now, in an order that is safe, each unchanged (each "
                "passes the check once), and stop if one fails in a way that makes the next one wrong. Then finish the job and "
@@ -7205,6 +7492,10 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
         treat = ""
     text = text.strip()
     back = back if re.fullmatch(r"/talk/[A-Za-z0-9_.-]+(\?t=[0-9a-f]{8})?", back) else "/waiting"
+    # his answer to the one question he was asked back about his words (1.1.7)
+    settle = {"run_shown": "as shown", "change_first": "change"}.get(action, "")
+    action = "approve" if settle else action
+    read = read_words(aid, action, text, settle)
     if action == "approve":
         with S.pool.connection() as c:              # the work it was part of is over: withdrawn, and nothing starts
             gone = stale_approvals(c, aid)
@@ -7256,9 +7547,20 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
                 steps = [s for s in steps if s["n"] not in out]
                 a = c.execute("update approvals set version = version + 1, needed = %s where id = %s returning *",
                               (max(s["needed"] for s in steps), aid)).fetchone()
+        if read and read["rule"]:           # read back to him; a rule only on his own Yes
+            offer_rule(c, aid, text, read["rule"], [s["action_type"] for s in steps] or [a["action_type"]])
+        if action == "approve" and read and read["now"] == "unclear" and not settle:
+            # nothing is counted: one short question on the same card, with his words kept in its box
+            c.execute("update approvals set question = %s, answer = %s where id = %s", (read["ask"], text, aid))
+            store.say(c, S.console, "owner", f"gate/{aid}", f"Asked back about your words \"{text[:300]}\": {read['ask']}")
+            if request.headers.get("x-requested-with") == "fetch":
+                return JSONResponse({"outcome": "asked back", "ask": read["ask"]})
+            return RedirectResponse(f"{back}#approval-{aid}", status_code=303)
         if action == "refuse":
-            c.execute("update approvals set state = 'refused', answer = %s, decided_at = now() where id = %s", (text, aid))
+            c.execute("update approvals set state = 'refused', answer = %s, decided_at = now(), question = '' where id = %s", (text, aid))
             outcome = "refused"
+            if text:
+                refused_words(c, a, steps, text)
         elif action == "approve" and a["needed"] > 1 and not (re.fullmatch(r"[0-9]{1,3}", seen_n) and int(seen_n) == a["confirmations"]):
             # A request that needs more than one yes takes an Approve only from a card that showed the count the record
             # holds now. The same press sent again (a lost answer, a double press) showed an older count, and a page
@@ -7275,20 +7577,27 @@ def approval_answer(request: Request, aid: uuid.UUID, action: str = Form(...), t
         elif action == "approve":
             n = a["confirmations"] + 1
             done = n >= a["needed"]
-            c.execute("update approvals set confirmations = %s, answer = %s, state = %s, decided_at = %s where id = %s",
-                      (n, text or a["answer"], "approved" if done else "pending",
-                       dt.datetime.now(dt.timezone.utc) if done else None, aid))
+            settled = settle or ("change" if read["now"] == "changes" else "as shown") if settle or read else a["settled"]
+            a = c.execute("update approvals set confirmations = %s, answer = %s, state = %s, decided_at = %s, settled = %s, question = '' "
+                          "where id = %s returning *", (n, text or a["answer"], "approved" if done else "pending",
+                                                       dt.datetime.now(dt.timezone.utc) if done else None, settled, aid)).fetchone()
             outcome = "approved" if done else "approved once"
         else:
             raise HTTPException(400, "unknown action")
         # The second question: how this type is treated from now on. Saved as the owner's rule.
-        if treat == "never ask" and a["action_type"] == "trust.folder":
-            treat = ""          # each new folder a session would trust is his own word, every time (0.9.88)
         # Saved when the request is settled, not on the first of two presses (0.9.90: "never ask" given with the first
         # press was the rule at once, and the same action asked again passed while its card still waited for the second).
-        if outcome == "approved once":
-            treat = ""
+        # Kept on the card from the first press, and saved with the last one (1.1.7: until then it was thrown away, and
+        # he had to choose it again).
         ruled = treat_type if treat_type in {s["action_type"] for s in steps} else a["action_type"]
+        if outcome == "approved once":
+            if treat in TREATMENTS:
+                c.execute("update approvals set wanted = %s where id = %s", (Jsonb({"kind": ruled, "treat": treat}), aid))
+            treat = ""
+        elif outcome == "approved" and treat not in TREATMENTS and isinstance(a["wanted"], dict):     # a refusal drops it
+            ruled, treat = str(a["wanted"].get("kind") or ruled), str(a["wanted"].get("treat") or "")
+        if treat == "never ask" and his_words.always(ruled):
+            treat = ""          # asked every time, whatever is saved (a folder to be trusted: 0.9.88; data, payments, his rules: 1.1.7)
         if treat in TREATMENTS:
             c.execute("insert into risk_rules (action_type, treatment, decided_by, note) values (%s, %s, 'owner', %s) "
                       "on conflict (action_type) do update set treatment = excluded.treatment, decided_by = 'owner', "

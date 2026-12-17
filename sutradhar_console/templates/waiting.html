@@ -10,6 +10,7 @@
 </div>
 {% if applied %}<p class="notice" role="status">Done as you approved: {{ applied }}</p>{% endif %}
 {% if skipped %}<p class="notice warn" role="status">Not done: {{ skipped }}</p>{% endif %}
+{% if offers %}<section id="woffers" aria-label="From your words">{% for o in offers %}<div class="card offercard"><p class="needs">You wrote to {{ o.requested_by }}: {{ o.words }}</p>{% include "_offer.html" %}</div>{% endfor %}</section>{% endif %}
 {% if not total %}<p class="empty">Nothing is waiting on you.</p>{% else %}
 {% include "_find.html" %}
 {% if approvals %}

@@ -10,6 +10,7 @@
       {% if a.state == 'pending' %}<label class="jobact"><input type="checkbox" form="ask-{{ a.id }}" name="acts" value="{{ s.n }}" checked><span>{{ s.what or (s.type | plain_action | capitalize) }}</span></label>
       {% else %}<p class="jobact"><span>{{ s.what or (s.type | plain_action | capitalize) }}</span></p>{% endif %}
       {% if s.why %}<p class="needs">{{ a.requested_by }} says: {{ s.why }}</p>{% endif %}
+      {% if s.ruled and a.state == 'pending' %}<p class="needs">You are asked because of your rule: {{ s.ruled }}</p>{% endif %}
       <details class="cmd"><summary>The command <span class="kind" title="The kind of action, as the rules name it">{{ s.type }}</span></summary><pre class="oldlog">{{ s.command or s.summary }}</pre></details>
     </div>
   {% endfor %}
@@ -20,6 +21,7 @@
   <h3>{{ a.requested_by }} {{ 'wants to' if a.state == 'pending' else 'asked to' }} {{ typ | plain_action }} <span class="kind" title="The kind of action, as the rules name it">{{ typ }}</span></h3>
   {% if s.what or a.what %}<p class="plainwhat">{{ s.what or a.what }} <small>(as a model read the command below)</small></p>{% endif %}
   {% if s.why %}<p class="needs">{{ a.requested_by }} says: {{ s.why }}</p>{% endif %}
+  {% if s.ruled and a.state == 'pending' %}<p class="needs">You are asked because of your rule: {{ s.ruled }}</p>{% endif %}
   <pre class="oldlog">{{ s.command or s.summary or a.detail.command or a.summary }}</pre>
   {% endif %}
   {# every card leads to the whole record of its request: no rule decides which records have more than the card shows #}
@@ -37,12 +39,17 @@
     <input type="hidden" name="seen_v" value="{{ a.version }}">{% if many %}<input type="hidden" name="picked" value="1">{% endif %}
     <input type="hidden" name="back" value="{{ back }}">
     <input type="hidden" name="seen_n" value="{{ a.confirmations }}">
-    <textarea name="text" rows="2" placeholder="Anything to add, in your words (optional)" aria-label="Words for this approval"></textarea>
+    {% if a.confirmations and a.answer and not a.question %}<p class="needs">You wrote: {{ a.answer }}{% if a.settled == "change" %} It is changed to fit that before it runs.{% endif %}</p>{% endif %}
+    {% if a.question %}<p class="askedback" role="status"><b>About your words:</b> {{ a.question }}</p>{% endif %}
+    <textarea name="text" rows="2" placeholder="Anything to add, in your words (optional)" aria-label="Words for this approval">{{ a.answer if a.question }}</textarea>
     <div class="acts">
-      <button name="action" value="approve" type="submit">{{ "Approve again (2 of 2)" if a.confirmations else "Approve" }}</button>
+      {% if a.question %}<button name="action" value="run_shown" type="submit">Run it as shown</button>
+      <button name="action" value="change_first" type="submit" class="alt">Change it to fit my words first</button>
+      {% else %}<button name="action" value="approve" type="submit">{{ "Approve again (2 of 2)" if a.confirmations else "Approve" }}</button>{% endif %}
       <button name="action" value="refuse" type="submit" class="alt">Refuse</button>
     </div>
-    <div class="morerule">
+    {% if a.wanted %}<p class="needs">With your last press, from now on: to {{ a.wanted.kind | plain_action }} {{ a.wanted.treat | plain_rule }}.</p>{% endif %}
+    <div class="morerule"{% if a.offer and a.offer.state in ('offered', 'kept') %} hidden{% endif %}>
     <input type="checkbox" name="treat_on" value="1" id="rule-{{ a.id }}"><label class="ruleon" for="rule-{{ a.id }}">Also change how this kind of action is asked from now on</label>
     <div class="rulebox">
     {% set kinds = steps | map(attribute="type") | unique | list if steps else [a.action_type] %}
@@ -53,14 +60,15 @@
         <option value="">keep the rule as it is</option>
         <option value="ask twice">ask twice</option>
         <option value="always ask">always ask</option>
-        {% if a.action_type != "trust.folder" %}<option value="never ask">never ask</option>{% endif %}
+        {% if not (kinds | select("always_kind") | list) %}<option value="never ask">never ask</option>{% endif %}
       </select>
     </label>
-    <p class="hint">{% if a.needed - a.confirmations > 1 %}Saved with Refuse. With this first Approve it is not saved yet: choose it again with the last Approve.{% else %}Saved with your answer. Untick to leave the rule as it is.{% endif %}</p>
+    <p class="hint">{% if a.needed - a.confirmations > 1 %}Kept with this press, and saved with your last one.{% else %}Saved with your answer. Untick to leave the rule as it is.{% endif %} <a href="/rules">Your rules</a></p>
     </div>
     </div>
     <p class="result" role="status" hidden></p>
   </form>
+  {% if a.offer %}{% set o = a.offer %}{% include "_offer.html" %}{% endif %}
   {% elif a.state == 'approved' %}
   <p class="needs outcome"><b>Approved</b> {% if a.decided_at %}<time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}{% if a.needed == 2 %} (2 of 2){% endif %}. {{ "The steps run" if many else "The step runs" }} next; {{ a.requested_by }} reports the result in its thread.{% if a.answer %} You said: {{ a.answer }}{% endif %}</p>
   {% elif a.state == 'used' %}
@@ -70,5 +78,6 @@
   {% else %}
   <p class="needs outcome"><b>Withdrawn</b>{% if a.decided_at %} <time datetime="{{ a.decided_at.isoformat() }}">{{ a.decided_at.strftime("%Y-%m-%d %H:%M") }}</time>{% endif %}. Nothing to answer. {{ a.answer }}</p>
   {% endif %}
+  {% if a.state != 'pending' and a.state != 'withdrawn' and a.offer and a.offer.state != 'declined' %}{% set o = a.offer %}{% include "_offer.html" %}{% endif %}
   {% for s in a.acts or [] if s.dropped and s.by == 'owner' %}<p class="needs outcome">You left out: {{ s.what or (s.type | plain_action) }}.</p>{% endfor %}
 </article>

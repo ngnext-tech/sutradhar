@@ -1771,6 +1771,7 @@ def test_a_session_job_goes_to_the_machine_the_owner_names(site, monkeypatch):
     from sutradhar_agent import runner, sessions
     client, console, remote, _ = site
     helper = remote["helper"]
+    _clear_jobs(console)                        # (a refusal with words, in a test before this, went to its agent)
     job = {"agent": "helper", "kind": "session", "payload": {"on": "nowhere", "folder": "/x"}}
     r = signed(client, helper, "POST", "/api/jobs", job)
     assert r.status_code == 400 and "runner-t" in r.json()["detail"]                # the names that work

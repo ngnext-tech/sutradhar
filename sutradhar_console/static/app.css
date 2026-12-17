@@ -553,6 +553,15 @@ button, .give, summary, a.row { touch-action: manipulation; -webkit-tap-highligh
 details.wrow[open] > summary .needs { -webkit-line-clamp: unset; }
 .card.proposal[hidden] { display: none; }
 .chip.said { white-space: normal; overflow-wrap: anywhere; border-radius: 10px; }       /* a day said in words, whole */
+.offer { margin-top: 0.8rem; padding: 0.7rem 0.85rem; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.offer p { margin: 0 0 0.5rem; } .offer > p:last-child { margin: 0; } .offercard > .offer { margin-top: 0.4rem; }
+.keeprule { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0; } .keeprule .result { flex: 1 1 100%; margin: 0; }
+.askedback { margin: 0.4rem 0 0.5rem; padding: 0.6rem 0.8rem; border-left: 3px solid var(--accent); background: var(--paper); }
+.newrule { margin: 0.8rem 0 1.2rem; } .newrule label { display: block; margin-bottom: 0.3rem; font-weight: 600; } .newrule textarea { width: 100%; }
+.rulecard form { margin: 0; } .rulecard button.quiet { padding-inline: 0; min-height: 44px; }
+.ver.kindrule > summary { grid-template-columns: 1fr auto; min-height: 44px; align-items: center; } .kindnow { color: var(--soft); font-size: 0.88rem; text-align: right; } .kindnow.his { color: var(--ink); font-weight: 600; }
+.ver.kindrule .vbody { padding-left: 0; } .kindrule form.acts { flex-wrap: wrap; }
+.morerule[hidden] { display: none; }
 .morerule { margin-top: 0.7rem; font-size: 0.88rem; color: var(--soft); }
 .morerule > input { margin: 0 0.4rem 0 0; vertical-align: -0.1em; } .morerule .ruleon { cursor: pointer; }
 .morerule > input:not(:checked) ~ .rulebox { display: none; }

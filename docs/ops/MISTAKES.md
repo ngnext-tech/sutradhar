@@ -1502,3 +1502,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the sort was kept on the device. One sort, and every later visit opened as one long list; the groups looked as if they had been taken out, though nothing had removed them.
 - Wrong mental model: that remembering a choice is always a kindness. It made a passing look into the page's new default.
 - Rule: keep a choice between visits only when the person would say "always". Otherwise it lasts as long as the visit, and the way back from a page opened in it.
+
+## 2026-12-17: the lock on the files, and the open table behind it
+
+- Expected: only the owner changes his rules, his settings and his approvals; the check stops an agent that tries.
+- Happened: the check knew the files by their paths. The rules and approvals had moved into the database weeks before, and settings had a function of their own; neither was a path, so neither was asked about. It was found by asking the check about each way in, not from anything an agent did.
+- Wrong mental model: that a thing is protected because it once was. The guard stayed with the place; the thing had moved.
+- Rule: when what is guarded moves, or gets a second way in, the guard moves in the same change. Keep a list of every way to write it, and ask the guard about each in a test.

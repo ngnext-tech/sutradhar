@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-1.1.6 (`VERSION`; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+1.1.7 (`VERSION`; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -38,6 +38,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## In flight
 
+- **1.1.7, the owner's words count (2026-12-17).** What he writes on a request is read: words that change it hold back the command he was shown, a doubt is asked back on the same card, and words for the future are read back as one sentence that is a rule only after his yes. A page holds all his rules, each with "Take back". Data, payments, his rules and new folders are asked every time whatever is saved. Closed: writing to the console's own tables, and changing a setting through the tool's own function, were not asked about; a settings change made outside the console is told to him (`docs/GATE.md`, "Your words"). Migration 0034.
 - **1.1.6, the last active first, by itself (2026-12-17).** An agent's threads stand by their last activity, work under way and requests for a yes included, and an agent's row opens the last active one. Both lists, agents and threads, move while the page stands open. Threads never written in are not listed. `docs/CONSOLE.md`, "The frame".
 - **1.1.5, the lists open in their groups again (2026-12-17).** A sort was kept on the device, so one sort took the groups away for every later visit. Now each visit to For you, Work and Finished begins in the groups; a sort or a narrowing lasts for that visit, and for the way back from a ticket opened in it. The menu has "Keep areas together", which gives the sorted or narrowed rows under their areas. `docs/CONSOLE.md`, "Sort and filter on every list".
 - **1.1.4, a job cut by the time limit carries on (2026-12-17).** A chat turn the runner's time limit ended keeps its session, as a turn the owner stopped does; the next message carries on in it and is told that the last turn was cut off and that what it did stands (`docs/THREADS.md`). The thread says in plain words how long the job had and where the limit is. Stop and the time limit now also end the command that was running (`claude` starts each in a session of its own, which the old stop did not reach).

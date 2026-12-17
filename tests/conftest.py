@@ -11,6 +11,7 @@ def no_real_proof_run(monkeypatch, tmp_path_factory):
     from sutradhar_agent import runner
     monkeypatch.setattr(runner, "gate_unproven", lambda cli="claude": "")
     monkeypatch.setenv("NG_NEXT_SUTRADHAR_HELPER_TOOL", "claude")   # the owner of the test installation chose one
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_READ_WORDS", "no")        # no test asks a real model what his words mean
     # A test that runs the check in this process (gate.main) starts its time limit, which ends the whole process when it
     # runs out (as it must in the CLI's hook, where the process ends at once anyway). Left at 22 seconds, it ended the
     # test run itself, unsaid, once the suite ran longer than that after such a test. A test of the limit sets its own.

@@ -1,0 +1,17 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# A sentence read from his words (1.1.7): `o`, and `back`, where his answer leads. It is a rule on his Yes and not before. -#}
+<div class="offer" id="{{ 'rule-' if back == '/rules' else 'offer-' }}{{ o.id }}" data-offer="{{ o.id }}">
+  {% if o.state == 'offered' %}
+  <p class="offersaid"><b>{{ {"run": "From now on, without asking you:", "ask": "From now on, always ask you:", "tell": "From now on, told to every agent:"}[o.effect] }}</b> {{ o.plain }}</p>
+  {% if o.closed %}<p class="hint">Not included: to {{ o.closed | plain_kinds }}. That is asked every time.</p>{% endif %}
+  <form method="post" action="/rules/{{ o.id }}" class="keeprule">
+    <input type="hidden" name="back" value="{{ back }}">
+    <button name="action" value="keep" type="submit">Yes, from now on</button>
+    <button name="action" value="decline" type="submit" class="alt">{{ "No" if back == '/rules' else "No, only this time" }}</button>
+    <p class="result" role="status" hidden></p>
+  </form>
+  {% elif o.state == 'kept' %}<p class="needs">Your rule from now on: {{ o.plain }} <a href="/rules#rule-{{ o.id }}">Your rules</a></p>
+  {% elif o.state == 'taken back' %}<p class="needs">You took this rule back: {{ o.plain }}</p>
+  {% elif o.state == 'closed' %}<p class="needs">No rule was made of your words: to {{ o.closed | plain_kinds }} is asked every time, whatever is written.</p>
+  {% endif %}
+</div>

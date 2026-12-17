@@ -43,7 +43,7 @@ ONE_IS_ENOUGH = ("delete.files", "delete.temp", "delete.container", "delete.git"
 NEVER_LOOKED_AT = ("trust.folder",)
 MOST = 24_000           # characters of a command the model is given; a longer one is not read in part, he is asked
 LIMIT = 11.0            # seconds; the hook waits 15 for the console's answer
-AT_ONCE = 4             # looks under way at the same time; one more is not waited for, he is asked
+AT_ONCE = 6             # looks under way at the same time; one more is not waited for, he is asked
 REST_AFTER, REST = 3, 600.0     # after so many failures in a row it is left alone for ten minutes
 VERDICTS = ("reads", "own_temp", "real", "unclear")
 
@@ -192,7 +192,12 @@ def read(text: str, verdicts: tuple = VERDICTS) -> tuple[str, str]:
 
 
 def ask(model: str, text: str, rules: str = RULES, verdicts: tuple = VERDICTS) -> tuple[str, str]:
-    """One model's answer. No tools, no settings, no connectors, no session kept. Raises when there is none."""
+    """One model's verdict and its sentence."""
+    return read(raw(model, text, rules), verdicts)
+
+
+def raw(model: str, text: str, rules: str) -> str:
+    """One model's answer as it wrote it. No tools, no settings, no connectors, no session kept. Raises when there is none."""
     exe = tool()
     if not exe:
         raise OSError("the claude program is not on this machine")
@@ -203,7 +208,7 @@ def ask(model: str, text: str, rules: str = RULES, verdicts: tuple = VERDICTS) -
     out = json.loads(p.stdout)
     if p.returncode or out.get("is_error"):
         raise OSError(str(out.get("result") or "no answer")[:200])
-    return read(str(out.get("result") or ""), verdicts)
+    return str(out.get("result") or "")
 
 
 def look(who: str, kind: str, detail: dict, cwd: str = "", scripts: list | None = None, cut: bool = False) -> dict | None:

@@ -537,6 +537,20 @@ def cut_part(cut, continued: bool) -> str:
                   "before you start." if record.is_file() else "")
 
 
+def told_part(api: Client, since: str = "") -> str:
+    """What the owner has said of how work is to be done, kept on his Yes (docs/GATE.md, "Your words"). With `since`, for
+    a session that goes on: only what is new, and what he has taken back. "" when the server cannot say."""
+    try:
+        rules = api.call("GET", "/api/rules/told" + (f"?since={urllib.parse.quote(since)}" if since else "")).get("rules") or []
+    except (ApiError, Offline, AttributeError):
+        return ""
+    if not rules:
+        return ""
+    return ("## Your owner's standing words\n\nHe wrote these himself and they hold for all your work"
+            + (" (new since your last turn)" if since else "") + ":\n"
+            + "\n".join(f"- {'' if r['holds'] else 'No longer holds, he took it back: '}{r['plain']}" for r in rules))
+
+
 def rules_mark(pr) -> str:
     """A short fingerprint of what the agent is told at the start of a session: who it is and its standing
     rules. A session started under other rules is not continued, so a changed rule reaches the next turn."""
@@ -979,6 +993,9 @@ def handle_session(job: dict, api: Client, name: str, pr: profiles.Profile, me, 
             return fail(f"the session was not opened: {job.get('created_by')} asked for it in {folder.resolve()}, a folder "
                         f"not trusted yet, and trusting it waits for the owner's word (approval {str(v.get('approval') or '')[:8]}). "
                         "On his yes the session is opened.")
+    told = told_part(api)
+    if told:
+        pr = dataclasses.replace(pr, brief=f"{pr.brief}\n\n{told}")
     try:
         out = sessions.open_session(jid, pr, p, session_env(agent, api, jid))
     except sessions.Failed as e:
@@ -1804,8 +1821,8 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         prompt = again(ask, p, pr, job, subjects_part(api, job))
         log(f"job {jid[:8]} continues the {pr.cli} session {str(st['session'])[:8]} of {thread}")
     cut = cut_part(st.get("cut"), go_on)
-    if cut:
-        prompt = f"{prompt}\n\n{cut}"
+    told = told_part(api, str(st.get("session_at") or "") if go_on else "")
+    prompt = "\n\n".join(x for x in (prompt, told, cut) if x)
     # What the run is doing now, read from its own session file, goes with each heartbeat (claude: the session's file
     # is known before it starts; codex and grok name theirs only when they end, so they show no step).
     # Only on a machine whose owner said its session transcripts may go to the server (copy_transcripts all): the step

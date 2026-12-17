@@ -36,7 +36,13 @@ import tempfile
 import time
 
 # (type, pattern) for shell commands, first match wins. Case-insensitive.
+# The console's own record in the database: his rules, his approvals, the ledger. Only the console writes it. Until 1.1.7
+# a command that wrote there, or that called the tool's own function for changing a setting, was not asked about.
+OWN_TABLES = r"(only\s+)?[\"']?(sutradhar[\"']?\s*\.\s*[\"']?\w+|risk_rules|owner_rules|approvals|approval_acts|settings_seen)\b[\"']?"
 SHELL = [
+    ("protect.rules", r"\b(insert\s+into|delete\s+from|truncate(\s+table)?|alter\s+table(\s+if\s+exists)?|drop\s+table(\s+if\s+exists)?|copy)\s+" + OWN_TABLES
+                      + r"(?!\s+to\b)|\bupdate\s+" + OWN_TABLES + r"(\s+(as\s+)?\w+)?\s+set\b"
+                      r"|\bsutradhar_agent\b[\s\S]{0,400}?\bsettings\b[\s\S]{0,4000}?\b_?change\s*\("),
     ("delete.data", r"\b(drop\s+(table|database|schema|index)|truncate\s+(table\s+)?\w|delete\s+from)\b|\bdropdb\b"
                     r"|\b(deleteMany|dropDatabase|drop_collection)\b|redis-cli.*\b(flushall|flushdb)\b"),
     ("delete.git", r"\bgit\s+(clean\b|reset\s+--hard|branch\s+-D\b|stash\s+(drop|clear)|checkout\s+--\s|restore\s)"

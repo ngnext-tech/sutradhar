@@ -11,10 +11,11 @@
 <details class="ver lookedlist">
   <summary><span class="vtitle">{{ r.what or r.summary }}</span><time datetime="{{ r.at.isoformat() }}">{{ r.at.strftime("%Y-%m-%d %H:%M") }}</time></summary>
   <div class="vbody">
-  {% if r.within %}<p>Within <a href="/approval/{{ r.within }}/whole">your yes to {{ r.requested_by }}</a>: it does what you approved, with a command that had changed.</p>
+  {% if r.rules %}<p>Your own rule lets it run. <a href="/rules#rule-{{ r.rules[0] }}">Your rules</a></p>
+  {% elif r.within %}<p>Within <a href="/approval/{{ r.within }}/whole">your yes to {{ r.requested_by }}</a>: it does what you approved, with a command that had changed.</p>
   {% else %}<p>{{ r.requested_by }} was stopped because it looked like it wants to {{ r.action_type | plain_action }}.</p>{% endif %}
   <pre class="oldlog">{{ r.detail.command or r.summary }}</pre>
-  <p class="help">{% for a in r.answers %}{{ a.model }}: {{ {"reads": "changes nothing that is yours", "own_temp": "only its own temporary things", "within": "the same act on the same target"}.get(a.verdict, a.verdict) }}{{ ". " if not loop.last }}{% endfor %}</p>
+  <p class="help">{% for a in r.answers %}{{ a.model }}: {{ {"reads": "changes nothing that is yours", "own_temp": "only its own temporary things", "within": "the same act on the same target", "covered": "covered by your rule"}.get(a.verdict, a.verdict) }}{{ ". " if not loop.last }}{% endfor %}</p>
   </div>
 </details>
 {% endfor %}

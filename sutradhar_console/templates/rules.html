@@ -1,0 +1,52 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "settings" %}
+{% block title %}Your rules · Sutradhar{% endblock %}
+{% block main %}
+<div class="head"><h1>Your rules</h1></div>
+{% if said %}<p class="notice warn" role="status">{{ said }}</p>{% endif %}
+{% if reads %}
+<form method="post" action="/rules/new" class="newrule reading">
+  <label for="newrule">Say a rule in your words</label>
+  <textarea id="newrule" name="text" rows="2" required placeholder="For temporary files, do not ask me"></textarea>
+  <div class="acts"><button type="submit">Read it back to me</button></div>
+</form>
+{% endif %}
+{% set back = "/rules" %}
+{% for o in offered %}<div class="card offercard">{% if o.words %}<p class="needs">You wrote: {{ o.words }}</p>{% endif %}{% include "_offer.html" %}</div>{% endfor %}
+{% for o in closed %}<div class="card offercard"><p class="needs">You wrote: {{ o.words }}</p>{% include "_offer.html" %}</div>{% endfor %}
+<section aria-label="Rules in your words">
+<h2>In your words</h2>
+{% for o in kept %}
+<div class="card wk rulecard" id="rule-{{ o.id }}">
+  <h3>{{ o.plain }}</h3>
+  <p class="needs">{{ {"run": "Runs without asking you", "ask": "You are always asked", "tell": "Told to every agent"}[o.effect] }}. Since <time datetime="{{ o.kept_at.isoformat() }}">{{ o.kept_at.strftime("%Y-%m-%d %H:%M") }}</time>{% if o.effect == "run" and not o.whole %}, used {{ o.used }} time{{ "s" if o.used != 1 }}{% endif %}.{% if o.words %} You wrote: {{ o.words }}{% endif %}{% if o.approval %} <a href="/approval/{{ o.approval }}/whole">On this request</a>{% endif %}</p>
+  <form method="post" action="/rules/{{ o.id }}"><button name="action" value="take_back" type="submit" class="quiet">Take back</button></form>
+</div>
+{% else %}<p class="empty">None yet. Write one above, or write it on a request when you answer it.</p>{% endfor %}
+</section>
+<section aria-label="Each kind of action">
+<h2>Each kind of action</h2>
+<p class="hint">What an agent may do only as you say here. A rule in your words comes before these.</p>
+{% for k in kinds if not k.always %}
+<details class="ver kindrule" id="kind-{{ k.kind }}">
+  <summary><span class="vtitle">{{ k.plain[:1] | upper }}{{ k.plain[1:] }}</span><span class="kindnow{{ ' his' if k.now != k.came }}">{{ k.now | plain_rule }}</span></summary>
+  <div class="vbody">
+  {% if k.his and k.at %}<p class="needs">Set by you <time datetime="{{ k.at.isoformat() }}">{{ k.at.strftime("%Y-%m-%d %H:%M") }}</time>{% if k.note %}: {{ k.note }}{% endif %}</p>{% endif %}
+  <form method="post" action="/rules/kind" class="acts"><input type="hidden" name="kind" value="{{ k.kind }}">
+    {% for t, say in (("ask twice", "Ask me twice"), ("always ask", "Ask me once"), ("never ask", "Do not ask me")) if t != k.now %}<button name="treat" value="{{ t }}" type="submit" class="alt">{{ say }}</button>{% endfor %}
+    {% if k.now != k.came %}<button name="treat" value="" type="submit" class="quiet">Take back</button>{% endif %}
+  </form>
+  </div>
+</details>
+{% endfor %}
+<p class="hint">Asked every time, whatever is written or saved: to {% for k in kinds if k.always %}{{ k.plain }}{{ ", to " if not loop.last and not loop.revindex == 2 else " and to " if not loop.last }}{% endfor %}.</p>
+</section>
+{% if models %}
+<section aria-label="Which model does what"><h2>Which model does what</h2>
+<p class="hint">Written by your chief from your words. To change one, tell the chief.</p>
+{% for r in models %}<div class="card wk rulecard"><h3>{{ r.note or "A rule for which model does the work" }}</h3><p class="needs">You wrote: {{ r.owner_words }}</p></div>{% endfor %}
+</section>
+{% endif %}
+{% if given %}<section aria-label="Rule files"><h2>Rules written down for agents</h2><p>{% for g in given %}<a href="/file?path={{ g.path | urlencode }}">{{ g.name }}</a>{{ ", " if not loop.last }}{% endfor %}</p></section>{% endif %}
+{% endblock %}

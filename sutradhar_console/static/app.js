@@ -578,6 +578,31 @@
     });
   }
 
+  // His words take a model some seconds to read: the page says so, and a second press is not sent. (In a thread the
+  // card is saved in place, below.)
+  document.addEventListener("submit", function (ev) {
+    var form = ev.target, text = form.elements && form.elements.text;
+    if (!form.classList || ev.defaultPrevented || !(form.classList.contains("approval") || form.classList.contains("reading")) || form.closest("#thread") || !text || !text.value.trim()) { return; }
+    if (form.dataset.sent) { ev.preventDefault(); return; }
+    form.dataset.sent = "1";
+    var said = form.querySelector(".result") || document.createElement("p");
+    if (!said.parentNode) { said.className = "result"; said.setAttribute("role", "status"); form.append(said); }
+    said.hidden = false; said.textContent = "Reading your words\u2026";
+  });
+  window.addEventListener("pageshow", function () { document.querySelectorAll("form[data-sent]").forEach(function (f) { delete f.dataset.sent; }); });
+  // Yes or No to a sentence read back to him, saved in place.
+  document.addEventListener("submit", function (ev) {
+    var form = ev.target;
+    if (!form.classList || !form.classList.contains("keeprule") || !ev.submitter || form.elements.back.value === "/rules") { return; }
+    ev.preventDefault();
+    var out = form.querySelector(".result"), keep = ev.submitter.value === "keep", buttons = form.querySelectorAll("button");
+    buttons.forEach(function (b) { b.disabled = true; });
+    post(form.getAttribute("action"), { action: ev.submitter.value, back: form.elements.back.value }).then(function () {
+      out.hidden = false; out.classList.remove("bad"); out.textContent = keep ? "Kept. It stands on the page of your rules." : "Not kept. It was for this time only.";
+      buttons.forEach(function (b) { b.hidden = true; });
+    }).catch(function (e) { out.hidden = false; out.classList.add("bad"); out.textContent = e.message; buttons.forEach(function (b) { b.disabled = false; }); });
+  });
+
   // Every list of tickets (For you, Work, Finished; the standby's list, with its find box alone): find by a word or a
   // ticket's number, sort either way, narrow to one kind (1.1.2). With nothing chosen the page stands in its groups.
   // With a sort, a find or a narrowing the rows stand in one list (#lflat), or in that list by area when he asks for it
@@ -924,6 +949,7 @@
       ev.preventDefault();
       var out = form.querySelector(".result"), buttons = form.querySelectorAll("button");
       buttons.forEach(function (b) { b.disabled = true; });
+      if (form.elements.text.value.trim()) { out.hidden = false; out.classList.remove("bad"); out.textContent = "Reading your words\u2026"; }
       post(form.getAttribute("action"), { action: ev.submitter.value, text: form.elements.text.value,
                                           treat: form.elements.treat.value, back: form.elements.back.value,
                                           treat_on: form.elements.treat_on && form.elements.treat_on.checked ? "1" : "",
