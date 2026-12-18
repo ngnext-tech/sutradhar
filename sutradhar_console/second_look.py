@@ -10,7 +10,9 @@ has switched it on (the setting `second_look`), a model reads such a command onc
 What it may do is kept small, and everything else is the owner's, as before:
 - It is asked only where a card would be made now. A rule of his, an answer he gave, a refusal and a review come first.
 - It reads a command line and nothing else. An act through a connector, a change to one of his files with an editing
-  tool, and a folder to be trusted are what they are: they are never looked at.
+  tool, and a folder to be trusted are what they are: they are never looked at. Nor is a command of which the check
+  itself says that it writes one of his files (a patch it applies, a script it runs, a plain write; `own` in what the
+  check sends): a copy of the check in a work folder was read as "the agent's own code copy" and passed.
 - For ordinary deletes one model's word is enough. For every other kind (data, money, his rules, sending, pushing, live
   machines) two different models must both say that the command only reads or mentions it.
 - Unsure, slow, failed, too long to read whole, or an answer in any other form: he is asked.
@@ -106,6 +108,8 @@ def asked_of(kind: str, detail: dict) -> tuple[str, ...]:
     if kind in NEVER_LOOKED_AT or not isinstance(cmd, str) or not cmd.strip() or len(cmd) > MOST:
         return ()
     if detail.get("unread") or detail.get("unseen"):        # the check itself says it did not see all that would run
+        return ()
+    if detail.get("own"):               # the check itself says that one of his own files is written: his, without a look
         return ()
     return (FIRST,) if kind in ONE_IS_ENOUGH and not seen_in_a_script(detail) else (FIRST, SECOND)
 

@@ -1753,6 +1753,525 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
     return out
 
 
+# One of the owner's own files that a command writes for certain (found on 18 Dec 2026). The check named such a command
+# rightly, and where the owner had switched the second look on, two models then read it and could call a copy of this
+# check in a work folder "the agent's own code copy": a Python script that rewrote that copy ran unasked, while the
+# same change through an edit tool was the owner's alone. A patch was not opened at all: `git apply x.patch` names no
+# file. Where the command itself shows that one of his files is written, that is said in what is sent (`own`), and no
+# model's reading passes it (`sutradhar_console/second_look.py`). Three ways are read: a patch that is applied, a
+# Python script that is fed or run, and a plain write of the shell's (a redirect, `tee`, `cp`, `mv`, `sed -i`, `dd`).
+# A command that only names one of his files (a note, a search, a copy out of his folder) is what it was before.
+_PATCHES = contextvars.ContextVar("gate_patches", default=None)   # (the word, the text) of each patch found to change his files
+PATCH_MAX = 4 * 1024 * 1024         # bytes of a patch file that are read; a longer one is not read to the end
+PATCHES_MOST = 50                   # files one word of a command may name (`git am 00*.patch`)
+PATCH_HEADS = re.compile(r"^diff --git (.+)$|^(?:rename|copy) (?:from|to) (.+)$|^Index: (.+)$"
+                         r"|^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", re.M)
+# the two lines that name the file before a change: `--- a/x` then `+++ b/x`, or a context diff's `*** x` then `--- x`
+PATCH_PAIR = re.compile(r"^(?:---|\*\*\*) ([^\n]+)\n(?:\+\+\+|---) ([^\n]+)$", re.M)
+GIT_OWN_TAKES = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--super-prefix"}
+APPLY_TAKES = {"--directory", "--exclude", "--include", "--whitespace", "--build-fake-ancestor", "--patch-format", "-p", "-C"}
+AM_ONLY_GOES_ON = ("--abort", "--continue", "--skip", "--quit", "--resolved", "--retry", "--allow-empty", "--show-current-patch")
+PATCH_TAKES = {"-p", "--strip", "-D", "--ifdef", "-B", "--prefix", "-Y", "--basename-prefix", "-z", "--suffix", "-V",
+               "--version-control", "-F", "--fuzz", "-g", "--get", "-r", "--reject-file", "--read-only", "--quoting-style"}
+SENT_OUT = re.compile(r"\d*(?:&>>?|>>|>\||>)(?!&)(.*)", re.S)        # a redirect that writes a file, and its target if joined
+IN_PLACE = re.compile(r"-(?!-)[A-Za-z]*i|--in-place")       # sed -i, sed -i.bak, perl -pi
+# What in a Python script writes, removes or starts something. `copy` and `replace` are also a list's and a text's words:
+# they count only as a path's (see _script_changes_own).
+PY_WRITES = {"write_text", "write_bytes", "write", "writelines", "truncate", "touch", "dump", "rename", "renames",
+             "unlink", "rmdir", "remove", "removedirs", "rmtree", "mkdir", "makedirs", "symlink_to", "hardlink_to",
+             "link_to", "symlink", "link", "chmod", "chown", "copy", "copy2", "copyfile", "copyfileobj", "copytree",
+             "move", "system", "popen", "run", "call", "check_call", "check_output", "Popen", "execv", "execvp",
+             "spawnv", "startfile", "fdopen", "mkstemp", "save"}
+PY_TAKES_ITS_TARGET = {"replace", "rename", "renames", "symlink_to", "hardlink_to", "link_to", "copy", "move"}
+
+
+def _without_redirects(args: list[str]) -> list[str]:
+    """The words of one command without the shell's own redirections (`< x`, `2>&1`, `> out`, `<<EOF`) and what
+    each of them names."""
+    kept, k = [], 0
+    while k < len(args):
+        own = REDIRECTED_WORD.fullmatch(args[k])
+        k += 1 if not own or own.group(1) else 2
+        kept += [] if own else [args[k - 1]]
+    return kept
+
+
+def _commands_in(text: str, depth: int = 0) -> list[tuple]:
+    """Each command of a text of commands with what it is handed on its standard input: (program, words, fed, as
+    written). `fed` is None (nothing the command shows), ("text", the text) for a here-document, a here-string or what
+    `echo` and `printf` print, ("files", [words]) for `< file` and `cat file |`, or ("unseen", the program) for what
+    another program writes. The command handed to a shell on this machine (`bash -c "..."`, `eval`, text fed to
+    `bash`, a script file it runs) is read as commands of its own, four deep; what `ssh` or `docker exec` carries
+    runs elsewhere and is not read here."""
+    stripped, docs = _heredocs(text)
+    docs = [body for _, body in docs]
+    try:
+        pipelines = _split(stripped)
+    except ValueError:
+        return []
+    out = []
+    for pipe in pipelines:
+        handed = None                   # what the command before this one in its pipeline writes
+        for c in pipe:
+            try:
+                prog, args = _simple(c)
+            except ValueError:
+                handed = ("unseen", "?")
+                continue
+            fed, body = handed, None
+            if "<<" in c and "<<<" not in c:
+                for _ in HEREDOC.finditer(c):
+                    body = docs.pop(0) if docs else body
+            if body is not None:
+                fed = ("text", body)
+            elif STDIN_FILE.search(c):
+                fed = ("files", [w.strip("'\"") for w in STDIN_FILE.findall(c)])
+            elif HERE_STRING.search(c):
+                word = HERE_STRING.search(c).group(1)
+                fed = ("text", re.sub(r"\\(.)", r"\1", word[1:-1]) if word[:1] == '"' else word.lstrip("$").strip("'"))
+            words = _without_redirects(args)
+            out.append((prog, words, fed, c))
+            if depth < 4:
+                inner = _shell_inside([prog, *args]) if prog in SHELLS else " ".join(args) if prog == "eval" else ""
+                if inner:
+                    out += _commands_in(inner, depth + 1)
+                elif prog in SHELLS and fed and fed[0] == "text":
+                    out += _commands_in(fed[1], depth + 1)
+                elif prog in SHELLS and fed and fed[0] == "files":
+                    for w in fed[1]:
+                        out += _commands_in(_script_text(w), depth + 1)
+                script = _script_word(prog, args, c) if prog not in CARRIERS else ""
+                if script:
+                    out += _commands_in(_script_text(script), depth + 1)
+            named = [a for a in words if not a.startswith("-")]
+            if prog == "cat":
+                handed = ("files", named) if named else fed
+            elif prog == "echo":
+                handed = ("text", " ".join(named).replace("\\n", "\n"))
+            elif prog == "printf" and words:
+                handed = ("text", _printed(words))
+            else:
+                handed = ("unseen", prog)
+    return out
+
+
+def _applies_patch(prog: str, words: list[str]) -> dict | None:
+    """What a command that applies a patch is given: the patch files it names, whether it reads the patch on its
+    standard input, the folders it names to work in, and the files it names as the ones to change. None for any other
+    command, and for one that only checks a patch (`git apply --check`, `--stat`, `patch --dry-run`)."""
+    files, dirs, targets = [], [], []
+    if prog == "git":
+        k = 0
+        while k < len(words) and words[k].startswith("-"):
+            a = words[k]
+            if a in ("-C", "--work-tree") and k + 1 < len(words):
+                dirs.append(words[k + 1])
+            elif a.startswith("--work-tree="):
+                dirs.append(a.split("=", 1)[1])
+            k += 2 if a in GIT_OWN_TAKES else 1
+        verb, rest = (words[k], words[k + 1:]) if k < len(words) else ("", [])
+        if verb not in ("apply", "am"):
+            return None
+        checks = applies = False
+        j = 0
+        while j < len(rest):
+            a = rest[j]
+            if a == "--":
+                files += rest[j + 1:]
+                break
+            if verb == "am" and a.split("=")[0] in AM_ONLY_GOES_ON:
+                return None             # it goes on with, or drops, a mailbox given earlier: nothing is named here
+            if verb == "apply" and a in ("--check", "--stat", "--numstat", "--summary"):
+                checks = True
+            elif a == "--apply":
+                applies = True
+            elif a.startswith("--directory="):
+                dirs.append(a.split("=", 1)[1])
+            elif a in APPLY_TAKES and j + 1 < len(rest):
+                if a == "--directory":
+                    dirs.append(rest[j + 1])
+                j += 1
+            elif a != "-" and not a.startswith("-"):
+                files.append(a)
+            j += 1
+        if checks and not applies:
+            return None
+        return {"files": files, "stdin": not files, "dirs": dirs, "targets": targets}
+    if prog not in ("patch", "gpatch"):
+        return None
+    named, j = [], 0
+    while j < len(words):
+        a = words[j]
+        nxt = words[j + 1] if j + 1 < len(words) else ""
+        if a in ("--dry-run", "--check", "-C"):
+            return None
+        for short, long, into in (("-i", "--input", files), ("-d", "--directory", dirs), ("-o", "--output", targets)):
+            if a in (short, long):
+                into.append(nxt)
+                j += 1
+                break
+            if a.startswith(long + "=") or (a.startswith(short) and len(a) > 2 and not a.startswith("--")):
+                into.append(a.split("=", 1)[1] if a.startswith("--") else a[2:])
+                break
+        else:
+            if a in PATCH_TAKES:
+                j += 1
+            elif not a.startswith("-"):
+                named.append(a)
+        j += 1
+    targets += named[:1]                 # patch FILE: the file to change, named outright
+    files += named[1:2]                  # patch FILE PATCHFILE
+    return {"files": [f for f in files if f], "stdin": not files, "dirs": [d for d in dirs if d], "targets": [t for t in targets if t]}
+
+
+def _patch_names(text: str) -> list[str]:
+    """The files a patch names as the ones it changes, from the lines that name them (`diff --git`, the `---` and
+    `+++` pair, `rename to`, `Index:`, and the headers of a patch for codex's own tool). A line of the change itself
+    that names a file (a sentence of a document the patch edits) is not one of them."""
+    names: list[str] = []
+    def add(n: str) -> None:
+        n = re.sub(r"\s+\d{4}-\d\d-\d\d[ T]\d\d:\d\d.*$", "", n.split("\t")[0].strip())       # a date after the name
+        if len(n) > 1 and n[0] == n[-1] == '"':
+            n = n[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        if n and n != "/dev/null" and n not in names:
+            names.append(n)
+    for m in PATCH_HEADS.finditer(text):
+        if m.group(1):                  # diff --git a/x b/x: both names, also where a name holds a space
+            rest, mid = m.group(1), (len(m.group(1)) - 1) // 2
+            if rest.startswith('"'):
+                halves = re.findall(r'"(?:[^"\\]|\\.)*"', rest)
+            elif rest[mid:mid + 1] == " " and rest[:mid][2:] == rest[mid + 1:][2:]:
+                halves = [rest[:mid], rest[mid + 1:]]           # the same name twice, whatever stands in it
+            else:
+                left, _, right = rest.rpartition(" b/")
+                halves = [left, "b/" + right] if left else rest.split()
+            for half in halves:
+                add(half)
+        for n in m.groups()[1:]:
+            if n:
+                add(n)
+    for m in PATCH_PAIR.finditer(text):
+        add(m.group(1))
+        add(m.group(2))
+    return names
+
+
+def _is_own(word: str, folders: list[str]) -> bool:
+    """Whether a word names one of the owner's own files: as written, with the variables the command sets written out,
+    or as a path from one of the folders the command stands in or names."""
+    for f in dict.fromkeys(x for form in _filled(word) for x in (form, os.path.expanduser(form))):
+        if protected(f) or any(protected(os.path.normpath(os.path.join(d, f))) for d in folders if d):
+            return True
+    return False
+
+
+def _own_names(names: list[str], folders: list[str]) -> list[str]:
+    """Those of the files a patch names that are the owner's own: as written, or with leading folders taken off as
+    `-p` takes them off (`a/rules/team.md` applied in the data folder is its `rules/team.md`). How many are taken off
+    is not read from the command: each count is tried, so a patch is asked about rather than passed."""
+    out = []
+    for n in names:
+        parts = [x for x in re.split(r"[\\/]+", n) if x and x != "."]
+        if any(_is_own(f, folders) for f in dict.fromkeys([n, *("/".join(parts[k:]) for k in range(min(len(parts), 6)))])):
+            out.append(n)
+    return out
+
+
+def _holds_own(folders: list[str]) -> bool:
+    """Whether one of these folders is a place where the owner's own files lie: the data folder or a folder of his in
+    it, or a copy of this tool's code (the check's own file lies in it, or in a folder above it)."""
+    for d in folders:
+        if not d:
+            continue
+        d = os.path.normpath(d)
+        if protected(d + "/") or protected(os.path.join(d, "rules", "x")):
+            return True
+        up = d
+        for _ in range(8):
+            if os.path.isfile(os.path.join(up, "sutradhar_agent", "gate.py")):
+                return True
+            if os.path.dirname(up) == up:
+                break
+            up = os.path.dirname(up)
+    return False
+
+
+def _patch_files(word: str, folders: list[str]) -> tuple[list[str], bool]:
+    """(the text of each patch file a word can name on this machine, whether something of it was left unread). A word
+    with `*`, `?` or `[` in it is filled in as the shell fills it in. Unread: no such file here, a folder (a mail
+    folder for `git am`), a file that cannot be opened, more files than are read, or what stands after PATCH_MAX."""
+    word = word.strip().strip("'\"")
+    if not word or "\n" in word or not _OPEN.get():
+        return [], True
+    tries = _local_paths(word) + [os.path.join(d, word) for d in folders if d and not os.path.isabs(word)]
+    paths: list[str] = []
+    for t in dict.fromkeys(tries):
+        found = sorted(glob.glob(t)) if re.search(r"[*?\[]", t) else [t]
+        paths += [p for p in found if os.path.exists(p)]
+    paths = list(dict.fromkeys(os.path.abspath(p) for p in paths))
+    texts, unread = [], not paths or len(paths) > PATCHES_MOST
+    for p in paths[:PATCHES_MOST]:
+        try:
+            if not os.path.isfile(p):
+                unread = True
+                continue
+            with open(p, "rb") as f:
+                data = f.read(PATCH_MAX + 1)
+        except OSError:
+            unread = True
+            continue
+        unread = unread or len(data) > PATCH_MAX
+        texts.append(data[:PATCH_MAX].decode("utf-8", "replace").replace("\r\n", "\n"))
+    return texts, unread
+
+
+def _written_by_shell(prog: str, words: list[str], args: list[str], raw: str) -> list[str]:
+    """The files one command writes, as far as its own words show it: the target of a redirect, what `tee` is given,
+    the files `sed -i` and `perl -i` change, where `cp`, `install`, `ln` and `rsync` put things, everything `mv`
+    names (it removes what it moves), `dd of=`, `truncate`, and the files `git checkout` or `git restore` brings back
+    after `--`. A file a command only reads (the source of a copy, what `cat` prints) is not among them."""
+    out = []
+    if ">" in _acts(raw):
+        for k, w in enumerate(args):
+            m = SENT_OUT.fullmatch(w)
+            if m:
+                out.append(m.group(1) or (args[k + 1] if k + 1 < len(args) else ""))
+    named = [w for w in words if not w.startswith("-")]
+    if prog in ("tee", "truncate", "mv"):
+        out += named
+    elif prog in ("sed", "perl", "ruby") and any(IN_PLACE.match(w) for w in words):
+        # (not the program they are given: after -e or -f, or the first word when there is neither)
+        own_script = [words[k + 1] for k, w in enumerate(words[:-1]) if re.fullmatch(r"-[A-Za-z]*[ef]|--expression|--file", w)]
+        files = [w for w in named if w not in own_script]
+        out += files if own_script or any(w.startswith(("--expression=", "--file=")) for w in words) else files[1:]
+    if prog in ("cp", "mv", "install", "ln", "rsync"):
+        to = next((w.split("=", 1)[1] for w in words if w.startswith("--target-directory=")), "") \
+            or next((words[k + 1] for k, w in enumerate(words[:-1]) if w == "-t"), "")
+        if not to and len(named) > 1:
+            to = named[-1]
+            out.append(to)
+        if to:
+            base = re.split(r"[\\/]", to.rstrip("\\/"))[-1]
+            out += [os.path.join(to, last) for s in named if s != to
+                    for last in [re.split(r"[\\/]", s.rstrip("\\/"))[-1]] if last != base]
+    elif prog == "dd":
+        out += [w[3:] for w in words if w.startswith("of=")]
+    elif prog == "git" and "--" in words and any(v in words[:words.index("--")] for v in ("checkout", "restore")):
+        out += words[words.index("--") + 1:]
+    return [w for w in out if w]
+
+
+NOT_A_PATH = re.compile(r"[`|(){}<>;=\"'!]|,\s|:\s|\s{2}")        # what a sentence or a line of code holds, and a path does not
+
+
+def _own_pieces(pieces: list[str], folders: list[str], together: bool = True) -> list[str]:
+    """Those of the short texts of a script that name one of the owner's own files as a path: whole, as a path from
+    one of the folders the command stands in (a text with a folder in it, or the bare name of his settings or his
+    catalog), or joined from the texts that stand together in what is written (`Path("rules") / "team.md"`)."""
+    # (a text that can be a path: short, on one line, with nothing of a sentence or a line of code in it. A script that
+    # edits a document in which one of his files is spoken of names none of them)
+    short = [p for p in pieces if p and len(p) <= 260 and "\n" not in p and not NOT_A_PATH.search(p) and p.count(" ") < 5]
+    out = []
+    def relative(p: str) -> bool:
+        return not (p.startswith(("/", "~", "$", "-")) or re.match(r"[A-Za-z]:", p)) \
+            and any(protected(os.path.normpath(os.path.join(d, p))) for d in folders if d)
+    for p in short:
+        if protected(p) or ((re.search(r"[\\/]", p) or re.fullmatch(r"(?:settings|models)\.json", p, re.I)) and relative(p)):
+            out.append(p)
+    for a, b in zip(short, short[1:]) if together else ():
+        joined = a.rstrip("\\/") + "/" + b.lstrip("\\/")
+        if not out and (protected(joined) or relative(joined)):
+            out.append(joined)
+    # (this check's own file in two pieces: the second piece is the file's name and nothing more, so that
+    # `question-gate.py` beside a file of this package is not taken for it)
+    exact = [p for p in short if not re.search(r"gate\.py", p) or re.fullmatch(r"[\\/]*gate\.py", p) or "sutradhar_agent" in p]
+    if not out and _named_in_pieces(exact):
+        out.append("a path joined from pieces")
+    return out
+
+
+def _script_changes_own(body: str, folders: list[str]) -> list[str]:
+    """The owner's own files a Python script writes, as far as the script shows it. Each place where the script writes,
+    removes, moves or starts something is looked at for the file it is about: what `open` is given with a mode that
+    writes, the path `write_text` and its like are called on, the words handed to `shutil`, `os` or `subprocess`. A
+    name the script made is followed to the texts it was given (`p = Path("rules/team.md")` ... `p.write_text(s)`,
+    `with open(name, "w") as f:` ... `f.write(s)`). Where a place cannot be followed (a helper's parameter, a name set
+    in a way not read here), any of the owner's files the script names as a path may be what is written, and is said.
+    A script that only reads his files, or reads one and writes elsewhere, writes none of them. A script that cannot
+    be read as Python says nothing here: it is matched whole, as before."""
+    if len(body) > 400000:
+        return []
+    try:
+        tree = ast.parse(body)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+    nodes = list(ast.walk(tree))
+
+    def texts(node) -> list[str]:
+        """(in the order they are written: the pieces of a path stand side by side)"""
+        found = sorted((n for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes))),
+                       key=lambda n: (n.lineno, n.col_offset))
+        return [n.value.decode("utf-8", "replace") if isinstance(n.value, bytes) else n.value for n in found]
+    modules, given, uses = set(), {}, {}
+    def bind(target, value) -> None:
+        for t in ast.walk(target):
+            if isinstance(t, ast.Name):
+                given.setdefault(t.id, []).extend(texts(value))
+                uses.setdefault(t.id, set()).update(n.id for n in ast.walk(value) if isinstance(n, ast.Name))
+    for n in nodes:
+        if isinstance(n, ast.Import):
+            modules.update((a.asname or a.name).split(".")[0] for a in n.names)
+        elif isinstance(n, ast.ImportFrom):
+            modules.update(a.asname or a.name for a in n.names)
+        elif isinstance(n, ast.Assign):
+            for t in n.targets:
+                bind(t, n.value)
+        elif isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and n.value is not None:
+            bind(n.target, n.value)
+        elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+            bind(n.target, n.iter)
+        elif isinstance(n, ast.withitem) and n.optional_vars is not None:
+            bind(n.optional_vars, n.context_expr)
+
+    def held(node) -> tuple[list[str], bool]:
+        """(the texts this expression can hold, whether every name in it could be followed)"""
+        pieces, known, todo, seen = texts(node), True, [n.id for n in ast.walk(node) if isinstance(n, ast.Name)], set()
+        while todo:
+            name = todo.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            if name in given:
+                pieces += given[name]
+                todo += uses[name]
+            elif name not in modules and name not in BUILT_IN:
+                known = False
+        return pieces, known
+
+    def mode_writes(call, k: int) -> bool:
+        mode = call.args[k] if len(call.args) > k else next((w.value for w in call.keywords if w.arg == "mode"), None)
+        if mode is None:
+            return False
+        return not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)) or any(c in mode.value for c in "wax+")
+
+    sure, blind = [], False
+    for n in nodes:
+        if not isinstance(n, ast.Call):
+            continue
+        f, about = n.func, None
+        handed = list(n.args) + [w.value for w in n.keywords]
+        if isinstance(f, ast.Name):
+            if f.id == "open" and mode_writes(n, 1):
+                about = handed[:1]
+            elif f.id in modules and f.id in PY_WRITES:             # from shutil import copy; copy(a, b)
+                about = handed
+        elif isinstance(f, ast.Attribute):
+            a, on_module = f.attr, isinstance(f.value, ast.Name) and f.value.id in modules
+            if a == "open":
+                if on_module and (mode_writes(n, 1) or f.value.id == "os"):
+                    about = handed[:1]
+                elif not on_module and mode_writes(n, 0):
+                    about = [f.value]
+            elif a in ("write", "writelines") and isinstance(f.value, ast.Attribute) and f.value.attr in ("stdout", "stderr"):
+                pass                                                # printing
+            elif a == "replace":
+                # a path's replace moves the file over another, and so does os.replace; a text's takes two words and
+                # writes nothing
+                if len(n.args) == 1 or on_module:
+                    about = [f.value] + handed
+            elif a == "copy" and not handed:
+                pass                                                # a list's or a dictionary's copy
+            elif a in PY_WRITES:
+                about = handed if on_module else [f.value] + (handed if a in PY_TAKES_ITS_TARGET else [])
+        if about is None:
+            continue
+        pieces, known = [], bool(about)
+        for part in about:
+            p, k = held(part)
+            pieces += p
+            known = known and k
+        found = _own_pieces(pieces, folders)
+        sure += found
+        blind = blind or (not found and not known)
+    if blind and not sure:
+        sure += _own_pieces(texts(tree), folders, together=False)
+    return list(dict.fromkeys(sure))
+
+
+def _own_changed(cmd: str) -> dict | None:
+    """What of the owner's own files a command writes for certain, or None: {"own": the files, as the command, the
+    patch or the script names them; "patch": each patch file that changes one, with the checksum of its text, so that
+    a yes given for a patch does not hold for another text under the same name}. Read after the command's pieces:
+    the folders it stands in and the variables it sets are those of this call."""
+    stands = [f for f in (_CWD.get() or ()) if f]
+    own, patches, kept = [], [], _PATCHES.get()
+    for prog, words, fed, raw in _commands_in(cmd):
+        try:
+            args = _simple(raw)[1]
+        except ValueError:
+            args = words
+        how = _applies_patch(prog, words)
+        if how:
+            # the folders the patch is applied in: where the command stands, and each folder it names from there
+            dirs, at = list(stands) or [""], list(stands) or [""]
+            for d in how["dirs"]:
+                at = [os.path.normpath(os.path.join(b, x)) for b in at for x in dict.fromkeys(os.path.expanduser(y) for y in _filled(d))]
+                dirs += at
+            dirs = list(dict.fromkeys(dirs))
+            where = at if how["dirs"] else dirs         # where its names are read from: the folder it names, if it names one
+            read, unread = [], False
+            given = list(how["files"]) + (fed[1] if how["stdin"] and fed and fed[0] == "files" else [])
+            for w in given:
+                texts, cut = _patch_files(w, dirs)
+                unread = unread or cut
+                read += [(w, t) for t in texts]
+            if how["stdin"] and fed and fed[0] == "text":
+                read.append(("(the text it is handed)", fed[1]))
+            elif how["stdin"] and not (fed and fed[0] == "files"):
+                unread = True           # another program writes the patch, or nothing in the command shows it
+            found = _own_names(how["targets"], where)
+            for w, text in read:
+                names = _own_names(_patch_names(text), where)
+                if names:
+                    found += names
+                    patches.append({"file": w[:300], "sha": hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()})
+                    if kept is not None and not w.startswith("(") and (w, text) not in kept:
+                        kept.append((w, text))
+            if unread and not found and _holds_own(where):
+                found.append("a patch the check cannot read, applied where the owner's own files lie")
+            own += found
+            continue
+        if PYTHON.fullmatch(prog):
+            bodies, k = [], 0
+            while k < len(words):
+                a = words[k]
+                if a == "-c":
+                    bodies += words[k + 1:k + 2]
+                    break
+                if a == "-m":
+                    break
+                if a in ("-W", "-X"):
+                    k += 2
+                    continue
+                if a == "-" or not a.startswith("-"):
+                    if a != "-":
+                        bodies.append(_script_text(a))
+                    break
+                k += 1
+            if fed and fed[0] == "text":
+                bodies.append(fed[1])
+            elif fed and fed[0] == "files":
+                bodies += [_script_text(w) for w in fed[1]]
+            for body in bodies:
+                own += _script_changes_own(body, stands or [""]) if body else []
+            continue
+        own += [w for w in _written_by_shell(prog, words, args, raw) if _is_own(w, stands or [""])]
+    own = list(dict.fromkeys(own))
+    if not own:
+        return None
+    return {"own": [o[:200] for o in own[:12]], **({"patch": patches[:12]} if patches else {})}
+
+
 def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
     """(type, one-line summary, detail) if this call is a high-risk type, else None."""
     name = tool.lower()
@@ -1800,6 +2319,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
         _VALUES.set(set())
         _SENT.set(_sent_files(cmd))
         _FED.set([])
+        _PATCHES.set([])
         said = " ".join(cmd.split())[:200]
         kinds: list[str] = []
 
@@ -1920,6 +2440,22 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             elif not first and not second and in_script:
                 first = ("protect.rules", f"{said[:120]} [in {re.split(r'[/]', read[0][0].replace(chr(92), '/'))[-1]}]"[:200],
                          {"tool": tool, "command": cmd, "script": read[0][0]})
+        # One of the owner's own files that the command writes for certain: by a patch it applies, by a Python script
+        # it feeds or runs, or by a plain write of the shell's (found on 18 Dec 2026: a patch was not opened at all).
+        # Said in what is sent (`own`), so that no model's reading passes it, and the command is asked about for it
+        # whatever else it holds. This reading must not end the check: what it could not read is asked about.
+        try:
+            sure = _own_changed(cmd) if posix else None
+        except Exception as e:
+            sure = None
+            _unseen(f"what it writes could not be read to the end ({type(e).__name__})")
+        if sure:
+            if "protect.rules" not in kinds:
+                kinds.append("protect.rules")
+            if not first or first[0] in ("delete.temp", "delete.container"):
+                first = heavy = ("protect.rules", f"{said[:110]} [changes {', '.join(sure['own'])}]"[:200],
+                                 {"tool": tool, "command": cmd})
+            first[2].update(sure)
         # (after the scripts are judged, and before a lighter kind found in one of them is answered with: what was read
         # may be the mild script, and the one left unread the other)
         unread, unseen = _UNREAD.get(), list(_UNSEEN.get() or ())
@@ -2010,6 +2546,7 @@ def scripts_of(tool: str, tool_input: dict) -> tuple[list[dict], bool]:
         _READ.set(None)
         _RAN.set(None)
         _OPEN.set(False)
+    read += [p for p in (_PATCHES.get() or []) if p not in read]        # a patch that changes one of his files
     if sum(len(text) for _, text in read) > SCRIPTS_MOST or any(len(text.encode("utf-8", "replace")) >= SCRIPT_MAX for _, text in read):
         return [{"path": word[:300], "text": "", "sha": hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()} for word, text in read][:40], True
     return [{"path": word[:300], "text": text} for word, text in read], False
