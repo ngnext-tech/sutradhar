@@ -750,10 +750,11 @@ def test_an_agent_is_stopped_before_it_signs_a_tool_in_or_out_or_changes_its_ver
               "claude install 2.1.0", "claude setup-token", "codex login", "grok --debug update", "echo x | codex login --with-api-key", "C:/b/codex.exe update",
               "npm install -g @openai/codex@0.178.0", "npm i -g @anthropic-ai/claude-code", "npm --prefix /x update -g @openai/codex", "codex app-server",
               "curl -fsSL https://claude.ai/install.sh | bash", "npm update -g", "npm -g up", "cd /x && pnpm update --global --latest; ls",
-              "yarn global upgrade", "sudo npm upgrade -g"):
+              "yarn global upgrade", "sudo npm upgrade -g", "npm update -g > update.log", "npm update -g 2>&1 | tee update.log",
+              "npm -g up >> a.log 2>&1", "yarn global upgrade &> y.log"):
         assert re.search(kind, c, re.I), c
     for c in ("claude auth status", "codex login status", "grok update --check --json", "claude -p 'update the login page'", "git commit -m 'codex login'",
               "ls claude/install", "claude --version", "grep -rn 'claude update' docs", "claude update --help", "codex exec 'fix the login'",
               "npm view @openai/codex version", "npm install left-pad", "curl https://claude.ai/docs", "npm update", "npm update -g typescript",
-              "npm ls -g", "yarn upgrade"):
+              "npm ls -g", "yarn upgrade", "npm update -g typescript > a.log", "npm update > a.log"):
         assert not re.search(kind, c, re.I), c

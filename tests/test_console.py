@@ -1481,6 +1481,40 @@ def test_a_continued_turn_is_given_the_notes_of_a_first_turn_again():
     assert runner.outcome_part({"kind": "talk"}, {"bound": [{"id": "T-0848", "title": "One"}], "answer_only": True}) == ""
 
 
+def test_a_command_with_several_kinds_of_act_is_asked_about_as_the_strictest_of_them(site):
+    """Until 1.2.3 the first kind in the check's own list decided alone: with deleting in git set to "never ask", a
+    command that reset a checkout and then removed a folder ran unasked, as an act in git."""
+    client, console, remote, _ = site
+    from sutradhar_agent.gate import classify, fingerprint
+    helper = Via(client, remote["helper"])
+
+    def ask(cmd, **change):
+        typ, summary, detail = classify("Bash", {"command": cmd})
+        detail = {**detail, **change}
+        return helper.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail, "fingerprint": fingerprint(typ, detail)})
+    with console.S.pool.connection() as c:
+        console.save_rule(c, "delete.git", "never ask")
+        console.save_rule(c, "post.code", "never ask")
+    assert ask("git reset --hard")["allow"] is True and ask("git push origin main")["allow"] is True
+    assert ask("git reset --hard && git push origin main")["allow"] is True          # both kinds are his to let run
+    for cmd, as_kind in (("git reset --hard && rm -rf /srv/data", "delete.files"), ("git clean -fd; systemctl restart example", "production.service"),
+                         ("git push origin main && rm -rf /tmp/x", "delete.temp")):
+        v = ask(cmd)
+        assert v["allow"] is False and f"'{as_kind}'" in v["reason"], (cmd, v)
+        with console.S.pool.connection() as c:
+            assert c.execute("select action_type from approvals where id = %s", (v["approval"],)).fetchone()["action_type"] == as_kind
+    # a check that says one kind is taken at its word, as before; and a kind nobody knows changes nothing
+    assert ask("git reset --hard && rm -rf /srv/other", kinds=None)["allow"] is True
+    assert ask("git reset --hard", kinds=["delete.git", "no.such.kind", 7])["allow"] is True
+    # at a tie the check's own name stands
+    with console.S.pool.connection() as c:
+        console.save_rule(c, "delete.git", "ask twice")
+    assert "'delete.git'" in ask("git reset --hard && rm -rf /srv/third")["reason"]
+    with console.S.pool.connection() as c:          # the rules as the tests after this one expect them
+        c.execute("delete from risk_rules where action_type in ('delete.git', 'post.code')")
+        c.execute("update approvals set state = 'withdrawn' where state = 'pending' and requested_by = 'helper'")
+
+
 def test_the_second_answer_becomes_the_rule(site):
     client, console, remote, _ = site
     from sutradhar_agent.gate import classify, fingerprint

@@ -66,8 +66,8 @@ SHELL = [
                      # ... or by the package manager or the maker's install script that puts it there
                      r"|\b(npm|pnpm|yarn|bun)\b[^;|&\n]*?\s(install|i|add|update|upgrade|up|uninstall|remove|rm)\b[^;|&\n]*?(@openai/codex|@anthropic-ai/claude-code|@xai-official/grok)\b"
                      # ... or by bringing every global package up to date, which names none and takes them along
-                     r"|\b(npm|pnpm|bun)\b(?=[^;|&\n]*\s(-g|--global)(\s|$))(\s+-\S+)*\s+(update|upgrade|up)\b(\s+-\S+)*\s*($|(?=[;|&\n)]))"
-                     r"|\byarn\s+global\s+(upgrade|update)\b(\s+-\S+)*\s*($|(?=[;|&\n)]))"
+                     r"|\b(npm|pnpm|bun)\b(?=[^;|&\n]*\s(-g|--global)(\s|$))(\s+-\S+)*\s+(update|upgrade|up)\b(\s+(-\S+|\d*>>?\s*\S+|\d*>&\d+|&>>?\s*\S+))*\s*($|(?=[;|&\n)]))"
+                     r"|\byarn\s+global\s+(upgrade|update)\b(\s+(-\S+|\d*>>?\s*\S+|\d*>&\d+|&>>?\s*\S+))*\s*($|(?=[;|&\n)]))"
                      r"|https://(\S+\.)?(claude\.ai|claude\.com|anthropic\.com|openai\.com|chatgpt\.com|x\.ai)/\S*install\S*\.(sh|ps1|cmd)\b"),
     ("pay", r"api\.stripe\.com|api\.razorpay\.com|api\.paypal\.com|\bstripe\s+(charges|payment_intents|payouts|transfers)\b"
             r"|/v\d/(payouts|payments|charges|transfers)\b"),
@@ -1596,6 +1596,9 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
             for prog, args in parts[:fed[-1]]:
                 if prog in ("echo", "printf", "cat"):
                     out += _texts(" ".join(args), depth + 1, boxed, posix and to not in ("pwsh", "powershell", "cmd"))
+                if prog == "printf":            # printf '%s\n' 'set -e' 'rm -rf x': each argument can be a line of its own
+                    for a in args[1:]:
+                        out += _texts(a, depth + 1, boxed, posix and to not in ("pwsh", "powershell", "cmd"))
                 if prog == "cat":                               # cat x.sh | bash: the file's lines are the commands
                     for a in args:
                         body = _script_text(a)
@@ -1666,6 +1669,21 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
                 _runs(sub)
                 out += _texts(HEREDOC.sub(" ", sub), depth + 1, inside, posix)
         if prog in ("cat", "tee") and "|" not in after:
+            continue
+        # `cat <<'EOF' | ssh host bash`: cat is handed the text and passes it on. What stands after the delimiter on
+        # the opening line is the rest of that pipeline; if a program there runs what it reads, the text is commands.
+        onward = after.split("\n", 1)[0]
+        onward = HEREDOC.sub(" ", "<<" + onward, 1) if opened else onward
+        passed_on = False
+        if prog in ("cat", "tee") and posix and depth < 4:
+            try:
+                passed_on = any(_takes_commands(*_simple(one)) for pipe in _split("true " + onward) for one in pipe[1:])
+            except (ValueError, IndexError, TypeError):
+                passed_on = "|" in onward               # what cannot be read is not read more kindly
+        if passed_on:
+            _runs(body)
+            out.append(mark + body)
+            out += _texts(body, depth + 1, inside, True)
             continue
         # "$(cat <<'EOF' ... EOF)" hands the text to the command it stands in, as one of its words. Where that whole
         # pipeline only reads (a note written with `sut note`), or is one `git commit` alone (its message), the words
@@ -1765,11 +1783,14 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
         _SENT.set(_sent_files(cmd))
         _FED.set([])
         said = " ".join(cmd.split())[:200]
+        kinds: list[str] = []
 
         def judged(texts: list[str], read: list, known: list[str]):
             """The first high-risk type among these pieces. With scripts read, only what the scripts add counts: a
             type the command already shows by itself (`known`, its pieces read without opening any file) was judged
-            before."""
+            before. Every kind found goes into `kinds`: a command can hold several kinds of act, and which of them
+            the owner wants to be asked about most is his rules' to say, not the order of this list (1.2.3)."""
+            found = None
             for typ, pat in SHELL:
                 hits = [t for t in texts if not t.startswith(QUIET) and says(pat, t.lstrip(INSIDE))]
                 if not hits and typ in ACROSS:
@@ -1805,13 +1826,24 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
                     fed = [] if read else [x or y or z for x, y, z in PATHISH.findall("\n".join(_FED.get() or ()))]
                     if paths and all(TEMP.search(" " + p) for p in paths + fed):
                         typ = "delete.temp"
+                if typ not in kinds:
+                    kinds.append(typ)
+                if found:
+                    continue
                 if not read:
-                    return typ, said, {"tool": tool, "command": cmd}
+                    found = (typ, said, {"tool": tool, "command": cmd})
+                    continue
                 # what stands in a script file is not in the command: the card names the file and the line
                 word, line = lines[0] if lines else (read[0][0], "")
-                return (typ, f"{said[:90]} [in {re.split(r'[/]', word.replace(chr(92), '/'))[-1]}: {line[:80] or 'see the script'}]"[:200],
-                        {"tool": tool, "command": cmd, "script": word, "line": line[:400]})
-            return None
+                found = (typ, f"{said[:90]} [in {re.split(r'[/]', word.replace(chr(92), '/'))[-1]}: {line[:80] or 'see the script'}]"[:200],
+                         {"tool": tool, "command": cmd, "script": word, "line": line[:400]})
+            return found
+
+        def told(hit):
+            """The answer, with every kind of act that was found beside the one it is named by."""
+            if hit and len(kinds) > 1:
+                hit[2]["kinds"] = [hit[0], *[k for k in kinds if k != hit[0]]]
+            return hit
 
         # The command is read by itself first, as before 0.9.98: what it shows decides, and a deploy script that also
         # clears a folder is still asked about as a deploy. Only then are the script files it runs or sends opened.
@@ -1835,7 +1867,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
         if not first and (any(names_protected(t) for t in plain) or relative_protected(plain, cmd, cwd, posix)):
             first = ("protect.rules", said, {"tool": tool, "command": cmd})
         if first and first[0] not in ("delete.temp", "delete.container"):
-            return first
+            return told(first)
         read = []
         _READ.set(read)
         ran: list[str] = []
@@ -1868,9 +1900,9 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             # something else the command names was not read to the end. Asked about as a change to what runs on a
             # machine, and the card says why (1.0.3): a reader that stops early tells, and the command is not passed.
             why = f"copies more files than the check reads: {unread} not read" if unread else unseen[0]
-            return ("production.deploy", f"{said[:110]} [{why}]"[:200],
-                    {"tool": tool, "command": cmd, "unread": unread, "unseen": unseen})
-        return first
+            return told(("production.deploy", f"{said[:110]} [{why}]"[:200],
+                         {"tool": tool, "command": cmd, "unread": unread, "unseen": unseen}))
+        return told(first)
     if name in EDIT_TOOLS and isinstance(tool_input, dict):
         path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or "")
         full = os.path.normpath(os.path.join(tool_input.get("_cwd") or "", path)) if path else ""

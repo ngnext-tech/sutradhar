@@ -7509,6 +7509,23 @@ def rule_for(c: psycopg.Connection, typ: str) -> tuple[str, bool]:
     return "always ask", True
 
 
+KINDS = {t for t, _ in gate.SHELL}
+
+
+def asked_as(typ: str, detail: dict) -> str:
+    """A command that holds several kinds of act is asked about as the kind he wants to be asked about most. The check
+    names a command by the first kind in its own list, and until 1.2.3 that one kind's rule decided alone: with deleting
+    in git set to "never ask", `git reset --hard && rm -rf /srv/data` ran unasked, as an act in git. The check now says
+    every kind it found (`detail["kinds"]`); the strictest of their rules decides, and at a tie the check's own name
+    stands. A check older than that says one kind, and is taken at its word as before."""
+    said = detail.get("kinds") if isinstance(detail.get("kinds"), list) else []
+    kinds = [typ, *[k for k in said[:20] if isinstance(k, str) and k in KINDS and k != typ]]
+    if len(kinds) < 2:
+        return typ
+    with S.pool.connection() as c:
+        return max(kinds, key=lambda k: TREATMENTS.index(rule_for(c, k)[0]))       # the first of the strictest
+
+
 def asked_for(d: dict) -> tuple[str, str, str | None, dict, list, bool]:
     """(type, fingerprint, job, detail, scripts, scripts cut) of a call the check stopped, as the hook sent it."""
     typ, fp = str(d.get("type", ""))[:60], str(d.get("fingerprint", ""))[:64]
@@ -7517,6 +7534,7 @@ def asked_for(d: dict) -> tuple[str, str, str | None, dict, list, bool]:
     job = d.get("job") or None
     job = job if job and UUID_TEXT.fullmatch(str(job)) else None
     detail = d.get("detail") if isinstance(d.get("detail"), dict) else {}
+    typ = asked_as(typ, detail)
     scripts = [{"path": str(s.get("path") or "")[:300], "text": str(s.get("text") or "").replace("\x00", ""),
                 **({"sha": str(s["sha"])[:64]} if s.get("sha") else {})}
                for s in (d.get("scripts") if isinstance(d.get("scripts"), list) else []) if isinstance(s, dict)][:40]

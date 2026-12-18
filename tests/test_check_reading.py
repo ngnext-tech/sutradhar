@@ -956,3 +956,36 @@ def test_an_option_before_a_verb_that_only_reads_is_not_asked_about():
                     "docker --context web1 ps -a", "kubectl -n shop get pods", "kubectl -n rollout get pods", "gh -R a/b pr view 3", "gh pr -R a/b list", "npm --prefix publish run test",
                     "sut note T-0001 'git -C /srv/app push'", "grep -rn 'git -C . push' docs"):
         assert kind(command) is None, command
+
+
+def test_every_kind_of_act_in_a_command_is_said_beside_the_one_it_is_named_by():
+    """Which kind decides is the owner's rules' to say, at the console: the check says all it found (1.2.3)."""
+    hit = lambda command: gate.classify("Bash", {"command": command})
+    for command, kinds in (("git reset --hard && rm -rf /srv/data", ["delete.git", "delete.files"]),
+                           ("rm -rf /tmp/build-cache; systemctl restart example", ["delete.temp", "production.service"]),
+                           ("rm -rf /tmp/x && git push origin main", ["delete.temp", "post.code"]),
+                           ("git clean -fd; kubectl apply -f a.yml; git push", ["delete.git", "production.deploy", "post.code"]),
+                           # the case a review of this release found: read line by line, the clearing was seen first
+                           ("ssh web1 'bash -s > /tmp/run.log 2>&1' <<'EOF'\nset -e\nrm -rf /tmp/build-cache\nsystemctl restart example\nEOF",
+                            ["delete.temp", "production.service"])):
+        typ, _, detail = hit(command)
+        assert [typ, *detail["kinds"][1:]] == detail["kinds"] == kinds, command
+    for command in ("rm /tmp/a.log", "git push origin main", "systemctl restart example"):       # one kind: nothing is added to what was said before
+        assert "kinds" not in hit(command)[2], command
+    assert hit("git log --oneline") is None
+
+
+def test_text_that_reaches_a_shell_by_way_of_another_program_is_commands_too():
+    kind = lambda command: (gate.classify("Bash", {"command": command}) or [None])[0]
+    for command in ("cat <<'EOF' | ssh db-host bash\nset -e\nrm -rf /srv/app/old\nEOF",                 # cat is handed the text and passes it on
+                    "cat <<'EOF' | sudo bash\nset -e\nrm -rf /srv/app/old\nEOF",
+                    "cat <<EOF | tee run.sh | ssh db-host 'bash -s'\nset -e\nrm -rf /srv/app/old\nEOF",
+                    "printf '%s\\n' 'set -e' 'rm -rf /srv/app/old' | ssh db-host bash",                    # each argument is a line
+                    "printf '%s\\n' 'set -e' 'rm -rf /srv/app/old' | bash"):
+        assert kind(command) == "delete.files", command
+    for command in ("cat > notes.txt <<'EOF'\nset -e\nrm -rf /srv/app/old\nEOF",                         # written, not run
+                    "cat <<'EOF' | tee notes.txt\nset -e\nrm -rf /srv/app/old\nEOF",
+                    "cat <<'EOF' | grep -c rm\nset -e\nrm -rf /srv/app/old\nEOF",
+                    "printf '%s\\n' 'set -e' 'rm -rf /srv/app/old' > run.sh",
+                    "printf '%s\\n' 'set -e' 'ls /srv/app' | ssh db-host bash"):
+        assert kind(command) is None, command
