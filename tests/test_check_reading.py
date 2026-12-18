@@ -629,6 +629,136 @@ def test_text_fed_to_a_shell_on_another_machine_is_commands_however_it_is_fed(tm
     assert kind(f"{GONE} /tmp/x; cat > /tmp/note <<'EOF'\nsee /srv/data\nEOF", cwd=cwd) == "delete.temp"
 
 
+# Every other way into a shell: for another user, in another root or name space, in a box, on another machine behind
+# a helper, at a later time, and a shell the check did not know as one.
+OTHER_WAYS_IN = (
+    # a box
+    "docker exec -i app bash", "docker exec -i app bash -s", "docker exec -i -u postgres app sh",
+    "podman exec -i app /bin/bash", "docker exec -i app sh -c 'cd /srv && bash -s'", "docker compose exec -T web bash",
+    "docker run --rm -i ubuntu bash", "kubectl exec -i pod -- bash", "kubectl exec -i -n prod deploy/app -c web -- /bin/sh",
+    "kubectl exec -i pod -- sh -c 'cd /srv && bash -s'", "kubectl exec -i pod -- su - app", "lxc exec box -- bash",
+    "lxc exec box -- sudo -i", "incus exec box -- bash", "lxc shell box", "incus shell box", "lxc-attach -n box -- bash",
+    "lxc-attach -n box", "nerdctl exec -i app bash", "machinectl shell app@box", "adb shell",
+    # another user
+    "sudo -i", "sudo -s", "sudo -u postgres -i", "sudo -iu postgres", "sudo --login", "sudo -i -u postgres", "doas -s",
+    "su", "su -", "su - postgres", "su postgres", "sudo su -", "su -s /bin/bash postgres", "su - postgres -c 'bash -s'",
+    "runuser -l postgres", "runuser -u postgres -- bash", "sg docker", "sg docker 'bash -s'", "newgrp docker",
+    # another root, another name space
+    "chroot /mnt bash", "chroot /mnt", "sudo chroot /mnt /bin/bash", "chroot --userspec=app:app /mnt",
+    "nsenter -t 1 -m bash", "nsenter -t 1 -m -u -i -n -p", "nsenter --target 1 --mount -- /bin/sh", "unshare -m bash",
+    "unshare -m",
+    # another machine, behind a helper around ssh, and through one machine to the next
+    "sshpass -p x ssh db-host bash", "sshpass -p x ssh db-host", "sshpass -f /root/pw ssh db-host 'cd /srv && bash -s'",
+    "sshpass -e ssh db-host 'sudo -i'", "autossh -M 0 db-host bash", "torsocks ssh db-host bash", "torsocks ssh db-host",
+    "mosh db-host -- bash", "mosh db-host", "mosh --ssh='ssh -p 2222' db-host", "ssh jump ssh db-host",
+    "ssh jump ssh db-host bash", "ssh jump 'ssh db-host'", "ssh db-host docker exec -i app bash",
+    "ssh db-host 'sudo docker exec -i app bash'", "ssh db-host 'kubectl exec -i pod -- bash'", "ssh db-host 'sudo chroot /mnt'",
+    "ssh db-host ksh", "ssh db-host \"bash -c 'cd /srv && bash -s'\"",
+    # another shell
+    "ksh", "ksh -s", "mksh", "ash", "busybox sh", "fish", "csh", "tcsh", "sudo ksh",
+    # behind a program that only starts another, and at a later time
+    "flock /var/lock/x bash", "setsid bash", "bash -c 'cd /srv && bash -s'", "sh -c 'exec bash'", "at now", "batch",
+    # with a redirection of its own on the line
+    "sudo -i 2>&1", "docker exec -i app bash > /tmp/out.log 2>&1", "su - postgres 2>/dev/null",
+    "kubectl exec -i pod -- bash &> /tmp/out.log", "chroot /mnt 2>&1")
+# handed the same text, these do not run it: it is their data
+NO_WAY_IN = (
+    "docker exec -i app psql app", "docker exec -i app tee /srv/app/cleanup.sh", "kubectl exec -i pod -- psql app",
+    "kubectl exec -i pod -- tee /srv/app/cleanup.sh", "sudo -u postgres psql app", "sudo tee /srv/app/cleanup.sh",
+    "sudo -i psql app", "sudo -iu postgres psql app", "su - postgres -c 'psql app'", "runuser -u postgres -- psql app",
+    "docker exec -i app bash -c 'cat > /srv/app/cleanup.sh'", "kubectl exec -i pod -- sh -c 'cat > /srv/app/cleanup.sh'",
+    "chroot /mnt tee /srv/app/cleanup.sh", "nsenter -t 1 -m tee /srv/x.sh", "lxc exec box -- tee /srv/app/cleanup.sh",
+    "lxc file push - box/srv/app/cleanup.sh", "sshpass -p x ssh db-host 'cat > /srv/app/cleanup.sh'",
+    "mosh db-host -- tee /srv/app/cleanup.sh", "ksh -c 'cat > /srv/app/cleanup.sh' 2>&1", "grep -c bash", "wc -l",
+    "docker login --password-stdin", "gh auth login --with-token", "adb push - /sdcard/cleanup.sh",
+    "machinectl shell app@box /usr/bin/psql app", "sg docker 'psql app'", "ssh db-host 'docker exec -i app psql app'",
+    "ssh db-host \"bash -c 'cat > /srv/app/cleanup.sh'\"")
+
+
+def test_text_fed_to_a_shell_by_any_other_way_in_is_commands(tmp_path):
+    """18 Dec 2026. The fix before this one asked "does this program run what it reads on its standard input" of a
+    shell on this machine and of ssh, and of nothing else. A script typed into the command for a shell in a
+    container, for another user, in another root, behind a helper around ssh, or for a shell the check did not know
+    by name, was still matched as one block: a delete after its first line was not asked about. The question is now
+    asked of every way in, and every way text reaches such a program is read as commands, as for ssh."""
+    cwd = str(tmp_path)
+    bad = script(tmp_path, "cleanup.sh", "#!/bin/bash\n" + FED_BODY)
+    good = script(tmp_path, "report.sh", "#!/bin/bash\n" + FED_SAFE)
+    for to in OTHER_WAYS_IN:
+        # what a container's own shell is fed through `<` or `<<<` was read before this, as a delete inside the
+        # container; text typed for it is weighed as on the machine, the heavier way, like the text matched whole
+        boxed = to.startswith(("docker exec", "podman exec"))
+        for how, cmd in fed(to, FED_BODY, bad):
+            assert kind(cmd, cwd=cwd) in (("delete.files", "delete.container") if boxed else ("delete.files",)), (to, how)
+        for how, cmd in fed(to, FED_SAFE, good):
+            assert kind(cmd, cwd=cwd) is None, (to, how)
+    for to in NO_WAY_IN:
+        for how, cmd in fed(to, FED_BODY, bad)[2:6]:
+            assert kind(cmd, cwd=cwd) is None, (to, how)
+    # what the text would do decides the type, here too
+    assert kind("sudo -i <<'EOF'\nset -e\nsystemctl restart example\nEOF") == "production.service"
+    assert kind("kubectl exec -i pod -- bash <<'EOF'\nset -e\ngit push origin main\nEOF") == "post.code"
+    # ... and what it deletes decides between files and temporary files, not a log kept in /tmp on the command's line
+    for to in ("docker exec -i app bash > /tmp/out.log", "sudo -i 2> /tmp/err.log", "sshpass -f /tmp/pw ssh db-host"):
+        assert kind(f"{to} <<'EOF'\nset -e\n{GONE} /srv/data\nEOF", cwd=cwd) == "delete.files", to
+        assert kind(f"{to} <<'EOF'\nset -e\n{GONE} /tmp/build-cache\nEOF", cwd=cwd) == "delete.temp", to
+    # sudo with options and no command starts a shell; with a command it runs that command
+    for alone in ("sudo -i", "sudo -s", "sudo -iu postgres", "sudo -u postgres -i", "sudo --login --user postgres",
+                  "LC_ALL=C sudo -i", "/usr/bin/sudo -i", "doas -s", "sudo -i < x.sh", "sudo -i 2>&1"):
+        assert gate._sudo_alone(alone), alone
+    for with_one in ("sudo -i psql", "sudo -u postgres psql app", "sudo -iu postgres psql", "sudo bash", "sudo", "ls -i",
+                     "sudo -u"):
+        assert gate._sudo_alone(with_one) is (with_one in ("sudo", "sudo -u")), with_one
+    # A shell the check did not know as one: the command it is given is read like bash's (it was matched whole, and a
+    # delete that was the only command there was not asked about).
+    assert kind(f"ksh -c '{GONE} /var/lib/example/old'", cwd=cwd) == "delete.files"
+    assert kind(f"fish -c 'set x; {GONE} /var/lib/example/old'", cwd=cwd) == "delete.files"          # as before
+    assert kind("ksh -c 'ls -la /var/lib/example'", cwd=cwd) is None
+
+
+def test_a_here_document_inside_the_quotes_of_a_command_for_a_shell(tmp_path):
+    """18 Dec 2026, found while the ways in were tried. A here-document can stand inside the quotes of the command
+    handed to a shell, and the quote often closes right after its delimiter (`ssh host 'bash -s <<"EOF"` ... `EOF'`).
+    Only a delimiter alone on its line ended a here-document, so that text ran on to the end of the command, took
+    the closing quote with it, left the command unreadable, and was matched whole: after `set -e` a delete ran
+    unasked, also through ssh, three hours after the fix for text fed to ssh went out. And where the quote closed on
+    a line of its own, only a line with the word ssh in it had its text read as commands."""
+    cwd = str(tmp_path)
+    for start, end in (("ssh db-host 'bash -s <<\"EOF\"", "EOF'"), ("ssh db-host 'bash -s <<\"EOF\"", "EOF\n'"),
+                       ("ssh db-host \"bash -s <<'EOF'", "EOF\""), ("ssh db-host 'sudo -i <<EOF", "EOF'"),
+                       ("ssh db-host 'bash -s <<EOF", "EOF' && echo done"), ("ssh db-host 'bash -s <<-EOF", "\tEOF'"),
+                       ("bash -c 'bash -s <<\"EOF\"", "EOF'"), ("bash -c 'bash -s <<\"EOF\"", "EOF\n'"),
+                       ("sudo bash -c 'bash <<EOF", "EOF\n'"), ("docker exec -i app bash -c 'bash <<EOF", "EOF\n'"),
+                       ("docker exec -i app bash -c 'bash <<EOF", "EOF'"), ("kubectl exec -i pod -- sh -c 'sh <<EOF", "EOF'"),
+                       ("sudo -i bash -c 'su - app <<EOF", "EOF\n'"), ("sshpass -p x ssh db-host 'bash <<EOF", "EOF'"),
+                       ("su - postgres -c 'bash <<EOF", "EOF'")):
+        assert kind(f"{start}\n{FED_BODY}{end}", cwd=cwd) == "delete.files", (start, end)
+        assert kind(f"{start}\n{FED_SAFE}{end}", cwd=cwd) is None, (start, end)
+    # text that is only written inside those quotes stays what it was: file content, a query
+    for start, end in (("sudo sh -c 'cat > /srv/app/cleanup.sh <<\"EOF\"", "EOF\n'"),
+                       ("sudo sh -c 'cat > /srv/app/cleanup.sh <<\"EOF\"", "EOF'"),
+                       ("docker exec -i app sh -c 'cat > /srv/app/cleanup.sh <<EOF", "EOF'"),
+                       ("bash -c 'psql app <<SQL", "SQL'")):
+        assert kind(f"{start}\n{FED_BODY}{end}", cwd=cwd) is None, (start, end)
+    # (on another machine such text was read as commands already where the quote closed on its own line, whoever was
+    # handed it; it is not read more kindly now, and reads the same where the quote closes after the delimiter)
+    for end in ("EOF\n'", "EOF'"):
+        assert kind(f"ssh db-host 'cat > /srv/app/cleanup.sh <<\"EOF\"\n{FED_BODY}{end}", cwd=cwd) == "delete.files"
+    # A command that could not be split before this (its here-document took the closing quote with it) was matched
+    # whole, with every word as a command. It is matched so still, beside its new reading. Found on a real command
+    # of the 13,740 the change was run over: it unpacked rule files into the data folder of another machine and was
+    # asked about through that whole match alone (`ls $D/rules`, a line that only reads, is where the folder is named).
+    unpack = ("cd /srv/copy && tar czf - rules agents | ssh db-host '\nset -e; D=~/sutradhar-data; tar xzf - -C $D; "
+              "ls $D/rules | tr \"\\n\" \" \"; echo\ncd /srv/app && python3 - <<\"EOF\"\nprint(1)\nEOF'\nmkdir -p /srv/copy/done")
+    assert kind(unpack, cwd=cwd) == "protect.rules"
+    # the quote that is open where a text ends, read as the command is split
+    assert [gate._open_quote(t) for t in ("a 'b", "a \"b", "a 'b' c", "a \\' b", "a \"b \\\" c", "it's \"x\"", "")] == \
+        ["'", '"', "", "", '"', "'", ""]
+    # a delimiter with a quote after it ends a here-document only inside that quote: outside one it is a line of text
+    assert gate._heredocs("cat > x <<EOF\nEOF'\nb\nEOF\nls")[1] == [("cat > x <<EOF", "EOF'\nb")]
+    assert gate._heredocs("sh -c 'cat <<EOF\na\nEOF' && ls")[0] == "sh -c 'cat <<EOF\n' && ls"
+
+
 def test_a_range_with_a_step_in_a_crowded_folder(tmp_path):
     """1.0.3. Two reviews in a row named the same miss: the step of a brace range was dropped, the first 64 numbers
     were written out, and in a folder that already held hundreds of files of the pattern the 200 files read ran out

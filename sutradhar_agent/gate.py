@@ -344,7 +344,8 @@ WRAPPERS = {"sudo": {"-u", "-g", "-h", "-p"}, "doas": {"-u"}, "env": {"-u", "-C"
             "timeout": {"-s", "-k"}, "xargs": {"-I", "-n", "-P", "-d", "-L", "-s", "-a", "-E", "--arg-file", "--delimiter",
                                                "--max-args", "--max-procs", "--max-chars",
                                                "--process-slot-var"}}
-SHELLS = {"bash": "-c", "sh": "-c", "zsh": "-c", "dash": "-c", "pwsh": "-command", "powershell": "-command", "cmd": "/c"}
+SHELLS = {"bash": "-c", "sh": "-c", "zsh": "-c", "dash": "-c", "ksh": "-c", "ksh93": "-c", "mksh": "-c", "ash": "-c",
+          "fish": "-c", "csh": "-c", "tcsh": "-c", "pwsh": "-command", "powershell": "-command", "cmd": "/c"}
 READONLY = {"cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ag", "ls", "dir", "wc", "sort",
             "uniq", "cut", "echo", "printf", "stat", "file", "which", "type", "pwd", "date", "diff", "cmp", "jq",
             "tree", "get-content", "select-string", "get-childitem", "sut"}
@@ -514,18 +515,51 @@ HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 INSIDE = "\x00"          # marks a piece that runs inside a container (`docker exec`), not on the machine
 
 
-def _heredocs(cmd: str) -> tuple[str, list[tuple[str, str]]]:
-    """(the command with here-document bodies taken out, [(the line that starts one, its body)])."""
+def _open_quote(text: str) -> str:
+    """The quote that is still open where this text ends (' or "), or "". Read as `_split` reads quotes."""
+    quote, i = "", 0
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c in "'\"":
+            quote = c
+        elif c == "\\":
+            i += 1
+        i += 1
+    return quote
+
+
+def _heredocs(cmd: str, quoted: bool = True) -> tuple[str, list[tuple[str, str]]]:
+    """(the command with here-document bodies taken out, [(the line that starts one, its body)]). `quoted`: a
+    here-document inside quotes ends where the quote closes after its delimiter (False: as it was read before)."""
     lines, out, docs, i = cmd.split("\n"), [], [], 0
     while i < len(lines):
         ln = lines[i]
         out.append(ln)
         i += 1
         for _, delim in (HEREDOC.findall(ln) if "<<" in ln and "<<<" not in ln else []):
-            body = []
+            # A here-document that stands inside the quotes of a command for a shell (`ssh host 'bash -s <<"EOF"`)
+            # ends at its delimiter there too, and the quote may close right after it: `EOF'`. Until 18 Dec 2026 only
+            # a delimiter alone on its line ended one; with `EOF'` the text ran on to the end of the command, the quote
+            # it had swallowed left the command unreadable, and its text was matched whole. What stands after the
+            # delimiter on that line is the command's again.
+            # (a delimiter with a quote after it ends one only where that quote is open; outside it is a line of text)
+            body, shut = [], None
             while i < len(lines) and lines[i].strip() != delim:
+                after = lines[i].strip()[len(delim):] if lines[i].strip().startswith(delim) else ""
+                if quoted and after[:1] in ("'", '"'):
+                    shut = _open_quote("\n".join(out)) if shut is None else shut
+                    if after[0] == shut:
+                        break
                 body.append(lines[i]); i += 1
-            i += 1
+            if i < len(lines) and lines[i].strip() != delim:
+                lines[i] = lines[i].strip()[len(delim):]
+            else:
+                i += 1
             docs.append((ln, "\n".join(body)))
     return "\n".join(out), docs
 
@@ -560,37 +594,150 @@ REDIRECTED_WORD = re.compile(r"\d*(?:<<<|<<-?|<>|<&|>>|>&|>\||&>>?|<|>)(.*)", re
 HERE_STRING = re.compile(r"<<<\s*(\"(?:\\.|[^\"\\])*\"|\$?'[^']*'|[^\s;&|<>()]+)")
 
 
-def _takes_commands(prog: str, args: list[str]) -> bool:
-    """Whether what this program reads on its standard input is run as commands: a shell that was given no command of
-    its own, and `ssh` whose command on the other machine is none at all (a login shell reads the input) or has such
-    a shell anywhere in it, behind whatever stands before it (`sudo bash -s`, `cd /srv && bash -s`, `sudo -i`,
-    `su - postgres`). Until 18 Dec 2026 this was asked in one place only, of the last program of a pipeline, and for ssh
-    only where the first word there was a shell; a here-document was not asked it at all."""
-    if prog in SHELLS:
-        return not _shell_inside([prog, *args])
-    if prog != "ssh":
+# A program that starts a shell when it is given no command of its own: for another root, in another name space, on
+# another machine, in a box. (the verb it does so under, if it needs one; how many of its words name where, before a
+# command would begin; its options that take a value)
+ENTERS = {
+    "chroot": ("", 1, {"--userspec", "--groups"}),
+    "nsenter": ("", 0, {"-t", "--target", "-S", "--setuid", "-G", "--setgid"}),
+    "unshare": ("", 0, {"-S", "--setuid", "-G", "--setgid", "-R", "--root", "-w", "--wd", "--map-user", "--map-group",
+                        "--map-users", "--map-groups", "--propagation", "--setgroups"}),
+    "mosh": ("", 1, {"-p", "--port"}),
+    "wsl": ("", 0, {"-d", "--distribution", "-u", "--user", "--cd", "--shell-type"}),
+    "lxc": ("shell", 1, set()), "incus": ("shell", 1, set()),
+    "lxc-attach": ("", 1, {"-n", "--name", "-a", "--arch", "-e", "--elevated-privileges", "-s", "--namespaces",
+                           "-v", "--set-var", "-u", "--uid", "-g", "--gid", "-P", "--lxcpath", "-f", "--rcfile"}),
+    "machinectl": ("shell", 1, {"-M", "--machine", "-H", "--host", "--uid", "-E", "--setenv"}),
+    "adb": ("shell", 0, set()),
+}
+# ... and the programs that give a shell to another user: with a command (`-c`) they run it, with none they read
+USERS = ("su", "runuser", "sg", "newgrp", "login")
+# A word among another program's words that may be the program it starts (`docker exec -i box bash`, `kubectl exec -i
+# pod -- su - app`, `sshpass -p x ssh host`, `flock /run/x.lock sh`). Not `login`: it is a verb of many programs
+# (`docker login --password-stdin`), and what they are fed is a password.
+STARTED = {"ssh", "sudo", "doas", "su", "runuser"}
+# Programs whose words are never a program they start: they read, or write and copy files.
+ONLY_TEXT = READONLY | {"tee", "scp", "rsync", "sftp"}
+
+
+SUDO_TAKES = {"--user", "--group", "--host", "--prompt", "--chdir", "--chroot", "--role", "--type", "--other-user",
+              "--close-from", "--command-timeout"}
+
+
+def _sudo_alone(written: str) -> bool:
+    """`sudo -i`, `sudo -s`, `sudo -iu postgres`, `doas -s`: sudo with options and no command, which starts a shell
+    for the other user. Its options are read as sudo reads them: in a cluster the last letter may take a value."""
+    try:
+        tok = shlex.split(written)
+    except ValueError:
         return False
-    # The words handed to ssh still hold this shell's own redirections (`< x.sh`, `<<< 'text'`, `2>/dev/null`, the
-    # `<<EOF` that opens a here-document): each is taken out with the word it names. What is left after the options
-    # and the host is the command for the other machine, read with regard to its own quotes.
+    while tok and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tok[0]):
+        tok = tok[1:]
+    if not tok or re.split(r"[\\/]", tok[0])[-1] not in ("sudo", "doas"):
+        return False
+    k = 1
+    while k < len(tok):
+        own = REDIRECTED_WORD.fullmatch(tok[k])
+        if own:
+            k += 1 if own.group(1) else 2
+        elif tok[k] == "--" or not tok[k].startswith("-") or tok[k] == "-":
+            return tok[k] == "--" and k + 1 >= len(tok)
+        else:
+            k += 2 if tok[k] in SUDO_TAKES or (not tok[k].startswith("--") and tok[k][-1] in "ughpCDRTUrt") else 1
+    return True
+
+
+def _line_takes(line: str, depth: int) -> bool:
+    """Whether any command of this command line runs what it reads on its standard input (`cd /srv && bash -s`)."""
+    try:
+        return any(_takes_commands(*_simple(one), one, depth + 1) for pipe in _split(line) for one in pipe)
+    except ValueError:
+        return True                                             # what cannot be read is not read more kindly
+
+
+def _takes_commands(prog: str, args: list[str], written: str = "", depth: int = 0) -> bool:
+    """Whether what this program reads on its standard input is run as commands. `written`: the one command as it
+    stands, for the case that nothing is left of it but `sudo` and its options. A shell that was given no command of
+    its own, or a command that has such a program in it (`sh -c 'cd /srv && bash -s'`); `ssh` whose command on the
+    other machine is none at all (a login shell reads the input) or has such a program anywhere in it, behind whatever
+    stands before it (`sudo bash -s`, `cd /srv && bash -s`, `sudo -i`, `su - postgres`, `docker exec -i box bash`);
+    and every other way into a shell: for another user (`sudo -i`, `su - postgres`), in another root or name space
+    (`chroot /mnt`, `nsenter -t 1 -m`), in a box (`docker exec -i box bash`, `kubectl exec -i pod -- sh`, `lxc exec
+    box -- bash`), on another machine behind a helper (`sshpass -p x ssh host`, `mosh host`), at a later time (`at`).
+    Until 18 Dec 2026 this was asked in one place only, of the last program of a pipeline, and for ssh only where the
+    first word there was a shell; a here-document was not asked it at all. Then it was asked of a shell and of ssh
+    alone, and text typed for any other way in was matched as one block: a delete after its first line ran unasked."""
+    if depth > 6 or (written and _sudo_alone(written)):
+        return True
+    if prog and REDIRECTED_WORD.fullmatch(prog):                # nothing is left of the command but a redirection
+        prog = ""
+    if prog in SHELLS:
+        inner = _shell_inside([prog, *args])
+        # given its command, a shell reads none from its input, but a program of that command may. (What PowerShell
+        # or cmd is handed is not read: their quotes mean other things.)
+        return _line_takes(inner, depth) if inner and SHELLS[prog] == "-c" else not inner
+    if not prog:                                                # sudo with nothing after it that `_simple` keeps
+        return bool(re.match(r"\s*(?:sudo|doas)\b", written))
+    if prog in ONLY_TEXT:
+        return False
+    # The words handed to the program still hold this shell's own redirections (`< x.sh`, `<<< 'text'`, `2>/dev/null`,
+    # the `<<EOF` that opens a here-document): each is taken out with the word it names.
     kept, k = [], 0
     while k < len(args):
         own = REDIRECTED_WORD.fullmatch(args[k])
         k += 1 if not own or own.group(1) else 2
         kept += [] if own else [args[k - 1]]
-    there = _after_target(kept, SSH_TAKES)
-    if not there.strip():
-        return True
-    try:
-        for pipe in _split(there):
-            for one in pipe:
-                name, rest = _simple(one)
-                if name in SHELLS and not _shell_inside([name, *rest]):
-                    return True
-                if name in ("su", "login") or (not name and re.match(r"\s*(?:sudo|doas)\b", one)):
-                    return True                                 # sudo -i, sudo -s, su - user: a shell by another name
-    except ValueError:
-        return True                                             # what cannot be read is not read more kindly
+    if prog == "ssh":
+        # What is left after the options and the host is the command for the other machine, read with regard to its
+        # own quotes.
+        there = _after_target(kept, SSH_TAKES)
+        if not there.strip():
+            return True
+        try:
+            for pipe in _split(there):
+                for one in pipe:
+                    name, rest = _simple(one)
+                    if name in ("su", "login") or _takes_commands(name, rest, one, depth + 1):
+                        return True                             # (su there, with a command or without, as before)
+        except ValueError:
+            return True                                         # what cannot be read is not read more kindly
+        return False
+    if prog in ("sudo", "doas"):                                # as a word of another program: `lxc exec box -- sudo -i`
+        again = " ".join(shlex.quote(a) for a in [prog, *kept])
+        return _takes_commands(*_simple(again), again, depth + 1)
+    if prog in USERS:
+        for k, a in enumerate(kept):                            # su - postgres -c 'psql app': that command is run
+            if a.startswith("--command=") or a.startswith("--session-command="):
+                return _line_takes(a.split("=", 1)[1], depth)
+            if re.fullmatch(r"-[A-Za-z]*c|--command|--session-command", a) and k + 1 < len(kept):
+                return _line_takes(kept[k + 1], depth)
+        if prog == "runuser" and any(a in ("-u", "--user") or a.startswith("--user=") for a in kept):
+            pass                                                # runuser -u postgres -- psql app: the command follows
+        elif prog == "sg" and len([a for a in kept if not a.startswith("-")]) > 1:
+            return _line_takes(" ".join([a for a in kept if not a.startswith("-")][1:]), depth)
+        else:
+            return True
+    if prog in ("at", "batch"):
+        return True                                             # what they read is run by a shell, later
+    # the program this one starts, if a word of it is a shell or another way in
+    for k, a in enumerate(kept):
+        name = re.split(r"[\\/]", a)[-1].lower().removesuffix(".exe")
+        if (name in SHELLS or name in STARTED) and _takes_commands(name, kept[k + 1:], "", depth + 1):
+            return True
+    if prog in ENTERS:                                          # given no command, it starts a shell
+        verb, places, takes = ENTERS[prog]
+        if verb and verb not in kept:
+            return False
+        rest = kept[kept.index(verb) + 1:] if verb else kept
+        if "--" in rest:
+            return not rest[rest.index("--") + 1:]
+        words, k = 0, 0
+        while k < len(rest):
+            if rest[k].startswith("-") and len(rest[k]) > 1:
+                k += 2 if rest[k] in takes else 1
+            else:
+                words, k = words + 1, k + 1
+        return words <= places
     return False
 
 
@@ -1521,10 +1668,10 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
     """Every piece of the command that must be judged. `posix`: the command is for a POSIX shell (sh, bash), whose
     quoting is known; for any other shell nothing is read from its quotes."""
     mark = INSIDE if inside else ""
+    written = cmd
     cmd, docs = _heredocs(cmd)
-    try:
-        pipelines = _split(cmd)
-    except ValueError:
+
+    def unsplit(cmd: str, docs: list) -> list[str]:
         # It cannot be split: match it whole, and once more with every word standing as a
         # command of its own, so that nothing is read more kindly than before.
         # (a backtick too starts a command: 0.9.96, for a command whose $'...' leaves a quote open to this reading)
@@ -1532,7 +1679,23 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
         inner = [x for sub in _substitutions(cmd, posix, quotes=False)
                  for x in (_texts(HEREDOC.sub(" ", sub), depth + 1, inside, posix) if depth < 4 else [mark + sub])]
         return [mark + cmd, mark + re.sub(r"[\s`]+", " ; ", cmd)] + [mark + body for _, body in docs] + inner
+
+    try:
+        pipelines = _split(cmd)
+    except ValueError:
+        return unsplit(cmd, docs)
     out = []
+    # A here-document inside quotes now ends where the quote closes after its delimiter. Until then such a command
+    # could not be split and was matched whole, with every word as a command. It is matched so still, beside its new
+    # reading: run over real commands, one that unpacked the owner's rule files on another machine was asked about
+    # only through that whole match, and would not have been asked about with the new reading alone.
+    if "<<" in written:
+        as_before = _heredocs(written, False)
+        if as_before[0] != cmd:
+            try:
+                _split(as_before[0])
+            except ValueError:
+                out += unsplit(*as_before)
     if not posix and depth < 4:
         for m in ENV_SET.finditer(cmd):
             if not HARMLESS_VAR.fullmatch(m.group(1)):
@@ -1606,7 +1769,7 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
         # Text piped into a shell is commands: `echo "rm -rf x" | bash`, `printf ... | ssh host sh`. Any program of
         # the pipeline may be the one that is fed, not only its last (`cat x.sh | ssh host bash | tee run.log`).
         # (`ssh host bash -c "x"` as the last of them still counts, as it did before the question was asked this way.)
-        fed = [k for k, (prog, args) in enumerate(parts) if _takes_commands(prog, args)
+        fed = [k for k, (prog, args) in enumerate(parts) if _takes_commands(prog, args, pipe[k])
                or (k == len(parts) - 1 and prog == "ssh" and inners[k].split()[:1] and inners[k].split()[0] in SHELLS)]
         if fed and fed[-1] > 0 and depth < 4:
             to = parts[fed[-1]][0]
@@ -1675,9 +1838,20 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
         # the line, also inside the quotes of a command for another machine (`ssh host 'cd /srv && bash -s' <<EOF`,
         # `ssh host 'bash -s > run.log 2>&1' <<EOF`), and then names nobody. It still decides all it decided before.
         try:
-            who, given = _simple(_split(before)[-1][-1])
+            last = _split(before)[-1][-1]
+            who, given = _simple(last)
         except (ValueError, IndexError):
-            who, given = "?", []
+            who, given, last = "?", [], ""
+        # Where a quote is open before the `<<`, the here-document stands inside the quotes of a command for a shell
+        # (`sudo bash -c 'bash -s <<EOF`, `docker exec -i box sh -c 'sh <<EOF`): the line is read once more with the
+        # quote closed, and the text is commands if a program of that quoted command runs what it reads.
+        quoted = False
+        if who == "?" and posix and _open_quote(before):
+            try:
+                shut = _split(before + _open_quote(before))[-1][-1]
+                quoted = _takes_commands(*_simple(shut), shut)
+            except (ValueError, IndexError):
+                quoted = False
         opened = HEREDOC.search("<<" + after)
         if posix and depth < 4 and not (opened and opened.group(1)):
             # The delimiter is not quoted, so the shell fills the text in before anything is handed it: what stands in
@@ -1695,7 +1869,7 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
         passed_on = False
         if prog in ("cat", "tee") and posix and depth < 4:
             try:
-                passed_on = any(_takes_commands(*_simple(one)) for pipe in _split("true " + onward) for one in pipe[1:])
+                passed_on = any(_takes_commands(*_simple(one), one) for pipe in _split("true " + onward) for one in pipe[1:])
             except (ValueError, IndexError, TypeError):
                 passed_on = "|" in onward               # what cannot be read is not read more kindly
         if passed_on:
@@ -1742,12 +1916,14 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
         # delete ran unasked (found on 18 Dec 2026 by asking the installed check). The whole text stays as
         # well, so nothing that was asked about before is read more kindly. A first line that cannot be read and has
         # the word ssh in it is taken for one that feeds ssh.
-        if posix and depth < 4 and (_takes_commands(who, given) if who == "ssh"
-                                    else who == "?" and re.search(r"(?<![\w./-])ssh(?![\w.-])", before)):
+        # And so for every other way into a shell (`docker exec -i box bash <<EOF`, `sudo -i <<EOF`, `su - postgres
+        # <<EOF`, `sshpass -p x ssh host <<EOF`): until then such text was matched whole and nothing more.
+        if posix and depth < 4 and (_takes_commands(who, given, last) if who != "?"
+                                    else quoted or re.search(r"(?<![\w./-])ssh(?![\w.-])", before)):
             # (its paths are weighed where it is known to be commands, and where the line could not be read unless
             # the first cut names a plain program that is handed it: `ssh host 'cd x && python3 - <<"EOF"` is a
             # script for Python there, and a clearing of temporary files after it is still one)
-            if who == "ssh" or prog in ("?", "", "su", "login"):
+            if who != "?" or quoted or prog in ("?", "", "su", "login"):
                 _runs(body)
             out += _texts(body, depth + 1, inside, True)
     return out
