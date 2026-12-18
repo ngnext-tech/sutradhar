@@ -564,7 +564,7 @@ def _takes_commands(prog: str, args: list[str]) -> bool:
     """Whether what this program reads on its standard input is run as commands: a shell that was given no command of
     its own, and `ssh` whose command on the other machine is none at all (a login shell reads the input) or has such
     a shell anywhere in it, behind whatever stands before it (`sudo bash -s`, `cd /srv && bash -s`, `sudo -i`,
-    `su - postgres`). Until T-0240 this was asked in one place only, of the last program of a pipeline, and for ssh
+    `su - postgres`). Until 18 Dec 2026 this was asked in one place only, of the last program of a pipeline, and for ssh
     only where the first word there was a shell; a here-document was not asked it at all."""
     if prog in SHELLS:
         return not _shell_inside([prog, *args])
@@ -841,6 +841,7 @@ _READ = contextvars.ContextVar("gate_read", default=None)       # (the word as w
 _RAN = contextvars.ContextVar("gate_ran", default=None)         # each script file a shell in the command is given
 _INNER = contextvars.ContextVar("gate_inner", default=None)     # words from inside a quoted string of several words
 _OPEN = contextvars.ContextVar("gate_open", default=True)       # False: no script file is opened (the command alone is read)
+_FED = contextvars.ContextVar("gate_fed", default=None)         # here-document text that is read as commands
 
 
 def _sent_files(cmd: str) -> list[str]:
@@ -1492,6 +1493,13 @@ def _by_path(prog: str, written: str) -> str:
         return ""
 
 
+def _runs(text: str) -> None:
+    """This here-document text is read as commands: the paths in it count when a delete is weighed (`classify`)."""
+    fed = _FED.get()
+    if fed is not None:
+        fed.append(text)
+
+
 def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -> list[str]:
     """Every piece of the command that must be judged. `posix`: the command is for a POSIX shell (sh, bash), whose
     quoting is known; for any other shell nothing is read from its quotes."""
@@ -1655,6 +1663,7 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
             # $( ) and between backticks there runs, whatever the text is for, and a quote in it quotes nothing
             # (0.9.96: `cat <<EOF` with a command in its text was passed as data, and the command ran unasked).
             for sub in _substitutions(body, posix, quotes=False):
+                _runs(sub)
                 out += _texts(HEREDOC.sub(" ", sub), depth + 1, inside, posix)
         if prog in ("cat", "tee") and "|" not in after:
             continue
@@ -1685,17 +1694,25 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
                 continue
             # ... unless a file in the folder of the run would be run in place of a module it imports: then the script
             # is matched whole as well, as before, beside that file's own text (above).
-        if prog in SHELLS and depth < 4:
+        # (the shell on this machine is found both ways: the first cut ends at the & of `bash -s 2>&1 <<EOF` and of
+        # `bash -s &> run.log <<EOF`, named nobody, and a delete after the first line of that text ran unasked)
+        if (prog in SHELLS or (who in SHELLS and _takes_commands(who, given))) and depth < 4:
+            _runs(body)
             out += _texts(body, depth + 1, inside, posix)
             continue
         out.append(mark + body)
         # Fed to a shell on another machine (`ssh host 'bash -s' <<'EOF'`, `ssh host <<EOF`), its lines are commands
         # there. Matched whole, as above and as before, only a command on the first line was seen: after `set -e` a
-        # delete ran unasked (T-0240, found on 18 Dec 2026 by asking the installed check). The whole text stays as
+        # delete ran unasked (found on 18 Dec 2026 by asking the installed check). The whole text stays as
         # well, so nothing that was asked about before is read more kindly. A first line that cannot be read and has
         # the word ssh in it is taken for one that feeds ssh.
         if posix and depth < 4 and (_takes_commands(who, given) if who == "ssh"
                                     else who == "?" and re.search(r"(?<![\w./-])ssh(?![\w.-])", before)):
+            # (its paths are weighed where it is known to be commands, and where the line could not be read unless
+            # the first cut names a plain program that is handed it: `ssh host 'cd x && python3 - <<"EOF"` is a
+            # script for Python there, and a clearing of temporary files after it is still one)
+            if who == "ssh" or prog in ("?", "", "su", "login"):
+                _runs(body)
             out += _texts(body, depth + 1, inside, True)
     return out
 
@@ -1746,6 +1763,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
         _GUESSED.set(set())
         _VALUES.set(set())
         _SENT.set(_sent_files(cmd))
+        _FED.set([])
         said = " ".join(cmd.split())[:200]
 
         def judged(texts: list[str], read: list, known: list[str]):
@@ -1780,7 +1798,12 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
                     # place: a script kept in a temporary folder can delete anything
                     shown = "\n".join(line for _, line in lines) if read else _heredocs(cmd)[0]
                     paths = [x or y or z for x, y, z in PATHISH.findall(shown)]
-                    if paths and all(TEMP.search(" " + p) for p in paths):
+                    # Here-document text that is read as commands has paths of its own, and they are weighed with
+                    # the command's: with the command's own lines alone, a log kept in /tmp or a key read from there
+                    # made a delete of anything, written in the text fed to a shell, a delete of temporary files.
+                    # They can only make it the heavier kind; what was a delete of files without them stays one.
+                    fed = [] if read else [x or y or z for x, y, z in PATHISH.findall("\n".join(_FED.get() or ()))]
+                    if paths and all(TEMP.search(" " + p) for p in paths + fed):
                         typ = "delete.temp"
                 if not read:
                     return typ, said, {"tool": tool, "command": cmd}

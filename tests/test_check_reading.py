@@ -545,6 +545,7 @@ def test_a_shell_given_its_command_among_other_options_is_read():
         assert kind(cmd) is None, cmd
 
 
+GONE = "rm -rf"
 FED_BODY = "set -e\ncd /var/lib/example\nrm -rf /var/lib/example/old\n"
 FED_SAFE = "set -e\ndf -h\nls -la /var/lib/example\n"
 # what reads its standard input as commands: a shell here, and ssh whose command on the other machine is none at all
@@ -555,7 +556,12 @@ FED_TO = ("ssh db-host 'bash -s'", "ssh db-host", "ssh db-host bash", "ssh -T db
           "ssh db-host 'env LC_ALL=C bash -s'", "ssh db-host 'cd /srv && bash -s'", "ssh db-host 'nohup bash -s'",
           "ssh db-host /bin/bash", "ssh db-host 'su - postgres'", "ssh db-host 'bash -s > /tmp/out.log 2>&1'",
           "ssh -o BatchMode=yes -p 2222 root@10.0.0.5 'bash -s'", "sudo ssh db-host 'bash -s'",
-          "timeout 60 ssh db-host bash", "bash", "bash -s", "sh", "sudo bash", "sudo -u postgres bash -s", "/bin/bash")
+          "timeout 60 ssh db-host bash", "bash", "bash -s", "sh", "sudo bash", "sudo -u postgres bash -s", "/bin/bash",
+          # with a redirection of its own, or a path in a temporary folder, on the line: neither changes who reads the
+          # text, nor what the text deletes
+          "bash -s 2>&1", "bash -s > /tmp/out.log 2>&1", "bash -s &> /tmp/out.log", "bash > /tmp/out.log",
+          "sudo bash -s 2>&1", "ssh -i /tmp/key db-host bash", "ssh db-host 'bash -s' 2>&1",
+          "ssh db-host 'bash -s' > /tmp/out.log 2>&1")
 
 
 def fed(to, text, name):
@@ -599,6 +605,28 @@ def test_text_fed_to_a_shell_on_another_machine_is_commands_however_it_is_fed(tm
     assert kind("ssh db-host 'sudo bash -s' <<'EOF'\nset -e\nsystemctl restart example\nEOF") == "production.service"
     # a shell given its command with -c does not read commands from its input: the text is that command's data
     assert kind("ssh db-host \"bash -c 'cat > /srv/app/cleanup.sh'\" <<'EOF'\n" + FED_BODY + "EOF", cwd=cwd) is None
+    # The shell on this machine is found with regard to quotes too. Its first reading cut the line at every & and
+    # named nobody for `bash -s 2>&1 <<EOF` and `bash -s &> run.log <<EOF`: the text was matched whole, and a delete
+    # after its first line ran unasked (found on 18 Dec 2026 while the forms above were tried on the installed check).
+    assert kind("bash -s 2>&1 <<'EOF'\n" + FED_BODY + "EOF", cwd=cwd) == "delete.files"
+    assert kind("bash -c 'cat > /srv/app/cleanup.sh' 2>&1 <<'EOF'\n" + FED_BODY + "EOF", cwd=cwd) is None
+    # What the text deletes decides between files and temporary files, not a path on the command's own line: a log
+    # kept in /tmp or a key read from there made a delete of anything, written in the text, one of temporary files.
+    for to in ("ssh db-host 'bash -s > /tmp/out.log 2>&1'", "ssh -i /tmp/key db-host bash", "bash > /tmp/out.log"):
+        assert kind(f"{to} <<'EOF'\nset -e\n{GONE} /tmp/build-cache\nEOF", cwd=cwd) == "delete.temp", to
+    # ... and so for what a command substitution in an unquoted here-document deletes, whatever the text is for
+    assert kind(f"cat > /tmp/f <<EOF\n$({GONE} /srv/data)\nEOF", cwd=cwd) == "delete.files"
+    assert kind(f"cat > /tmp/f <<EOF\n$({GONE} /tmp/old)\nEOF", cwd=cwd) == "delete.temp"
+    # A here-document inside the quotes of the command for the other machine leaves a first line that cannot be read.
+    # Its text is weighed unless a plain program is handed it there: a script for Python, with the clearing of a
+    # temporary folder after it, is a clearing of temporary files as before (five such commands among 1,500 real ones
+    # were made the heavier kind by weighing every such text); text handed to `sudo -i` there is commands.
+    assert kind("ssh db-host 'cd /srv/app && python3 - <<\"EOF\"\nprint(open(\"/srv/app/VERSION\").read())\nEOF\n"
+                f"{GONE} /tmp/trial'", cwd=cwd) == "delete.temp"
+    assert kind(f"ssh db-host 'cd /tmp/trial && sudo -i <<\"EOF\"\nset -e\n{GONE} /var/lib/example/old\nEOF\n'",
+                cwd=cwd) == "delete.files"
+    # text that is only written is not weighed: the paths in a note do not make the delete beside it a heavier one
+    assert kind(f"{GONE} /tmp/x; cat > /tmp/note <<'EOF'\nsee /srv/data\nEOF", cwd=cwd) == "delete.temp"
 
 
 def test_a_range_with_a_step_in_a_crowded_folder(tmp_path):
