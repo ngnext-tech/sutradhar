@@ -66,7 +66,7 @@ SHELL = [
                      # ... or by the package manager or the maker's install script that puts it there
                      r"|\b(npm|pnpm|yarn|bun)\b[^;|&\n]*?\s(install|i|add|update|upgrade|up|uninstall|remove|rm)\b[^;|&\n]*?(@openai/codex|@anthropic-ai/claude-code|@xai-official/grok)\b"
                      # ... or by bringing every global package up to date, which names none and takes them along
-                     r"|\b(npm|pnpm|bun)\b(?=[^;|&\n]*\s(-g|--global)(\s|$))(\s+-\S+)*\s+(update|upgrade|up)\b(\s+(-\S+|\d*>>?\s*\S+|\d*>&\d+|&>>?\s*\S+))*\s*($|(?=[;|&\n)]))"
+                     r"|\b(npm|pnpm|bun)\b(?=[^;|&\n]*\s(-g|--global)(?![\w-]))(\s+-\S+)*\s+(update|upgrade|up)\b(\s+(-\S+|\d*>>?\s*\S+|\d*>&\d+|&>>?\s*\S+))*\s*($|(?=[;|&\n)]))"
                      r"|\byarn\s+global\s+(upgrade|update)\b(\s+(-\S+|\d*>>?\s*\S+|\d*>&\d+|&>>?\s*\S+))*\s*($|(?=[;|&\n)]))"
                      r"|https://(\S+\.)?(claude\.ai|claude\.com|anthropic\.com|openai\.com|chatgpt\.com|x\.ai)/\S*install\S*\.(sh|ps1|cmd)\b"),
     ("pay", r"api\.stripe\.com|api\.razorpay\.com|api\.paypal\.com|\bstripe\s+(charges|payment_intents|payouts|transfers)\b"
@@ -1493,6 +1493,23 @@ def _by_path(prog: str, written: str) -> str:
         return ""
 
 
+def _printed(args: list[str]) -> str:
+    """What `printf FORMAT ARG...` prints, near enough to read it as commands: the format's line ends are line ends,
+    each %s (or %b, %q, %d) takes the next argument, and the format is used again while arguments are left."""
+    form = re.sub(r"\\[nr]", "\n", args[0]).replace("\\t", " ")
+    rest, holes = list(args[1:]), len(re.findall(r"%[-0-9.]*[sbqd]", args[0]))
+    if not holes:
+        return form
+    lines = []
+    for _ in range(40):
+        fill = iter(rest[:holes] + [""] * holes)
+        lines.append(re.sub(r"%[-0-9.]*[sbqd]", lambda m: next(fill), form))
+        rest = rest[holes:]
+        if not rest:
+            break
+    return "".join(lines)
+
+
 def _runs(text: str) -> None:
     """This here-document text is read as commands: the paths in it count when a delete is weighed (`classify`)."""
     fed = _FED.get()
@@ -1596,8 +1613,9 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
             for prog, args in parts[:fed[-1]]:
                 if prog in ("echo", "printf", "cat"):
                     out += _texts(" ".join(args), depth + 1, boxed, posix and to not in ("pwsh", "powershell", "cmd"))
-                if prog == "printf":            # printf '%s\n' 'set -e' 'rm -rf x': each argument can be a line of its own
-                    for a in args[1:]:
+                if prog == "printf" and args:   # what printf prints: its format filled in, line by line
+                    out += _texts(_printed(args), depth + 1, boxed, posix and to not in ("pwsh", "powershell", "cmd"))
+                    for a in args[1:]:          # (and each argument by itself, as a line of its own)
                         out += _texts(a, depth + 1, boxed, posix and to not in ("pwsh", "powershell", "cmd"))
                 if prog == "cat":                               # cat x.sh | bash: the file's lines are the commands
                     for a in args:
@@ -1864,10 +1882,15 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             return bool(table) and any(protected(form) for word in re.findall(r"\S*\$\S*", t)
                                        if any((m.group(1) or m.group(2)) in table for m in VAR.finditer(word))
                                        for form in _filled(word))
-        if not first and (any(names_protected(t) for t in plain) or relative_protected(plain, cmd, cwd, posix)):
-            first = ("protect.rules", said, {"tool": tool, "command": cmd})
-        if first and first[0] not in ("delete.temp", "delete.container"):
-            return told(first)
+        if any(names_protected(t) for t in plain) or relative_protected(plain, cmd, cwd, posix):
+            # (said beside whatever else the command does: a push set to run unasked, with a copy into his rules
+            # folder behind it, was named a push alone)
+            if "protect.rules" not in kinds:
+                kinds.append("protect.rules")
+            first = first or ("protect.rules", said, {"tool": tool, "command": cmd})
+        # What the command shows by itself names it, as before. The scripts it runs are opened all the same, for the
+        # kinds of act they add (`git clean -fd && bash maintenance.sh`, whose script restarts a service).
+        heavy = first if first and first[0] not in ("delete.temp", "delete.container") else None
         read = []
         _READ.set(read)
         ran: list[str] = []
@@ -1887,14 +1910,23 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             _RAN.set(None)
         if read:
             second = judged(texts, read, plain)
-            if second and (not first or second[0] not in ("delete.temp", "delete.container")):
+            in_script = any(names_protected(t) for t in texts if t not in plain)
+            if in_script and "protect.rules" not in kinds:
+                kinds.append("protect.rules")
+            if heavy:
+                pass                    # named by what the command itself shows; the scripts' kinds are said beside it
+            elif second and (not first or second[0] not in ("delete.temp", "delete.container")):
                 first = second          # a lighter kind in the command does not hide a heavier one in its script
-            elif not first and not second and any(names_protected(t) for t in texts if t not in plain):
+            elif not first and not second and in_script:
                 first = ("protect.rules", f"{said[:120]} [in {re.split(r'[/]', read[0][0].replace(chr(92), '/'))[-1]}]"[:200],
                          {"tool": tool, "command": cmd, "script": read[0][0]})
         # (after the scripts are judged, and before a lighter kind found in one of them is answered with: what was read
         # may be the mild script, and the one left unread the other)
         unread, unseen = _UNREAD.get(), list(_UNSEEN.get() or ())
+        if (unread or unseen) and "production.deploy" not in kinds:
+            kinds.append("production.deploy")
+        if heavy:
+            return told(heavy)
         if (unread or unseen) and (not first or first[0] in ("delete.temp", "delete.container")):
             # More files are copied than are read, and something runs where they go: it may be one of the unread. Or
             # something else the command names was not read to the end. Asked about as a change to what runs on a
@@ -2001,18 +2033,19 @@ def fingerprint(typ: str, detail: dict) -> str:
     return hashlib.sha256((typ + "\n" + json.dumps(detail, sort_keys=True, ensure_ascii=False)).encode()).hexdigest()
 
 
-def offline_verdict(typ: str) -> dict:
+def offline_verdict(typ: str, kinds: list | None = None) -> dict:
     """The server cannot be asked. A type the owner has set to never ask still runs;
-    everything else waits."""
+    everything else waits. A command that holds several kinds of act runs only if he set every one of them so."""
     from . import local, settings
     if os.environ.get("NG_NEXT_SUTRADHAR_REVIEW") == "1":       # a review never acts, whatever a rule says
         return {"allow": False, "reason": f"BLOCKED by Sutradhar: this is a '{typ}' action, and a review never acts. "
                                           "Say in your review that you could not check it."}
     f = local.working_copy() / "gate-rules.json"
     rules = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
-    treatment = rules.get(typ) or rules.get(typ.split(".")[0])
-    if treatment == "never ask":
+    every = [typ, *[k for k in (kinds if isinstance(kinds, list) else []) if isinstance(k, str) and k != typ]]
+    if all((rules.get(k) or rules.get(k.split(".")[0])) == "never ask" for k in every):
         return {"allow": True}
+    typ = next(k for k in every if (rules.get(k) or rules.get(k.split(".")[0])) != "never ask")
     return {"allow": False, "reason": (
         f"BLOCKED by Sutradhar: this is a '{typ}' action and {settings.server()} cannot be reached to check the "
         "owner's rule. High-risk actions wait until it is back. Do not try another way to do the same thing.")}
@@ -2057,7 +2090,7 @@ def check() -> int:
     try:
         v = Client().call("POST", "/api/gate/check", asked, timeout=15)
     except Offline:
-        v = offline_verdict(typ)
+        v = offline_verdict(typ, (asked.get("detail") or {}).get("kinds"))
     except (ApiError, KeyError, RuntimeError, FileNotFoundError) as e:
         v = {"allow": False, "reason": f"BLOCKED by Sutradhar: the check for a '{typ}' action could not be made ({e}). "
                                        "Do not try another way to do the same thing; report this."}

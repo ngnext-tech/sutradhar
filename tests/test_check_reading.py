@@ -958,7 +958,7 @@ def test_an_option_before_a_verb_that_only_reads_is_not_asked_about():
         assert kind(command) is None, command
 
 
-def test_every_kind_of_act_in_a_command_is_said_beside_the_one_it_is_named_by():
+def test_every_kind_of_act_in_a_command_is_said_beside_the_one_it_is_named_by(tmp_path):
     """Which kind decides is the owner's rules' to say, at the console: the check says all it found (1.2.3)."""
     hit = lambda command: gate.classify("Bash", {"command": command})
     for command, kinds in (("git reset --hard && rm -rf /srv/data", ["delete.git", "delete.files"]),
@@ -970,6 +970,10 @@ def test_every_kind_of_act_in_a_command_is_said_beside_the_one_it_is_named_by():
                             ["delete.temp", "production.service"])):
         typ, _, detail = hit(command)
         assert [typ, *detail["kinds"][1:]] == detail["kinds"] == kinds, command
+    # the owner's own files and what a script the command runs does are kinds of their own, beside the name
+    (tmp_path / "maintenance.sh").write_text("set -e\nsystemctl restart example\n")
+    typ, _, detail = gate.classify("Bash", {"command": "git clean -fd && bash maintenance.sh", "_cwd": str(tmp_path)})
+    assert typ == "delete.git" and detail["kinds"] == ["delete.git", "production.service"]
     for command in ("rm /tmp/a.log", "git push origin main", "systemctl restart example"):       # one kind: nothing is added to what was said before
         assert "kinds" not in hit(command)[2], command
     assert hit("git log --oneline") is None
@@ -981,11 +985,14 @@ def test_text_that_reaches_a_shell_by_way_of_another_program_is_commands_too():
                     "cat <<'EOF' | sudo bash\nset -e\nrm -rf /srv/app/old\nEOF",
                     "cat <<EOF | tee run.sh | ssh db-host 'bash -s'\nset -e\nrm -rf /srv/app/old\nEOF",
                     "printf '%s\\n' 'set -e' 'rm -rf /srv/app/old' | ssh db-host bash",                    # each argument is a line
-                    "printf '%s\\n' 'set -e' 'rm -rf /srv/app/old' | bash"):
+                    "printf '%s\\n' 'set -e' 'rm -rf /srv/app/old' | bash",
+                    "printf 'set -e\\nrm -f %s\\n' /srv/app/old | bash",                                # the format has the lines, the argument the path
+                    "printf 'cd %s\\nrm -rf %s\\n' /srv/app old | ssh db-host bash"):
         assert kind(command) == "delete.files", command
     for command in ("cat > notes.txt <<'EOF'\nset -e\nrm -rf /srv/app/old\nEOF",                         # written, not run
                     "cat <<'EOF' | tee notes.txt\nset -e\nrm -rf /srv/app/old\nEOF",
                     "cat <<'EOF' | grep -c rm\nset -e\nrm -rf /srv/app/old\nEOF",
                     "printf '%s\\n' 'set -e' 'rm -rf /srv/app/old' > run.sh",
-                    "printf '%s\\n' 'set -e' 'ls /srv/app' | ssh db-host bash"):
+                    "printf '%s\\n' 'set -e' 'ls /srv/app' | ssh db-host bash",
+                    "printf 'set -e\\nls %s\\n' /srv/app | bash", "printf 'rm -f %s\\n' /srv/app/old > cleanup.sh"):
         assert kind(command) is None, command

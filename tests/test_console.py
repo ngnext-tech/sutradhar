@@ -1503,6 +1503,8 @@ def test_a_command_with_several_kinds_of_act_is_asked_about_as_the_strictest_of_
         assert v["allow"] is False and f"'{as_kind}'" in v["reason"], (cmd, v)
         with console.S.pool.connection() as c:
             assert c.execute("select action_type from approvals where id = %s", (v["approval"],)).fetchone()["action_type"] == as_kind
+    # clearing temporary files is a kind he can still be asked about behind an act he lets run
+    assert "'delete.temp'" in ask("git clean -fd && rm /tmp/x")["reason"]
     # a check that says one kind is taken at its word, as before; and a kind nobody knows changes nothing
     assert ask("git reset --hard && rm -rf /srv/other", kinds=None)["allow"] is True
     assert ask("git reset --hard", kinds=["delete.git", "no.such.kind", 7])["allow"] is True
@@ -1562,6 +1564,11 @@ def test_gate_hook_blocks_and_fails_closed(site, monkeypatch, capsys, tmp_path):
     (tmp_path / "gate-rules.json").write_text('{"delete.temp": "never ask", "delete": "ask twice"}')
     assert hook("rm /tmp/x")[0] == 0                              # the owner's saved rule still applies offline
     assert hook("rm -rf src/")[0] == 2
+    # a command with several kinds of act runs offline only if he set every one of them to run (1.2.3)
+    code, err = hook("rm /tmp/x; systemctl restart example")
+    assert code == 2 and "production.service" in err
+    (tmp_path / "gate-rules.json").write_text('{"delete.temp": "never ask", "production": "never ask"}')
+    assert hook("rm /tmp/x; systemctl restart example")[0] == 0
 
 
 def test_an_answer_signed_by_the_owners_laptop_key_arrives_through_a_runner(site, tmp_path, monkeypatch):

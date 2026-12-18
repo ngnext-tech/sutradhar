@@ -7509,7 +7509,7 @@ def rule_for(c: psycopg.Connection, typ: str) -> tuple[str, bool]:
     return "always ask", True
 
 
-KINDS = {t for t, _ in gate.SHELL}
+KINDS = {t for t, _ in gate.SHELL} | {"delete.temp"}       # (the check makes "delete.temp" of a delete of files)
 
 
 def asked_as(typ: str, detail: dict) -> str:
@@ -7550,8 +7550,12 @@ def api_gate_check(ctx=Depends(signed)):
     # before any model is asked. The database is not held while the models read.
     said, acts = None, []
     command, cwd = detail.get("command"), str(d.get("cwd") or "")[:300]
-    could = second_look.named() and second_look.could_cover(typ, command, scripts, cut, detail)
-    looked = second_look.on() and bool(second_look.asked_of(typ, detail))
+    # A command that holds several kinds of act is not passed by a model's reading: the reading is made for one kind,
+    # and what lets the lightest of them through (one model saying the files are the agent's own temporary ones) says
+    # nothing of the rest. He is asked.
+    mixed = isinstance(detail.get("kinds"), list) and len(detail["kinds"]) > 1
+    could = not mixed and second_look.named() and second_look.could_cover(typ, command, scripts, cut, detail)
+    looked = not mixed and second_look.on() and bool(second_look.asked_of(typ, detail))
     his = his_rules(typ, detail, scripts, cut)
     if could or looked or his["rules"]:
         first = gate_decision(who, d, typ, fp, job, None, dry=True, his=his)
