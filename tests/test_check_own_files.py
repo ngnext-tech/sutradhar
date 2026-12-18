@@ -292,3 +292,22 @@ def test_no_model_passes_what_the_check_says_is_written(site, monkeypatch, tmp_p
     assert v["allow"] is True and len(asked) == 2
     assert json.dumps(named["detail"]) and second_look.asked_of("protect.rules", {"command": "x", "own": ["rules/team.md"]}) == ()
     gate._CWD.set(())
+
+
+def test_four_more_ways_one_of_his_files_is_written_are_said(tmp_path):
+    """From the review of the release that brought this reading in (1.2.4)."""
+    code, data, plain = a_copy(tmp_path)
+    (code / "docs.patch").write_text(PATCH.format(name="docs/GUIDE.md"), encoding="utf-8")
+    (code / "check.patch").write_text(PATCH.format(name=CHECK), encoding="utf-8")
+    # a second patch handed on standard input beside one that is named
+    said = lambda cmd: any(CHECK in name for name in own(cmd, code) or [])       # noqa: E731
+    assert said("git apply docs.patch - < check.patch")
+    assert own("git apply docs.patch", code) is None
+    # a name taken out of its module: from os import replace
+    (code / "fix.py").write_text("from os import replace\nreplace('new.py', 'sutradhar_agent/gate.py')\n", encoding="utf-8")
+    assert said("python3 fix.py")
+    (code / "words.py").write_text("print('a b'.replace('a', 'b'))\n", encoding="utf-8")
+    assert own("python3 words.py", code) is None
+    # where a script's output is sent is the shell's writing, whatever the script does
+    assert said("python3 -c 'print(1)' > sutradhar_agent/gate.py")
+    assert own("python3 -c 'print(1)' > notes.txt", code) is None

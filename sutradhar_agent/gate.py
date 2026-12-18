@@ -66,8 +66,8 @@ SHELL = [
                      # ... or by the package manager or the maker's install script that puts it there
                      r"|\b(npm|pnpm|yarn|bun)\b[^;|&\n]*?\s(install|i|add|update|upgrade|up|uninstall|remove|rm)\b[^;|&\n]*?(@openai/codex|@anthropic-ai/claude-code|@xai-official/grok)\b"
                      # ... or by bringing every global package up to date, which names none and takes them along
-                     r"|\b(npm|pnpm|bun)\b(?=[^;|&\n]*\s(-g|--global)(?![\w-]))(\s+-\S+)*\s+(update|upgrade|up)\b(\s+(-\S+|\d*>>?\s*\S+|\d*>&\d+|&>>?\s*\S+))*\s*($|(?=[;|&\n)]))"
-                     r"|\byarn\s+global\s+(upgrade|update)\b(\s+(-\S+|\d*>>?\s*\S+|\d*>&\d+|&>>?\s*\S+))*\s*($|(?=[;|&\n)]))"
+                     r"|\b(npm|pnpm|bun)\b(?=[^;|&\n]*\s(-g|--global)(?![\w-]))(?:\s+-[^\s<>;|&]+)*\s+(update|upgrade|up)(?![\w-])(?:\s+-[^\s<>;|&]+|\s*(?:\d*>&\d+|\d*>>?\s*[^\s;|&]+|&>>?\s*[^\s;|&]+))*\s*($|(?=[;|&\n)]))"
+                     r"|\byarn\s+global\s+(upgrade|update)(?![\w-])(?:\s+-[^\s<>;|&]+|\s*(?:\d*>&\d+|\d*>>?\s*[^\s;|&]+|&>>?\s*[^\s;|&]+))*\s*($|(?=[;|&\n)]))"
                      r"|https://(\S+\.)?(claude\.ai|claude\.com|anthropic\.com|openai\.com|chatgpt\.com|x\.ai)/\S*install\S*\.(sh|ps1|cmd)\b"),
     ("pay", r"api\.stripe\.com|api\.razorpay\.com|api\.paypal\.com|\bstripe\s+(charges|payment_intents|payouts|transfers)\b"
             r"|/v\d/(payouts|payments|charges|transfers)\b"),
@@ -2049,7 +2049,7 @@ def _applies_patch(prog: str, words: list[str]) -> dict | None:
         if verb not in ("apply", "am"):
             return None
         checks = applies = False
-        j = 0
+        j, handed = 0, False
         while j < len(rest):
             a = rest[j]
             if a == "--":
@@ -2067,12 +2067,14 @@ def _applies_patch(prog: str, words: list[str]) -> dict | None:
                 if a == "--directory":
                     dirs.append(rest[j + 1])
                 j += 1
-            elif a != "-" and not a.startswith("-"):
+            elif a == "-":
+                handed = True           # the text it is handed is one of its patches, beside any it names
+            elif not a.startswith("-"):
                 files.append(a)
             j += 1
         if checks and not applies:
             return None
-        return {"files": files, "stdin": not files, "dirs": dirs, "targets": targets}
+        return {"files": files, "stdin": handed or not files, "dirs": dirs, "targets": targets}
     if prog not in ("patch", "gpatch"):
         return None
     named, j = [], 0
@@ -2339,8 +2341,8 @@ def _script_changes_own(body: str, folders: list[str]) -> list[str]:
         if isinstance(f, ast.Name):
             if f.id == "open" and mode_writes(n, 1):
                 about = handed[:1]
-            elif f.id in modules and f.id in PY_WRITES:             # from shutil import copy; copy(a, b)
-                about = handed
+            elif f.id in modules and (f.id in PY_WRITES or f.id in PY_TAKES_ITS_TARGET):
+                about = handed                                      # from shutil import copy; copy(a, b). from os import replace
         elif isinstance(f, ast.Attribute):
             a, on_module = f.attr, isinstance(f.value, ast.Name) and f.value.id in modules
             if a == "open":
@@ -2440,6 +2442,8 @@ def _own_changed(cmd: str) -> dict | None:
                 bodies += [_script_text(w) for w in fed[1]]
             for body in bodies:
                 own += _script_changes_own(body, stands or [""]) if body else []
+            # (and where its output is sent: the redirect is the shell's, whatever the script itself does)
+            own += [w for w in _written_by_shell(prog, [], args, raw) if _is_own(w, stands or [""])]
             continue
         own += [w for w in _written_by_shell(prog, words, args, raw) if _is_own(w, stands or [""])]
     own = list(dict.fromkeys(own))
