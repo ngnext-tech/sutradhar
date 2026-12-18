@@ -160,6 +160,7 @@ def limits_now(c) -> list[dict]:
                      "group by 1, 2, 3 order by 1, 2, 3").fetchall()
     for r in rows:
         r["text"] = limit_text(r["cli"], r["runner"], r["jobs"], r["until"], r["model"], r["window"])
+        r["models_offered"] = models_to_carry(c, r["runner"], r["cli"], r["model"])
     # A tool the record has out of credits or broken, with no work held for it (a review moved on, say), still has its
     # line: Try now is how it comes back when the runners' test calls are off (probe_tools no).
     held = {(r["runner"], r["cli"]) for r in rows}           # a tool with work held already has its line
@@ -192,10 +193,41 @@ def carries() -> list[dict]:
 
 def carry_for(cli: str, model: str) -> str:
     """The tool the owner chose to carry on with for this CLI and model, or ""."""
+    return carry_rule(cli, model)[0]
+
+
+def carry_rule(cli: str, model: str) -> tuple[str, str]:
+    """The tool and the model the owner chose to carry on with for this CLI and model: ("", "") when none. The model
+    is set only for a carry within the same subscription (Fable at its limit, carried on with Opus of the same
+    account); for another tool it is "", and that tool's own choice of model stands."""
     for r in carries():
-        if r.get("cli") == cli and (r.get("model") or "") in ("", model or ""):
-            return str(r.get("tool") or "")
-    return ""
+        if r.get("cli") == cli and availability.short(str(r.get("model") or "")) in ("", availability.short(model or "")):
+            return str(r.get("tool") or ""), str(r.get("to_model") or "")
+    return "", ""
+
+
+def models_to_carry(c, runner: str, cli: str, model: str, most: int = 2) -> list[dict]:
+    """The other models of the same subscription that a limit of one model leaves free, strongest first: those the
+    catalog lists for the tool and lets be chosen (not retired, not on the never list), less any the record has out on
+    this runner. None when the whole account is out (its other models are out with it)."""
+    if not model:
+        return []
+    out = {availability.short(r["model"]) for r in c.execute(
+        "select model from tool_state where runner = %s and cli = %s and state <> 'usable'", (runner, cli)).fetchall()}
+    if "" in out:
+        return []
+    own = availability.short(model)
+    rows = [r for r in routing.catalog().get("models", []) if r.get("cli") == cli and routing.usable(r)
+            and availability.short(str(r.get("model") or "")) not in out | {own, ""}]
+    rows.sort(key=lambda r: (-max([int(t) for t in r.get("tiers") or [0] if str(t).isdigit()] or [0]), -float(r.get("out") or 0)))
+    return [{"model": str(r["model"]), "words": tool_words(cli, str(r["model"]))} for r in rows[:most]]
+
+
+def carry_model_ok(c, runner: str, cli: str, model: str, to_model: str) -> bool:
+    """Whether a model may be carried on with: one the line offers for this limit, on any runner when none is named."""
+    runners = [runner] if runner else [r["runner"] for r in c.execute(
+        "select distinct runner from tool_state where cli = %s", (cli,)).fetchall()] or [""]
+    return any(to_model in {m["model"] for m in models_to_carry(c, r, cli, model, most=99)} for r in runners)
 
 
 def save_carries(rules: list[dict]) -> None:
@@ -481,7 +513,8 @@ def page(request: Request, name: str, **ctx) -> HTMLResponse:
         held = limits_now(c)
         side = sidebar(c)
         side["setup_left"] = ctx["left"] if "left" in ctx and "steps" in ctx else steps_left(c, side["agents"])
-    carrying = [{**r, "text": f"Work for {tool_words(r['cli'], r.get('model', ''))} is carried on with {r['tool']} until about "
+    carrying = [{**r, "text": f"Work for {tool_words(r['cli'], r.get('model', ''))} is carried on with "
+                             f"{tool_words(r['tool'], r.get('to_model', ''))} until about "
                              f"{when_words(dt.datetime.fromtimestamp(r['until'], dt.timezone.utc))}, by your choice."} for r in carries()]
     return templates.TemplateResponse(request, name, {"waiting_count": n, "version": VERSION, "server_name": settings.server(),
                                                       "limits": held, "warnings": warnings_now(), "carrying": carrying,
@@ -5628,7 +5661,8 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
                 changes=settings.changes(), refused=refused, file=str(settings._file() or "settings.json"), on=on, source_url=settings.get("source_url"),
                 choice_labels=CHOICE_LABELS, review_pick=review_pick_words(),
                 agent_names=sorted(profiles.all_profiles()), usage=usage_now(), held=held, carries_now=[
-                    {**r, "until_words": when_words(dt.datetime.fromtimestamp(r["until"], dt.timezone.utc))} for r in carries()])
+                    {**r, "until_words": when_words(dt.datetime.fromtimestamp(r["until"], dt.timezone.utc)),
+                     "with_words": tool_words(r.get("tool", ""), r.get("to_model", ""))} for r in carries()])
 
 
 def change_when(at) -> str:
@@ -6523,20 +6557,21 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
         # test calls know (a carry below must not keep them from knowing). Migration 0026.
         if c.execute("select 1 from jobs where id = %s and claimed_by = %s and state = 'claimed'", (jid, who)).fetchone():
             availability.went_out(c, who, cli, model, how, minutes, reason, window, str(d.get("scope") or "")[:10])
-    other = carry_for(cli, model)
+    other, to_model = carry_rule(cli, model)
     with S.pool.connection() as c:
         # A review is not moved by a carry: it is chosen again at once (the tool carried on with is asked first there,
         # unless it wrote the change or cannot run), so the owner is never told of a reviewer it may not get.
         if c.execute("select 1 from jobs where id = %s and kind = 'codereview'", (jid,)).fetchone():
             other = ""
-    if other and other != cli:
+    if other and (other != cli or to_model):
         with S.pool.connection() as c:
             j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
-                          "not_before = now(), payload = (payload - 'model') || jsonb_build_object('cli', %s::text), "
+                          "not_before = now(), payload = (payload - 'model') || jsonb_build_object('cli', %s::text) "
+                          "|| (case when %s = '' then '{}'::jsonb else jsonb_build_object('model', %s::text) end), "
                           "result = (coalesce(result, '{}'::jsonb) - %s::text[]) || %s where id = %s and claimed_by = %s "
                           "and state = 'claimed' returning id",
-                          (other, list(ATTEMPT_MARKS), Jsonb({"carried_from": f"{cli} {model}".strip(), "carried_reason": reason[:200]}),
-                           jid, who)).fetchone()
+                          (other, to_model, to_model, list(ATTEMPT_MARKS),
+                           Jsonb({"carried_from": f"{cli} {model}".strip(), "carried_reason": reason[:200]}), jid, who)).fetchone()
             if j and str(d.get("how") or "") == "credits":
                 tell_owner(c, "", f"{tool_words(cli, model)} on {who} is out of credits: its account needs a refill, which does not "
                            f"happen by itself. Its work is being carried on with {other}, as you chose; once credits are added, press "
@@ -6544,7 +6579,7 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
                            title=f"{tool_words(cli, model)} out of credits on {who}", tag=f"limit-{who}-{cli}-{model}", urgent=True)
                 c.execute("update code_reviews set state = 'waiting', why = %s where id = %s and state in ('running', 'waiting')",
                           (f"{cli} out of credits; carried on with {other}"[:300], jid))
-        return {"ok": bool(j), "minutes": 0, "carried": other} if j else {"ok": False}
+        return {"ok": bool(j), "minutes": 0, "carried": tool_words(other, to_model)} if j else {"ok": False}
     credits = how == "credits"
     with S.pool.connection() as c:
         # A review held because its tool cannot run, for any reason, is asked again at once: it moves to another tool
@@ -6621,10 +6656,19 @@ def api_limit_windows(ctx=Depends(signed)):
 
 @app.post("/limits/carry")
 def limits_carry(request: Request, cli: str = Form(...), model: str = Form(""), tool: str = Form(""), runner: str = Form(""),
-                 _: str = Depends(owner)):
+                 to_model: str = Form(""), _: str = Depends(owner)):
     """The owner's one tap: while this CLI (and model) is at its limit, its work is done with another
-    tool, the held jobs at once and new work as it comes, until the limit's reset. An empty tool ends it."""
-    if tool and (tool not in TOOLS_OFFERED or tool == cli):
+    tool, or with another model of the same subscription (to_model), the held jobs at once and new work as it comes,
+    until the limit's reset. An empty tool and model end it."""
+    to_model = to_model.strip()
+    if to_model:
+        # Another model of the same account: only one the line offered, one the record has usable on a runner.
+        tool = cli
+        with S.pool.connection() as c:
+            ok = bool(model) and carry_model_ok(c, runner, cli, model, to_model)
+        if not ok:
+            raise HTTPException(400, "no such model to carry on with")
+    elif tool and (tool not in TOOLS_OFFERED or tool == cli):
         raise HTTPException(400, "no such tool")
     rules = [r for r in carries() if not (r.get("cli") == cli and (r.get("model") or "") == model)]
     moved = 0
@@ -6632,12 +6676,14 @@ def limits_carry(request: Request, cli: str = Form(...), model: str = Form(""), 
         with S.pool.connection() as c:
             until = c.execute("select max(not_before) as u from jobs where state = 'queued' and not_before > now() "
                               "and result->>'held_cli' = %s and coalesce(result->>'held_model', '') = %s", (cli, model)).fetchone()["u"]
-            moved = c.execute("update jobs set not_before = now(), payload = (payload - 'model') || jsonb_build_object('cli', %s::text), "
+            moved = c.execute("update jobs set not_before = now(), payload = (payload - 'model') || jsonb_build_object('cli', %s::text) "
+                              "|| (case when %s = '' then '{}'::jsonb else jsonb_build_object('model', %s::text) end), "
                               "result = result || jsonb_build_object('carried_from', %s::text) where state = 'queued' and not_before > now() "
                               "and result->>'held_cli' = %s and coalesce(result->>'held_model', '') = %s",
-                              (tool, f"{cli} {model}".strip(), cli, model)).rowcount
+                              (tool, to_model, to_model, f"{cli} {model}".strip(), cli, model)).rowcount
         until_ts = until.timestamp() if until else time.time() + 7 * 86400
-        rules.append({"cli": cli, "model": model, "tool": tool, "until": until_ts, "set_at": time.time()})
+        rules.append({"cli": cli, "model": model, "tool": tool, **({"to_model": to_model} if to_model else {}),
+                      "until": until_ts, "set_at": time.time()})
     save_carries(rules)
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"moved": moved, "carrying": bool(tool)})

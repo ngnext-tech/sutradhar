@@ -2929,6 +2929,62 @@ def test_one_tap_carries_the_work_of_a_tool_at_its_limit_on_with_another(site, m
     assert client.post("/limits/carry", data={"cli": "claude", "model": "", "tool": "abacus"}, headers={"X-Requested-With": "fetch"}).status_code == 400
 
 
+def test_a_model_at_its_limit_is_carried_on_with_another_model_of_the_same_subscription(site, monkeypatch, tmp_path):
+    """1.2.5: Fable at its weekly limit left the chief's work held for 30 hours while Opus of the same account was free;
+    the line offered only other subscriptions. It now offers the other models the record has usable on that runner."""
+    client, console, remote, root = site
+    api = Via(client, remote["runner-t"])
+    monkeypatch.setattr(console, "carry_file", lambda: tmp_path / "carry-on.json")
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: None)
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        console.availability.worked(c, "runner-t", "claude", "")
+        console.availability.went_out(c, "runner-t", "claude", "haiku", "reported", 600, "test")
+    jid = uuid.uuid4()
+    with console.S.pool.connection() as c:
+        c.execute("insert into jobs (id, kind, agent, runner, payload, created_by) values (%s, 'call', 'helper', 'runner-t', %s, 'owner')",
+                  (jid, console.Jsonb({"instruction": "x", "model": "fable"})))
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+    assert api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": 600, "cli": "claude", "model": "fable", "window": "weekly"})["minutes"] == 600
+    with console.S.pool.connection() as c:
+        line = [l for l in console.limits_now(c) if l["cli"] == "claude"][0]
+    # the usable ones, not the one at its limit, not one out itself
+    # strongest first, two at most; not the one at its limit, not one out itself
+    assert [m["model"] for m in line["models_offered"]] == ["opus", "sonnet"]
+    page = client.get("/activity")
+    signed_in = page.status_code == 200
+    if signed_in:
+        assert 'name="to_model" value="opus"' in page.text and ">Carry on with claude opus</button>" in page.text
+    if not signed_in:
+        return
+    # a model the line did not offer is refused; so is the model at its limit
+    for bad in ("haiku", "fable", "gpt-6"):
+        assert client.post("/limits/carry", data={"cli": "claude", "model": "fable", "runner": "runner-t", "to_model": bad},
+                           headers={"X-Requested-With": "fetch"}).status_code == 400
+    r = client.post("/limits/carry", data={"cli": "claude", "model": "fable", "runner": "runner-t", "to_model": "opus"},
+                    headers={"X-Requested-With": "fetch"})
+    assert r.json() == {"moved": 1, "carrying": True}
+    job = api.call("POST", "/api/jobs/claim")["job"]
+    assert job["id"] == str(jid) and job["payload"]["cli"] == "claude" and job["payload"]["model"] == "opus"
+    assert console.carry_rule("claude", "Fable") == ("claude", "opus")
+    assert "is carried on with claude opus until about" in client.get("/activity").text
+    # new work that meets the limit while the choice stands goes on with Opus at once
+    assert api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": 600, "cli": "claude", "model": "fable"}) == {
+        "ok": True, "minutes": 0, "carried": "claude opus"}
+    with console.S.pool.connection() as c:
+        row = c.execute("select state, payload, not_before <= now() as due from jobs where id = %s", (jid,)).fetchone()
+    assert row["state"] == "queued" and row["due"] and row["payload"]["model"] == "opus"
+    # Opus at its own limit is held, not carried in a circle
+    assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+    assert api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": 60, "cli": "claude", "model": "opus"})["minutes"] == 60
+    # a limit of the whole account offers no other model of it
+    with console.S.pool.connection() as c:
+        assert console.models_to_carry(c, "runner-t", "claude", "") == []
+    # Stop ends it
+    client.post("/limits/carry", data={"cli": "claude", "model": "fable", "tool": ""}, headers={"X-Requested-With": "fetch"})
+    assert console.carry_rule("claude", "fable") == ("", "")
+
+
 def test_the_settings_page_shows_every_setting_and_every_agent(site):
     client, console, _, _ = site
     from sutradhar_agent import settings
