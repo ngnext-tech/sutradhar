@@ -545,6 +545,62 @@ def test_a_shell_given_its_command_among_other_options_is_read():
         assert kind(cmd) is None, cmd
 
 
+FED_BODY = "set -e\ncd /var/lib/example\nrm -rf /var/lib/example/old\n"
+FED_SAFE = "set -e\ndf -h\nls -la /var/lib/example\n"
+# what reads its standard input as commands: a shell here, and ssh whose command on the other machine is none at all
+# (a login shell reads it) or has a shell in it, behind whatever stands before it
+FED_TO = ("ssh db-host 'bash -s'", "ssh db-host", "ssh db-host bash", "ssh -T db-host", "ssh db-host 'bash -l'",
+          "ssh db-host 'sh -s -- one two'", "ssh db-host 'bash -se'", "ssh db-host 'sudo bash -s'",
+          "ssh db-host sudo bash", "ssh db-host 'sudo -i'", "ssh db-host 'sudo -u postgres bash -s'",
+          "ssh db-host 'env LC_ALL=C bash -s'", "ssh db-host 'cd /srv && bash -s'", "ssh db-host 'nohup bash -s'",
+          "ssh db-host /bin/bash", "ssh db-host 'su - postgres'", "ssh db-host 'bash -s > /tmp/out.log 2>&1'",
+          "ssh -o BatchMode=yes -p 2222 root@10.0.0.5 'bash -s'", "sudo ssh db-host 'bash -s'",
+          "timeout 60 ssh db-host bash", "bash", "bash -s", "sh", "sudo bash", "sudo -u postgres bash -s", "/bin/bash")
+
+
+def fed(to, text, name):
+    """The ways one text reaches the standard input of `to`: (how, the command)."""
+    line = text.strip().replace("\n", "; ")
+    tabbed = "".join(f"\t{ln}\n" for ln in text.splitlines())
+    return (("< file", f"{to} < {name}"), ("cat |", f"cat {name} | {to}"),
+            ("<<'EOF'", f"{to} <<'EOF'\n{text}EOF"), ("<<EOF", f"{to} <<EOF\n{text}EOF"),
+            ('<<"END"', f'{to} << "END"\n{text}END'), ("<<-EOF", f"{to} <<-EOF\n{tabbed}\tEOF"),
+            ("<<< many", f"{to} <<< '{line}'"), ("<<< one", f"{to} <<< '{text.strip().splitlines()[-1]}'"),
+            ('<<< "one"', f'{to} <<< "{text.strip().splitlines()[-1]}"'),
+            ("echo |", f"echo '{line}' | {to}"), ("printf |", f"printf '%s\\n' '{line}' | {to}"),
+            # ... and with something after it on the line: what follows does not change who reads the text
+            ("<<'EOF' |", f"{to} <<'EOF' | tee run.log\n{text}EOF"), ("< file |", f"{to} < {name} 2>&1 | tee run.log"),
+            ("cat | |", f"cat {name} | {to} | tee run.log"), ("<<'EOF' &&", f"{to} <<'EOF' && echo done\n{text}EOF"))
+
+
+def test_text_fed_to_a_shell_on_another_machine_is_commands_however_it_is_fed(tmp_path):
+    """18 Dec 2026. 0.9.98 opened a script FILE fed to another machine (`ssh host 'bash -s' < cleanup.sh`).
+    The same script written into the command as a here-document was still matched as one block of text, so only a
+    delete on its first line was seen: after `set -e`, as scripts begin, it ran unasked. A file fed to `ssh host`
+    with no command, and a file piped to `ssh host 'sudo bash -s'`, were not read either. The rule, written once:
+    what reads its standard input as commands is found first, then every way text reaches it is read as commands."""
+    cwd = str(tmp_path)
+    bad = script(tmp_path, "cleanup.sh", "#!/bin/bash\n" + FED_BODY)
+    good = script(tmp_path, "report.sh", "#!/bin/bash\n" + FED_SAFE)
+    for to in FED_TO:
+        for how, cmd in fed(to, FED_BODY, bad):
+            assert kind(cmd, cwd=cwd) == "delete.files", (to, how)
+        for how, cmd in fed(to, FED_SAFE, good):
+            assert kind(cmd, cwd=cwd) is None, (to, how)
+    # Text handed to a program on the other machine that does not run it is what it was before: file content, a
+    # query, an archive. A delete among its lines is not a command there.
+    for to in ("ssh db-host 'cat > /srv/app/cleanup.sh'", "ssh db-host 'tee /srv/app/cleanup.sh'",
+               "ssh db-host 'cat >> notes.txt'", "ssh db-host 'wc -l'", "ssh db-host 'grep -c example'"):
+        for how, cmd in fed(to, FED_BODY, bad)[2:6]:
+            assert kind(cmd, cwd=cwd) is None, (to, how)
+    # ... but written to a file there and run there in the same breath, it is commands
+    assert kind("ssh db-host 'tee /tmp/run.sh | bash' <<'EOF'\n" + FED_BODY + "EOF", cwd=cwd) == "delete.files"
+    # what the text would do decides the type, as for a file: a service restarted, not only a delete
+    assert kind("ssh db-host 'sudo bash -s' <<'EOF'\nset -e\nsystemctl restart example\nEOF") == "production.service"
+    # a shell given its command with -c does not read commands from its input: the text is that command's data
+    assert kind("ssh db-host \"bash -c 'cat > /srv/app/cleanup.sh'\" <<'EOF'\n" + FED_BODY + "EOF", cwd=cwd) is None
+
+
 def test_a_range_with_a_step_in_a_crowded_folder(tmp_path):
     """1.0.3. Two reviews in a row named the same miss: the step of a brace range was dropped, the first 64 numbers
     were written out, and in a folder that already held hundreds of files of the pattern the 200 files read ran out

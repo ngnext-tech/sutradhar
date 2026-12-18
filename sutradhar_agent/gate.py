@@ -554,6 +554,46 @@ def _after_target(args: list[str], takes: set) -> str:
     return " ".join(args[k + 1:])
 
 
+SSH_TAKES = {"-i", "-p", "-o", "-l", "-J", "-F", "-L", "-R", "-D", "-b", "-c", "-E", "-m", "-S", "-W"}
+# a redirection of this machine's shell as it stands among the words handed to ssh: the sign, and its target if joined
+REDIRECTED_WORD = re.compile(r"\d*(?:<<<|<<-?|<>|<&|>>|>&|>\||&>>?|<|>)(.*)", re.S)
+HERE_STRING = re.compile(r"<<<\s*(\"(?:\\.|[^\"\\])*\"|\$?'[^']*'|[^\s;&|<>()]+)")
+
+
+def _takes_commands(prog: str, args: list[str]) -> bool:
+    """Whether what this program reads on its standard input is run as commands: a shell that was given no command of
+    its own, and `ssh` whose command on the other machine is none at all (a login shell reads the input) or has such
+    a shell anywhere in it, behind whatever stands before it (`sudo bash -s`, `cd /srv && bash -s`, `sudo -i`,
+    `su - postgres`). Until T-0240 this was asked in one place only, of the last program of a pipeline, and for ssh
+    only where the first word there was a shell; a here-document was not asked it at all."""
+    if prog in SHELLS:
+        return not _shell_inside([prog, *args])
+    if prog != "ssh":
+        return False
+    # The words handed to ssh still hold this shell's own redirections (`< x.sh`, `<<< 'text'`, `2>/dev/null`, the
+    # `<<EOF` that opens a here-document): each is taken out with the word it names. What is left after the options
+    # and the host is the command for the other machine, read with regard to its own quotes.
+    kept, k = [], 0
+    while k < len(args):
+        own = REDIRECTED_WORD.fullmatch(args[k])
+        k += 1 if not own or own.group(1) else 2
+        kept += [] if own else [args[k - 1]]
+    there = _after_target(kept, SSH_TAKES)
+    if not there.strip():
+        return True
+    try:
+        for pipe in _split(there):
+            for one in pipe:
+                name, rest = _simple(one)
+                if name in SHELLS and not _shell_inside([name, *rest]):
+                    return True
+                if name in ("su", "login") or (not name and re.match(r"\s*(?:sudo|doas)\b", one)):
+                    return True                                 # sudo -i, sudo -s, su - user: a shell by another name
+    except ValueError:
+        return True                                             # what cannot be read is not read more kindly
+    return False
+
+
 SHELL_PLAIN = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 \t_./,:=+@%-")
 # sed as the command itself, not handed its words by a wrapper such as xargs (which can add -i from its input)
 SED_FIRST = re.compile(r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:/usr)?(?:/bin/)?sed(?:\s|$)")
@@ -1526,7 +1566,7 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
             elif prog in ("docker", "podman") and args[:1] == ["exec"]:
                 inner = _shell_inside(args) or _after_target(args[1:], {"-u", "--user", "-e", "--env", "-w", "--workdir", "--env-file"})
             elif prog == "ssh":                 # what is run on the other machine is judged like anything else
-                inner = _after_target(args, {"-i", "-p", "-o", "-l", "-J", "-F", "-L", "-R", "-D", "-b", "-c", "-E", "-m", "-S", "-W"})
+                inner = _after_target(args, SSH_TAKES)
                 # A command is run there. If this command also copies files there, any of them may be what runs: by a
                 # shell, by its path, behind another program (`setsid /tmp/run`), or by its bare name once it lies on
                 # the PATH. How it is run is not read; that something is run there is enough (0.9.98, the seventh pass).
@@ -1538,13 +1578,16 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
                 inner = " ".join(args) if prog == "eval" else ""
             inners.append(inner)
             shells.append(" ".join([prog, *args]).replace(inner, " ") if inner else " ".join([prog, *args]))
-        # Text piped into a shell is commands: `echo "rm -rf x" | bash`, `printf ... | ssh host sh`.
-        last_prog, last_inner = parts[-1][0], inners[-1].split()[:1]
-        fed = last_prog in SHELLS and not inners[-1] or (last_prog == "ssh" and (not inners[-1] or last_inner[0] in SHELLS))
-        if fed and len(parts) > 1 and depth < 4:
-            for prog, args in parts[:-1]:
+        # Text piped into a shell is commands: `echo "rm -rf x" | bash`, `printf ... | ssh host sh`. Any program of
+        # the pipeline may be the one that is fed, not only its last (`cat x.sh | ssh host bash | tee run.log`).
+        # (`ssh host bash -c "x"` as the last of them still counts, as it did before the question was asked this way.)
+        fed = [k for k, (prog, args) in enumerate(parts) if _takes_commands(prog, args)
+               or (k == len(parts) - 1 and prog == "ssh" and inners[k].split()[:1] and inners[k].split()[0] in SHELLS)]
+        if fed and fed[-1] > 0 and depth < 4:
+            to = parts[fed[-1]][0]
+            for prog, args in parts[:fed[-1]]:
                 if prog in ("echo", "printf", "cat"):
-                    out += _texts(" ".join(args), depth + 1, boxed, posix and last_prog not in ("pwsh", "powershell", "cmd"))
+                    out += _texts(" ".join(args), depth + 1, boxed, posix and to not in ("pwsh", "powershell", "cmd"))
                 if prog == "cat":                               # cat x.sh | bash: the file's lines are the commands
                     for a in args:
                         body = _script_text(a)
@@ -1552,8 +1595,12 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
                             out += _texts(body, depth + 1, boxed, True)
         if posix and depth < 4:
             bodies = []
-            if fed:                                             # bash < x.sh, ssh host 'bash -s' < x.sh
-                bodies += [_script_text(w) for w in STDIN_FILE.findall(pipe[-1])]
+            for k in fed:                                       # bash < x.sh, ssh host 'bash -s' < x.sh
+                bodies += [_script_text(w) for w in STDIN_FILE.findall(pipe[k])]
+                # bash <<< 'rm -rf x': the one word is its commands. Double quotes keep what a backslash guards.
+                for word in HERE_STRING.findall(pipe[k]):
+                    said = re.sub(r"\\(.)", r"\1", word[1:-1]) if word[:1] == '"' else word.lstrip("$").strip("'")
+                    out += _texts(said, depth + 1, boxed, True)
             for text, (prog, args) in zip(pipe, parts):         # bash x.sh, source x.sh, ./x.sh
                 word = _script_word(prog, args, text)
                 # What may be a copied script being run: a file a shell is given, and any program named by a path
@@ -1595,6 +1642,13 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
             prog = _simple(re.split(r"\|\||&&|[;|&]", before)[-1])[0]
         except ValueError:
             prog = "?"
+        # Who is handed the text, found once more with regard to quotes: the cut above is made at every && and & of
+        # the line, also inside the quotes of a command for another machine (`ssh host 'cd /srv && bash -s' <<EOF`,
+        # `ssh host 'bash -s > run.log 2>&1' <<EOF`), and then names nobody. It still decides all it decided before.
+        try:
+            who, given = _simple(_split(before)[-1][-1])
+        except (ValueError, IndexError):
+            who, given = "?", []
         opened = HEREDOC.search("<<" + after)
         if posix and depth < 4 and not (opened and opened.group(1)):
             # The delimiter is not quoted, so the shell fills the text in before anything is handed it: what stands in
@@ -1631,7 +1685,18 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
                 continue
             # ... unless a file in the folder of the run would be run in place of a module it imports: then the script
             # is matched whole as well, as before, beside that file's own text (above).
-        out += _texts(body, depth + 1, inside, posix) if prog in SHELLS and depth < 4 else [mark + body]
+        if prog in SHELLS and depth < 4:
+            out += _texts(body, depth + 1, inside, posix)
+            continue
+        out.append(mark + body)
+        # Fed to a shell on another machine (`ssh host 'bash -s' <<'EOF'`, `ssh host <<EOF`), its lines are commands
+        # there. Matched whole, as above and as before, only a command on the first line was seen: after `set -e` a
+        # delete ran unasked (T-0240, found on 18 Dec 2026 by asking the installed check). The whole text stays as
+        # well, so nothing that was asked about before is read more kindly. A first line that cannot be read and has
+        # the word ssh in it is taken for one that feeds ssh.
+        if posix and depth < 4 and (_takes_commands(who, given) if who == "ssh"
+                                    else who == "?" and re.search(r"(?<![\w./-])ssh(?![\w.-])", before)):
+            out += _texts(body, depth + 1, inside, True)
     return out
 
 
