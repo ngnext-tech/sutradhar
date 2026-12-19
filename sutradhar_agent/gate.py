@@ -2406,7 +2406,8 @@ def _printed(args: list[str]) -> str:
     lines = []
     for _ in range(40):
         fill = iter(rest[:holes] + [""] * holes)
-        lines.append(re.sub(r"%[-0-9.]*[sbqd]", lambda m: next(fill), form))
+        # (`%b` prints the escapes in its argument too: a `\n` there ends a line, 1.3.0)
+        lines.append(re.sub(r"%[-0-9.]*([sbqd])", lambda m: re.sub(r"\\(?:n|r|012|015|x0[aAdD])", "\n", next(fill)) if m.group(1) == "b" else next(fill), form))
         rest = rest[holes:]
         if not rest:
             break
@@ -2900,7 +2901,7 @@ def _without_redirects(args: list[str]) -> list[str]:
     return kept
 
 
-def _commands_in(text: str, depth: int = 0) -> list[tuple]:
+def _commands_in(text: str, depth: int = 0, given: tuple | None = None) -> list[tuple]:
     """Each command of a text of commands with what it is handed on its standard input: (program, words, fed, as
     written). `fed` is None (nothing the command shows), ("text", the text) for a here-document, a here-string or what
     `echo` and `printf` print, ("files", [words]) for `< file` and `cat file |`, or ("unseen", the program) for what
@@ -2915,7 +2916,9 @@ def _commands_in(text: str, depth: int = 0) -> list[tuple]:
         return []
     out = []
     for pipe in pipelines:
-        handed = None                   # what the command before this one in its pipeline writes
+        # what the command before this one in its pipeline writes; for the first, what the shell that runs this text is
+        # handed itself (`given`: `bash -c 'bash -s' <<EOF`, 1.3.0)
+        handed = given
         for c in pipe:
             try:
                 prog, args = _simple(c)
@@ -2938,7 +2941,7 @@ def _commands_in(text: str, depth: int = 0) -> list[tuple]:
             if depth < 4:
                 inner = _shell_inside([prog, *args]) if prog in SHELLS else " ".join(args) if prog == "eval" else ""
                 if inner:
-                    out += _commands_in(inner, depth + 1)
+                    out += _commands_in(inner, depth + 1, fed)
                 elif prog in SHELLS and fed and fed[0] == "text":
                     out += _commands_in(fed[1], depth + 1)
                 elif prog in SHELLS and fed and fed[0] == "files":
@@ -3340,6 +3343,13 @@ def _own_changed(cmd: str) -> dict | None:
                 names = _own_names(_patch_names(text), where)
                 if names:
                     found += names
+                    patches.append({"file": w[:300], "sha": hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()})
+                    if kept is not None and not w.startswith("(") and (w, text) not in kept:
+                        kept.append((w, text))
+            if found and not patches:
+                # The target is named by the command and not by the patch (`patch settings.json plain.diff`): the yes is
+                # for the text he was shown all the same, so each patch is kept with its checksum (1.3.0).
+                for w, text in read:
                     patches.append({"file": w[:300], "sha": hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()})
                     if kept is not None and not w.startswith("(") and (w, text) not in kept:
                         kept.append((w, text))

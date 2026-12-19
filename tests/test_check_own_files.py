@@ -311,3 +311,28 @@ def test_four_more_ways_one_of_his_files_is_written_are_said(tmp_path):
     # where a script's output is sent is the shell's writing, whatever the script does
     assert said("python3 -c 'print(1)' > sutradhar_agent/gate.py")
     assert own("python3 -c 'print(1)' > notes.txt", code) is None
+
+
+def test_a_patch_is_approved_by_its_text_also_when_the_command_names_the_file(tmp_path):
+    """Found by the review of 1.3.0: `patch FILE plain.diff` names its target itself, so the patch was kept without its
+    checksum, and another text under the same name went under the same yes. And text handed to a shell that starts
+    another one was lost on the way."""
+    (tmp_path / "sutradhar_agent").mkdir()
+    (tmp_path / "sutradhar_agent" / "gate.py").write_text("a\n", encoding="utf-8")
+    plain = tmp_path / "plain.diff"
+    shas = []
+    for new in ("b", "c"):
+        plain.write_text(f"1c1\n< a\n---\n> {new}\n", encoding="utf-8")
+        got = gate.classify("Bash", {"command": "patch sutradhar_agent/gate.py plain.diff", "_cwd": str(tmp_path)})
+        assert got[0] == "protect.rules"
+        shas.append(got[2]["patch"][0]["sha"])
+    assert shas[0] != shas[1]
+    (tmp_path / "q.diff").write_text("--- a/sutradhar_agent/gate.py\n+++ b/sutradhar_agent/gate.py\n@@ -1 +1 @@\n-a\n+b\n", encoding="utf-8")
+    got = gate.classify("Bash", {"command": "bash -c 'bash -s' <<'EOF'\nset -e\ngit apply q.diff\nEOF", "_cwd": str(tmp_path)})
+    assert got and got[0] == "protect.rules" and got[2]["own"]
+
+
+def test_the_line_ends_in_an_argument_of_printf_are_line_ends():
+    gone = "rm -rf"
+    assert gate.classify("Bash", {"command": f"printf '%b' 'set -e\\n{gone} /srv/data' | bash"})[0] == "delete.files"
+    assert gate.classify("Bash", {"command": "printf '%b' 'set -e\\nls /srv/data' | bash"}) is None

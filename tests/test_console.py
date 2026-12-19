@@ -5100,6 +5100,57 @@ def test_work_at_a_limit_goes_on_with_another_model_by_itself_when_the_owner_set
     m = job()
     assert limit(m, "Fable")["minutes"] == 600 and console.carry_rule("claude", "fable") == ("", "")
     assert "Fable is carried on" not in client.get("/activity").text
+
+    def afresh(v="any"):
+        how["v"] = v
+        (tmp_path / "carry-on.json").unlink(missing_ok=True)
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            c.execute("update tool_state set state = 'usable', until = null, next_probe_at = null where runner in ('runner-t', 'runner-u')")
+    # What the review of 1.3.0 found. Stop also holds the job that was moved and that nobody has taken yet
+    afresh()
+    a = job()
+    assert limit(a, "fable")["carried"] == "claude opus"
+    client.post("/limits/carry", data={"cli": "claude", "model": "fable", "runner": "runner-t", "tool": ""}, headers={"X-Requested-With": "fetch"})
+    assert payload(a) == ("queued", False, "claude", "fable")
+    # the model gone on with is out too, and so is everything else: the work waits, and is not sent where it cannot run
+    afresh("model")
+    assert limit(job(), "fable")["carried"] == "claude opus"
+    with console.S.pool.connection() as c:
+        for r in console.models_to_carry(c, "runner-t", "claude", "fable", most=99):
+            console.availability.went_out(c, "runner-t", "claude", r["model"], "reported", 600, "test")
+    b = job()
+    assert limit(b, "fable")["minutes"] == 600 and payload(b)[:2] == ("queued", False)
+    # a model he has put on the list of those never to use is not gone on with any more
+    afresh("model")
+    assert limit(job(), "fable")["carried"] == "claude opus"
+    with monkeypatch.context() as m2:
+        usable = console.routing.usable
+        m2.setattr(console.routing, "usable", lambda r: usable(r) and r.get("model") != "opus")
+        assert limit(job(), "fable")["carried"] == "claude sonnet"
+    # a change he gave to another model than the one that wrote it stays with the model he was told
+    afresh()
+    e = job()
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set payload = payload || '{\"other_model\": true}' where id = %s", (e,))
+    assert limit(e, "fable")["minutes"] == 600
+    # a choice made on one machine's line moves that machine's work, and not another's
+    afresh("no")
+    f = job()
+    assert limit(f, "fable")["minutes"] == 600
+    g = uuid.uuid4()
+    with console.S.pool.connection() as c:
+        c.execute("insert into jobs (id, kind, agent, runner, payload, created_by, not_before, result) values (%s, 'call', 'helper', 'runner-u', %s, "
+                  "'owner', now() + interval '9 hours', %s)", (g, console.Jsonb({"instruction": "x", "model": "fable"}),
+                                                               console.Jsonb({"held_cli": "claude", "held_model": "fable", "held_by": "runner-u"})))
+    r = client.post("/limits/carry", data={"cli": "claude", "model": "fable", "runner": "runner-t", "to_model": "opus"}, headers={"X-Requested-With": "fetch"})
+    assert r.json()["moved"] == 1 and payload(f)[1] and not payload(g)[1]
+    assert console.carry_rule("claude", "fable", "runner-t") == ("claude", "opus") and console.carry_rule("claude", "fable", "runner-u") == ("", "")
+    # out of credits: one notice, and it does not say that he chose
+    afresh()
+    told.clear()
+    assert api.call("POST", f"/api/jobs/{job()}/hold", {"minutes": 600, "cli": "claude", "model": "fable", "how": "credits"})["carried"] == "codex"
+    assert len(told) == 1 and "refill" in told[0] and "as your settings say" in told[0] and "you chose" not in told[0]
     with console.S.pool.connection() as c:
         c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
         c.execute("update tool_state set state = 'usable', until = null, next_probe_at = null where runner = 'runner-t'")
@@ -8434,6 +8485,19 @@ def test_a_waiting_ticket_shows_its_tags_and_its_write_up(site):
                                                     "ended before it (the note names each) and say what next"}})
     page = client.get("/waiting").text
     assert "Read the outcome of job 1a2b3c4d" not in page and "ended without saying whether it is finished. What it did" in page
+    # a note is no write-up, whatever it carries: the old one still says that it may be behind
+    helper.event(theirs, "ticket.note", {"text": "x", "fields": {"brief": brief}})
+    assert theirs in due()
+    # what an agent offers for work whose review said fix first is not put before him, and is not carried out (1.3.0)
+    with console.S.pool.connection() as c:
+        c.execute("insert into code_reviews (id, ticket_id, state, verdict, head, base, requested_by, done_at) values "
+                  "(%s, %s, 'done', 'fix first', %s, %s, 'helper', now())", (uuid.uuid4(), b, "b" * 40, "a" * 40))
+        was = c.execute("select last_seq from tickets where id = %s", (b,)).fetchone()["last_seq"]
+    assert f'value="{b}:{was}"' not in client.get("/waiting").text
+    r = client.post("/waiting/approve", data={"outcome": "drop", "only": f"{b}:{was}"})
+    assert "fix first" in urllib.parse.unquote_plus(r.headers["location"])
+    with console.S.pool.connection() as c:
+        assert c.execute("select status from tickets where id = %s", (b,)).fetchone()["status"] == "waiting-owner"
     # "Do just this one" carries out that ticket alone, whatever else is ticked in its group
     with console.S.pool.connection() as c:
         seen = {r["id"]: r["last_seq"] for r in c.execute("select id, last_seq from tickets where id = any(%s)", ([a, b],)).fetchall()}
@@ -8463,7 +8527,7 @@ def test_a_group_approval_has_no_ceiling_counts_urgent_ones_and_cuts_no_next_ste
             "select id, last_seq from tickets where id = any(%s) order by id", (ids,)).fetchall()]
         before = c.execute("select count(*) as n from tickets where status = 'waiting-owner' and priority = 'urgent'").fetchone()["n"]
     page = client.get("/waiting").text
-    assert f", {before} urgent</span></p>" in page and '<b class="urgent">urgent</b>' in page        # counted, and marked in its group
+    assert f", {before} urgent</span></p>" in page and 'data-show="urgent">urgent</b>' in page        # counted, and marked in its group
     r = client.post("/waiting/approve", data={"outcome": "drop", "pick": picks})
     where = urllib.parse.unquote_plus(r.headers["location"])
     with console.S.pool.connection() as c:

@@ -31,8 +31,8 @@
     {% for r in rows %}
     <article class="card proposal"{% include "_marks.html" %} data-text="{{ (r.id ~ ' ' ~ r.title ~ ' ' ~ r.needs ~ ' ' ~ r.lane ~ ' ' ~ r.proposal.reason)|lower }}">
       <label><input type="checkbox" name="pick" value="{{ r.id }}:{{ r.seen }}" checked>
-        <span class="tid">{{ r.id }}</span> {{ r.title }}{% if r.priority == "urgent" %} <b class="urgent">urgent</b>{% endif %}</label>
-      <p class="chips">{% if r.priority != 'urgent' and not r.due_words %}<span class="chip pick" data-show="nodate">No date</span>{% elif r.due_words %}<span class="chip{{ ' hot' if r.due_late else (' warm' if r.due_soon else '') }}">{{ r.due_words }}</span>{% endif %}{% if r.lane %}<span class="chip lane pick" data-show="lane:{{ r.lane }}">{{ r.lane }}</span>{% endif %}{% if r.mk.from %}<span class="chip pick" data-show="from:{{ r.mk.from }}">From {{ r.mk.from_words }}</span>{% endif %}</p>
+        <span class="tid">{{ r.id }}</span> {{ r.title }}</label>
+      <p class="chips">{% if r.priority == 'urgent' %}<b class="chip hot pick urgent" data-show="urgent">urgent</b>{% endif %}{% if r.priority != 'urgent' and not r.due_words %}<span class="chip pick" data-show="nodate">No date</span>{% elif r.due_words %}<span class="chip{{ ' hot' if r.due_late else (' warm' if r.due_soon else '') }}">{{ r.due_words }}</span>{% endif %}{% if r.lane %}<span class="chip lane pick" data-show="lane:{{ r.lane }}">{{ r.lane }}</span>{% endif %}{% if r.mk.from %}<span class="chip pick" data-show="from:{{ r.mk.from }}">From {{ r.mk.from_words }}</span>{% endif %}</p>
       <p class="needs"><span>Why</span> {{ r.proposal.reason }}</p>
       {% if r.proposal.merge_into %}<p class="needs"><span>Into</span> <a href="/ticket/{{ r.proposal.merge_into }}">{{ r.proposal.merge_into }}</a></p>{% endif %}
       {% if r.proposal.next_step %}<p class="needs"><span>Next</span> {{ r.proposal.next_step }}</p>{% endif %}

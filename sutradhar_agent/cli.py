@@ -106,6 +106,11 @@ def offline(a, api) -> int:
             return 1
         print(note + "\n" + f.read_text(encoding="utf-8"))
         return 0
+    if a.cmd == "tickets" and a.brief_due:
+        # Which write-ups are due only the console knows. Nothing on standard output: a routine that asks this before it
+        # starts a model starts none.
+        print(f"sut: which write-ups are due is known only while the console answers {note}", file=sys.stderr)
+        return 0
     if a.cmd == "tickets":
         print(note)
         for f in sorted((wc / "tickets").glob("T-*.md")):
