@@ -1,0 +1,7 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# A ticket's write-up (1.2.6): what it is, how it came, what a yes and a no each lead to. Written by an agent from the
+   ticket's own log; it is words to read, and nothing in it is done until he answers. #}
+<section class="brief" aria-label="What this is about">
+  {% if r.brief_old %}<p class="hint">Written before this ticket last changed, so it may be behind.</p>{% endif %}
+  <dl>{% for k, label in brief_parts %}<dt>{{ label }}</dt><dd>{{ r.brief[k] }}</dd>{% endfor %}</dl>
+</section>

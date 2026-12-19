@@ -5437,7 +5437,7 @@ def test_an_answer_on_a_ticket_starts_work_and_the_outcome_comes_back_to_it(site
     assert "Yes, release the fix" in said[-1] and "Before you finish: the ticket hears the outcome" in said[-1]
     t, log = ticket()
     assert t["status"] == "waiting-owner" and t["fields"]["waiting_on"] == "owner"
-    assert t["fields"]["next_step"] == f"Read the outcome of job {got['job'][:8]} and say what next"
+    assert t["fields"]["next_step"] == 'The work on this ended without saying whether it is finished. What it did is in the note below: say what happens next.'
     assert [e["payload"].get("text") for e in log if e["writer"] == "helper"] == ["Released; the form answers."]
     assert log[-1]["writer"] == "console" and "Its answer is the note above." in log[-1]["payload"]["note"]
     assert answer("Yes, release the fix")["job"] != got["job"]          # a second answer is a second job, not the first again
@@ -5548,7 +5548,7 @@ def test_a_reply_bound_in_a_chat_reaches_its_ticket_and_the_last_job_brings_it_b
     with console.S.pool.connection() as c:
         t = c.execute("select status, fields from tickets where id = 'T-0843'").fetchone()
     assert t["status"] == "waiting-owner" and t["fields"]["next_step"] == (
-        f"Read the outcome of job {str(later)[:8]} and of the 1 job(s) that ended before it (the note names each) and say what next")
+        'The work on this ended without saying whether it is finished (and 1 earlier run with it). What it did is in the note below: say what happens next.')
 
 
 def test_a_binding_an_agent_put_on_its_own_call_is_not_taken_as_the_owners_answer(site, monkeypatch):
@@ -6277,7 +6277,10 @@ def test_an_answer_field_in_an_ordinary_job_is_refused_and_never_stops_its_outco
             assert console.bring_back(c, jid, "done", {"said": "Checked."}), answer
             assert not c.execute("select 1 from jobs where id = %s and result ? 'outcome_due'", (jid,)).fetchone()
             t = c.execute("select status, fields->>'next_step' as n from tickets where id = 'T-0872'").fetchone()
-            assert t["status"] == "waiting-owner" and str(jid)[:8] in t["n"], (answer, t)
+            # the job is named in the console's note on the ticket; its next step says it in words (1.2.6)
+            assert t["status"] == "waiting-owner" and "ended without saying" in t["n"], (answer, t)
+            assert c.execute("select 1 from events where ticket_id = 'T-0872' and writer = 'console' and payload->>'note' like %s",
+                             (f"%{str(jid)[:8]}%",)).fetchone(), answer
             c.execute("update jobs set state = 'cancelled' where id = %s", (jid,))
 
 
@@ -6423,7 +6426,7 @@ def test_an_outcome_held_behind_work_that_never_starts_still_brings_its_ticket_b
         left = c.execute("select result from jobs where id = %s", (a,)).fetchone()["result"]
         c.execute("update jobs set state = 'cancelled' where id = %s", (b,))
     t = ticket()
-    assert t["status"] == "waiting-owner" and str(a)[:8] in t["n"] and "Part one done." in note
+    assert t["status"] == "waiting-owner" and "ended without saying" in t["n"] and "Part one done." in note
     assert "outcome_waits" not in left
 
 
@@ -7314,7 +7317,7 @@ def test_a_job_that_only_touched_its_ticket_and_failed_brings_it_back(site):
     assert ended("T-0992", "done", {"set": {"status": "done", "evidence": ["Deployed; the build log says ok"]}}) == []     # decided
     with console.S.pool.connection() as c:
         t = c.execute("select status, fields->>'next_step' as n from tickets where id = 'T-0989'").fetchone()
-    assert t["status"] == "waiting-owner" and "Read the outcome" in t["n"]
+    assert t["status"] == "waiting-owner" and "ended without saying" in t["n"]
 
 
 def test_a_job_that_set_its_ticket_to_what_it_was_has_not_reported(site):
@@ -8318,6 +8321,60 @@ def test_his_waiting_list_can_be_approved_in_groups_of_proposals(site):
     assert st[ids[4]][0] == "open" and st[ids[4]][1]["next_step"] == "Set a renewal reminder."
 
 
+def test_a_waiting_ticket_shows_its_tags_and_its_write_up(site):
+    """1.2.6: the owner asked that every ticket on his list say its area, who raised it and how urgent it is, that a
+    tap on one of those narrow the list to its kind, and that opening a ticket be enough to know what it is, how it
+    came, what a yes and a no each lead to; what an agent proposes he say stays its proposal. A ticket with no write-up,
+    or one older than the ticket's last change, is listed as due for one."""
+    from sutradhar_agent.client import ApiError
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    helper = Via(client, remote["helper"])
+    mine, theirs, a, b = "T-9701", "T-9702", "T-9703", "T-9704"
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        store.append(c, console.S.owner, mine, "ticket.created", {"fields": dict(FIELDS, id=mine, title="Renew the old domain", lane="money")})
+    helper.event(theirs, "ticket.created", {"fields": dict(FIELDS, id=theirs, title="Pick a backup window", lane="servers")})
+    for t in (a, b):
+        helper.event(t, "ticket.created", {"fields": dict(FIELDS, id=t, title=f"Stale item {t}", lane="servers",
+                                                         proposal={"outcome": "drop", "reason": "Overtaken."})})
+    brief = {"what": "A nightly copy of the database.\nIt has failed since Monday.", "how": "The disk watch found it.",
+             "yes": "An agent picks 02:00 and tests one restore.", "no": "Copies stay broken."}
+    for bad, words in (({"what": "x", "how": "x", "yes": "x"}, "exactly these parts"),
+                       (dict(brief, extra="x"), "exactly these parts"),
+                       (dict(brief, no=""), "(no)"), (dict(brief, yes="y" * 1201), "(yes)"), ("words", "exactly these parts")):
+        try:
+            helper.event(theirs, "ticket.changed", {"set": {"brief": bad}})
+            raise AssertionError(f"accepted: {bad!r}")
+        except ApiError as e:
+            assert e.status == 400 and words in str(e), e
+    due = lambda: {t["id"] for t in helper.call("GET", "/api/tickets?brief=due")["tickets"]}
+    assert {mine, theirs} <= due()
+    helper.event(theirs, "ticket.changed", {"set": {"brief": brief}})
+    helper.event(a, "ticket.changed", {"set": {"brief": brief}})
+    assert theirs not in due() and a not in due() and mine in due()
+    page = client.get("/waiting").text
+    assert "What it is</dt><dd>A nightly copy of the database.\nIt has failed since Monday.</dd>" in page
+    assert "If you say no</dt><dd>Copies stay broken.</dd>" in page and "Written before this ticket last changed" not in page
+    assert 'data-show="from:helper">From Helper</span>' in page and 'data-show="from:you">From You</span>' in page
+    assert 'data-show="lane:servers">servers</span>' in page and 'data-show="nodate">No date</span>' in page
+    assert 'data-from="helper"' in page and 'data-dated="0"' in page
+    assert "Read what this is" in page and "Do just this one" in page          # a proposed ticket carries its write-up too
+    # a change to the ticket after its write-up: it says so, and it is due again
+    helper.event(theirs, "ticket.changed", {"set": {"next_step": "Pick between 02:00 and 04:00"}})
+    assert theirs in due() and "Written before this ticket last changed" in client.get("/waiting").text
+    assert console.origin_of("import", "ticket.imported", []) == ("import", "Old list")
+    # "Do just this one" carries out that ticket alone, whatever else is ticked in its group
+    with console.S.pool.connection() as c:
+        seen = {r["id"]: r["last_seq"] for r in c.execute("select id, last_seq from tickets where id = any(%s)", ([a, b],)).fetchall()}
+    r = client.post("/waiting/approve", data={"outcome": "drop", "pick": [f"{a}:{seen[a]}", f"{b}:{seen[b]}"],
+                                               "only": f"{a}:{seen[a]}"})
+    assert r.status_code == 303
+    with console.S.pool.connection() as c:
+        st = {r["id"]: r["status"] for r in c.execute("select id, status from tickets where id = any(%s)", ([a, b],)).fetchall()}
+    assert st == {a: "dropped", b: "waiting-owner"}
+
+
 def test_a_group_approval_has_no_ceiling_counts_urgent_ones_and_cuts_no_next_step(site):
     """Three limits of 0.9.88, lifted in 0.9.89: one approval carried out the first 200 ticked tickets only; a proposed
     ticket marked urgent left the page's urgent number; a hand-back's next step was cut at 1,000 characters."""
@@ -9181,8 +9238,7 @@ def test_work_the_chief_hands_on_for_a_ticket_keeps_the_ticket_off_his_list(site
                                (woke["id"], "lead", "The push waits for his word."), (step["id"], "helper", "Pushed.")):
             assert f"Job {str(jid)[:8]} ({who}) ended before it; its answer: {said}" in note, (jid, note)
         assert "nothing has moved it since" not in note
-        assert e["set"]["next_step"] == (f"Read the outcome of job {str(again['id'])[:8]} and of the 4 job(s) that ended "
-                                         "before it (the note names each) and say what next")
+        assert e["set"]["next_step"] == 'The work on this ended without saying whether it is finished (and 4 earlier runs with it). What it did is in the note below: say what happens next.'
         # a caller cannot mark its own job as work on a ticket: only the console does
         r = signed(client, remote["helper"], "POST", "/api/jobs", {"agent": "helper", "kind": "call",
                    "payload": {"instruction": "x", "for_ticket": "T-9798"}})
@@ -10013,8 +10069,7 @@ def test_the_line_he_reads_names_a_job_that_failed_before_the_last_one(site):
         e = _last_change(console, "T-9816")
         assert e["note"].startswith(f"Job {str(woke)[:8]} (lead6) ended and left this ticket open"), e["note"]
         assert f"Job {str(handed)[:8]} (helper) did not finish before it" in e["note"], e["note"]
-        assert e["set"]["next_step"] == (f"Read the outcome of job {str(woke)[:8]} and of the 1 job(s) that ended "
-                                         "before it (the note names each) and say what next"), e["set"]["next_step"]
+        assert e["set"]["next_step"] == 'The work on this ended without saying whether it is finished (and 1 earlier run with it). What it did is in the note below: say what happens next.', e["set"]["next_step"]
         with console.S.pool.connection() as c:      # and why it failed is on the ticket, in a note of its own
             assert c.execute("select 1 from events where ticket_id = 'T-9816' and writer = 'console' and kind = 'ticket.note' "
                              "and payload->>'text' like %s", (f"Job {str(handed)[:8]} (helper) did not finish: the build broke%",)).fetchone()
@@ -10281,7 +10336,8 @@ def test_the_waiting_list_is_in_groups_and_a_row_is_answered_in_place_with_a_pic
     rows = re.findall(r'<details class="card wrow[^>]*data-ticket="(T-76\d\d)"', page)
     assert rows == ["T-7602", "T-7603", "T-7601"]         # urgent; then the one with a day; then the one that waited longest
     assert 'data-lane="ux-a"' in page and 'data-asked="2026-01-05"' in page and 'data-due="2026-03-02"' in page
-    assert 'id="filter"' in page and 'id="wsort"' not in page and "data-show=" not in page and 'class="tabs3"' in page
+    assert 'id="filter"' in page and 'id="wsort"' not in page and 'class="tabs3"' in page
+    assert 'data-show="lane:ux-a"' in page          # the row of marks of 0.9.90 is gone; a card's own tags narrow (1.2.6)
     week = page[page.index('<details class="lane week" open>'):page.index("<h2>Ux-a</h2>")]
     assert "T-7602" in week and "T-7603" in week and "T-7601" not in week        # the urgent one and the one whose day has come
     assert "<h2>Ux-a</h2>" in page and "Send answer</button>" in page and "Already done, close it</button>" in page

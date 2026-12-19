@@ -685,6 +685,9 @@ def waiting_row(r: dict, today: dt.date) -> dict:
     return {**r, "asked_on": asked.isoformat() if asked else "", "asked_words": ago_words(asked, today),
             "due_on": due.isoformat() if due else "", "due_words": words, "due_late": late, "due_soon": soon,
             "num": int(num) if num else 0, "choices": choices_of(r.get("choices")),
+            # a write-up the ledger would not take now is not drawn (one written by hand into the store, an old form)
+            "brief": r.get("brief") if r.get("brief") and not brief_refused(r["id"], r.get("brief")) else None,
+            "brief_old": bool(r.get("brief_old")),
             # put off until a day still to come; on that day it is on the list again
             "later": str(r.get("later_until") or "") if str(r.get("later_until") or "") > today.isoformat() else ""}
 templates.env.globals["own_model"] = lambda a: routing.own_model(a.cli or "claude", a.model)   # never another tool's
@@ -984,10 +987,13 @@ def list_marks(c: psycopg.Connection, rows: list[dict]) -> None:
     held = {x["id"]: x for x in c.execute(
         "select t.id, t.created_at, t.updated_at, t.priority, t.fields->>'asked' as asked, t.fields->>'due' as due, "
         "exists (select 1 from events e where e.ticket_id = t.id and e.kind = 'ticket.imported') as brought_in, "
-        "(select e.writer from events e where e.ticket_id = t.id and e.writer = any(%s) order by e.seq desc limit 1) as agent "
+        "(select e.writer from events e where e.ticket_id = t.id and e.writer = any(%s) order by e.seq desc limit 1) as agent, "
+        "(select e.writer from events e where e.ticket_id = t.id order by e.seq limit 1) as first_writer, "
+        "(select e.kind from events e where e.ticket_id = t.id order by e.seq limit 1) as first_kind "
         "from tickets t where t.id = any(%s)", (agents, [r["id"] for r in rows])).fetchall()}
     for r in rows:
         x = held[r["id"]]
+        came, came_words = origin_of(str(x["first_writer"] or ""), str(x["first_kind"] or ""), agents)
         made, asked, due = x["created_at"].astimezone(zone), day_of(x["asked"]), day_of(x["due"])
         created = made.strftime("%Y-%m-%dT%H:%M:%S")
         if x["brought_in"] and asked and asked < made.date():
@@ -998,13 +1004,51 @@ def list_marks(c: psycopg.Connection, rows: list[dict]) -> None:
                    "moved": x["updated_at"].astimezone(zone).strftime("%Y-%m-%dT%H:%M:%S"),
                    "due": due.isoformat() if due else "", "due_words": words, "late": late, "soon": soon,
                    "urgent": x["priority"] == "urgent", "num": int(num) if num else 0,
-                   "agent": str(r.get("asker") or x["agent"] or "").lower()}
+                   "agent": str(r.get("asker") or x["agent"] or "").lower(), "from": came, "from_words": came_words}
+
+
+def origin_of(writer: str, kind: str, agents: list[str]) -> tuple[str, str]:
+    """Who raised a ticket, from the first event in its log (1.2.6): the key a list narrows by, and its words. A ticket
+    brought in from an older list is said as that, whoever wrote it in."""
+    if kind == "ticket.imported":
+        return "import", "Old list"
+    if writer == S.owner.name:
+        return "you", "You"
+    if writer == S.console.name:
+        return "console", "The console"
+    return (writer, writer.capitalize()) if writer else ("", "")
+
+
+# A ticket's write-up (1.2.6): what the owner reads when he opens it on his list, so that opening it is enough to
+# decide. An agent writes it from the ticket's own log; what it proposes he say stays the ticket's `proposal`.
+BRIEF_PARTS = {"what": "What it is", "how": "How it came", "yes": "If you say yes", "no": "If you say no"}
+BRIEF_MOST = 1200
+templates.env.globals["brief_parts"] = list(BRIEF_PARTS.items())
+
+
+def brief_refused(tid: str, b) -> str:
+    """Why a write-up is refused, or "". `{}` takes one back."""
+    if b == {}:
+        return ""
+    if not isinstance(b, dict) or set(b) != set(BRIEF_PARTS):
+        return f"{tid}: a write-up is an object with exactly these parts: {', '.join(BRIEF_PARTS)}"
+    for k in BRIEF_PARTS:
+        if not isinstance(b[k], str) or not 0 < len(b[k].strip()) <= BRIEF_MOST:
+            return f"{tid}: each part of a write-up is words, at most {BRIEF_MOST:,} characters ({k})"
+    return ""
+
+
+# Whether a ticket's write-up was written before the ticket last changed, or it has none: then it is due again.
+BRIEF_OLD = ("coalesce((select max(b.seq) from events b where b.ticket_id = tickets.id and (b.payload->'set' ? 'brief' "
+             "or b.payload->'fields' ? 'brief')), 0) < coalesce((select max(e.seq) from events e where e.ticket_id = tickets.id "
+             "and e.kind in ('ticket.changed', 'ticket.imported', 'ticket.created')), 0)")
 
 
 WAITING_ROWS = (
     "select id, title, lane, priority, fields->>'next_step' as needs, last_seq as seen, "
     "fields->>'waiting_on' as waiting_on, fields->>'asked' as asked, fields->>'due' as due, "
     "fields->'proposal' as proposal, fields->'choices' as choices, fields->>'later_until' as later_until, "
+    "fields->'brief' as brief, " + BRIEF_OLD + " as brief_old, "
     "(select e.writer from events e where e.ticket_id = tickets.id and (e.payload->'set'->>'status' = 'waiting-owner' "
     " or e.payload->'fields'->>'status' = 'waiting-owner') order by e.seq desc limit 1) as asker "
     "from tickets where status = 'waiting-owner' order by lane, id")
@@ -1098,11 +1142,15 @@ def waiting(request: Request, _: str = Depends(owner)):
 
 
 @app.post("/waiting/approve")
-def approve_proposals(outcome: str = Form(...), pick: list[str] = Form([]), _: str = Depends(owner)):
+def approve_proposals(outcome: str = Form(...), pick: list[str] = Form([]), only: str = Form(""),
+                      _: str = Depends(owner)):
     """He approved the ticked tickets of one group of proposals on the Waiting page: each is carried out in his name,
-    alone (one that cannot be is named, the others still are). Each tick carries the version of the ticket he saw."""
+    alone (one that cannot be is named, the others still are). Each tick carries the version of the ticket he saw.
+    "Do just this one" on a ticket (1.2.6) carries out that one alone, whatever else is ticked."""
     if outcome not in PROPOSALS:
         raise HTTPException(400, "unknown outcome")
+    if only:
+        pick = [only]
     done, skipped = [], []
     # every ticked ticket, however many (until 0.9.89 the first 200; the rest were left, and named only as far as the
     # page's message held): each in a transaction of its own, so a long list is slow, never half done
@@ -1964,8 +2012,10 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
                 waits_on(c, h["id"], tid, False)
             waits_on(c, jid, tid, False)
             # the next step names how many outcomes there are to read, not only the last job's
-            next_step = (f"Read the outcome of job {short}" + (f" and of the {len(held)} job(s) that ended before it "
-                         "(the note names each)" if held else "") + " and say what next")
+            # in words, not job numbers (1.2.6): the note below the line names each job for whoever needs them
+            next_step = ("The work on this ended without saying whether it is finished" + (
+                f" (and {len(held)} earlier run{'s' if len(held) != 1 else ''} with it)" if held else "")
+                + ". What it did is in the note below: say what happens next.")
             e = store.append(c, S.console, tid, "ticket.changed", {"set": {
                 "status": "waiting-owner", "waiting_on": "owner", "next_step": next_step}, "note": text})
             back.append(tid)
@@ -3435,6 +3485,10 @@ def api_event(ctx=Depends(signed)):
             bad = proposal_refused(c, tid, made["proposal"] if "proposal" in made else change["proposal"])
             if bad:
                 raise HTTPException(400, bad)
+        if "brief" in made or (b.get("kind") in ("ticket.changed", "ticket.imported") and "brief" in change):
+            bad = brief_refused(tid, made["brief"] if "brief" in made else change["brief"])
+            if bad:
+                raise HTTPException(400, bad)
         if "stages" in made:
             bad = stages_refused(c, tid, {"stages": made["stages"], **({"status": made["status"]} if "status" in made else {})})
             if bad:
@@ -3560,9 +3614,13 @@ def api_next_id(ctx=Depends(signed)):
 
 
 @app.get("/api/tickets")
-def api_tickets(status: str = "", lane: str = "", ctx=Depends(signed)):
+def api_tickets(status: str = "", lane: str = "", brief: str = "", ctx=Depends(signed)):
     q = "select id, title, status, lane, priority, fields->>'next_step' as next_step from tickets where true"
     args = []
+    if brief == "due":      # waiting on the owner, with no write-up or one older than the ticket's last change (1.2.6)
+        q += (" and status = 'waiting-owner' and (coalesce(fields->'brief', '{}'::jsonb) = '{}'::jsonb or " + BRIEF_OLD + ")")
+    elif brief:
+        raise HTTPException(400, "brief is due or nothing")
     if status:
         q += " and status = %s"
         args.append(status)

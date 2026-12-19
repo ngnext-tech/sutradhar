@@ -658,7 +658,8 @@
     // what a narrowing keeps: a ticket, with or without a proposal ("approvals" are the cards, never a ticket)
     function fits(d, s) {
       return s === "all" || (s === "urgent" && d.urgent === "1") || (s === "due" && d.soon === "1") || (s === "stuck" && d.stuck === "1")
-        || s === "lane:" + d.lane || (!!d.agent && s === "agent:" + d.agent);
+        || s === "lane:" + d.lane || (!!d.agent && s === "agent:" + d.agent) || (!!d.from && s === "from:" + d.from)
+        || (s === "nodate" && d.urgent !== "1" && d.dated !== "1");
     }
     var wurgent = document.getElementById("wurgent"), wleft = document.getElementById("left");
     // a group of proposals says how many of it stand in sight and ticked: that many are approved with it
@@ -716,14 +717,16 @@
       var n = function (s) { return items.filter(function (r) { return fits(r.dataset, s); }).length; };
       lshow.textContent = "";
       option("all", "Everything", items.length + cards.length, lshow);
-      [["urgent", "Urgent"], ["due", "Due soon"], ["approvals", "Approvals"], ["stuck", "Stuck"]].forEach(function (x) {
+      [["urgent", "Urgent"], ["due", "Due soon"], ["nodate", "No date"], ["approvals", "Approvals"], ["stuck", "Stuck"]].forEach(function (x) {
         option(x[0], x[1], x[0] === "approvals" ? cards.length : n(x[0]), lshow);
       });
-      [["lane", "Area"], ["agent", "Agent"]].forEach(function (x) {
+      // who raised it is named as its tag says it ("From Old list"), read from that tag (1.2.6)
+      var said = {}; all(".chip.pick[data-show^='from:']").forEach(function (c) { said[c.dataset.show.slice(5)] = c.textContent.replace(/^From /, ""); });
+      [["lane", "Area"], ["from", "From"], ["agent", "Put to you by"]].forEach(function (x) {
         var names = {}; items.forEach(function (r) { if (r.dataset[x[0]]) { names[r.dataset[x[0]]] = 1; } });
         if (show.indexOf(x[0] + ":") === 0 && show.length > x[0].length + 1) { names[show.slice(x[0].length + 1)] = 1; }
         var g = document.createElement("optgroup"); g.label = x[1];
-        Object.keys(names).sort().forEach(function (k) { option(x[0] + ":" + k, k.charAt(0).toUpperCase() + k.slice(1), n(x[0] + ":" + k), g); });
+        Object.keys(names).sort().forEach(function (k) { option(x[0] + ":" + k, x[0] === "from" && said[k] ? said[k] : k.charAt(0).toUpperCase() + k.slice(1), n(x[0] + ":" + k), g); });
         if (g.children.length) { lshow.append(g); }
       });
       lshow.value = show;
@@ -804,6 +807,15 @@
       document.addEventListener("click", function (ev) { if (lmenu.open && !lmenu.contains(ev.target)) { lmenu.open = false; } });
       lmenu.addEventListener("keydown", function (ev) { if (ev.key === "Escape" && lmenu.open) { lmenu.open = false; lmenu.querySelector("summary").focus(); } });
     }
+    // A tag on a card (its area, who raised it, "No date") is a way to narrow the list to its kind with one tap (1.2.6).
+    // It does not open or close the card it is on.
+    document.addEventListener("click", function (ev) {
+      var c = ev.target.closest && ev.target.closest(".chip.pick[data-show]");
+      if (!c || !lshow) { return; }
+      ev.preventDefault(); ev.stopPropagation();
+      show = c.dataset.show; filter.value = ""; wapply();
+      var top = document.getElementById("wbar"); if (top && top.scrollIntoView) { top.scrollIntoView({ block: "start" }); }
+    }, true);
     var wclear = document.getElementById("wclear");
     if (wclear) { wclear.addEventListener("click", function () { clear(); wapply(); }); }
     wapply();

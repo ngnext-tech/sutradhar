@@ -5,6 +5,7 @@
 
   sut ticket T-0001                      a ticket and its last log lines
   sut tickets [--status S] [--lane L]    list tickets
+  sut tickets --brief-due                what waits on the owner with no write-up, or an old one (docs/CONSOLE.md)
   sut note T-0001 "text"                 add a log line under your name
   sut set T-0001 key=value ... [--note "why"]
   sut stage T-0001 [--plan "build,tests,review,..."] [NAME done|failed "what shows it"]
@@ -319,6 +320,7 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("ticket"); p.add_argument("id"); p.add_argument("--log", type=int, default=8)
     p = sub.add_parser("tickets"); p.add_argument("--status", default=""); p.add_argument("--lane", default="")
+    p.add_argument("--brief-due", action="store_true", help="only what waits on the owner with no write-up, or one older than its last change")
     p = sub.add_parser("note"); p.add_argument("id"); p.add_argument("text")
     p = sub.add_parser("set"); p.add_argument("id"); p.add_argument("pairs", nargs="+"); p.add_argument("--note", default="")
     p.add_argument("--looked", action="store_true", help="you read what the lookup showed and it does not answer the question")
@@ -443,7 +445,7 @@ def main() -> int:
                 print(f"{'x' if s.get('state') == 'done' else '!' if s.get('state') == 'failed' else ' '} {s.get('name')}"
                       + (f": {s.get('shows')}" if s.get("shows") else ""))
         elif a.cmd == "tickets":
-            q = "&".join(f"{k}={v}" for k, v in (("status", a.status), ("lane", a.lane)) if v)
+            q = "&".join(f"{k}={v}" for k, v in (("status", a.status), ("lane", a.lane), ("brief", "due" if a.brief_due else "")) if v)
             for t in api.call("GET", "/api/tickets" + (f"?{q}" if q else ""))["tickets"]:
                 print(f"{t['id']}  {t['status']:<15} {t['lane']:<12} {t['title']}")
         elif a.cmd == "note":

@@ -8,7 +8,7 @@ One optional field was added when the first tickets were written: `priority: urg
 
 Values are written as JSON strings, lists and objects (double quotes, `\n` for line breaks), which is valid YAML and needs no YAML library to read.
 
-Two more optional fields since 0.9.88, written as JSON: `proposal` (an object an agent sets with its proposed outcome for a ticket waiting on the owner) and `stages` (a list of a release's steps in order); their shape is in `docs/DATABASE.md`.
+Two more optional fields since 0.9.88, written as JSON: `proposal` (an object an agent sets with its proposed outcome for a ticket waiting on the owner) and `stages` (a list of a release's steps in order); their shape is in `docs/DATABASE.md`. Since 1.2.6 also `brief`, a ticket's write-up for the owner: an object of exactly four words fields, `what`, `how`, `yes` and `no`, each at most 1,200 characters (`docs/CONSOLE.md`).
 
 ## One file per ticket
 

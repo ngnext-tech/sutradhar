@@ -313,3 +313,23 @@ The owner had asked for sorting and narrowing, got them in 0.9.90, and three day
 **When a ticket was created** is when its first entry was written. A ticket brought in from an older system is as old as the day its ask names, where it names one; all of those were written to the ledger in one go, and that day says nothing about them.
 
 All of it needs the page's script; without it the bar is not drawn. The standby console has its find box, and no menu.
+
+## What each ticket is, on his list (1.2.6)
+
+The owner asked for two things on his Waiting list: that every ticket show what kind it is, so he can narrow the list and close whole groups at once, and that opening a ticket be enough to know what it is, how it came, what it will do, and what he is advised to answer.
+
+**Tags.** Every card shows its area, who raised it ("From You", "From Old list" for a ticket brought in from an older list, "From" an agent's name, "From The console"), and how urgent it is: "Urgent", its day, or "No date". Who raised it is read from the first event in the ticket's log. A tap on a tag (its area, who raised it, "No date", "Urgent") narrows the list to that kind, as the Show menu does; it does not open the card, which opens from its title. The Show menu has "No date" and a "From" group beside "Area" and "Put to you by" (the agent that put it on his list; called "Agent" until 1.2.6).
+
+**A write-up.** A ticket may carry `brief`, written by an agent from the ticket's own log:
+
+```
+sut set T-0001 'brief={"what": "...", "how": "...", "yes": "...", "no": "..."}' \
+               'proposal={"outcome": "answer", "reason": "...", "recommendation": "..."}'
+```
+
+- `what`: what it is, in plain words; `how`: who raised it, when and from what; `yes`: what happens if he says yes; `no`: what happens if he says no or leaves it. Exactly these four, each words of at most 1,200 characters; `{}` takes one back. Anything else is refused when it is written.
+- The suggested answer is the ticket's `proposal` (above), so a ticket with both stands in its group under "Proposed for you", where "Read what this is" opens the write-up and "Do just this one" carries out that ticket alone, whatever else in the group is ticked. A ticket narrowed out of sight is never carried out with its group.
+- When the ticket has changed since its write-up was written (any change of its fields, not a note), the write-up says it was written before that and may be behind.
+- `sut tickets --brief-due` lists the tickets waiting on him with no write-up, or one older than the ticket's last change. It prints nothing when there are none, so a routine can use it as its script and start a model only when there is something to write.
+
+**A job that ends without saying.** When a job leaves its ticket without saying whether it is finished, the ticket comes back to him with the next step "The work on this ended without saying whether it is finished. What it did is in the note below: say what happens next." (and how many earlier runs ended with it). The note still names each job by its number, for whoever needs it.

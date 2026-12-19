@@ -126,7 +126,7 @@ old, a changed next step or another field alone
 is progress, not an outcome; a decision on a ticket is its status: done, in his hands, dropped), the console puts the
 reason it failed there, and a ticket still open goes back on (one his answer was for goes back from any status but
 done, dropped or already his, once no other work on it is moving, unless that work decided it meanwhile)
-his Waiting list with the next step "Read the outcome of job ID and say what next". "Since it started" is by the server's clock, and his own Answer that
+his Waiting list with the next step "The work on this ended without saying whether it is finished. What it did is in the note below: say what happens next." (until 1.2.6 "Read the outcome of job ID and say what next"; the note still names each job). "Since it started" is by the server's clock, and his own Answer that
 made the job never counts as the job having reported, so a job given up after three attempts (its runner's machine
 kept stopping) brings the ticket back too. While other work on the same ticket is still queued or running, the last of
 it to end brings the ticket back, not the first; work that is not moving does not count: a job held for a limit or

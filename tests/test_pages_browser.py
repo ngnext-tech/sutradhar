@@ -127,7 +127,7 @@ def test_sending_needs_words_and_a_close_needs_one_tap(live, page):
     left = int(page.inner_text("#left"))
     row = page.locator('details.wrow[data-ticket="T-8001"]')
     page.locator("details.lane", has=row).evaluate("d => { d.open = true; }")
-    row.locator("summary").first.click()
+    row.locator("summary h3").first.click()
     row.get_by_role("button", name="Send answer").click()
     result = row.locator(".result")
     result.wait_for(state="visible")
@@ -184,7 +184,7 @@ def test_a_fixed_answer_is_one_tap(live, page):
     left = int(page.inner_text("#left"))
     row = page.locator('details.wrow[data-ticket="T-8005"]')
     assert page.locator("details.lane.tap", has=row).count() == 1                  # it stands under "One tap", open
-    row.locator("summary").first.click()
+    row.locator("summary h3").first.click()
     row.get_by_role("button", name="Use the agency").click()
     page.wait_for_function("(n) => parseInt(document.getElementById('left').textContent, 10) === n", arg=left - 1)
     assert f"{left - 1} left for you." in row.locator(".result").inner_text()
@@ -200,7 +200,7 @@ def test_later_is_one_tap_and_the_row_goes_under_later(live, page):
     left = int(page.inner_text("#left"))
     row = page.locator('details.wrow[data-ticket="T-8002"]')
     page.locator("details.lane", has=row).evaluate("d => { d.open = true; }")
-    row.locator("summary").first.click()
+    row.locator("summary h3").first.click()
     row.get_by_role("button", name="Later").click()
     page.wait_for_function("(n) => parseInt(document.getElementById('left').textContent, 10) === n", arg=left - 1)
     assert "Put off." in row.locator(".result").inner_text()
@@ -208,7 +208,7 @@ def test_later_is_one_tap_and_the_row_goes_under_later(live, page):
     later = page.locator("details.lane.later")
     assert later.locator('details.wrow[data-ticket="T-8002"]').count() == 1 and int(page.inner_text("#left")) == left - 1
     later.evaluate("d => { d.open = true; }")
-    later.locator('details.wrow[data-ticket="T-8002"] summary').first.click()
+    later.locator('details.wrow[data-ticket="T-8002"] summary h3').first.click()
     later.locator('details.wrow[data-ticket="T-8002"]').get_by_role("button", name="Bring back").click()
     page.wait_for_function("(n) => parseInt(document.getElementById('left').textContent, 10) === n", arg=left)
 
