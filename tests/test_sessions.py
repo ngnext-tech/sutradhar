@@ -215,6 +215,8 @@ def test_codex_is_started_under_the_check_and_without_its_own_sandbox(monkeypatc
     assert hook.startswith("hooks.PreToolUse=[{matcher = ") and "-m sutradhar_agent.gate" in hook
     assert adapters.hook_command("py").endswith("exit 2; }") and "$LASTEXITCODE -ne 0" in adapters.hook_command("py", powershell=True)
     assert adapters.HOOK_FAILED in adapters.hook_command("py") and adapters.HOOK_FAILED in adapters.hook_command("py", powershell=True)
+    # PowerShell does not wait for the windowless Python a runner may run on: the hook names the other one (1.2.10)
+    assert adapters.hook_command(r"C:\v\Scripts\pythonw.exe", powershell=True).startswith(r'& "C:\v\Scripts\python.exe" ')
     b = adapters.codex_argv("workspace-write", "/work", "/tmp/last.txt")              # a profile may still ask for a sandbox
     assert b[b.index("-s") + 1] == "workspace-write" and "--dangerously-bypass-approvals-and-sandbox" not in b
     seen = []

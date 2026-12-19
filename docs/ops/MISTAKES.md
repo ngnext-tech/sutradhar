@@ -1594,3 +1594,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Happened:** the list narrowed, and the line said "Everything". The tests checked the page's HTML and never pressed a tag; the first look at the page, after the release, showed it.
 - **Wrong idea:** that markup in the page and a script that parses show that the control works.
 - **Rule:** a new control is pressed in a browser test, and the page is looked at in both widths, before the release and not after it.
+
+## 2026-12-19: a check that stopped everything passed its own proof
+
+- **Expected:** a codex run on a Windows machine works under the check before commands, as the proof at its start says.
+- **Happened:** every command of it was stopped. The hook started `pythonw.exe`, PowerShell did not wait for it, and no exit code came back. The proof passed, since both its parts ask only that a call is stopped.
+- **Wrong idea:** that a check which stops what it must is a check that works.
+- **Rule:** a proof of a check has a call that must be stopped and one that must be let through.

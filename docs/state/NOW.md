@@ -6,7 +6,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## Version
 
-1.2.9 (`VERSION`; 1.2.7 was skipped: its digits reduce to 1; 1.1.8 was skipped: its digits reduce to 1; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
+1.2.10 (`VERSION`; 1.2.7 was skipped: its digits reduce to 1; 1.1.8 was skipped: its digits reduce to 1; 1.0.9 was skipped: its digits reduce to 1; 1.0.0 and 0.9.100 were skipped: their digits reduce to 1; 0.9.91 was skipped: its digits reduce to 1; 0.9.82 was skipped: its digits reduce to 1; 0.9.73 was skipped: its digits reduce to 1; 0.9.64 was skipped: its digits reduce to 1).
 
 ## What is built
 
@@ -39,6 +39,7 @@ The state of a particular installation (what runs where, since when, what waits 
 
 ## In flight
 
+- **1.2.10, codex works under the check on a Windows machine whose runner starts at sign-in (2026-12-19).** The hook started `pythonw.exe`, which PowerShell does not wait for: every call was stopped, none let through. It names `python.exe` now. Open: the proof should also ask for one call that must be let through.
 - **1.2.9, a limit moves the work by itself when the owner set it so (2026-12-19).** Work at a model's limit waited for his tap. The setting `limit_moves_work` (`no` as it comes, `model`, `any`) lets it go on at once with the strongest other model of the same subscription, and with `any` with another tool when the whole subscription is out; he is told once and can stop it. `docs/SURVIVE.md`.
 - **1.2.8, three small faults of 1.2.6 seen when the page was looked at (2026-12-19).** After a tap on a tag the line above the list said "Everything" instead of the tag's name; the tags of a proposed ticket stood tight under its title; a ticket that already held the old line "Read the outcome of job ..." still showed it (it is shown in today's words, the ticket is not changed). A browser test presses the tags now.
 - **1.2.6, the owner's list says what each ticket is (2026-12-19).** He asked that every ticket waiting on him show its area, who raised it and how urgent it is, so he can narrow the list by any of them and close whole groups, and that opening a ticket be enough to know what it is, how it came, what a yes and a no each lead to, with a suggested answer. Every card now has those three tags, and a tap on one narrows the list to its kind ("No date" and "From" are new filters). A ticket can carry a write-up (`brief`: what, how, yes, no), shown when it is opened; the suggested answer is its `proposal`, so proposed tickets still group by outcome, now with "Do just this one" on each. `sut tickets --brief-due` lists what has no write-up or an older one, for a routine to keep them fresh. The line a job leaves when it ends without saying whether it is finished now says so in words, not "Read the outcome of job 1a2b3c4d". Tests: 742 passed, 2 skipped (two browser tests now open a card by its title, since a tag no longer opens it).

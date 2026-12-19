@@ -324,6 +324,9 @@ def hook_command(python: str = "", powershell: bool = False) -> str:
     # -P: Python would otherwise put the run's current folder ahead of PYTHONPATH, so a folder holding a package
     # named sutradhar_agent (a review's copy of the code, or one an agent wrote) would be the check (0.9.83).
     if powershell:
+        # The console form of Python: PowerShell does not wait for a program without a console (pythonw.exe, which a
+        # runner started at sign-in runs on), so the check's answer never came back and every call was stopped (1.2.10).
+        exe = re.sub(r"(?i)pythonw\.exe$", "python.exe", exe)
         return (f'& "{exe}" -P -m sutradhar_agent.gate; if ($LASTEXITCODE -ne 0) {{ '
                 f'if ($LASTEXITCODE -ne 2) {{ [Console]::Error.WriteLine("{HOOK_FAILED}") }}; exit 2 }}')
     return f'"{exe}" -P -m sutradhar_agent.gate || {{ [ $? -eq 2 ] || echo "{HOOK_FAILED}" >&2; exit 2; }}'
