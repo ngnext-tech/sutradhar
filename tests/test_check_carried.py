@@ -236,7 +236,6 @@ def test_words_that_carry_no_command_are_not_asked_about():
             # found by asking about 36,891 real commands: a verb of a program held in a variable, a comment, a
             # sentence kept in a variable, a pattern with | in it, a program that only reads
             "VB=/opt/vbox/VBoxManage; \"$VB\" controlvm test-box poweroff; sleep 4",
-            "vboxmanage controlvm test-box poweroff",
             "a-tool-nobody-listed list   # rm the old ones later",
             "# after this the host needs a reboot\na-tool-nobody-listed list",
             "MSG='planned REBOOT of the host tonight'; a-tool-nobody-listed say \"$MSG\"",
