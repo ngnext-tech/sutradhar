@@ -1587,3 +1587,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - Happened: the line at the top offered only "Carry on with codex" and "Carry on with grok". Eight jobs of the chief were held for 30 hours. The tool's record already knew that the limit was Fable's alone and that the account was usable, and the tool's own message said "Switch to another model".
 - Wrong mental model: that a limit is a tool's, so the way out is another tool. Since 0.9.80 the record has kept a model's own limit apart from the account's, and the carry-on choice was never brought up to that.
 - Rule: when the record learns to tell two things apart, every choice offered from it is checked against the new distinction. A way out of a limit offers what the limit leaves free, at the same scope the limit has: another model when one model is out, another tool when the account is.
+
+## 2026-12-19: a page change was released on passing tests, and no one had looked at the page
+
+- **Expected:** a tap on a tag narrows the waiting list and the line above it names what is shown.
+- **Happened:** the list narrowed, and the line said "Everything". The tests checked the page's HTML and never pressed a tag; the first look at the page, after the release, showed it.
+- **Wrong idea:** that markup in the page and a script that parses show that the control works.
+- **Rule:** a new control is pressed in a browser test, and the page is looked at in both widths, before the release and not after it.

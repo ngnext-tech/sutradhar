@@ -557,3 +557,15 @@ def test_agents_and_threads_move_up_by_themselves(live, page):
     page.wait_for_url("**/talk/alpha?t=aaaaaaaa")
     page.locator('nav.agents a.row[data-agent="beta"]').click()
     page.wait_for_url("**/talk/beta")
+
+
+def test_a_tap_on_a_tag_narrows_the_list_names_it_and_leaves_the_card_shut(live, page):
+    """1.2.8: a tag narrowed the list, and the line above it said "Everything" (seen on the page, not by a test)."""
+    page.evaluate("document.querySelectorAll('details.lane').forEach(d => { d.open = true; })")
+    page.locator('.chip.pick[data-show="lane:money"]').first.click()
+    assert ": Money." in page.inner_text("#wshown") and page.input_value("#lshow") == "lane:money"
+    assert page.locator("details.wrow[open]").count() == 0
+    assert set(page.eval_on_selector_all("details.wrow:not([hidden])", "rs => rs.map(r => r.dataset.lane)")) == {"money"}
+    page.locator("#lreset").click()
+    page.locator('.chip.pick[data-show="nodate"]').first.click()
+    assert ": No date." in page.inner_text("#wshown")

@@ -813,7 +813,9 @@
       var c = ev.target.closest && ev.target.closest(".chip.pick[data-show]");
       if (!c || !lshow) { return; }
       ev.preventDefault(); ev.stopPropagation();
-      show = c.dataset.show; filter.value = ""; wapply();
+      show = c.dataset.show; filter.value = "";
+      if (lshow.querySelector('option[value="' + CSS.escape(show) + '"]')) { lshow.value = show; }      // the line above the list names it
+      wapply();
       var top = document.getElementById("wbar"); if (top && top.scrollIntoView) { top.scrollIntoView({ block: "start" }); }
     }, true);
     var wclear = document.getElementById("wclear");

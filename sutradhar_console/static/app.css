@@ -726,4 +726,5 @@ details.lane.more > summary { color: var(--soft); text-decoration: underline; mi
 .brief dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; line-height: 1.5; }
 .brief .hint { margin: 0 0 0.4rem; }
 details.wup > summary { cursor: pointer; color: var(--soft); font-size: 0.9rem; margin: 0.3rem 0; }
+.card.proposal .chips { margin: 0.35rem 0 0.5rem; }
 .card.proposal .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }

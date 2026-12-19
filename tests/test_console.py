@@ -8364,6 +8364,11 @@ def test_a_waiting_ticket_shows_its_tags_and_its_write_up(site):
     helper.event(theirs, "ticket.changed", {"set": {"next_step": "Pick between 02:00 and 04:00"}})
     assert theirs in due() and "Written before this ticket last changed" in client.get("/waiting").text
     assert console.origin_of("import", "ticket.imported", []) == ("import", "Old list")
+    # the line an older version left on a ticket is shown in the words of today; any other next step stands as written
+    helper.event(theirs, "ticket.changed", {"set": {"next_step": "Read the outcome of job 1a2b3c4d and of the 1 job(s) that "
+                                                    "ended before it (the note names each) and say what next"}})
+    page = client.get("/waiting").text
+    assert "Read the outcome of job 1a2b3c4d" not in page and "ended without saying whether it is finished. What it did" in page
     # "Do just this one" carries out that ticket alone, whatever else is ticked in its group
     with console.S.pool.connection() as c:
         seen = {r["id"]: r["last_seq"] for r in c.execute("select id, last_seq from tickets where id = any(%s)", ([a, b],)).fetchall()}

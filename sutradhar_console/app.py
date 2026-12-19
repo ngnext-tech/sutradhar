@@ -673,6 +673,11 @@ def choices_of(v) -> list[str]:
     return out if 2 <= len(out) <= 4 else []
 
 
+# The next step of a ticket whose work ended without saying where it stands, in words (1.2.6), and the line it replaces.
+OUTCOME_WORDS = "The work on this ended without saying whether it is finished{more}. What it did is in the note below: say what happens next."
+OLD_OUTCOME = re.compile(r"Read the outcome of job [0-9a-f]{8}\b.* and say what next$")
+
+
 def waiting_row(r: dict, today: dt.date) -> dict:
     """A ticket as the waiting list shows it: what the page sorts and filters by, and the words for when."""
     asked, due = day_of(r.get("asked")), day_of(r.get("due"))
@@ -682,6 +687,8 @@ def waiting_row(r: dict, today: dt.date) -> dict:
     num = re.sub(r"\D", "", str(r["id"]))
     # a lane, a title or a need the ledger holds as nothing is drawn as nothing: one such ticket must not break the page
     r = {**r, "lane": str(r.get("lane") or ""), "title": str(r.get("title") or ""), "needs": str(r.get("needs") or "")}
+    if OLD_OUTCOME.match(r["needs"]):       # written before 1.2.6, and still on its ticket
+        r["needs"] = OUTCOME_WORDS.format(more="")
     return {**r, "asked_on": asked.isoformat() if asked else "", "asked_words": ago_words(asked, today),
             "due_on": due.isoformat() if due else "", "due_words": words, "due_late": late, "due_soon": soon,
             "num": int(num) if num else 0, "choices": choices_of(r.get("choices")),
@@ -2013,9 +2020,7 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
             waits_on(c, jid, tid, False)
             # the next step names how many outcomes there are to read, not only the last job's
             # in words, not job numbers (1.2.6): the note below the line names each job for whoever needs them
-            next_step = ("The work on this ended without saying whether it is finished" + (
-                f" (and {len(held)} earlier run{'s' if len(held) != 1 else ''} with it)" if held else "")
-                + ". What it did is in the note below: say what happens next.")
+            next_step = OUTCOME_WORDS.format(more=f" (and {len(held)} earlier run{'s' if len(held) != 1 else ''} with it)" if held else "")
             e = store.append(c, S.console, tid, "ticket.changed", {"set": {
                 "status": "waiting-owner", "waiting_on": "owner", "next_step": next_step}, "note": text})
             back.append(tid)
