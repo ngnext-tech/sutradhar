@@ -81,6 +81,8 @@ DEFAULTS: dict = {
     "later_days": 7,
     # How often the agents try to settle what a review said must be fixed, by themselves, before the owner is asked
     # (docs/REVIEW.md). 0: he is asked at once.
+    "limit_moves_work": "no",       # at a limit: "no" holds the work, "model" goes on with another model of the same
+                                    # subscription, "any" also with another tool (docs/SURVIVE.md)
     "fix_tries": 2,
     # The area (a ticket's lane) that holds Sutradhar's own work: its releases, its faults. Under Finished it stands
     # last and folded, so that the owner's own work is not buried under the tool's. Empty: no area is.
@@ -341,6 +343,7 @@ WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minu
                  "long_job_minutes", "model_catalog_every", "called_work_waits_minutes", "stuck_after_days", "later_days", "fix_tries",
                  "tools_look_hours", "signin_notice_days")
 # Where "none" (kept as 0) means no limit, or never.
+LIMIT_MOVES = ("no", "model", "any")
 NONE_IS_ZERO = ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes", "fix_tries",
                 "tools_look_hours", "signin_notice_days")
 REVIEW_WITH = ("auto", "claude", "codex", "grok")
@@ -389,6 +392,10 @@ def parse(key: str, text: str):
     if key == "copy_transcripts":
         if word not in COPY_ANSWERS + ("ask",):
             raise ValueError("all, none or ask")
+        return word
+    if key == "limit_moves_work":
+        if word not in LIMIT_MOVES:
+            raise ValueError(", ".join(LIMIT_MOVES[:-1]) + " or " + LIMIT_MOVES[-1])
         return word
     if key == "files_from":
         if word not in FILES_FROM:

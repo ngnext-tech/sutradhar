@@ -5040,6 +5040,71 @@ def test_the_picker_reads_model_names_as_runs_record_them(site):
     assert runner.REVIEW_LENSES[0] not in runner.review_lens({"fresh": True, "small": True, "pass": 1})
 
 
+def test_work_at_a_limit_goes_on_with_another_model_by_itself_when_the_owner_set_it_so(site, monkeypatch, tmp_path):
+    """1.2.9: the owner asked that a limit switch models by itself; until then work waited for his tap, 30 hours once."""
+    client, console, remote, root = site
+    owner_signs_in(site)
+    api = Via(client, remote["runner-t"])
+    monkeypatch.setattr(console, "carry_file", lambda: tmp_path / "carry-on.json")
+    told, how = [], {"v": "no"}
+    monkeypatch.setattr(console, "tell_owner", lambda *a, **kw: told.append(a[2]))
+    real = console.settings.get
+    monkeypatch.setattr(console.settings, "get", lambda k, *a: how["v"] if k == "limit_moves_work" else real(k, *a))
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        c.execute("update tool_state set state = 'usable', until = null, next_probe_at = null where runner = 'runner-t'")
+        console.availability.worked(c, "runner-t", "claude", "")
+        console.availability.worked(c, "runner-t", "codex", "")
+
+    def job(kind="call"):
+        jid = uuid.uuid4()
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed') and not_before <= now()")
+            c.execute("insert into jobs (id, kind, agent, runner, payload, created_by) values (%s, %s, 'helper', 'runner-t', %s, 'owner')",
+                      (jid, kind, console.Jsonb({"instruction": "x", "model": "fable"})))
+        assert api.call("POST", "/api/jobs/claim")["job"]["id"] == str(jid)
+        return jid
+
+    def limit(jid, model, **more):
+        return api.call("POST", f"/api/jobs/{jid}/hold", {"minutes": 600, "cli": "claude", "model": model, "window": "weekly", **more})
+
+    def payload(jid):
+        with console.S.pool.connection() as c:
+            r = c.execute("select state, payload, not_before <= now() as due from jobs where id = %s", (jid,)).fetchone()
+        return r["state"], r["due"], r["payload"].get("cli"), r["payload"].get("model")
+
+    waits = job()
+    assert limit(waits, "fable")["minutes"] == 600                              # off, as it comes: the work is held
+    how["v"] = "model"
+    told.clear()
+    b = job()
+    assert limit(b, "fable") == {"ok": True, "minutes": 0, "carried": "claude opus"}
+    assert payload(b) == ("queued", True, "claude", "opus") and payload(waits) == ("queued", True, "claude", "opus")
+    assert len(told) == 1 and "goes on with claude opus by itself" in told[0] and "1 held job went with it" in told[0]
+    assert "by itself, as your settings say." in client.get("/activity").text
+    d = job()                                                                   # new work goes with it, with no second notice
+    assert limit(d, "fable")["carried"] == "claude opus" and len(told) == 1
+    # Opus out too: the next model, for its own work and for Fable's
+    e = job()
+    assert limit(e, "opus")["carried"] == "claude sonnet"
+    g = job()
+    assert limit(g, "fable")["carried"] == "claude sonnet"
+    # the whole account out: "model" holds, "any" goes to a tool this machine has run
+    h = job()
+    assert limit(h, "sonnet", scope="account")["minutes"] == 600
+    how["v"] = "any"
+    k = job()
+    assert limit(k, "sonnet", scope="account")["carried"] == "codex" and payload(k) == ("queued", True, "codex", None)
+    # he ends it: that work waits, and the next hold does not start it again
+    client.post("/limits/carry", data={"cli": "claude", "model": "fable", "tool": ""}, headers={"X-Requested-With": "fetch"})
+    m = job()
+    assert limit(m, "Fable")["minutes"] == 600 and console.carry_rule("claude", "fable") == ("", "")
+    assert "Fable is carried on" not in client.get("/activity").text
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+        c.execute("update tool_state set state = 'usable', until = null, next_probe_at = null where runner = 'runner-t'")
+
+
 def test_a_hold_stops_its_model_after_a_restart_and_a_review_is_never_carried(site, monkeypatch, tmp_path):
     """Found by the product's review of 0.9.80: a limit names "Fable", the catalog "fable"; and a carry rule moved a
     review to a tool it may not get, telling the owner so."""
