@@ -1126,3 +1126,434 @@ def test_text_that_reaches_a_shell_by_way_of_another_program_is_commands_too():
                     "printf '%s\\n' 'set -e' 'ls /srv/app' | ssh db-host bash",
                     "printf 'set -e\\nls %s\\n' /srv/app | bash", "printf 'rm -f %s\\n' /srv/app/old > cleanup.sh"):
         assert kind(command) is None, command
+
+
+import re
+import sys
+
+
+def test_a_copy_beside_a_note_is_judged_with_work_in_step_with_what_is_read(tmp_path, monkeypatch):
+    """18 Dec 2026: a note of 38 lines beside a copy of one file was not answered in the check's 22 seconds,
+    so the call was not run. 73 files in the folder carried a word of the note as their name; 10 MB of text, 209,607
+    lines, were read, and every pattern was run over every line once for each type and again for each other reading
+    of it: 6.4 million runs of a pattern, two and a half minutes. The files are still read and every line of them is
+    still judged; a pattern is now run over a text only when the text holds a string the pattern needs, and a text is
+    asked once. Counted here, not timed: how often a pattern is run for each line read."""
+    words = ["notes", "report", "deploy", "setup", "review", "release", "backup", "status", "summary", "plan", "server", "client",
+             "build", "runner", "console", "ledger", "ticket", "queue", "search", "session", "archive", "routine", "check", "rules"]
+    for n, word in enumerate(words):
+        rows = []
+        for k in range(100):
+            rows += [f"echo step {n}-{k}", f"cp build/a{k}.txt out/b{k}.txt", "git status --short", "docker ps --format '{{.Names}}'",
+                     f"# the {word} of run {k} is pushed later, after the review; nothing is removed here",
+                     f"python3 tools/{word}.py --run {k} | tee -a out/{word}.log", "systemctl status example --no-pager",
+                     f"if [ -f out/b{k}.txt ]; then echo found {k}; fi"]
+        script(tmp_path, word, "\n".join(rows) + "\n")
+    # a text that cannot be cut into commands (a quote left open) is judged whole: one piece of 30,000 characters
+    prose = ["The team's story of the release, as it was told afterwards."] + [
+        f"On day {k} the service was looked at, the deploy was planned and nothing was pushed or restarted." for k in range(300)]
+    script(tmp_path, "story", "\n".join(prose) + "\n")
+    script(tmp_path, "cleanup.sh", "#!/bin/bash\nset -e\nrm -rf /srv/data/old\n")
+    script(tmp_path, "tidy.sh", "#!/bin/bash\nset -e\nls -la /srv/data\n")
+    note = 'sut note T-0001 "' + " ".join(words) + ' story are copied to the other machine and run there"'
+
+    read, runs = [], 0
+    inner = gate._read_script
+    monkeypatch.setattr(gate, "_read_script", lambda path, named: (read.append(inner(path, named)), read[-1])[1])
+
+    def count(frame, event, arg):
+        nonlocal runs
+        if event == "c_call" and isinstance(getattr(arg, "__self__", None), re.Pattern):
+            runs += 1
+
+    def asked(command):
+        nonlocal runs
+        read.clear()
+        runs, before = 0, sys.getprofile()
+        sys.setprofile(count)
+        try:
+            got = gate.classify("Bash", {"command": command, "_cwd": str(tmp_path)})
+        finally:
+            sys.setprofile(before)
+        return got and got[0], sum(text.count("\n") for text in set(read)), runs
+
+    calm = f"{note} && scp tidy.sh db-host:/tmp/run.sh && ssh db-host 'bash /tmp/run.sh'"
+    # every file a word of the note names is read (24 of 800 lines, the story, the script), and nothing in them is an act
+    assert asked(calm)[:2] == (None, 19504)
+    calm_runs = runs
+    assert asked(calm.replace("tidy.sh", "cleanup.sh"))[:2] == ("delete.files", 19504)
+    bad_runs = runs
+    # what a file says is still found wherever it stands: in a line of its own, and in a text judged whole
+    script(tmp_path, "queue", "\n".join(["echo start"] * 40 + ["systemctl restart example"] + ["echo done"] * 40) + "\n")
+    assert kind(calm, cwd=str(tmp_path)) == "production.service"
+    script(tmp_path, "queue", "echo start\n")
+    script(tmp_path, "story", "\n".join(prose[:200] + ["kubectl apply -f site.yml"] + prose[200:]) + "\n")
+    assert kind(calm, cwd=str(tmp_path)) == "production.deploy"
+    # measured on 18 Dec 2026: a pattern is run 23 times for each line read; the check of 1.2.4 ran one 78 times. 54
+    # times with the readings that came beside it in 1.3.0 (what stands behind another program, or not first)
+    assert calm_runs < 60 * 19504 and bad_runs < 60 * 19504, (calm_runs, bad_runs)
+
+
+def test_the_short_way_of_asking_a_pattern_answers_as_the_pattern_does(monkeypatch):
+    """A text is first asked for the plain strings a pattern needs (18 Dec 2026), in small letters. Which letters are the
+    same when case is ignored is `re`'s to say, not `str.lower`'s: it takes the long s for an s, the Kelvin sign for a
+    k and the dotted capital I for an i, and a pattern that is found in such a text must still be found."""
+    for text in ("\u017fy\u017ftemctl re\u017ftart example", "\u017fy\u017ftemctl \u017ftatus example", "\u212aubectl apply -f a.yml",
+                 "g\u0130t push origin main", "git pu\u017fh origin main", "GIT PUSH ORIGIN MAIN", "rm -rf \u017fite/build",
+                 "docker \u017fy\u017ftem prune -af", "\u212a\u0130ll -9 1"):
+        for many in (1, 400):                                       # as it stands, and in a text long enough to be asked alternative by alternative
+            piece = " ; ".join(["echo calm"] * (many - 1) + [text])
+            for typ, pattern in gate.SHELL:
+                assert bool(gate.says(pattern, piece)) == bool(re.search(pattern, piece, re.I | re.S)), (typ, text, many)
+    # The plain strings are read off each pattern with the reader inside Python's `re`, which Python does not promise
+    # to keep. Without it every pattern is run over the whole text, as it was until 18 Dec 2026: the same answers.
+    made_ready = getattr(gate, "_ready", None)
+    try:
+        monkeypatch.setattr(gate, "_sre_parse", None, raising=False)
+        monkeypatch.setattr(gate, "_SHELL_WAS", ((), ()), raising=False)       # (the patterns are made ready again, without the reader)
+        if made_ready:
+            made_ready.cache_clear()
+            assert made_ready(gate.SHELL[0][1], re.I | re.S).needs == []
+        for command, expected in ((REMOVE, "delete.files"), ("git -C /srv/app push origin main", "post.code"), ("git status", None),
+                                  ("systemctl restart example", "production.service")):
+            assert kind(command) == expected, command
+    finally:
+        monkeypatch.undo()
+        if made_ready:
+            made_ready.cache_clear()
+
+
+def test_a_long_text_that_fits_one_alternative_early_is_answered_as_soon_as_before():
+    """A text too long to be cut into commands is asked one alternative of a pattern at a time. Asked one alternative
+    after the other over the whole text, a text that fitted a late alternative at its start, and held thousands of
+    places where an earlier one begins and runs on to the end, took 29 seconds where the whole pattern had answered at
+    once (found on 18 Dec 2026 by a second reader of that change, before it went in). The alternatives are tried in the
+    order of the places, as the whole pattern tries them, so the one that fits early is come to first."""
+    cases = {"delete.files": ("kubectl delete pod x  # rsync --delete is not used\n", "find /srv/logs -name 'a*.log' -print\n"),
+             "production.dns": ("curl -X PUT https://api.cloudflare.com/client/v4/zones/1\n", "curl https://api.cloudflare.com/client/v4/zones/2\n"),
+             "protect.rules": ("set session_replication_role = replica;\n", "psql -c 'select 1' # update later\n")}
+    patterns = dict(gate.SHELL)
+    for typ, (head, line) in cases.items():
+        text = (head + line * 8000)[:262144]
+        began = time.process_time()
+        assert gate.says(patterns[typ], text), typ
+        assert time.process_time() - began < 3, typ             # (measured: a hundredth of a second; the other way, 6 to 29 seconds)
+    # and the same text handed to a program that is no shell, where it is one piece
+    head, line = cases["protect.rules"]
+    began = time.process_time()
+    assert kind("python3 - <<'PY'\n" + head + line * 6000 + "PY") == "protect.rules"
+    assert time.process_time() - began < 5                      # (measured: 0.07 seconds; the other way, 29)
+
+
+import collections
+import os
+def test_a_folder_is_listed_once_however_many_words_the_command_has(tmp_path, monkeypatch):
+    """18 Dec 2026. One real command could not be judged within the time limit: a long note, a few lines fed to
+    Python, `git -C .. add` and an `scp` of one file. Every word of a command that copies is a name to look for in
+    each folder the command names, and each name was looked for with a pattern of its own, three levels down. The
+    folder `..` held some 59,000 folders two levels down and the command 228 such names, so the same folders were
+    listed once for each name: two minutes, where the check stops itself after 22 seconds and the call is not run.
+    A folder is now listed once, whatever the number of words, and the names are looked for in what was listed. What
+    is found is the same. The command here is made up, of the same shape."""
+    home = tmp_path / "home"
+    app = home / "app"
+    (app / "state").mkdir(parents=True)
+    script(app / "state", "NOW.md", "what is live\n")
+    for i in range(300):
+        (home / "files" / f"{i:04d}").mkdir(parents=True)
+    script(home / "files" / "0007", "runme", "rm -rf /srv/data\n")
+    script(app, ".runme", "rm -rf /srv/data\n")
+    monkeypatch.chdir(app)              # `..` is also read from the folder the check itself stands in
+    listed = collections.Counter()
+    real = os.scandir
+
+    def counting(path="."):
+        listed[os.path.realpath(path)] += 1
+        return real(path)
+    monkeypatch.setattr(os, "scandir", counting)
+    note = " ".join(f"the list of {i} is live (step-{i}); kept{i}.json, not by hand." for i in range(100))
+    cmd = ('WRITER=desk DATA=/srv/example/data ./tools/python -m notes add T-0001 "' + note + '" 2>&1 | tail -1\n'
+           "cd state && python - <<'EOF'\np='NOW.md'\ns=open(p,encoding='utf-8').read()\n"
+           "open(p,'w',encoding='utf-8').write(s.replace('a','b',1))\nEOF\n"
+           'git add NOW.md && git -C .. add work/list.json && git commit -qm "The list is live on both machines" '
+           "&& scp -q NOW.md db-host:~/data/state/ && echo ok")
+    assert len(set(note.split())) > 300
+    crowd = os.path.realpath(home / "files")
+    assert kind(cmd, cwd=str(app)) is None
+    assert 0 < listed[crowd] <= 3, f"the crowded folder was listed {listed[crowd]} times for one command"
+    # what is found is the same: a script two levels down that only its name finds, one whose name begins with a
+    # dot, and neither when the command does not write the name
+    for ran, typ in (("sh /srv/copy/files/0007/runme", "delete.files"), ("sh /srv/copy/app/.runme", "delete.files"),
+                     ("ls /srv/copy", None)):
+        listed.clear()
+        assert kind(f"rsync -a .. db-host:/srv/copy/ && ssh db-host '{ran}'", cwd=str(app)) == typ, ran
+        assert 0 < listed[crowd] <= 3, ran
+    # The second cost found on the same command: each line of a file the check reads is asked about once for every
+    # kind of act, and the other readings of a line (its programs with the options before their verbs taken out) were
+    # kept for the last 4,096 pieces only. A file of more lines had them worked out again for each kind.
+    script(app, "long.sh", "".join(f"/opt/app/bin/tool --step {i}\n" for i in range(6000)))
+    gate._verb_first.cache_clear()
+    assert kind("bash long.sh", cwd=str(app)) is None
+    # (a line stands in what is judged twice: as a piece of the command's text, and as a line of the file)
+    assert gate._verb_first.cache_info().misses < 3 * 6000, gate._verb_first.cache_info()
+
+
+def test_a_place_the_system_will_not_look_into_gets_an_answer(tmp_path, monkeypatch):
+    """18 Dec 2026. One real past command of 2,368 made the check itself fail, and a failed check stops the call. It
+    went through the folders of the running programs (`for p in /proc/[0-9]*`) and read where each one stands
+    (`readlink $p/cwd`), beside an rsync. The check looks through every folder such a command names for the names the
+    command writes. For a program of another user the system shows the link `cwd` and will not say where it leads, and
+    Python's realpath raises on that refusal (PermissionError; it leaves a path alone only when the path cannot be
+    seen at all). The one place a file's real path was asked for had no answer for it. Now such a path stands for
+    itself: it is opened if it can be, the files beside it are read as before, and the command gets its answer."""
+    cwd = str(tmp_path)
+    for folder in ("calm", "pack", "held"):
+        (tmp_path / folder).mkdir()
+    script(tmp_path / "calm", "tidy.sh", "df -h\n")
+    script(tmp_path / "calm", "state", "idle\n")
+    script(tmp_path / "pack", "state", "idle\n")
+    script(tmp_path / "pack", "tidy.sh", "df -h\n")
+    script(tmp_path / "pack", "purge.sh", "rm -rf /srv/data\n")
+    script(tmp_path / "held", "state", "set -e\nrm -rf /srv/data\n")
+    real, refused = gate.os.path.realpath, []
+
+    def will_not_say(path, *more, **named):
+        if pathlib.PurePath(str(path)).name == "state":                 # seen, and where it leads is not told
+            refused.append(str(path))
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *more, **named)
+    monkeypatch.setattr(gate.os.path, "realpath", will_not_say)
+    # the command gets the answer it would have got without that path, and the check does not fail
+    assert kind("rsync -a calm/ db-host:/opt/calm/ && ssh db-host 'cat /opt/calm/state; bash /opt/calm/tidy.sh'", cwd=cwd) is None
+    assert refused, "the path that may not be looked into was never asked for: this test shows nothing"
+    # the files beside it are still read
+    assert kind("rsync -a pack/ db-host:/opt/pack/ && ssh db-host 'cat /opt/pack/state; bash /opt/pack/purge.sh'", cwd=cwd) == "delete.files"
+    # and it is itself still opened where that is allowed: a file is not passed over because its real place is not told
+    assert kind("scp -r held db-host:/opt/in && ssh db-host 'bash /opt/in/state'", cwd=cwd) == "delete.files"
+    monkeypatch.undo()
+    # The same on a real system, where there is one: the folder of the first program, as another user sees it. The
+    # command has the shape of the real one, made up.
+    try:
+        real("/proc/1/cwd")
+        closed = False
+    except PermissionError:
+        closed = True
+    except (OSError, ValueError):
+        closed = False
+    if closed:
+        shaped = ("n=0; for p in /proc/1; do c=$(readlink $p/cwd 2>/dev/null); case \"$c\" in /srv/app|/srv/app/*) n=$((n+1));; esac; done; "
+                  "late=$(rsync -an --itemize-changes calm/ db-host:/opt/calm/ | wc -l); echo \"late=$late cwd=$n\"; "
+                  "ssh db-host 'bash /opt/calm/tidy.sh'")
+        began = time.time()
+        assert gate.classify("Bash", {"command": shaped, "_cwd": cwd}) is None      # an answer: until now it raised
+        assert time.time() - began < 20
+
+
+def test_a_thing_named_without_a_folder_is_weighed_in_the_folder_the_command_stands_in(tmp_path):
+    """A name with no folder in it (`build`, `*.log`, `.`) is no path, and only paths were weighed: beside a log kept
+    in a temporary folder its removal was a clearing of temporary files, which an owner may have set to run unasked.
+    Found on 18 Dec 2026 by asking the installed check. Such a name lies where the command stands."""
+    work, temp, files, cleared = "/srv/app/site", "/tmp/job-1", "delete.files", "delete.temp"
+    # the command itself, run in a work folder: the log is the one path in sight
+    for cmd in (f"{GONE} build 2> /tmp/err.log", f"{GONE} build > /tmp/out.log 2>&1", f"{GONE} build dist > /tmp/out.log",
+                f"{GONE} /tmp/cache build", f"{GONE} -- /tmp/cache data", f"{GONE} /tmp/cache -- -data",
+                f"{GONE} * > /tmp/out.log", "rm -f *.sqlite > /tmp/out.log", f"{GONE} . > /tmp/out.log",
+                f"{GONE} .. > /tmp/out.log", f"{GONE} ~ > /tmp/out.log", f"{GONE} $HOME > /tmp/out.log",
+                f"{GONE} $TARGET > /tmp/out.log", f"{GONE} {{build,dist}} > /tmp/out.log",
+                f"sudo {GONE} data > /tmp/out.log", "rmdir build 2> /tmp/err.log", "unlink data.db > /tmp/out.log",
+                "shred -u secrets > /tmp/out.log", f"cp /tmp/a.txt /tmp/b.txt && {GONE} data", f"ls /tmp/x; {GONE} data",
+                f"LOG=/tmp/run.log; {GONE} data >> $LOG", "rm -rfv build | tee /tmp/out.log",
+                # behind another program, and after a test
+                f"nohup {GONE} build > /tmp/out.log &", f"env {GONE} build 2> /tmp/err.log", f"timeout 5 {GONE} build > /tmp/out.log",
+                f"/bin/{GONE} build > /tmp/out.log", f"eval {GONE} build > /tmp/out.log",
+                f"[ -d build ] && {GONE} build > /tmp/out.log", f"if [ -d /tmp/x ]; then {GONE} build; fi",
+                f"ls /tmp/x &&\n  {GONE} build", f"{{ {GONE} build; }} > /tmp/out.log",
+                f"clean() {{\n  {GONE} build\n}}\nclean > /tmp/out.log", f"echo `{GONE} build` > /tmp/out.log",
+                f"echo {GONE} build | bash > /tmp/out.log",
+                # find: the folder it starts in is what it is given, or the one the command stands in
+                "find build -type f -delete > /tmp/out.log", "find . -name core -delete > /tmp/out.log",
+                "find -name core -delete > /tmp/out.log", "find build -name core -exec rm {} + > /tmp/out.log",
+                # names that are made, not written: from another command, a loop, what xargs reads
+                f"{GONE} $(cat /tmp/list)", f"{GONE} `cat /tmp/list`", f"for d in build dist; do {GONE} $d; done > /tmp/out.log",
+                "ls | xargs rm -f > /tmp/out.log", "cat /tmp/list | xargs rm -f", "ls /tmp/x | xargs rm -f"):
+        assert kind(cmd, cwd=work) == files, cmd
+    # a change of folder that is not sure to have been made when the delete runs, or that leads out of the temporary folder
+    for cmd, cwd in ((f"cd site && {GONE} build > /tmp/out.log", work),
+                     (f"cd /tmp/gone; {GONE} build", work),                             # if the cd fails, the old folder
+                     (f"(cd /tmp/x && ls); {GONE} build", work),                        # the cd ends with its brackets
+                     (f"cd /tmp/x && cd - && {GONE} build", work), (f"pushd /tmp/x && make; popd; {GONE} build", work),
+                     (f"{GONE} build; cd /tmp/x", work), (f"cd /tmp/x || true; {GONE} build", work),
+                     (f"true || cd /tmp/x && {GONE} build", work),                      # the cd is skipped
+                     (f"! cd /tmp/x && {GONE} build", work),                            # the delete runs if the cd fails
+                     (f"cd /tmp/x | true && {GONE} build", work),                       # the cd runs in a shell of its own
+                     (f"cd /tmp/../srv && {GONE} build", work), (f"cd /tmp/x && eval \"$STEP\" && {GONE} build", work),
+                     (f"up() {{ cd ..; }}; cd /tmp && up && {GONE} build", work),
+                     (f"for i in 1 2 3; do cd .. && {GONE} build > /tmp/out.log; done", "/tmp/a/b"),
+                     (f"cd .. && {GONE} build > /tmp/out.log", "/tmp"), (f"cd && {GONE} build > /tmp/out.log", temp),
+                     (f"cd ~ && {GONE} build > /tmp/out.log", temp), (f"cd - && {GONE} build > /tmp/out.log", temp),
+                     (f"cd $OLDPWD && {GONE} build > /tmp/out.log", temp), (f"source env.sh; {GONE} build > /tmp/out.log", temp),
+                     (f"alias cd=true; cd /tmp/x && {GONE} build", work),                # cd may mean something else
+                     (f"cd \"$TMPDIR/..\" && {GONE} build", work),                      # out of the temporary folder again
+                     (f"{GONE} .. > /tmp/out.log", "/tmp/x"),                           # the temporary folder itself
+                     (f"{GONE} $(cat /tmp/list)", temp), (f"{GONE} `cat /tmp/list`", temp)):
+        assert kind(cmd, cwd=cwd) == files, cmd
+    # text fed to a shell on this machine stands where the command stood when it was fed: not known after a `cd`
+    for before in ("cd .. && ", "  cd .. && ", "X=1 cd .. && ", "time cd .. && "):
+        assert kind(f"{before}bash > /tmp/out.log <<EOF\n{GONE} build\nEOF", cwd="/tmp") == files, before
+    assert kind(f"bash > /tmp/out.log <<EOF\n{GONE} build\nEOF", cwd="/tmp") == cleared
+    # the same inside a here-document, on this machine and for another; there the folder is not known at all
+    for cmd, cwd in ((f"bash -s > /tmp/out.log 2>&1 <<'EOF'\nset -e\n{GONE} build\nEOF", work),
+                     (f"bash -s > /tmp/out.log <<EOF\n{GONE} build\nEOF", work),
+                     (f"bash <<'EOF'\nset -e\n{GONE} build > /tmp/out.log\nEOF", work),
+                     (f"ssh -i /tmp/key db-host bash -s <<'EOF'\nset -e\n{GONE} data\nEOF", work),
+                     (f"ssh db-host bash <<'EOF'\nset -e\n{GONE} data > /tmp/out.log\nEOF", work),
+                     (f"ssh -i /tmp/key db-host bash -s <<EOF\n{GONE} data\nEOF", temp),
+                     (f"ssh db-host {GONE} build > /tmp/out.log", temp)):
+        assert kind(cmd, cwd=cwd) == files, cmd
+    # ... and on a line of a script the command runs: where the script stands is not known
+    script(tmp_path, "clean.sh", f"set -e\n{GONE} build > /tmp/clean.log\n")
+    script(tmp_path, "narrow.sh", f"set -e\ncd /tmp/build-cache && {GONE} out > /tmp/clean.log\n")
+    assert kind("bash clean.sh", cwd=str(tmp_path)) == files                # (pytest keeps tmp_path in a temporary folder)
+    assert kind("bash narrow.sh", cwd=str(tmp_path)) == cleared
+    # A thing removed by its name that is no file in any folder is never a clearing of temporary files.
+    for cmd in ("docker volume rm pgdata > /tmp/out.log", "docker --context lab volume rm pgdata > /tmp/out.log",
+                "docker system prune -f > /tmp/out.log", "kubectl delete pod web > /tmp/out.log",
+                "kubectl delete -f /tmp/m.yaml", "rclone purge backup:old > /tmp/out.log",
+                "journalctl --vacuum-time=1d > /tmp/out.log"):
+        assert kind(cmd, cwd=temp) == files, cmd
+    # What stays a clearing of temporary files: the folder of the run is temporary and nothing changes folder ...
+    for cmd in (f"{GONE} build > /tmp/out.log", f"{GONE} . > /tmp/out.log", f"{GONE} * > /tmp/out.log",
+                "find -name core -delete > /tmp/out.log", f"[ -d build ] && {GONE} build > /tmp/out.log",
+                "ls | xargs rm -f > /tmp/out.log"):
+        assert kind(cmd, cwd=temp) == cleared, cmd
+    assert kind(f"{GONE} build > /tmp/out.log", cwd="/tmp") == cleared
+    # ... or the delete stands after a `cd` to a temporary folder in the same list joined by &&, wherever the run stands
+    for cmd in (f"cd /tmp/x && {GONE} build > /tmp/out.log", f"cd /tmp/x && make clean && {GONE} build > /tmp/out.log",
+                f"cd /tmp/x && cd sub && {GONE} build", f"D=/tmp/x; cd $D && {GONE} build", f"cd /tmp/x &&\n  {GONE} build",
+                f"cd /tmp/x && {GONE} build  # the old one", f"cd \"$TMPDIR/x\" && {GONE} build",
+                f"cd /tmp/x/y && {GONE} build && cd .. && {GONE} other", "cd /tmp/x && ls | xargs rm -f",
+                f"(cd /tmp/x && {GONE} build) > /tmp/out.log", f"mkdir -p /tmp/x && cd /tmp/x && rm -f out.txt && echo done",
+                f"cd /tmp/x && sudo {GONE} build", f"pushd /tmp/x && {GONE} build && popd",
+                f"ssh db-host 'cd /tmp/x && {GONE} build'"):
+        assert kind(cmd, cwd=work) == cleared, cmd
+    # ... and paths are weighed as they were: nothing here names a thing without a folder
+    for cmd in (f"{GONE} /tmp/a /tmp/b", "rm /tmp/a -rf", f"{GONE} /tmp/a > /tmp/out.log 2>&1", f"D=/tmp/x; {GONE} $D",
+                f"{GONE} /tmp/x  # clean build", "find /tmp/x -type f -mtime +2 -delete", "shred -n 2 -u /tmp/secret",
+                "find /tmp/x -maxdepth 1 -type d -exec rm -rf {} +", f"{GONE} /tmp/x/{{a,b}}",
+                "rm -f /tmp/a.txt 2>/dev/null; rm -f /tmp/b.txt", f"docker rm -f web; {GONE} /tmp/x",
+                f"git rm --cached notes.txt && {GONE} /tmp/y", f"grep -r rm src > /tmp/out.txt && {GONE} /tmp/y"):
+        assert kind(cmd, cwd=work) == cleared, cmd
+    # where the run names no folder, the folder is not known: it is not taken for the root, where `tmp` would be /tmp
+    for cmd in (f"cd tmp && {GONE} build > /tmp/out.log", f"cd tmp/x && {GONE} build > /tmp/out.log", f"{GONE} build > /tmp/out.log"):
+        assert kind(cmd) == files, cmd
+    assert kind(f"cd /tmp/x && {GONE} build > /tmp/out.log") == cleared
+    # with no path at all a delete was one of files, and is: this weighing only ever makes the kind the heavier one
+    assert kind(f"{GONE} build", cwd=temp) == files and kind(f"{GONE} \"build\" > /tmp/out.log", cwd=temp) == files
+    # a command for PowerShell is weighed the same way (tests/test_check_typed_text.py)
+    assert kind("Remove-Item build -Recurse -Force 2> $env:TEMP\\err.log", tool="PowerShell", cwd="C:\\Work\\site") == files
+
+
+def test_a_delete_carried_in_quotes_is_read_by_itself_and_a_path_is_weighed_as_it_lies():
+    """Found in the same weighing on 18 Dec 2026, by asking the installed check. A command in quotes was one word and
+    so one "path": `bash -c 'rm -rf /srv/data; ls /tmp/x'` was a clearing of temporary files because /tmp/ stands in
+    it. And a path was weighed as written: /tmp/../srv/data holds /tmp/."""
+    work, temp, files, cleared = "/srv/app/site", "/tmp/job-1", "delete.files", "delete.temp"
+    for cmd in (f"bash -c '{GONE} /srv/data; ls /tmp/x'", f"ssh db-host '{GONE} /srv/data; ls /tmp/x'",
+                f"sudo sh -c '{GONE} /var/lib/app; touch /tmp/done'", f"ssh db-host '{GONE} build; ls /tmp/x'",
+                f"ssh db-host 'cd ~/proj && {GONE} build && cp x /tmp/y'",
+                # a whole command handed to another program as one word, beside a delete that is seen
+                f"{GONE} /tmp/a; su -c '{GONE} /srv/data; ls /tmp/'", f"{GONE} /tmp/a; watch '{GONE} build; ls /tmp/'",
+                # which shell fills a variable in a carried command, and with what, the quotes decide: not read
+                f"X=/tmp/a; ssh db-host '{GONE} $X/data; ls /tmp/'", f"X=/tmp/a; bash -c '{GONE} $X/data; ls /tmp/'",
+                f"ssh db-host \"D=/tmp/x; {GONE} $D/*; ls /tmp/\"", f"X=/tmp/a; ssh db-host 'cd $X && {GONE} build; ls /tmp/'",
+                # run to make a word, in double quotes; and a name that another command makes, or a part of one
+                "X=\"$(" + GONE + " build)\"; ls /tmp/x", "ls \"/tmp/$(" + GONE + " build; echo x)\"",
+                f"{GONE} \"/tmp/$(cat /tmp/name)\"", f"{GONE} /tmp/build-$(cat /tmp/name)",
+                f"{GONE} /tmp/a; trap '{GONE} build; ls /tmp/' EXIT; make", f"{GONE} /tmp/a; alias c='{GONE} build; ls /tmp/'; c",
+                "pwsh -c 'Remove-Item build -Recurse; ls /tmp/'",                   # another shell's words, carried in this one's
+                f"{GONE} /tmp/{{a,../../srv}}",                                     # braces are written out before the path lies
+                # what is written over or formatted, and a store elsewhere
+                "dd if=/tmp/a.img of=disk.img", "mkfs.ext4 data.img > /tmp/mkfs.log", "aws s3 rb mybucket --force > /tmp/aws.log",
+                # the remover's own words are weighed whatever else stands among them
+                f"{GONE} -- build sh -c true > /tmp/out.log",
+                # a path as it lies
+                f"{GONE} /tmp/../srv/data", f"{GONE} /tmp/a/../../srv/data", "find /tmp/.. -name core -delete",
+                # names handed on by xargs: those of the find that feeds it, or else anything where the command stands
+                "find /srv/data -type f | xargs rm -f 2> /tmp/err.log", "cat /tmp/list | xargs rm -f"):
+        assert kind(cmd, cwd=work) == files, cmd
+    assert kind(f"echo '{GONE} build' | ssh db-host sh 2> /tmp/err.log", cwd=temp) == files    # it runs on the other machine
+    # What `mktemp` has just made in a temporary folder is the command's own, through the variable alone: if making it
+    # failed the variable is empty, and "$D"/cache is /cache.
+    for said, then, typ in (("mktemp -d /tmp/data.XXXX", '"$D"', cleared), ("mktemp -d", '"$D"; ls /tmp/x', cleared),
+                            ("mktemp -d /tmp/data.XXXX", '"${D}"', cleared), ("mktemp -d -t data.XXXX", '"$D"; ls /tmp/x', cleared),
+                            ("mktemp -d", '"${D:?}"; ls /tmp/x', cleared),
+                            ("mktemp -d /tmp/data.XXXX", '"$D"/*', files), ("mktemp -d /tmp/data.XXXX", '"$D/../../srv"', files),
+                            ("mktemp -d -p /srv/data", '"$D"; ls /tmp/x', files), ("mktemp -d data.XXXX", '"$D"; ls /tmp/x', files),
+                            ("mktemp -d /tmp/a.XXXX; echo /srv", '"$D"; ls /tmp/x', files),
+                            ("mktemp -d /tmp/a.XXXX | sed s,a,b,", '"$D"; ls /tmp/x', files)):
+        assert kind(f"ssh db-host 'cd ~/work && D=$({said}) && make test; {GONE} {then}'", cwd=work) == typ, (said, then)
+    for again in ("D=/srv/data", "printf -v D /srv/data", "eval \"$SETUP\"", "read D < /tmp/name"):      # set again, or may be
+        assert kind(f"ssh db-host 'D=$(mktemp -d); {again}; {GONE} \"$D\"; ls /tmp/x'", cwd=work) == files, again
+    # What stays a clearing of temporary files
+    for cmd in (f"ssh db-host '{GONE} /tmp/a /tmp/b'", f"bash -c '{GONE} /tmp/a; ls /tmp/b'", f"{GONE} /tmp/a/../b",
+                f"{GONE} /tmp/build-$$", f"{GONE} \"$TMPDIR/x\"", f"{GONE} /tmp/x/{{a,b}}", "dd if=/tmp/a.img of=/tmp/b.img",
+                "pwsh -c 'Remove-Item /tmp/x -Recurse'", f"grep mkfs /tmp/notes.txt; {GONE} /tmp/x",
+                # in a carried command a variable inside a temporary path is weighed as written, as on the command's own line
+                f"TS=2026; ssh db-host \"ls /tmp | head; {GONE} /tmp/up-$TS; tmux ls\"",
+                "find /tmp/x -type f -print0 | xargs -0 rm -f",
+                # a loop does not undo a `cd` by a full name that the delete is joined to
+                f"ssh db-host 'cd /tmp && {GONE} kit && mkdir kit\nfor b in a b; do cp $b kit/; done\n{GONE} /tmp/kit'",
+                f"for i in 1 2; do cd /tmp/a && {GONE} build; done",
+                f"{GONE} /tmp/a; grep -r '{GONE} build /tmp/' /tmp/logs/"):             # words that are only read
+        assert kind(cmd, cwd=work) == cleared, cmd
+
+
+def test_the_dots_that_mean_a_folder_are_not_looked_for_as_a_file_name(tmp_path, monkeypatch):
+    """18 Dec 2026. In a command that copies to another machine, the last part of every word is a name to look for in
+    each folder the command names, three levels down. `..` and `.` are such words (`git -C .. status`, `ls .`), no
+    file can carry either name, and every folder answers for both: looked for, each folder under the one named was
+    found as if it were a file, and what was found beyond 500 at one depth was counted as copied and not read. So a
+    harmless command that held `..`, copied one file and ran anything on the other machine was asked about as a change
+    to what runs there, whenever a folder it named was crowded. The two are no longer looked for. Nothing else about
+    them changes: a folder written as `..` or `.` is still a folder that is copied, and its scripts are still read."""
+    home = tmp_path / "home"
+    app = home / "app"
+    app.mkdir(parents=True)
+    script(app, "NOW.md", "what is live\n")
+    for i in range(520):
+        (home / "files" / f"{i:04d}").mkdir(parents=True)
+    monkeypatch.chdir(app)              # a word that is no full path is also read from where the check itself stands
+    cwd, crowded = str(app), home.as_posix()
+    after = "scp -q NOW.md db-host:~/state/ && ssh db-host 'ls ~/state'"
+    for cmd in (f"git -C .. status && {after}",
+                f"git -C .. add work/list.json && git commit -qm 'The list is live' && {after}",
+                f"ls -la . .. && {after}",
+                f"git -C ../ status && scp -q ./NOW.md db-host:~/state/ && ssh db-host 'ls ~/state'",
+                # the single dot, where the crowded folder is written by its full path
+                f"ls {crowded} && find . -name NOW.md && {after}",
+                f"ls {crowded} && cp NOW.md ./. && {after}"):
+        assert kind(cmd, cwd=cwd) is None, cmd
+    # what such a command copies is read as before: a script in the folder `..` names, by its name alone, also two
+    # levels down; a script named through `..`; and the same for `.`
+    script(home, "runme", "rm -rf /srv/data\n")
+    script(home / "files" / "0007", "deeper", "rm -rf /srv/data\n")
+    script(app, "go", "rm -rf /srv/data\n")
+    for cmd in ("rsync -a .. db-host:/srv/copy/ && ssh db-host 'sh /srv/copy/runme'",
+                "rsync -a .. db-host:/srv/copy/ && ssh db-host 'sh /srv/copy/files/0007/deeper'",
+                "git -C .. status && scp -q ../runme db-host:/tmp/ && ssh db-host 'sh /tmp/runme'",
+                "scp -r . db-host:/srv/app/ && ssh db-host 'sh /srv/app/go'",
+                "rsync -a ./ db-host:/srv/app/ && ssh db-host 'cd /srv/app && ./go'"):
+        assert kind(cmd, cwd=cwd) == "delete.files", cmd
+    # a folder copied whole with nothing of it run there is not asked about, written as `..` or by its full path
+    # (written as `..` it was, by the same accident: its folders were counted as files)
+    for folder in ("..", crowded):
+        assert kind(f"rsync -a {folder} db-host:/srv/copy/ && ssh db-host 'ls /srv/copy'", cwd=cwd) is None, folder
+    # a name of dots that a file can carry is still looked for (not on Windows, where no file can)
+    if gate.os.name != "nt":
+        script(home, "...", "rm -rf /srv/data\n")
+        assert kind("rsync -a .. db-host:/srv/copy/ && ssh db-host 'sh /srv/copy/...'", cwd=cwd) == "delete.files"
+    # and files that do carry a name the command writes are counted as before: more of them than are read is asked about
+    for i in range(520):
+        script(home / "files" / f"{i:04d}", "part", "df -h\n")
+    got = gate.classify("Bash", {"command": "rsync -a .. db-host:/srv/copy/ && ssh db-host 'cat /srv/copy/part'", "_cwd": cwd})
+    assert got and got[0] == "production.deploy" and "not read" in got[1] and got[2]["unread"] > 0

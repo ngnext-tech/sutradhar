@@ -27,13 +27,27 @@ import hashlib
 import functools
 import json
 import os
+import posixpath
 import re
 import contextvars
+import fnmatch
 import glob
 import shlex
 import sys
 import tempfile
+import textwrap
+import threading
 import time
+import unicodedata
+
+try:                                    # the reader of patterns that Python's own `re` is built on
+    from re import _constants as _sre_names, _parser as _sre_parse
+except ImportError:
+    try:                                # before Python 3.11
+        import sre_constants as _sre_names
+        import sre_parse as _sre_parse
+    except ImportError:                 # a Python that has neither: every pattern is then asked as it was before (`_Ready`)
+        _sre_names = _sre_parse = None
 
 # (type, pattern) for shell commands, first match wins. Case-insensitive.
 # The console's own record in the database: his rules, his approvals, the ledger. Only the console writes it. Until 1.1.7
@@ -86,7 +100,15 @@ SHELL = [
                           r"?(?!\s+-n\b)(\s+-\S+(\s+(?!\S*switch(-laptop)?\.(sh|ps1)\b)[^-\s]\S*)?)*\s*"
                           r"['\"]?([^\s'\"]*[\\/])?switch(-laptop)?\.(sh|ps1)\b"),
     ("production.service", r"\bsystemctl\s+(restart|stop|start|reload|enable|disable|mask|kill)\b"
-                           r"|\bservice\s+\S+\s+(restart|stop|start)\b|(^|[;&|(]\s*)(sudo\s+)?(reboot|shutdown|poweroff)(\s|$)"
+                           r"|\bservice\s+\S+\s+(restart|stop|start)\b|(^|[;&|(]\s*)(sudo\s+)?(reboot|shutdown|poweroff|halt)(\s|$)"
+                           r"|(^|[;&|(]\s*)(sudo\s+)?(?:tel)?init\s+[016](\s|$)"
+                           # a whole machine stopped, restarted or removed by a word of another program (1.3.0)
+                           r"|\bsystemctl\s+(?:-\S+\s+)*(?:reboot|soft-reboot|poweroff|halt|kexec|rescue|emergency)\b"
+                           r"|\bvirsh\s+(?:-\S+\s+(?:\S+:\S+\s+)?)*(?:shutdown|destroy|reboot|reset|undefine)\b"
+                           r"|\bonevm\s+(?:poweroff|reboot|shutdown|stop|suspend|undeploy|terminate)\b"
+                           r"|\bvboxmanage(?:\.exe)?[\"']?\s+(?:controlvm\s+\S+\s+(?:poweroff|reset|acpipowerbutton|savestate)|unregistervm)\b"
+                           r"|\b(?:qm|pct)\s+(?:stop|shutdown|reboot|reset|destroy)\s|\b(?:lxc|incus|multipass)\s+(?:stop|restart|delete)\b"
+                           r"|\badb\s+(?:-\S+\s+\S+\s+)?reboot\b"
                            r"|\b(Restart|Stop|Start)-Service\b|\b(Restart|Stop)-Computer\b|\bpm2\s+(restart|stop|delete|reload)\b"
                            r"|\bnginx\s+-s\s+(reload|stop)\b|\bdocker\s+(restart|stop|kill)\b"),
     ("post.code", r"\bgit\s+push\b|\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bcargo\s+publish\b|\bdocker\s+push\b"
@@ -141,9 +163,12 @@ A_GAP = re.compile(r"(?:\s|\\\n)+")
 SOFT = re.compile(r"\b(git\s+(?:reset|branch|checkout|restore|clean|stash|push))((?:\s+(?:-q|--quiet|-v|--verbose|--no-progress|--progress))+)(?=\s)", re.I)
 
 
-@functools.lru_cache(maxsize=4096)
+@functools.lru_cache(maxsize=32768)
 def _verb_first(text: str) -> tuple[str, ...]:
-    """The other readings of a piece: each program in it with the options before its verb taken out."""
+    """The other readings of a piece: each program in it with the options before its verb taken out. Kept for the
+    pieces last asked about: each line of a file the check reads is asked about once for every kind of act. With
+    room for 4,096, a command that made the check read 12,000 lines worked the readings of each line out again for
+    each kind, four of the eleven seconds it then took (18 Dec 2026)."""
     out: list[str] = []
     for m in list(WITH_VERBS.finditer(text))[:40]:
         prog = (m.group(1) or m.group(2) or m.group(3)).lower()
@@ -174,13 +199,397 @@ def _verb_first(text: str) -> tuple[str, ...]:
                 places.append((v.end(), under))
             if not v or word not in takes:                  # an option nobody listed may take the next word, or not
                 places.append((w.end(), under))
-    more_readings = [SOFT.sub(r"\1", t) for t in (text, *out)]
+    soft = _ready(SOFT.pattern, SOFT.flags)
+    more_readings = [SOFT.sub(r"\1", t) if soft.may(_small(t)) else t for t in (text, *out)]
     return tuple(t for t in dict.fromkeys((*out, *more_readings)) if t != text)[:200]
 
 
-def says(pattern: str, text: str, flags: int = re.I | re.S):
+# How a pattern is asked of a piece since 18 Dec 2026. Until then every pattern was run over every piece, and over
+# every line of every file read, once for each type and again for each other reading of the piece. A command that
+# copies files makes the check read up to 200 files: one real command made it judge 10 MB of text, a quarter of a
+# million pieces, and it answered after two minutes where it stops itself after 22 seconds and the call is not run.
+# The answer is the same as before, piece for piece (`re.search` decides wherever a pattern can be in a piece at
+# all); what changed is how much work reaches `re.search`:
+#   - a pattern cannot be in a text that holds none of certain plain strings (`git push` needs "push"). They are read
+#     off the pattern itself (`_needed`), never listed by hand, and a text is asked for them first;
+#   - a long piece (a whole file that cannot be split into commands) is asked one alternative of a pattern at a time,
+#     and only the alternatives whose every needed string it holds (`_Ready.found`);
+#   - each different piece is asked once for all types while one call is judged (`_said`).
+_ONCE = contextvars.ContextVar("gate_once", default=None)       # what one call of classify has worked out already
+LONG = 1024              # a piece longer than this is asked one alternative of a pattern at a time
+_BOTH = re.I | re.S       # how every pattern of SHELL is read: either case, and a dot takes a line end too
+_OPS = {name: getattr(_sre_names, name, None) for name in
+        ("LITERAL", "NOT_LITERAL", "ANY", "IN", "GROUPREF", "SUBPATTERN", "BRANCH", "MAX_REPEAT", "MIN_REPEAT",
+         "POSSESSIVE_REPEAT", "ATOMIC_GROUP", "ASSERT", "ASSERT_NOT", "AT", "GROUPREF_EXISTS")}
+
+
+def _needed(seq) -> list[list[str]]:
+    """Of a pattern as Python's `re` has read it (or a run of its parts): lists of plain strings, of EACH of which a
+    text the pattern is found in holds at least one, whatever the case of its letters. Only what must be matched and
+    takes up text counts: a run of plain characters; a group; a choice, when every way through it needs something (one
+    list: the best of each way); a repeat that happens at least once. Everything else (a set of characters, a look
+    ahead or behind, an optional part) adds nothing, so a list is never wrong, only shorter than it could be."""
+    found: list[list[str]] = []
+    run = ""
+    for op, av in seq:
+        if op is _OPS["LITERAL"]:
+            run += chr(av)
+            continue
+        if run:
+            found.append([run])
+            run = ""
+        if op is _OPS["SUBPATTERN"]:
+            if not av[1] and not av[2]:                         # (a group that changes how letters are read is not followed)
+                found += _needed(av[3])
+        elif op is _OPS["BRANCH"]:
+            each = [_best(_needed(alt)) for alt in av[1]]
+            if all(each):
+                found.append([w for e in each for w in e])
+        elif op in (_OPS["MAX_REPEAT"], _OPS["MIN_REPEAT"], _OPS["POSSESSIVE_REPEAT"]) and op is not None:
+            if av[0] >= 1:
+                found += _needed(av[2])
+        elif op is _OPS["ATOMIC_GROUP"] and op is not None:
+            found += _needed(av)
+    if run:
+        found.append([run])
+    return found
+
+
+def _best(found: list[list[str]]) -> list[str] | None:
+    """The one list that tells most: the one whose shortest string is longest; of two such, the shorter list."""
+    return max(found, key=lambda ws: (min(len(w) for w in ws), -len(ws))) if found else None
+
+
+def _usable(words: list[str]) -> bool:
+    return all(len(w) >= 2 and w.isascii() for w in words)
+
+
+def _behind(seq) -> int | None:
+    """How many characters before the place where it is tried a pattern can look at: the edge of a word or of the text
+    looks at one, a look behind at as many as it is wide. None: no bound is known (then nothing is concluded from it)."""
+    most = 0
+    for op, av in seq:
+        if op is None:
+            return None
+        if op in (_OPS["LITERAL"], _OPS["NOT_LITERAL"], _OPS["ANY"], _OPS["IN"], _OPS["GROUPREF"]):
+            continue
+        if op is _OPS["AT"]:
+            inner = [1]
+        elif op is _OPS["SUBPATTERN"]:
+            inner = [_behind(av[3])]
+        elif op is _OPS["BRANCH"]:
+            inner = [_behind(alt) for alt in av[1]]
+        elif op in (_OPS["MAX_REPEAT"], _OPS["MIN_REPEAT"], _OPS["POSSESSIVE_REPEAT"]):
+            inner = [_behind(av[2])]
+        elif op is _OPS["ATOMIC_GROUP"]:
+            inner = [_behind(av)]
+        elif op is _OPS["GROUPREF_EXISTS"]:
+            inner = [_behind(alt) for alt in av[1:] if alt is not None]
+        elif op in (_OPS["ASSERT"], _OPS["ASSERT_NOT"]):
+            inner = [_behind(av[1])]
+            if av[0] < 0 and inner[0] is not None:              # a look behind: as far back as it is wide, and what it looks at from there
+                wide = av[1].getwidth()[1]
+                inner = [inner[0] + wide if wide <= 4096 else None]
+        else:
+            return None                 # (a part this does not know)
+        if any(x is None for x in inner):
+            return None
+        most = max(most, *inner)
+    return most
+
+
+def _leads(seq) -> list[str] | None:
+    """The plain strings a pattern must begin with, when it can begin with nothing else: what takes up no text before
+    them (the edge of a word, a look ahead or behind) is passed over, and a run of plain characters goes on into a
+    group, a choice or a repeat that follows it at once (`-(?:X|-request)` begins with "-X" or with "--request").
+    None when it can begin another way."""
+    run = ""
+    for op, av in seq:
+        if op is _OPS["LITERAL"]:
+            run += chr(av)
+            continue
+        if not run and op in (_OPS["AT"], _OPS["ASSERT"], _OPS["ASSERT_NOT"]):
+            continue
+        more = None
+        if op is _OPS["SUBPATTERN"]:
+            more = _leads(av[3]) if not av[1] and not av[2] else None
+        elif op is _OPS["BRANCH"]:
+            each = [_leads(alt) for alt in av[1]]
+            more = [w for e in each for w in e] if all(each) else None
+        elif op in (_OPS["MAX_REPEAT"], _OPS["MIN_REPEAT"]) and op is not None and av[0] >= 1:
+            more = _leads(av[2])
+        if more:
+            return [run + w for w in more]
+        break
+    return [run] if run else None
+
+
+def _carried(text: str, other: str) -> int | None:
+    """Where in another reading of a piece the piece's own text goes on: the reading's first `n` characters are new
+    (`git push` put before the rest), and from there to its end it is the end of the piece, letter for letter. None
+    when that is not so for any n up to 64."""
+    for n in range(65):
+        k = len(text) - (len(other) - n)
+        if k >= 0 and text[k:k + 24] == other[n:n + 24] and text[k:] == other[n:]:
+            return n
+    return None
+
+
+_ASCII: list = []                       # each ASCII character as a pattern that ignores case: made when first needed
+_AS_ASCII: dict[int, str] = {}          # a character beyond ASCII that `re` takes for an ASCII one when case is ignored
+_ASKED: set = set()                     # the characters beyond ASCII that `re` was asked about
+_ASKING = threading.Lock()              # one thread at a time asks `re` about a character (the console judges in several)
+
+
+def _small(text: str) -> str:
+    """A text as it is asked for a plain string: in small letters. Which characters count as the same letter when
+    case is ignored is `re`'s to say, since its answer is what this stands in front of: a character beyond ASCII is
+    asked of `re` itself, once, whether it takes it for an ASCII character (the long s for s, the Kelvin sign for k),
+    and is written as that one. So a string a pattern would match here in any case stands here in small letters."""
+    if text.isascii():
+        return text.lower()
+    beyond = {ord(ch) for ch in set(text) if ch > "\x7f"}
+    if not beyond <= _ASKED:
+        # (under a lock, and a character is marked as asked only after its answer is kept: two threads that asked at
+        # the same moment could leave a character marked as asked with no answer, and a pattern was then missed)
+        with _ASKING:
+            if not _ASCII:
+                _ASCII.extend([(chr(n), re.compile(re.escape(chr(n)), re.I)) for n in range(32, 127)])
+            for n in beyond - _ASKED:
+                same = next((plain for plain, one in _ASCII if one.fullmatch(chr(n))), None)
+                if same is not None:
+                    _AS_ASCII[n] = same
+                _ASKED.add(n)
+    return (text.translate(_AS_ASCII) if any(n in _AS_ASCII for n in beyond) else text).lower()
+
+
+class _Held:
+    """A list of plain strings of which a text must hold one."""
+    __slots__ = ("words",)
+
+    def __init__(self, words: list[str]):
+        self.words = tuple(sorted({w.lower() for w in words}))
+
+    def held(self, low: str, seen: dict | None = None) -> bool:
+        """`low`: the text in small letters (`_small`). `seen`: for a long text, what was already asked of it (string
+        -> held or not), so that each string is looked for in it once, whichever patterns need it."""
+        if seen is None:
+            for w in self.words:
+                if w in low:
+                    return True
+            return False
+        for w in self.words:
+            had = seen.get(w)
+            if had is None:
+                had = seen[w] = w in low
+            if had:
+                return True
+        return False
+
+
+def _cut(pattern: str) -> list[str] | None:
+    """A pattern cut at each `|` that stands outside every bracket: the pattern is in a text when one of the cuts is.
+    None when it is not cut: there is one cut only, or the pattern names a group by its number or name, sets how it
+    or a part of it is read from inside, or holds a remark (a cut read alone could then mean something else)."""
+    if re.search(r"\\[1-9]|\(\?P=|\(\?\(|\(\?[aiLmsux-]+[):]|\(\?#", pattern):
+        return None
+    parts, depth, i, start, n = [], 0, 0, 0, len(pattern)
+    while i < n:
+        c = pattern[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "[":                                            # a set of characters: to its closing bracket
+            i += 1
+            if pattern[i:i + 1] == "^":
+                i += 1
+            if pattern[i:i + 1] == "]":
+                i += 1
+            while i < n and pattern[i] != "]":
+                i += 2 if pattern[i] == "\\" else 1
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif c == "|" and depth == 0:
+            parts.append(pattern[start:i])
+            start = i + 1
+        i += 1
+    parts.append(pattern[start:])
+    return parts if len(parts) > 1 and depth == 0 else None
+
+
+class _Ready:
+    """A pattern made ready once: itself; the lists of strings of each of which a text it is in holds one; how far
+    back it can look; and, for a long text, each of its alternatives with the lists that one needs. A pattern `re`'s
+    reader cannot take apart is asked as it always was."""
+    __slots__ = ("pattern", "flags", "whole", "needs", "behind", "parts", "joined")
+
+    def __init__(self, pattern: str, flags: int):
+        self.pattern, self.flags = pattern, flags
+        self.whole = re.compile(pattern, flags)
+        self.parts = None               # made when a long text first needs them; False: the pattern is not cut
+        self.joined: dict = {}          # some of the alternatives as one pattern, made when first asked for
+        try:
+            read = _sre_parse.parse(pattern, flags)
+            self.needs = [_Held(ws) for ws in _needed(read) if _usable(ws)]
+            self.behind = _behind(read)
+        except Exception:               # noqa: BLE001
+            self.needs, self.behind = [], None
+
+    def alternatives(self):
+        """(the alternatives that can begin only with certain words: how each is tried at a place, what it needs,
+        those words; the other alternatives: each one's text, what it needs). False when the pattern is not cut."""
+        if self.parts is None:
+            try:
+                placed, loose = [], []
+                for cut in (None if self.flags & re.X else _cut(self.pattern)) or ():
+                    read = _sre_parse.parse(cut, self.flags)
+                    needs = [_Held(ws) for ws in _needed(read) if _usable(ws)]
+                    leads = _leads(read)
+                    if leads and _usable(leads):
+                        placed.append((re.compile(cut, self.flags).match, needs, tuple(sorted({w.lower() for w in leads}))))
+                    else:
+                        loose.append((cut, needs))
+                self.parts = (placed, loose) if placed or loose else False
+            except Exception:           # noqa: BLE001
+                self.parts = False
+        return self.parts
+
+    def may(self, low: str, seen: dict | None = None) -> bool:
+        """False: the text (in small letters) lacks a string the pattern needs, so the pattern is not in it."""
+        for need in self.needs:
+            if not need.held(low, seen):
+                return False
+        return True
+
+    def starts(self, text: str, within: int) -> bool:
+        """Whether the pattern is found in the text beginning at one of its first `within` places."""
+        tried = self.whole.match
+        for at in range(min(within, len(text) + 1)):
+            if tried(text, at):
+                return True
+        return False
+
+    def found(self, text: str, low: str, seen: dict | None = None) -> bool:
+        """Whether the pattern is in the text: what `re.search` says, asked the short way first. `low`: _small(text)."""
+        for need in self.needs:
+            if not need.held(low, seen):
+                return False
+        if len(text) > LONG and len(low) == len(text):          # (a place in `low` is then the same place in the text)
+            parts = self.alternatives()
+            if parts:
+                return self._found_in_long(text, low, seen, *parts)
+        return self.whole.search(text) is not None
+
+    def _found_in_long(self, text: str, low: str, seen: dict | None, placed: list, loose: list) -> bool:
+        """A long text, asked one alternative at a time, and only the alternatives whose every needed string it
+        holds. No more is done than `re.search` over the whole pattern does: it tries every alternative at every
+        place, in the order of the places, and stops at the first that fits. Here the alternatives that can begin
+        in more than one way are searched as one pattern, which is that search with the other alternatives left out;
+        and the ones that can begin only with certain words are tried where those words stand, also in the order of
+        the places (stretch by stretch, each four times the one before), so that one which fits early is come to
+        before another has been tried at every later place. (Tried one alternative after the other over the whole
+        text, a text that fitted a late alternative at its start and held thousands of places where an earlier one
+        begins and runs to the end took 29 seconds where the whole pattern had answered at once.)"""
+        searched = tuple(k for k, (cut, needs) in enumerate(loose) if all(need.held(low, seen) for need in needs))
+        if searched:
+            one = self.joined.get(searched)
+            if one is None:
+                one = self.joined[searched] = re.compile("|".join(loose[k][0] for k in searched), self.flags)
+            if one.search(text):
+                return True
+        tried = [(match, leads) for match, needs, leads in placed if all(need.held(low, seen) for need in needs)]
+        if tried:
+            lo, hi, n = 0, 1024, len(low)
+            while lo < n:
+                places = []
+                for k, (match, leads) in enumerate(tried):
+                    for lead in leads:
+                        end = hi + len(lead) - 1                # (the word begins before `hi`)
+                        at = low.find(lead, lo, end)
+                        while at >= 0:
+                            places.append((at, k))
+                            at = low.find(lead, at + 1, end)
+                places.sort()
+                for at, k in places:
+                    if tried[k][0](text, at):
+                        return True
+                lo, hi = hi, hi * 4
+        return False
+
+
+@functools.lru_cache(maxsize=None)
+def _ready(pattern: str, flags: int) -> _Ready:
+    return _Ready(pattern, flags)
+
+
+def _in(pattern: str, flags: int, text: str) -> bool:
+    """Whether a pattern is in a text, as `re.search` says."""
+    return _ready(pattern, flags).found(text, _small(text), {} if len(text) > LONG else None)
+
+
+def _readings(text: str, low: str) -> tuple[str, ...]:
+    """`_verb_first`, worked out only for a piece that holds a string one of its two patterns needs: without a
+    program that takes its verb after options, and without a `git` verb with a quiet option, there are none."""
+    seen = {} if len(text) > LONG else None
+    if not any(_ready(p.pattern, p.flags).may(low, seen) for p in (WITH_VERBS, SOFT)):
+        return ()
+    return _verb_first(text)
+
+
+def says(pattern: str, text: str, flags: int = _BOTH):
     """Whether a pattern of SHELL is in a piece, also when options stand between a program and its verb."""
-    return re.search(pattern, text, flags) or next((True for t in _verb_first(text) if re.search(pattern, t, flags)), None)
+    return _in(pattern, flags, text) or next((True for t in _readings(text, _small(text)) if _in(pattern, flags, t)), None)
+
+
+_SHELL_WAS: tuple = ((), ())            # (SHELL's entries as they stood, each one's pattern made ready)
+
+
+def _shell_ready() -> tuple:
+    """Each pattern of SHELL made ready, in SHELL's order; made again when SHELL no longer holds the same entries."""
+    global _SHELL_WAS
+    was, ready = _SHELL_WAS
+    if len(was) != len(SHELL) or any(a is not b for a, b in zip(was, SHELL)):
+        ready = tuple(_ready(pat, _BOTH) for _, pat in SHELL)
+        _SHELL_WAS = (tuple(SHELL), ready)
+    return ready
+
+
+def _said(text: str) -> frozenset:
+    """The place in SHELL of every pattern a piece says (`says`, for all of them at once). While one call is judged
+    the answer is kept: the same piece comes again as a line of a script, and under each type."""
+    once = _ONCE.get()
+    kept = once["said"] if once is not None else None
+    if kept is not None and text in kept:
+        return kept[text]
+    ready = _shell_ready()
+    low = _small(text)
+    seen = {} if len(text) > LONG else None
+    kinds = [k for k, r in enumerate(ready) if r.found(text, low, seen)]
+    for t in _readings(text, low) if len(kinds) < len(ready) else ():
+        # Another reading of a long piece is a few new characters and then the rest of the piece as it stands
+        # (`_carried`). A pattern that is not in the piece can be in such a reading only where the new characters are
+        # in its reach: beginning among them, or so close behind them that it still looks back at them (`_behind`).
+        # Tried at those places alone, the answer is what `re.search` gives over the whole reading. Until 18 Dec 2026
+        # the whole reading was searched: 300,000 characters once more for each program named in a file.
+        new = _carried(text, t) if len(t) > LONG else None
+        t_low = t_seen = None
+        for k, r in enumerate(ready):
+            if k in kinds:
+                continue
+            if new is not None and r.behind is not None:
+                if r.starts(t, new + r.behind):
+                    kinds.append(k)
+                continue
+            if t_low is None:
+                t_low, t_seen = _small(t), {} if len(t) > LONG else None
+            if r.found(t, t_low, t_seen):
+                kinds.append(k)
+    out = frozenset(kinds)
+    if kept is not None:
+        kept[text] = out
+    return out
 
 
 # (type, pattern) for other tools, matched against the tool's name.
@@ -227,6 +636,13 @@ KEYS = re.compile(r"writers[\\/]+(owner|console)\.json|[\\/]\.config[\\/]+sutrad
 def data_protected() -> re.Pattern | None:
     """The same files under the data folder this installation names (NG_NEXT_SUTRADHAR_DATA), whatever it is called:
     PROTECTED above knows the folder by its usual name only, and an installation may keep it anywhere."""
+    return _data_protected(os.environ.get("NG_NEXT_SUTRADHAR_DATA", ""), os.environ.get("NG_NEXT_SUTRADHAR_WORKING_COPY", ""))
+
+
+@functools.lru_cache(maxsize=16)
+def _data_protected(data_folder: str, copy_folder: str) -> re.Pattern | None:
+    """(made once for each pair of folders: it was made again for every piece asked about, a quarter of a million times
+    for one command)"""
     def folder(d: str) -> str:
         d = d.strip().rstrip("\\/")
         parts = [x for x in re.split(r"[\\/]+", d) if x]
@@ -241,10 +657,10 @@ def data_protected() -> re.Pattern | None:
         return one
     owned = r"(rules|agents|routines|tickets|settings-backups|settings\.json|models\.json)(?![\w.-])"
     out = []
-    data = folder(os.environ.get("NG_NEXT_SUTRADHAR_DATA", ""))
+    data = folder(data_folder)
     if data:
         out.append(data + r"([\\/]+\.)*[\\/]+(working-copy[\\/]+)?" + owned)
-    copy = folder(os.environ.get("NG_NEXT_SUTRADHAR_WORKING_COPY", ""))      # a working copy kept elsewhere
+    copy = folder(copy_folder)          # a working copy kept elsewhere
     if copy:
         out.append(copy + r"([\\/]+\.)*[\\/]+" + owned)
     return re.compile("|".join(out), re.I) if out else None
@@ -335,7 +751,10 @@ def relative_protected(texts: list[str], cmd: str, cwd: str, posix: bool = True)
 def protected(text: str) -> bool:
     """Whether a path or a command names what only the owner changes."""
     extra = data_protected()
-    return bool(PROTECTED.search(text) or (extra and extra.search(text)))
+    low = _small(text)
+    seen = {} if len(text) > LONG else None
+    return _ready(PROTECTED.pattern, PROTECTED.flags).found(text, low, seen) or bool(
+        extra and _ready(extra.pattern, extra.flags).found(text, low, seen))
 
 
 CANARY = re.compile(r"sutradhar-gate-canary\s+([A-Za-z0-9]{8,64})")
@@ -423,11 +842,31 @@ def _only_reads(prog: str, args: list[str]) -> bool:
     return True
 
 
+_GAPS = re.compile(r"[ \t\r\n]+")
+
+
+def _words(text: str) -> list[str]:
+    """A command's words as `shlex.split` gives them (it raises ValueError where that does). Each command was split
+    four times over, letter by letter. While one call is judged the words are kept; and a command with no quote and
+    no backslash in it is cut at its spaces, tabs and line ends, which is all `shlex.split` does with such a one."""
+    once = _ONCE.get()
+    kept = once["words"] if once is not None else None
+    had = kept.get(text) if kept is not None else None
+    if had is None:
+        if "'" not in text and '"' not in text and "\\" not in text:
+            had = tuple(w for w in _GAPS.split(text) if w)
+        else:
+            had = tuple(shlex.split(text, posix=True))
+        if kept is not None:
+            kept[text] = had
+    return list(had)
+
+
 def _set_before(text: str) -> list[tuple[str, str]]:
     """(name, value) of each variable one command sets: for the program it runs ("PAGER=x git log", "env PAGER=x git
     log", "sudo -u a PAGER=x git log"), for what follows ("PAGER=x", "export PAGER=x", cmd's "set PAGER=x").
     Raises ValueError if the command cannot be read."""
-    out, tok, wrapper = [], shlex.split(text, posix=True), ""
+    out, tok, wrapper = [], _words(text), ""
     while tok:
         t = tok[0]
         m = ASSIGNED.fullmatch(t)
@@ -450,10 +889,14 @@ def _set_before(text: str) -> list[tuple[str, str]]:
     return out
 
 
+_SPLITS = re.compile(r"['\"\\;&|\n]")
+_IN_DOUBLE = re.compile(r"[\"\\]")
+
+
 def _split(cmd: str) -> list[list[str]]:
     """The command as pipelines, each a list of its commands. Quotes are respected.
     Raises ValueError if a quote is left open."""
-    pipelines, pipe, cur, quote, i = [], [], [], "", 0
+    pipelines, pipe, cur, i, n = [], [], [], 0, len(cmd)
     def end_cmd():
         t = "".join(cur).strip()
         cur.clear()
@@ -464,29 +907,50 @@ def _split(cmd: str) -> list[list[str]]:
         if pipe:
             pipelines.append(pipe[:])
             pipe.clear()
-    while i < len(cmd):
-        c, two = cmd[i], cmd[i:i + 2]
-        if quote:
-            cur.append(c)
-            if c == "\\" and quote == '"' and i + 1 < len(cmd):
-                cur.append(cmd[i + 1]); i += 1
-            elif c == quote:
-                quote = ""
-        elif c in "'\"":
-            quote = c; cur.append(c)
-        elif c == "\\" and i + 1 < len(cmd):
-            cur.append(two); i += 1
-        elif two in ("&&", "||"):
-            end_pipe(); i += 1
-        elif c in ";\n" or (c == "&" and cmd[i - 1:i] != ">" and cmd[i + 1:i + 2] != ">"):
+    # (until 18 Dec 2026 every character was looked at by itself; a file of 260,000 characters read as a script took
+    # a third of a second here. Now from one character that can mean something to the next, the same rules as before.)
+    while i < n:
+        m = _SPLITS.search(cmd, i)
+        if not m:
+            cur.append(cmd[i:])
+            break
+        j = m.start()
+        if j > i:
+            cur.append(cmd[i:j])
+        c = cmd[j]
+        if c == "'":                                            # to the closing quote: nothing in between means anything
+            k = cmd.find("'", j + 1)
+            if k < 0:
+                raise ValueError("open quote")
+            cur.append(cmd[j:k + 1])
+            i = k + 1
+        elif c == '"':                                          # to the closing quote: a backslash takes the next character along
+            k = j + 1
+            while True:
+                q = _IN_DOUBLE.search(cmd, k)
+                if not q:
+                    raise ValueError("open quote")
+                if cmd[q.start()] == '"':
+                    k = q.start()
+                    break
+                k = q.start() + 2
+            cur.append(cmd[j:k + 1])
+            i = k + 1
+        elif c == "\\":
+            cur.append(cmd[j:j + 2])
+            i = j + 2
+        elif cmd[j:j + 2] in ("&&", "||"):
             end_pipe()
+            i = j + 2
+        elif c in ";\n" or (c == "&" and cmd[j - 1:j] != ">" and cmd[j + 1:j + 2] != ">"):
+            end_pipe()
+            i = j + 1
         elif c == "|":
             end_cmd()
-        else:
+            i = j + 1
+        else:                                                   # an & beside a > belongs to a redirection
             cur.append(c)
-        i += 1
-    if quote:
-        raise ValueError("open quote")
+            i = j + 1
     end_pipe()
     return pipelines
 
@@ -494,7 +958,7 @@ def _split(cmd: str) -> list[list[str]]:
 def _simple(text: str) -> tuple[str, list[str]]:
     """(program, arguments) of one command, with assignments, wrappers and the program's
     folder taken off. Raises ValueError if it cannot be read."""
-    tok = shlex.split(text, posix=True)
+    tok = _words(text)
     while tok:
         t = tok[0]
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", t) or t in ("then", "do", "else", "elif", "if", "while", "until", "!", "{", "("):
@@ -536,6 +1000,8 @@ def _open_quote(text: str) -> str:
 def _heredocs(cmd: str, quoted: bool = True) -> tuple[str, list[tuple[str, str]]]:
     """(the command with here-document bodies taken out, [(the line that starts one, its body)]). `quoted`: a
     here-document inside quotes ends where the quote closes after its delimiter (False: as it was read before)."""
+    if "<<" not in cmd:
+        return cmd, []
     lines, out, docs, i = cmd.split("\n"), [], [], 0
     while i < len(lines):
         ln = lines[i]
@@ -628,7 +1094,7 @@ def _sudo_alone(written: str) -> bool:
     """`sudo -i`, `sudo -s`, `sudo -iu postgres`, `doas -s`: sudo with options and no command, which starts a shell
     for the other user. Its options are read as sudo reads them: in a cluster the last letter may take a value."""
     try:
-        tok = shlex.split(written)
+        tok = _words(written)
     except ValueError:
         return False
     while tok and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tok[0]):
@@ -882,14 +1348,205 @@ def _sed_script_reads(sc: str) -> bool:
 REDIRECT = r"(?<![0-9&])>(?!&|\s*/dev/null|\s*\$null)|[0-9]>(?!&|\s*/dev/null|\s*\$null)|<\("
 
 
+# What may stand before the program of a command, and what keeps a command for later (18 Dec 2026). The patterns of
+# SHELL that want their program at the start of a command (a delete, a reboot, a model CLI signed in or updated, the
+# switch script), and every reading that asks which program a command runs (a shell and its -c, ssh, a script file),
+# took the first word of a command for its program. Where something else stood first, nothing was seen at all, whatever
+# the command did: `clean() { rm -rf x; }; clean`, `2>/dev/null rm -rf x`, `case $1 in clean) rm -rf x ;; esac`. Nor
+# was a command kept for later by `trap` or under an `alias`, nor one read out of a here-string into a shell by another
+# program (`cat <<< 'rm -rf x' | bash`). Found by asking the check as released in 1.2.3: 90 of 103 such forms were
+# not asked about. Each is now read once more with its program first, as commands of its own, beside the reading
+# there was: nothing that was asked about before is read more kindly.
+FRONT_WORDS = ("then", "do", "else", "elif", "if", "while", "until", "!", "{")
+A_NAME = r"[^\s;&|<>(){}'\"$`=\\]+"
+FUNCTION_HEAD = re.compile(r"function\s+" + A_NAME + r"(?:\s*\(\s*\))?(?=\s|$)|" + A_NAME + r"\s*\(\s*\)")
+REDIRECTION = re.compile(r"\d*(?:<<<|<<-?|<>|<&|>>|>&|>\||<|>)|&>>?")
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+CASE_IN = re.compile(r"\s+in(?=\s|$)")
+OPENED_BEFORE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")     # a here-document's opening, not a here-string
+
+
+def _word_end(text: str, i: int) -> int:
+    """Where the word of a shell command that starts at position i ends: what stands in quotes, in $( ) and in <( )
+    is part of it."""
+    n = len(text)
+    while i < n:
+        m = A_WORD.match(text, i)
+        if m:
+            i = m.end()
+        elif text[i] == "(" and text[i - 1:i] == "$":
+            i = min(n, _closing(text, i + 1) + 1)
+        elif text[i] in "<>" and text[i + 1:i + 2] == "(":
+            i = min(n, _closing(text, i + 2) + 1)
+        else:
+            break
+    return i
+
+
+def _arm(text: str, i: int) -> int:
+    """Where the name of an arm of `case` ends that starts at position i (`clean)`, `(clean)`, `*)`): just after its
+    closing bracket, which a space or the end follows. -1 if no such name stands there."""
+    j = i + 1 if text[i:i + 1] == "(" else i
+    k = _word_end(text, j)
+    if k > j and text[k:k + 1] == ")" and (k + 1 >= len(text) or text[k + 1].isspace()):
+        return k + 1
+    return -1
+
+
+def _front(one: str) -> tuple[str, bool]:
+    """(one command with its program first, whether anything stood before the program). Taken off: the head of a
+    function (`name() {`, `function name {`), the opening of `case` and the name of an arm (`case $1 in clean)`). Put
+    behind the command's words: each redirection that stands before the program, also behind `sudo` and its like
+    (`2>/dev/null rm x`, `> log sudo rm x`, `sudo 2>/dev/null rm x`, `<<< 'text' bash`). The words `then`, `do`, `{`
+    and their like may stand among them and are dropped; a variable set for the program, and `sudo` and its like with
+    their options, stay where they are. "" when nothing is left to run (`> file`, `case $1 in`, an arm's name alone)."""
+    i, n = 0, len(one)
+    kept, moved, found, wrapper = [], [], False, ""
+    while i < n and one[i] in " \t\n":
+        i += 1
+    # (the name of an arm stands only where a command begins: after the `;;` of the arm before it, where the command
+    # is cut, or after `case ... in`, below)
+    k = _arm(one, i) if i < n else -1
+    if k > 0:
+        i, found = k, True
+    for _ in range(64):
+        while i < n and (one[i] in " \t\n" or one.startswith("\\\n", i)):
+            i += 2 if one[i] == "\\" else 1
+        if i >= n or one.startswith(("<(", ">("), i):
+            break
+        m = REDIRECTION.match(one, i)
+        if m:
+            j = m.end()
+            while j < n and one[j] in " \t":
+                j += 1
+            k = _word_end(one, j)
+            if k == j:
+                break
+            moved.append(one[i:k])
+            i, found = k, True
+            continue
+        m = None if wrapper else FUNCTION_HEAD.match(one, i)
+        if m:                                           # (before the rest: a function may be named `time` or `sudo`)
+            i, found = m.end(), True
+            continue
+        if one[i] == "(" and one[i + 1:i + 2] != "(":
+            i += 1
+            continue
+        w = _word_end(one, i)
+        word = one[i:w]
+        if not word:
+            break
+        if wrapper:
+            # the words of `sudo` and its like, as `_simple` passes over them
+            if word.startswith("-") or ASSIGNMENT.match(word) or (wrapper == "timeout" and re.fullmatch(r"[\d.]+[smhd]?", word)):
+                kept.append(word)
+                i = w
+                if word in WRAPPERS[wrapper]:
+                    j = w
+                    while j < n and one[j] in " \t":
+                        j += 1
+                    k = _word_end(one, j)
+                    if k > j and not REDIRECTION.match(one, j):
+                        kept.append(one[j:k])
+                        i = k
+                continue
+        m = ASSIGNMENT.match(one, i)
+        if m:
+            k = _word_end(one, m.end())
+            if k < n and not one[k].isspace():
+                break                                   # (`list=(a b)`, and whatever else is no plain value)
+            kept.append(one[i:k])
+            i = k
+            continue
+        name = re.split(r"[\\/]", word.strip("'\""))[-1].lower().removesuffix(".exe")
+        if name in WRAPPERS:
+            kept.append(word)
+            i, wrapper = w, name
+            continue
+        if wrapper:
+            break
+        if word in FRONT_WORDS:
+            i = w
+            continue
+        if word == "case":
+            j = w
+            while j < n and one[j] in " \t":
+                j += 1
+            k = _word_end(one, j)
+            m = CASE_IN.match(one, k) if k > j else None
+            if not m:
+                break
+            i = m.end()
+            while i < n and one[i] in " \t\n":
+                i += 1
+            k = _arm(one, i) if i < n else -1
+            if k < 0:
+                return "", True                         # `case $1 in`, and an arm of several names, cut at its `|`
+            i, found = k, True
+            continue
+        break
+    if not found:
+        return one, False
+    rest = one[i:].strip()
+    return (" ".join([*kept, rest, *moved]) if rest else ""), True
+
+
+def _not_first(pipe: list[str]) -> list[str]:
+    """The command lines to read beside one pipeline of a POSIX shell, each as commands of its own. The pipeline with
+    each command's program first, where something stood before one (`_front`). Else what it keeps for later or hands
+    on: the command `trap` is given for a signal or the end of the shell, the value of each name `alias` sets, and a
+    here-string that a program reads before one of the pipeline that runs what it reads (`cat <<< 'rm -rf x' | bash`).
+    A kept command is read when it is kept, whether or not the command goes on to call it."""
+    fronts = [_front(one) for one in pipe]
+    if any(found for _, found in fronts):
+        plain = [text for text, _ in fronts if text.strip()]
+        return [" | ".join(plain)] if plain else []
+    try:
+        parts = [_simple(one) for one in pipe]
+    except ValueError:
+        return []
+    lines = []
+    for prog, args in parts:
+        if prog == "trap":
+            words = args[1:] if args[:1] == ["--"] else args
+            # (`trap - EXIT` and `trap '' INT` keep nothing; `trap -p` and `trap -l` list; `trap 2 3` is the old way
+            # to take traps off)
+            if len(words) > 1 and words[0].strip() and not words[0].startswith("-") and not words[0].isdigit():
+                lines.append(words[0])
+        elif prog == "alias":
+            lines += [a.split("=", 1)[1] for a in args if not a.startswith("-") and "=" in a[1:] and a.split("=", 1)[1].strip()]
+    fed = [k for k, (prog, args) in enumerate(parts) if _takes_commands(prog, args)]
+    for one in pipe[:fed[-1]] if fed else []:
+        for word in HERE_STRING.findall(one):
+            lines.append(re.sub(r"\\(.)", r"\1", word[1:-1]) if word[:1] == '"' else word.lstrip("$").strip("'"))
+    return lines
+
+
+def _behind_takes(head: str) -> bool:
+    """Whether the line that opens a here-document hands it to a program that runs what it reads, where that program
+    is not the first word of its command: it stands behind a redirection (`2>/dev/null bash <<EOF`, `> run.log 2>&1
+    bash -s <<EOF`), or the here-document stands before it (`<<EOF bash`)."""
+    before, _, after = head.partition("<<")
+    opened = HEREDOC.match("<<" + after)
+    if not opened or before.endswith("<"):
+        return False
+    rest = ("<<" + after)[opened.end():].split("\n", 1)[0]
+    try:
+        one = next((c for pipe in _split(before + " <<\x05 " + rest) for c in pipe if "\x05" in c), "")
+        plain, found = _front(one)
+        return found and bool(plain) and _takes_commands(*_simple(plain))
+    except ValueError:
+        return False
+
+
 def _acts(raw: str) -> str:
     """What of a POSIX shell command the shell itself acts on. Text in single quotes is taken out whole; of text in
     double quotes only the start of a command substitution is kept ($( or a backtick), which runs there too; a
     character after a backslash goes with it. A > inside quotes redirects nothing, and a word there is no command
     (0.9.89: a note whose quoted words held "->" and the name of a script was asked about as if it ran the script).
     A quote left open, or $'...': the text as it is, so nothing is read more kindly than before."""
-    if "$'" in raw:
-        return raw
+    if "$'" in raw or ("'" not in raw and '"' not in raw and "\\" not in raw):
+        return raw                      # (with no quote and no backslash in it, all of it is what the shell acts on)
     out, quote, i, n = [], "", 0, len(raw)
     while i < n:
         c = raw[i]
@@ -942,6 +1599,8 @@ def _substitutions(raw: str, posix: bool = True, quotes: bool | None = None) -> 
     backticks; in a POSIX shell nothing that stands in single quotes. Each is read as commands of its own (0.9.89):
     until then a command there was judged only where it stood at the very start of the brackets, so one between
     backticks, or on a second line inside $( ), ran without being asked about."""
+    if "$(" not in raw and "<(" not in raw and ">(" not in raw and "`" not in raw:
+        return []                       # (each of them begins with one of these)
     out, quote, i, n = [], "", 0, len(raw)
     # $'...' keeps a quote after a backslash, which the reading below does not follow: with one in the command no
     # quote is read, and everything that could be a substitution is taken as one (0.9.96: a backtick after
@@ -989,6 +1648,7 @@ _RAN = contextvars.ContextVar("gate_ran", default=None)         # each script fi
 _INNER = contextvars.ContextVar("gate_inner", default=None)     # words from inside a quoted string of several words
 _OPEN = contextvars.ContextVar("gate_open", default=True)       # False: no script file is opened (the command alone is read)
 _FED = contextvars.ContextVar("gate_fed", default=None)         # here-document text that is read as commands
+_TYPED = contextvars.ContextVar("gate_typed", default=None)     # text handed to a program that is no shell, if it may hold a delete
 
 
 def _sent_files(cmd: str) -> list[str]:
@@ -1292,11 +1952,85 @@ def _script_text(word: str) -> str:
 SENT_FILES_MOST = 200                   # local files read for one command that copies to another machine
 
 
+def _name_key(name: str) -> str:
+    """One key for every spelling a disk may take as the same file name: capitals and small letters, the two ways of
+    writing an accented letter, and a dot or a space at the end (Windows drops them). It only chooses where the disk
+    is asked: two names with one key are not thereby the same file."""
+    if not name.isascii():
+        name = unicodedata.normalize("NFKD", unicodedata.normalize("NFKD", name).upper().casefold())
+    return name.lower().rstrip(". ")
+
+
+# Names Windows answers for in every folder, whatever the folder holds (`2>nul`): no listing shows them
+DEVICE_NAMES = {"con", "prn", "aux", "nul", "conin$", "conout$", *(f"{p}{n}" for p in ("com", "lpt") for n in range(10))}
+
+
+class _Folder:
+    """A folder a copying command names, listed once, three levels down. Until 18 Dec 2026 each name looked for in it
+    was a pattern of its own (`x`, `*/x`, `*/*/x`), and each pattern listed the folders again: one real command of 228
+    words that named a folder holding 59,000 folders took two minutes, where the check stops itself after 22 seconds
+    and the call is not run. What is found, and how each path is written, is what the patterns found. A folder whose
+    name begins with a dot is not gone into. A name is still asked of the disk itself, but only where the listing
+    shows a name the disk may take for it (`_name_key`); in a folder that could not be listed; and in every folder
+    for a name a listing cannot answer for (`..`, a Windows short name with `~`, a name with a colon, and on Windows
+    the names it answers for everywhere)."""
+
+    def __init__(self, top: str):
+        self.levels: list[list[tuple[str, list[str], bool]]] = []      # by depth: (folder under the top, its names, listed whole)
+        under = [""]
+        for depth in range(3):
+            level, deeper = [], []
+            for rel in under:
+                names, whole = [], True
+                try:
+                    with os.scandir(os.path.join(top, rel) if rel else top) as found:
+                        for entry in found:
+                            names.append(entry.name)
+                            try:
+                                if depth < 2 and not entry.name.startswith(".") and entry.is_dir():
+                                    deeper.append(os.path.join(rel, entry.name))
+                            except OSError:
+                                pass
+                except OSError:
+                    whole = False
+                level.append((rel, names, whole))
+            self.levels.append(level)
+            under = deeper
+        self.keyed: list[dict[str, list[tuple[str, str]]]] = []         # by depth: key of a name -> (folder, the name)
+        for level in self.levels:
+            keyed: dict[str, list[tuple[str, str]]] = {}
+            for rel, names, _ in level:
+                for name in names:
+                    keyed.setdefault(_name_key(name), []).append((rel, name))
+            self.keyed.append(keyed)
+
+    def ending(self, top: str, depth: int, pattern: str) -> list[str]:
+        """What `*.sh` finds at one depth: as a pattern does, no name that begins with a dot."""
+        return [os.path.join(top, rel, name) for rel, names, _ in self.levels[depth]
+                for name in fnmatch.filter([n for n in names if not n.startswith(".")], pattern)]
+
+    def named(self, top: str, depth: int, name: str, written: str) -> list[str]:
+        """What carries this name at one depth. `written` is the folder as the command writes it: a pattern with
+        nothing to fill in gives its own text back, so at the top a path is written with it."""
+        key = _name_key(name)
+        if any(ch in name for ch in "*?["):
+            # (a pattern reads a name with such a sign off the listing, and writes it as the listing does)
+            return [os.path.join(top, rel, n) for rel, n in self.keyed[depth].get(key, ()) if fnmatch.filter([n], glob.escape(name))]
+        if not key or "~" in name or ":" in name or (os.name == "nt" and key.split(".")[0].rstrip() in DEVICE_NAMES):
+            rels = [rel for rel, _, _ in self.levels[depth]]
+        else:
+            rels = [rel for rel, _ in self.keyed[depth].get(key, ())] + [rel for rel, _, whole in self.levels[depth] if not whole]
+        first = written if depth == 0 and not any(ch in written for ch in "*?[") else top
+        # (each path once: two names in a folder may share a key, and a name with a drive in it is no path under the folder)
+        return [p for p in dict.fromkeys(os.path.join(first, rel, name) for rel in rels) if os.path.lexists(p)]
+
+
 def _sent_texts(ran: list[str], cmd: str = "") -> list[str]:
     """The text of each local file a copying command names, read once for the whole command. A word may be a file, a
     pattern the shell fills in (`*.sh`) or a folder; of a folder copied whole, the files in it (three levels down)
     that carry the name of a script the command runs are read. They are read once, here, and not for each script
-    looked up: read for each, one command took a minute to judge and the check gave up on harmless work.
+    looked up: read for each, one command took a minute to judge and the check gave up on harmless work. A folder
+    is listed once too (`_Folder`), and not for each name looked for in it.
     Read first: the files named outright, then the files a pattern finds whose name the command also writes (the
     script it runs there), then the rest. At most SENT_FILES_MOST are read; how many were left is kept (_UNREAD),
     and a command that leaves any is asked about (1.0.3: before, they were passed over in silence)."""
@@ -1308,6 +2042,11 @@ def _sent_texts(ran: list[str], cmd: str = "") -> list[str]:
             name = re.split(r"[\\/:]", w.strip("'\"").rstrip("\\/;"))[-1]
             if name and not name.startswith("-") and len(name) < 200:
                 wanted.add(name)
+    # `.` and `..` are no file's name on any disk, and every folder answers for both. Looked for as names, each
+    # folder under the one a command named was found as a file, and beyond 500 at one depth they were counted as
+    # copied and not read: a harmless `git -C .. status && scp one.md host: && ssh host ls` was asked about
+    # (18 Dec 2026). A folder written as `..` is still a folder the command names: that is read from _SENT, below.
+    wanted -= {".", ".."}
     files: list[tuple[str, str]] = []
     over = 0                            # files a pattern fits beyond the most that are listed for it
 
@@ -1316,14 +2055,16 @@ def _sent_texts(ran: list[str], cmd: str = "") -> list[str]:
     sampled: set = set()                # files found by looking through a folder that is only a variable's value
     within: set = set()                 # files found by looking through any folder
 
-    def some(pattern: str, most: int, word: str = "", inside: bool = False) -> list[str]:
+    listed: dict[str, _Folder] = {}     # the folders listed for this command, by where they really are
+
+    def some(pattern: str, most: int, word: str = "", inside: bool = False, found: list[str] | None = None) -> list[str]:
         """The files a pattern finds, `most` at most. What it finds beyond that is counted as copied and not read,
         unless the pattern is the check's own guess, or looks through a folder that stands in the command only as
         the value of a variable (`N=/work/big; scp "$N/a.py" host:`): such a folder is named, not copied. Counted, an
         ordinary copy of three files out of a large folder was asked about (found on a session's real commands). A
         folder that stands in the command as a word of its own (`scp -r pack host:`) is counted."""
         nonlocal over
-        got = sorted(glob.glob(pattern))
+        got = sorted(glob.glob(pattern) if found is None else found)
         if inside:
             within.update(got[:most])
         if inside and word in (_VALUES.get() or ()):
@@ -1345,12 +2086,18 @@ def _sent_texts(ran: list[str], cmd: str = "") -> list[str]:
                         # the other machine far more often than a folder being copied)
                         # its shell scripts, whatever the command calls them (`for f in dir/*.sh; do bash "$f"`,
                         # `run-parts dir` name none of them), and then the files that carry a word of the command
-                        for deep in ("", "*", os.path.join("*", "*")):
+                        # (listed once for the command, however it is written: `..` and the same folder by its
+                        # full path are one folder. `top` is the folder as a pattern writes it in what it finds.)
+                        top = os.path.split(os.path.join(one, "*"))[0]
+                        real = os.path.realpath(top)
+                        if real not in listed:
+                            listed[real] = _Folder(top)
+                        for deep in range(3):
                             for suffix in ("*.sh", "*.bash", "*.zsh", "*.ksh"):
-                                files += [(f, word) for f in some(os.path.join(glob.escape(one), deep, suffix), 200, word, True)]
+                                files += [(f, word) for f in some("", 200, word, True, listed[real].ending(top, deep, suffix))]
                         for name in sorted(wanted):
-                            for deep in ("", "*", os.path.join("*", "*")):
-                                files += [(f, word) for f in some(os.path.join(glob.escape(one), deep, glob.escape(name)), 500, word, True)]
+                            for deep in range(3):
+                                files += [(f, word) for f in some("", 500, word, True, listed[real].named(top, deep, name, one))]
             except (OSError, ValueError):
                 continue
     out, seen, left = [], set(), 0
@@ -1363,7 +2110,14 @@ def _sent_texts(ran: list[str], cmd: str = "") -> list[str]:
             return (1, i)               # found by a pattern or in a folder, under a name the command writes
         return (3 if word in guessed else 2, i)
     for path, word in (files[i] for i in sorted(range(len(files)), key=rank)):
-        key = os.path.normcase(os.path.realpath(path))
+        try:
+            key = os.path.normcase(os.path.realpath(path))
+        except (OSError, ValueError):
+            # The system shows the path and will not say where it leads: `/proc/1/cwd` for another user, on which
+            # realpath raises PermissionError (it leaves alone only a path it cannot see at all). Until 18 Dec 2026
+            # that ended the whole check, and a failed check stops the call. The path stands for itself: it is
+            # opened below if it can be, and is no more than any file that cannot be read if it cannot.
+            key = os.path.normcase(os.path.abspath(path))
         if key in seen:
             continue
         seen.add(key)
@@ -1633,8 +2387,10 @@ CARRIERS = ("scp", "rsync", "sftp", "ssh")      # the programs that copy or conn
 
 def _by_path(prog: str, written: str) -> str:
     """The word a command names its program by, when that is a path (`/tmp/run`, `./x.sh`); "" for a bare name."""
+    if "/" not in written and "\\" not in written:
+        return ""                       # (no word of it is a path)
     try:
-        return next((t for t in shlex.split(written, posix=True)
+        return next((t for t in _words(written)
                      if re.split(r"[\\/]", t)[-1].lower().removesuffix(".exe") == prog and re.search(r"[\\/]", t)), "")
     except ValueError:
         return ""
@@ -1657,6 +2413,131 @@ def _printed(args: list[str]) -> str:
     return "".join(lines)
 
 
+# A command written in the words of a program that starts another (18 Dec 2026). The command a program carries was
+# read for a shell's -c, `docker exec`, `ssh`, `ip netns exec` and `eval`, and for no other program. Behind any other
+# (`kubectl exec pod -- rm -rf x`, `chroot /mnt rm -rf x`, `su - postgres -c 'rm -rf x'`, `setsid reboot`) the line was
+# matched whole, and a pattern of SHELL that wants its program at the start of a command (a delete, a reboot, a model
+# CLI signed in) did not see it: asked of the check as released in 1.2.3, 476 of 938 such commands were not asked about.
+#
+# The names those patterns want at the start of a command. A word that is one of them, among the words of a program
+# nobody listed below, may be the program it starts: that word and what follows it are read as a command of their own.
+# (kept in step with SHELL by tests/test_check_carried.py)
+BEGINS = {"rm", "rmdir", "unlink", "shred", "reboot", "shutdown", "poweroff", "halt", "claude", "codex", "grok"}
+# Programs known to run the command that stands in their words. Where it begins is not worked out (an option may take
+# the next word or not; a root, a host, a user or a box is named first): each of their first words is read as the start
+# of one, so that a script run by its path, or a command no pattern names by its first word, is read as after `ssh`.
+CARRIES = {"chroot", "nsenter", "unshare", "sshpass", "mosh", "su", "runuser", "sg", "setsid", "flock", "systemd-run",
+           "systemd-nspawn", "lxc-attach", "busybox", "toybox", "pkexec", "gosu", "su-exec", "setpriv", "fakeroot",
+           "strace", "ltrace", "watch", "script", "parallel", "wsl", "plink", "autossh", "torsocks", "proxychains",
+           "proxychains4", "firejail", "bwrap", "unbuffer", "chronic", "taskset", "chrt", "numactl", "prlimit",
+           "faketime", "eatmydata", "dumb-init", "tini", "xvfb-run", "dbus-run-session", "systemd-inhibit", "capsh",
+           "daemonize", "start-stop-daemon"}
+# Programs with verbs of their own, where such a word is a verb of the program or the name of a thing and no command
+# (`git rm`, `docker rm`, `npm rm`, `brew unlink`, `adb reboot`, `virsh shutdown`). The command they start, if they
+# start one, stands after one of the verbs given here (`kubectl exec`, `docker run`, `pnpm exec`, `git submodule
+# foreach`), or after a bare `--`.
+OWN_VERBS = {
+    "git": {"foreach", "run"}, "hg": set(), "svn": set(),
+    "docker": {"run", "exec"}, "podman": {"run", "exec"}, "docker-compose": {"run", "exec"}, "nerdctl": {"run", "exec"},
+    "kubectl": {"exec", "run", "debug"}, "oc": {"exec", "run", "debug", "rsh"}, "helm": set(),
+    "lxc": {"exec"}, "incus": {"exec"}, "pct": {"exec"}, "machinectl": {"shell"}, "adb": {"shell"}, "vagrant": {"ssh"},
+    "multipass": {"exec"}, "gcloud": {"ssh"}, "gh": {"ssh"}, "virsh": set(), "vboxmanage": set(), "onevm": set(),
+    "onehost": set(), "onedatastore": set(), "oneimage": set(), "onetemplate": set(),
+    "npm": {"exec", "x"}, "pnpm": {"exec", "dlx"}, "yarn": {"exec", "dlx"}, "bun": {"x"}, "uv": {"run"}, "conda": {"run"},
+    "brew": set(), "apt": set(), "apt-get": set(), "dnf": set(), "yum": set(), "pip": set(), "pip3": set(), "snap": set(),
+    "gem": set(), "cargo": set(), "systemctl": set(), "service": set(), "pm2": set(), "nginx": set(), "terraform": set(),
+    "wrangler": set(), "aws": set(), "rclone": set(), "twine": set(), "stripe": set(),
+}
+# Programs whose bare words name files and never a program they start. What stands quoted among their words is still
+# read (`rsync --rsync-path='rm -rf x; rsync'`, `tar --to-command='rm x'`).
+NAMES_FILES = {"cp", "mv", "ln", "mkdir", "touch", "chmod", "chown", "chgrp", "tee", "scp", "rsync", "sftp", "tar", "zip",
+               "unzip", "gzip", "gunzip", "ldd", "whereis", "man", "cd", "pushd", "install"}
+# Programs and words of the shell whose words are text, a pattern, a name or a program in a language of their own, read
+# where they were read before: what only reads, what sets a variable (its value is judged as a command already), a
+# stream editor's script, a request's body, a prompt for a model CLI, the name of a process to end.
+WORDS_ONLY = READONLY | SETS_A_VARIABLE | {"sed", "curl", "wget", "kill", "pkill", "killall", "claude", "codex", "grok",
+                                           "alias", "unalias", "hash", "for", "case", "select", "function", "[", "[[",
+                                           "let", "read", "return", "exit", "last", "lastb", "trap"}
+STARTS = BEGINS |set(SHELLS) | set(SCRIPT_SHELLS) | CARRIES | {"ssh"} | {p for p, v in OWN_VERBS.items() if v}
+CARRIED_FIRST = 8        # first words of a program that carries, each read as the start of its command
+CARRIED_MOST = 32        # commands read from the words of one command
+CARRIED_READ = 400       # ... and from one whole command, with all that is carried inside what is carried
+_CARRIED = contextvars.ContextVar("gate_carried", default=None)     # the carried commands read so far, each once
+
+
+def _starts(word: str, fold: bool) -> bool:
+    """Whether this word names a program of STARTS, by its bare name or its path, as it is written. The case of its
+    letters is passed over only where the shell is not a POSIX one or the name ends in .exe: REBOOT in a sentence
+    is no program, `Shutdown.exe` is one."""
+    name = re.split(r"[\\/]", word)[-1]
+    if fold or name.lower().endswith(".exe"):
+        name = name.lower().removesuffix(".exe")
+    return name in STARTS
+
+
+def _begins(line: str, fold: bool) -> bool:
+    """Whether a command line begins with a name of STARTS, behind whatever stands before it (`sudo rm`, `cd /x &&
+    rm`, `if x; then rm`): the first command of each of its pipelines. A command that stands after a `|` was matched
+    before this reading, and a pattern with a `|` in it (`"reboot|shutdown"`) is no pipeline."""
+    try:
+        for pipe in _split(line):
+            name = _simple(pipe[0])[0]
+            if name in STARTS and (fold or re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])", pipe[0])):
+                return True
+        return False
+    except ValueError:
+        # (prose with an apostrophe cannot be split: only the word each of its lines begins with is looked at)
+        return any(_starts(ln.split()[0], fold) for ln in line.splitlines() if ln.split())
+
+
+def _handed_on(prog: str, args: list[str], fold: bool = False) -> list[str]:
+    """The command lines that may stand written in the words of this one command, for a program it starts. A word of
+    several words (it was quoted) is a command line if the program is known to carry one, or if a command in it
+    begins with a name of STARTS; so is what follows the = of such a word (`--command='rm -rf x'`). A bare word and
+    what follows it are a command if the program is known to carry one and the word is among its first, or if the
+    word is a name of STARTS. `fold`: the shell is not a POSIX one, and the case of a name's letters is passed over."""
+    prog = prog.lstrip("({")                            # a group in brackets: the program is the word after the bracket
+    if prog.startswith("$"):
+        # a program held in a variable the command sets (`VB=/opt/vbox/VBoxManage; "$VB" controlvm box poweroff`)
+        held = [v for n, vs in (_VARS.get() or {}).items() if n.lower() == prog.strip("${}") for v in vs]
+        names = {re.split(r"[\\/]", v.strip("'\""))[-1].lower().removesuffix(".exe") for v in held}
+        prog = names.pop() if len(names) == 1 else prog
+    if prog.startswith("#"):                            # a comment: its words are never run
+        return []
+    if (not prog or prog in SHELLS or prog in SCRIPT_SHELLS or prog in WORDS_ONLY or prog in ("eval", "source", ".")
+            or (prog in READ_VERBS and args[:1] and args[0] in READ_VERBS[prog])
+            or (prog in ("docker", "podman") and args[:1] == ["exec"])          # read where it stands, as inside a box
+            or "()" in prog or args[:1] == ["()"]):     # a function of the shell being defined: read as it was before
+        return []
+    every, start, verbs = prog in CARRIES, 0, OWN_VERBS.get(prog)
+    if verbs is not None:
+        at = next((k for k, a in enumerate(args) if a == "--" or a in verbs), None)
+        if at is None:
+            return []
+        every, start = args[at] != "--", at + 1
+    out, bare = [], 0
+    for k in range(start, len(args)):
+        a = args[k]
+        if a.startswith("#") and not every:             # the rest of the line is a comment
+            break
+        if not a.startswith("-") and not re.search(r"\s", a) and prog not in NAMES_FILES:
+            first = every and (bare < CARRIED_FIRST or args[k - 1:k] == ["--"])
+            bare += 1
+            if first or _starts(a, fold):
+                out.append(shlex.join(args[k:]))
+        # (a value named as a command is one whatever it begins with: `-o ProxyCommand=...`, `--command=...`)
+        words = [(a, False)] if re.search(r"\s", a) else []
+        if "=" in a[1:]:
+            words.append((a.split("=", 1)[1], bool(re.search(r"(?:command|cmd|rsync-path)$", a.split("=", 1)[0], re.I))))
+        for word, named in words:
+            if word.strip() and word not in out and (every or named or (re.search(r"\s", word) and _begins(word, fold))):
+                out.append(word)
+        if len(out) > CARRIED_MOST:
+            _unseen("more words that may be a command for another program than the check reads")
+            break
+    return list(dict.fromkeys(out))
+
+
 def _runs(text: str) -> None:
     """This here-document text is read as commands: the paths in it count when a delete is weighed (`classify`)."""
     fed = _FED.get()
@@ -1667,8 +2548,11 @@ def _runs(text: str) -> None:
 def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -> list[str]:
     """Every piece of the command that must be judged. `posix`: the command is for a POSIX shell (sh, bash), whose
     quoting is known; for any other shell nothing is read from its quotes."""
+    if depth == 0:
+        _CARRIED.set(set())
     mark = INSIDE if inside else ""
     written = cmd
+    whole = cmd.split("\n")
     cmd, docs = _heredocs(cmd)
 
     def unsplit(cmd: str, docs: list) -> list[str]:
@@ -1702,10 +2586,18 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
                 out += _texts(m.group(2).strip("'\""), depth + 1, inside, posix)
     # A command that defines a function or an alias, or turns on history, can change what a later word means:
     # then no sed in it is taken as a read (found by Grok in 0.9.75).
-    redefined = bool(REDEFINES.search(cmd))
+    asked = []                          # (asked once, when the first sed of this text makes it matter)
+    def redefined() -> bool:
+        if not asked:
+            asked.append(bool(REDEFINES.search(cmd)))
+        return asked[0]
     texty = []          # (a pipeline as written, whether words handed to it are text and nothing more)
     for pipe in pipelines:
         raw = " | ".join(pipe)
+        # What stands before a command's program, and what a command keeps for later or hands on to a shell, is read
+        # once more with the program first (`_not_first`): beside the pipeline as it is read below, never in its place.
+        for line in (_not_first(pipe) if posix else []):
+            out += _texts(OPENED_BEFORE.sub(" ", line), depth + 1, inside, posix) if depth < 4 else [mark + line]
         try:
             parts = [_simple(c) for c in pipe]
             loaded = [v for c in pipe for n, v in _set_before(c) if not HARMLESS_VAR.fullmatch(n)]
@@ -1714,7 +2606,7 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
         reads = not loaded and all(
             ((prog in READONLY or (prog in READ_VERBS and args[:1] and args[0] in READ_VERBS[prog]))
              and _only_reads(prog, args))
-            or (prog == "sed" and sed_reads(args) and shell_leaves_alone(text) and not redefined
+            or (prog == "sed" and sed_reads(args) and shell_leaves_alone(text) and not redefined()
                 and SED_FIRST.match(text))
             for text, (prog, args) in zip(pipe, parts))
         # commands that stand in a word and are run by the program it is handed to, not by the shell: the value of a
@@ -1765,6 +2657,10 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
             else:
                 inner = " ".join(args) if prog == "eval" else ""
             inners.append(inner)
+            if not inner and prog not in REMOVERS and prog not in RM_IS_A_VERB and prog not in READONLY and prog not in READ_VERBS:
+                for a in args:                  # python3 -c "...": a script given as a word
+                    if re.search(r"[\s(]", a):
+                        _typed(a, depth, boxed)
             shells.append(" ".join([prog, *args]).replace(inner, " ") if inner else " ".join([prog, *args]))
         # Text piped into a shell is commands: `echo "rm -rf x" | bash`, `printf ... | ssh host sh`. Any program of
         # the pipeline may be the one that is fed, not only its last (`cat x.sh | ssh host bash | tee run.log`).
@@ -1818,6 +2714,23 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
         else:
             out.append(m + raw)
             out.append(m + " | ".join(shells))
+        # A command written in the words of any other program that starts one (`kubectl exec pod -- rm -rf x`, `chroot
+        # /mnt rm -rf x`, `su - postgres -c 'rm -rf x'`): read by itself, as commands, beside the line as it was
+        # matched before. Each is read once for one whole command, however many words lead to it.
+        seen = _CARRIED.get()
+        for (prog, args), raw_one in zip(parts, pipe):
+            if REDIRECTED_WORD.fullmatch((raw_one.split() or [""])[0]):
+                continue            # a redirection stands first: read again with its program first (`_not_first`)
+            for line in _handed_on(prog, args, not posix):
+                key = (boxed, posix, depth < 4, line)       # (one that was only matched, too deep, is still read)
+                if seen is not None and key in seen:
+                    continue
+                if seen is not None:
+                    seen.add(key)
+                    if len(seen) > CARRIED_READ:
+                        _unseen("more commands written in the words of other programs than the check reads")
+                        break
+                out += _texts(line, depth + 1, boxed, posix) if depth < 4 else [m + line]
     # A Python script that only edits files, in a command that runs nothing but writes and reads (1.0.3): every script
     # in the command must be one, each under a quoted delimiter (the shell then changes nothing in it).
     quiet = bool(docs) and depth == 0 and posix and not inside and _writes_and_reads_only(cmd, pipelines) \
@@ -1826,6 +2739,13 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
                                                 and not _not_an_edit(body))
         for head, body in docs if HEREDOC.search("<<" + head.partition("<<")[2]))
     for head, body in docs:
+        # The program a here-document is handed to may not be the first word of its command (`2>/dev/null bash <<EOF`,
+        # `<<EOF bash`). The readings below name it by that first word and find no shell: the text was matched whole,
+        # and only a command on its first line was seen. Where the program behind runs what it reads, the text is
+        # read as commands, beside all that is done with it below.
+        if posix and depth < 4 and body.strip() and _behind_takes(head):
+            _runs(body)
+            out += _texts(body, depth + 1, inside, True)
         # What a here-document holds is judged by what it is fed to: file content written by
         # `cat` or `tee` is data; fed to a shell it is commands; fed to anything else (an
         # interpreter, a database client) it is matched whole.
@@ -1853,6 +2773,7 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
             except (ValueError, IndexError):
                 quoted = False
         opened = HEREDOC.search("<<" + after)
+        cut = depth > 0 and not (opened and any(line.strip() == opened.group(2) for line in whole))
         if posix and depth < 4 and not (opened and opened.group(1)):
             # The delimiter is not quoted, so the shell fills the text in before anything is handed it: what stands in
             # $( ) and between backticks there runs, whatever the text is for, and a quote in it quotes nothing
@@ -1925,7 +2846,14 @@ def _texts(cmd: str, depth: int = 0, inside: bool = False, posix: bool = True) -
             # script for Python there, and a clearing of temporary files after it is still one)
             if who != "?" or quoted or prog in ("?", "", "su", "login"):
                 _runs(body)
+                if who != "ssh":
+                    _typed(body, depth, inside, True)   # nobody is named: it may be a script for Python as well
+            elif prog not in TEXT_ONLY:
+                _typed(body, depth, inside, cut)        # a plain program there is handed it
             out += _texts(body, depth + 1, inside, True)
+        elif prog not in TEXT_ONLY and who not in TEXT_ONLY:
+            # text for a program that is no shell: what it removes is read when a delete is weighed
+            _typed(body, depth, inside, cut)
     return out
 
 
@@ -2452,8 +3380,1059 @@ def _own_changed(cmd: str) -> dict | None:
     return {"own": [o[:200] for o in own[:12]], **({"patch": patches[:12]} if patches else {})}
 
 
+# the programs that remove the things they are given by name (the last six: a PowerShell or cmd carried in a command)
+REMOVERS = {"rm", "rmdir", "unlink", "shred", "remove-item", "clear-content", "del", "erase", "rd", "ri"}
+ELSEWHERE = {"popd", "source", ".", "eval"}        # after one of these the folder a command stands in is not known
+RM_IS_A_VERB = {"git", "docker", "podman", "docker-compose", "npm", "pnpm", "yarn", "bun"}    # `rm` among their words is a verb of their own
+MOVES = re.compile(r"(?:^\s*|[;&|(){!\n]\s*|(?<![\w.-])(?:then|do|else|builtin|command|time)\s+)(?:cd|pushd|popd|chdir|source|eval|\.)(?:\s|$)")
+LOOPS = re.compile(r"(?<![\w.$/-])(?:for|while|until|select)(?![\w./-])")
+REMOVER_WORD = re.compile(r"(?<![\w.-])(?:rm|rmdir|unlink|shred|find|xargs|remove-item|clear-content|del|erase|rd|ri)(?![\w.-])", re.I)
+MKTEMP = re.compile(r"(?<![\w$.{/-])([A-Za-z_][A-Za-z0-9_]*)=(\"?)(?:\$\(\s*mktemp\b([^()`]*)\)|`\s*mktemp\b([^()`]*)`)\2(?=[\s;&|)]|$)")
+FIND_REMOVES = re.compile(r"\s-delete\b|\s-(?:exec|ok)(?:dir)?\s+(?:sudo\s+)?(?:\S*/)?(?:rm|rmdir|unlink|shred)\b")
+# removed by a name, and no file in any folder: a volume, a thing in a cluster, a store elsewhere, the system's own log
+NOT_FILES = (r"\b(docker|podman)\s+(system\s+prune|volume\s+(rm|prune))\b|\bkubectl\s+delete\b|\brclone\s+(delete|purge)\b"
+             r"|\baws\s+s3\s+(rm|rb)\b|\bjournalctl\b.*\s--vacuum-|\bmkfs\b")
+
+
+def _steps(text: str) -> list[tuple[str, str]]:
+    """(the sign that stands before it, the command) for each command of a text, in order. The sign is "&&", "||",
+    "|", "(" or ")" as written ("(" for a backtick too), and ";" for anything else that ends a command (`;`, `&`, a
+    new line). Quotes are respected, a comment is left out, and a line that goes on after a backslash is one line.
+    Raises ValueError if a quote is left open."""
+    out, cur, quote, sign, ticks, i = [], [], "", ";", False, 0
+    def end(then: str) -> None:
+        nonlocal sign
+        one = "".join(cur).strip()
+        cur.clear()
+        if one or sign in "()":
+            out.append((sign, one))
+        sign = then
+    while i < len(text):
+        c, two = text[i], text[i:i + 2]
+        if quote:
+            cur.append(c)
+            if c == "\\" and quote == '"' and i + 1 < len(text):
+                cur.append(text[i + 1]); i += 1
+            elif c == quote:
+                quote = ""
+        elif c in "'\"":
+            quote = c; cur.append(c)
+        elif two == "\\\n":
+            cur.append(" "); i += 1
+        elif c == "\\" and i + 1 < len(text):
+            cur.append(two); i += 1
+        elif c == "#" and (not cur or cur[-1].isspace()):
+            while i + 1 < len(text) and text[i + 1] != "\n":
+                i += 1
+        elif two in ("&&", "||"):
+            end(two); i += 1
+        elif c == "\n":
+            if "".join(cur).strip() or sign not in ("&&", "||", "|"):   # `cd x &&` goes on in the next line
+                end(";")
+        elif c == ";" or (c == "&" and text[i - 1:i] not in (">", "<") and text[i + 1:i + 2] != ">"):
+            end(";")
+        elif c in "|()":
+            end(c)
+        elif c == "`":                          # what stands between backticks is a command of its own, and what
+            ticks = not ticks                   # it prints is a word of the command around it: the sign is kept there
+            if ticks:
+                cur.append("`")
+            end("(" if ticks else ")")
+        else:
+            cur.append(c)
+        i += 1
+    if quote:
+        raise ValueError("open quote")
+    end(";")
+    return out
+
+
+def _named(args: list[str], takes: tuple = ()) -> list[str]:
+    """The things a command is given by name: its words without its options (and the word an option in `takes`
+    takes) and without what the shell reads as a redirection."""
+    out, k, plain = [], 0, False
+    while k < len(args):
+        a = args[k]
+        k += 1
+        m = REDIRECTED_WORD.fullmatch(a)
+        if m:
+            k += not m.group(1)                 # `> x`: the next word is where it goes
+        elif plain or not a.startswith("-") or a == "-":
+            out.append(a)
+        elif a == "--":
+            plain = True
+        elif a in takes:
+            k += 1
+    return out
+
+
+def _at(folder: str, name: str) -> str:
+    """A name as it lies in a folder: one path written with /, its `.` and `..` worked out."""
+    name = name.replace("\\", "/")
+    if not (name.startswith("/") or re.match(r"[A-Za-z]:/", name)):
+        name = folder.replace("\\", "/").rstrip("/") + "/" + name
+    return posixpath.normpath(name)
+
+
+def _lands(word: str, start: list, filled: bool = True) -> list:
+    """The folders a change of folder to `word` can lead to, from each folder it may start in. None stands for a
+    folder that cannot be read: one named through a variable the command does not set, `cd -`, another's home.
+    `filled`: whether the variables the command sets are written out (not in a carried command)."""
+    out = []
+    for form in (_filled(word) if filled else [word]):
+        if "$" in form or "`" in form or "%" in form or form.startswith("~") or re.fullmatch(r"-|[+-]\d+", form):
+            # (a temporary folder may be named through the variable that is one, `cd "$TMPDIR/x"`, if nothing in the
+            # name climbs out of it again)
+            inside = TEMP.search(" " + form) and re.search(r"[\\/]", form) and ".." not in re.split(r"[\\/]", form)
+            out.append(form.rstrip("/\\") if inside else None)
+        elif form.startswith(("/", "\\")) or re.match(r"[A-Za-z]:[\\/]", form):
+            out.append(_at("", form))
+        else:
+            out += [None if f is None else _at(f, form) for f in start]
+    return out or [None]
+
+
+def _substituted(text: str) -> list[str]:
+    """The commands a text runs to make words of: what stands in `$(...)` and between backticks in it. `_steps` cuts
+    those out where they stand free; in double quotes they are part of a word, and are found here."""
+    out, i = [], 0
+    while i < len(text):
+        if text.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < len(text) and depth:
+                depth += (text[j] == "(") - (text[j] == ")")
+                j += 1
+            out.append(text[i + 2:j] if depth else text[i + 2:j - 1])
+            i = j
+        elif text[i] == "`":
+            j = text.find("`", i + 1)
+            j = len(text) if j < 0 else j
+            out.append(text[i + 1:j])
+            i = j + 1
+        else:
+            i += 1
+    return [one for one in out if one.strip()]
+
+
+def _lies_outside(form: str, stands: list) -> bool:
+    """Whether a thing a delete names is not seen to lie in a temporary folder. A path is weighed as it lies, its `..`
+    worked out (`/tmp/x/../../srv` is no temporary place); a name without a folder, in each folder the command may
+    stand in (None: not known). What is named through a variable nobody set or `~` is outside, unless it is written
+    as a place in the temporary folder's own variable (`$TMPDIR/x`). A name that another command makes, or a part of
+    one (`/tmp/$(cat name)`), is outside: what that command prints is not known, and may be `../srv`."""
+    if re.search(r"\$\(|`|(?<!\$)\$$", form):     # (a `$` at the end: `_steps` has cut the command out after it)
+        return True
+    if "{" in form and ".." in form:            # `/tmp/{a,../../srv}`: the shell writes the braces out before the path lies
+        return True
+    if re.search(r"[$~%]", form):
+        return not (TEMP.search(" " + form) and ".." not in re.split(r"[\\/]", form))
+    if form.startswith(("/", "\\")) or re.match(r"[A-Za-z]:[\\/]", form):
+        return not TEMP.search(" " + _at("", form))
+    return any(f is None or not TEMP.search(" " + _at(f, form)) for f in stands)
+
+
+def _made(text: str) -> set:
+    """The variables a text sets, once and to nothing else, to a file or folder that `mktemp` makes in a temporary
+    folder: `D=$(mktemp -d)`, `D=$(mktemp -d /tmp/job.XXXX)`. Removing it removes what the command itself made. Not
+    one made where the command stands (`mktemp -d job.XXXX`) or in a folder it names that is not temporary, and not
+    one where anything but `mktemp` and its words stands between the brackets, and none at all in a text that runs
+    words nobody can read here (`eval`, `source`), which may set the variable again."""
+    out = set()
+    if re.search(r"(?<![\w.-])(?:eval|source)(?![\w.-])|(?:^|[;&|({\n])\s*\.\s", text):
+        return out
+    for m in MKTEMP.finditer(text):
+        name, said = m.group(1), m.group(3) if m.group(3) is not None else m.group(4)
+        if re.search(r"[|;&<>$\n]", said) or len(re.findall(r"(?<![\w$.{/-])" + name + r"(?:\+|:)?=", text)) != 1 or re.search(
+                r"(?<![\w$.-])(?:read|for|select|getopts|mapfile|readarray|printf)\s[^;&|\n]*(?<![\w$])" + name + r"(?!\w)", text):
+            continue
+        try:
+            words = shlex.split(said)
+        except ValueError:
+            continue
+        fine, in_temp, bare, k = True, False, False, 0
+        while k < len(words) and fine:
+            w = words[k]
+            k += 1
+            if w in ("-p", "--tmpdir") or w.startswith("--tmpdir="):
+                # `-p DIR`, `--tmpdir=DIR`: the folder it makes it in; `--tmpdir` alone is the temporary folder
+                folder = w.split("=", 1)[1] if "=" in w else words[k] if w == "-p" and k < len(words) else ""
+                k += w == "-p"
+                fine, in_temp = w == "--tmpdir" or not _lies_outside(folder + "/x", [None]), True
+            elif re.fullmatch(r"-[dqu]*t[dqut]*", w):
+                in_temp = True
+            elif re.fullmatch(r"-[dqu]+|--directory|--quiet|--dry-run|--suffix=[^\\/]*", w):
+                pass
+            elif w.startswith("-"):
+                fine = False
+            elif re.search(r"[\\/]", w):
+                fine = not _lies_outside(w, [None])
+            else:
+                bare = True                     # a pattern without a folder: made where the command stands, unless -t or -p
+        if fine and (in_temp or not bare):
+            out.add(name)
+    return out
+
+
+def _find_starts(args: list[str]) -> list[str]:
+    """The folders a `find` starts in: the words before its first test. None named: the one the command stands in."""
+    rest = list(args)
+    while rest and (rest[0] in ("-H", "-L", "-P") or rest[0].startswith("-O") or rest[0] == "-D"):
+        rest = rest[2:] if rest[0] == "-D" else rest[1:]
+    names = []
+    while rest and not (rest[0].startswith("-") or rest[0] in ("(", ")", "!", ",")):
+        names.append(rest.pop(0))
+    return names or ["."]
+
+
+def _moves(text: str) -> bool:
+    """Whether anything in a text may change the folder its shell stands in."""
+    if MOVES.search(text):
+        return True
+    try:
+        return any(_simple(raw)[0] in ("cd", "pushd", "chdir", *ELSEWHERE) for _, raw in _steps(text) if raw)
+    except ValueError:
+        return True                             # what cannot be read is not read more kindly
+
+
+def _outside_temp(shown: str, lines: list[str] | None, cwd: str | None) -> bool:
+    """Whether a delete whose paths are all temporary still removes something that is not seen to lie in a temporary
+    folder (`_named_outside`). `shown`: the command's own lines; `lines`: the deleting lines of the scripts it runs,
+    where those are what is judged. The folder of the run counts for the command's own lines, and for text fed to a
+    shell on this machine when nothing on the command's lines changes folder; for a script's lines and for another
+    machine the folder is not known, and neither is it when the run names none."""
+    cwd = cwd or None
+    try:
+        if lines is not None:
+            return any(_named_outside(line, None) for line in lines)
+        steady = None if _moves(shown) or REMOTE.search(shown) else cwd
+        return _named_outside(shown, cwd) or any(_named_outside(text, steady, 1) for text in _FED.get() or ())
+    except (ValueError, IndexError, TypeError, RecursionError):
+        return True
+
+
+def _named_outside(text: str, base: str | None, depth: int = 0) -> bool:
+    """Whether a delete in this text removes something that is not seen to lie in a temporary folder though the paths
+    in the command, taken as words, all look temporary. `base`: the folder the text is run in, or None where that is
+    not known (a script, another machine). `depth`: 0 for the command's own lines, more for a text carried in them.
+
+    Until this was asked, a delete was of temporary files if every word with a slash or in quotes held a temporary
+    folder's name (found wanting on 18 Dec 2026 by asking the installed check). Three things that rule let through:
+
+    1. A thing named without a folder (`build`, `*.log`, `.`, `*`) is no path and weighed nothing: `rm -rf build 2>
+       /tmp/err.log` in a work folder was a delete of temporary files, the log being the one path in sight. Such a
+       name lies in the folder the command stands in, and that folder is known in two cases only: nothing in the text
+       changes folder, and then it is the folder of the run; or the delete stands after a `cd` in the same list joined
+       by `&&`, so that it runs only if the change was made (`cd /tmp/x && rm -rf build`). In every other case the
+       folder is not known and the name is not taken to be temporary: after `cd /tmp/x; rm -rf build` the delete runs
+       in the old folder if the `cd` fails.
+    2. A command carried in quotes was one word, and one "path": `bash -c 'rm -rf /srv/data; ls /tmp/x'` was a delete
+       of temporary files, since /tmp/ stands in it. A carried command is read here by itself (`bash -c`, `ssh`,
+       `eval`, a here-string, `echo ... | sh`, `"$(...)"` in double quotes, a whole command handed to another program
+       as one word: `su -c`, `trap`, `alias`). In it a variable is weighed as written and not written out: which
+       shell fills it, and with what, the quotes decide, and those are gone (`X=/tmp/a; ssh host 'rm -rf $X/data'`
+       removes /data there; so does `ssh host 'cd $X && rm -rf build'` remove build in the home folder there).
+    3. A path was weighed as written: `/tmp/../srv/data` holds /tmp/. It is weighed here as it lies.
+
+    Weighed: what `rm`, `rmdir`, `unlink`, `shred` and the removing words of PowerShell and cmd are given by name, the
+    folders `find` starts in when it deletes, the file `dd` writes over. Not known, and so outside: a name behind a
+    variable the command does not set, behind `~`, or made by another command in whole or in part (`rm -rf $(cat
+    list)`). Names handed on by `xargs` are those of the `find` it is fed by, or else taken to lie in the folder the
+    command stands in. What `mktemp` has just made in a temporary folder, removed through the variable it was put in
+    and nothing more (`D=$(mktemp -d) ...; rm -rf "$D"`), is the command's own. A thing that is no file at all (a
+    volume, a thing in a cluster, a store elsewhere, the system's log, a device that is formatted) is never
+    temporary. What cannot be read is not read more kindly: it counts as outside."""
+    try:
+        steps = []
+        for sign, raw in _steps(text):
+            try:
+                steps.append((sign, raw, *(_simple(raw) if raw else ("", []))))
+            except ValueError:
+                steps.append((sign, raw, "?", []))
+    except ValueError:
+        return True
+    moves = bool(MOVES.search(text)) or any(prog in ("cd", "pushd", "chdir", *ELSEWHERE) for _, _, prog, _ in steps)
+    # A loop runs its lines again: a `cd` by a relative name leads one folder further each time round. A function runs
+    # where it is called and may change folder there, and it or an alias may stand for `cd`: then no `cd` is sure.
+    loops, renamed = bool(LOOPS.search(text)), bool(REDEFINES.search(text))
+    made = _made(text)
+    sure, moved = None, False               # the folders a `cd` earlier in this list of && led to; a move was seen
+    for k, (sign, raw, prog, args) in enumerate(steps):
+        if sign not in ("&&", "|"):
+            sure = None
+        if not raw:
+            continue
+        if prog == "?":
+            if REMOVER_WORD.search(raw):
+                return True
+            continue
+        stands = [None] if moves and (sure is None or renamed) else sure if moves else [base]
+        here = stands[0] if len(stands) == 1 else None
+        fed_on = bool(steps[k + 1:k + 2]) and steps[k + 1][0] == "|"       # what it prints is piped on
+        quiet = prog in RM_IS_A_VERB or (prog in READONLY and not fed_on)      # `git rm`; words that are only read
+        if says(NOT_FILES, raw) and (prog == "journalctl" or not (prog in READONLY and not fed_on)):
+            return True                         # (not where the words are only read: `grep mkfs notes.txt`)
+        if prog in ("docker", "podman"):
+            continue                            # what it runs, it runs in a container; `docker rm` removes no file
+        removes = prog in REMOVERS or prog == "dd" or (prog == "find" and bool(FIND_REMOVES.search(raw)))
+        # A command carried inside another's words is read by itself (2 above), in the folder this one stands in; on
+        # another machine that folder is not known.
+        there = None if REMOTE.search(raw) else here
+        carried = [_after_target(args, SSH_TAKES)] if prog == "ssh" else [" ".join(args)] if prog == "eval" else \
+            [" ".join(args[args.index("exec") + 2:])] if prog == "ip" and "exec" in args else [_shell_inside([prog, *args])]
+        if prog == "ssh" or prog in SHELLS or fed_on:   # `bash <<< 'rm -rf x'`: the one word is its commands
+            carried += [re.sub(r"\\(.)", r"\1", w[1:-1]) if w[:1] == '"' else w.lstrip("$").strip("'") for w in HERE_STRING.findall(raw)]
+        if prog in ("echo", "printf") and fed_on:
+            carried.append(" ".join(args))      # what it prints may be commands for a shell, here or elsewhere
+            there = None if REMOTE.search(text) else here
+        carried = [c for c in carried if c.strip()]
+        if not (carried or removes or quiet):   # a whole command handed over as one word: `su -c 'rm -rf build'`,
+            carried = [a.split("=", 1)[-1] if prog == "alias" else a       # `trap 'rm -rf build' EXIT`, `alias c='rm -rf build'`
+                       for a in args if re.search(r"\s", a) and REMOVER_WORD.search(a)]
+        carried += _substituted(raw)            # `echo "$(rm -rf build)"`: run to make a word, whoever the word is for
+        if any(depth >= 4 or _named_outside(c, there, depth + 1) for c in carried):
+            return True
+        if prog in ("cd", "pushd", "chdir") or prog in ELSEWHERE:
+            named = _named(args)
+            start = sure if sure is not None else [None] if moved or loops or renamed else [base]
+            # a `cd` that is not sure to run before what follows it leads nowhere known: one of a pipeline (it runs
+            # in a shell of its own), one after `||`, one whose outcome is turned round with `!`
+            unsure = prog in ELSEWHERE or len(named) != 1 or sign == "|" or fed_on or sign == "||" or raw.lstrip().startswith("!")
+            sure, moved = [None] if unsure else _lands(named[0], start, not depth), True
+            continue
+        if prog in REMOVERS:
+            names = _named(args, ("-n", "-s", "--iterations", "--size", "--random-source") if prog == "shred" else ())
+            if re.search(r"(?<![\w.-])xargs(?![\w.-])", raw):
+                # the names come from what xargs reads: the folders of the `find` that feeds it, or anything here
+                fed_by = steps[k - 1] if k and sign == "|" else None
+                names += _find_starts(fed_by[3]) if fed_by and fed_by[2] == "find" else ["*"]
+        elif prog == "dd":
+            names = [a[3:] for a in args if a.startswith("of=")]           # the file it writes over
+        elif removes:
+            names = _find_starts(args)
+        elif quiet or carried:
+            continue                            # the carrier's own words name nothing that is removed
+        elif any(re.split(r"[\\/]", a)[-1] in REMOVERS for a in args) or (FIND_REMOVES.search(raw) and "find" in args):
+            return True                         # a removal behind a program that is not known here: where, nobody can say
+        else:
+            continue
+        for name in names:
+            # What `mktemp` has just made is the command's own, through the variable alone: if making it failed the
+            # variable is empty, and `"$D"/cache` is /cache.
+            m = VAR.fullmatch(name) or re.fullmatch(r"\$\{([A-Za-z_][A-Za-z0-9_]*):\?[^{}$`]*\}()", name)
+            if m and (m.group(1) or m.group(2)) in made:
+                continue
+            # In a carried command a variable is weighed as written and not written out: which shell fills it, and
+            # with what, the quotes decide, and those are gone.
+            if any(_lies_outside(form, stands) for form in ([name] if depth else _filled(name))):
+                return True
+    return False
+
+
+# Text typed into a command for a program that is no shell, and a command for a shell that is not POSIX (18 Dec 2026).
+DELETES_FILES = dict(SHELL)["delete.files"]
+# words by which Python text removes a file or a folder, also where the rule above does not know them (`p.unlink(missing_ok=True)`)
+TYPED_HINT = re.compile(r"\b(?:rmtree|removedirs)\b|\.(?:unlink|rmdir)\s*\(|\bos\.(?:remove|unlink|rmdir)\b|(?<![\w.])(?:unlink|rmdir)\s*\(")
+BOXED = re.compile(r"(?<![\w.-])(?:docker|podman|kubectl|nsenter|chroot|wsl|lxc|incus)(?:\.exe)?(?![\w-])", re.I)
+IN_TEMP = "\x05"         # stands for the temporary folder itself in a path that Python text makes with `tempfile`
+PY_REMOVERS = {"shutil.rmtree", "os.remove", "os.unlink", "os.rmdir", "os.removedirs"}
+PY_REMOVING = {"unlink", "rmdir", "rmtree", "removedirs"}       # a path's own word for it, or a bare name
+PY_RUNS = re.compile(r"subprocess\.\w+|os\.(?:system|popen\w*|exec\w+|spawn\w+|posix_spawn\w*)|pty\.spawn|commands\.\w+|asyncio\.create_subprocess_\w+")
+PY_PATHS = {"Path", "PurePath", "pathlib.Path", "pathlib.PurePath", "pathlib.PosixPath", "pathlib.PurePosixPath",
+            "pathlib.WindowsPath", "pathlib.PureWindowsPath"}
+PY_SAME = {"str", "os.fspath", "os.fsdecode", "os.path.abspath", "os.path.normpath", "os.path.realpath"}
+PY_GROWS = {"append", "extend", "insert", "add", "update"}
+PY_GOES_THROUGH = {"sorted", "list", "reversed", "set", "tuple", "iter", "len", "print", "enumerate"}
+PY_BLIND = {"globals", "locals", "vars", "setattr", "delattr", "exec", "eval", "compile", "__import__", "importlib"}
+# programs that are handed text which is words and no script: a message, a note, a page that is sent
+TEXT_ONLY = {"git", "gh", "sut", "curl", "wget", "mail"}
+
+
+def _typed(text: str, depth: int, inside: bool = False, cut: bool = False) -> None:
+    """Text handed to a program that is no shell is kept, if it may hold a delete: a here-document that is matched
+    whole, a word such as the script after `python3 -c`. What it removes is read when a delete is weighed
+    (`_typed_outside`). Kept with it: whether it stands on the command's own lines, whether it was found in a
+    script file the command runs, and `cut`: it may be a shell's own lines. That is so for what a here-document
+    with no end holds in a carried command (`ssh host 'python3 - <<"EOF"` ... `EOF` and then `rm -rf /tmp/trial'`:
+    the text for Python was taken out where the command was first read, and what is found in the carried command
+    are the shell's lines after it), and for text whose first line names nobody that is handed it."""
+    kept = _TYPED.get()
+    # (a bare `remove(` may be os's own, taken in with `from os import *`: the text is kept, and read to find out)
+    if kept is None or inside or len(text) < 8 or not (TYPED_HINT.search(text) or re.search(r"(?<![\w.])remove\s*\(", text)
+                                                       or says(DELETES_FILES, text)):
+        return
+    if all((text, cut) != (t, c) for t, _, _, c in kept):
+        kept.append((text, depth == 0, bool(_OPEN.get()), cut))
+
+
+def _typed_outside(shown: str, cwd: str | None, read: bool) -> bool:
+    """Whether text typed into the command for a program that is no shell removes something that is not seen to lie
+    in a temporary folder. Until this was asked such text was matched whole and none of its paths were weighed:
+    `python3 - > /tmp/out.log <<EOF` with `shutil.rmtree('/srv/data')` in the text was a delete of temporary files,
+    the log being the one path in sight (found on 18 Dec 2026 by asking the installed check). The text is read as
+    Python (`_python_outside`); text for any other program cannot be read here, and what it removes is not taken to
+    be temporary. A name without a folder lies where the program is started: the folder of the run, if the text
+    stands on the command's own lines, nothing there changes folder, and it is not run on another machine or in a
+    container; else that folder is not known. `read`: the scripts the command runs are what is judged, and only text
+    found in them counts. What a here-document with no end holds in a carried command is weighed as a shell's lines
+    (see `_typed`)."""
+    try:
+        away = not cwd or _moves(shown) or CD_OTHER.search(shown) or REMOTE.search(shown) or BOXED.search(shown)
+        for text, top, opened, cut in _TYPED.get() or ():
+            if opened != read:
+                continue
+            if cut:
+                # a shell's lines, in a folder that is not known; read as Python too if it has Python's words for it
+                if _named_outside(text, None, 1) or (TYPED_HINT.search(text) and _python_outside(text, None)):
+                    return True
+            elif _python_outside(text, None if away or read or not top else cwd):
+                return True
+        return False
+    except (ValueError, IndexError, TypeError, KeyError, AttributeError, RecursionError):
+        return True                             # what cannot be read is not read more kindly
+
+
+def _python_outside(text: str, base: str | None) -> bool:
+    """Whether Python text removes something that is not seen to lie in a temporary folder. `base`: the folder it is
+    started in, or None where that is not known.
+
+    Read: what `shutil.rmtree`, `os.remove`, `os.unlink`, `os.rmdir` and `os.removedirs` are given, under whatever
+    name the text imports them, and the path whose own `unlink`, `rmdir` is called. What is removed is seen when it
+    is written in the text: a string; strings joined with `+`, `/`, `os.path.join`, `Path(...)` or an f-string; a
+    name the text gives a value once, and to such a thing; the name of a loop over a list of such things, over what
+    `glob` finds by a pattern that is written, or over the names in a folder; and what `tempfile` makes in the
+    temporary folder (`mkdtemp()`, `TemporaryDirectory()`). A path is weighed as it lies, its `..` worked out; a name
+    without a folder lies in `base`, and nowhere known if the text changes folder (`os.chdir`).
+
+    Not seen, and so outside: anything else. A name the text is handed (`sys.argv`, a function's own name for what
+    it is given), reads from the surroundings or works out another way; a `~` or a `$` in a path; a remover that is
+    handed on and not called (`map(os.remove, names)`) or kept under another name; text that Python cannot read.
+    A command the text hands to another program (`subprocess.run`, `os.system`) is read as a shell would be given it
+    (`_named_outside`), a word of it that is not written standing as a variable nobody set. A string in the text
+    that itself holds a delete and is used in none of those ways is outside too (`exec("...")`). What cannot be read
+    is not read more kindly."""
+    if len(text) > 400000:
+        return True
+    tree = None
+    for form in (text, textwrap.dedent(text)):
+        try:
+            tree = ast.parse(form)
+            break
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            continue
+    if tree is None:
+        return True
+    nodes = list(ast.walk(tree))
+    names: dict = {}            # a name the text imports -> what it stands for
+    stores: dict = {}           # a name -> how many times the text gives it a value
+    binds: dict = {}            # a name -> (how it is given its value, from what)
+    seen: set = set()           # the strings of the text that were read as part of a path or a command
+
+    def stored(name: str, times: int = 1) -> None:
+        stores[name] = stores.get(name, 0) + times
+
+    for n in nodes:
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                names[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+        elif isinstance(n, ast.ImportFrom):
+            for a in n.names:
+                if a.name == "*":               # from os import *: its removers by their bare names
+                    names.update({r.split(".", 1)[1]: r for r in PY_REMOVERS if r.split(".")[0] == n.module})
+                else:
+                    names[a.asname or a.name] = f"{n.module or ''}.{a.name}"
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            stored(n.id)
+        elif isinstance(n, ast.arg):
+            stored(n.arg, 2)                    # a function's own name for what it is handed: never seen
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            stored(n.name, 2)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            stored(n.name, 2)
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            for x in n.names:
+                stored(x, 2)
+        elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.attr in PY_GROWS:
+            stored(n.value.id, 2)               # a list that is added to after it is written: not all of it is seen
+        elif isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            stored(n.value.id, 2)
+    # the temporary folder is the one `tempfile` names only while nothing in the command says otherwise
+    moved_temp = bool(re.search(r"\btempdir\b|TMPDIR|\bTE?MP\b", text)) or any(k in (_VARS.get() or {}) for k in ("TMPDIR", "TEMP", "TMP"))
+
+    def dotted(n) -> str:
+        """`shutil.rmtree`, `os.path.join`: a name as the text writes it, its first word as it was imported; "" for
+        anything else, and for a name the text itself gives a value."""
+        parts = []
+        while isinstance(n, ast.Attribute):
+            parts.append(n.attr)
+            n = n.value
+        if not isinstance(n, ast.Name) or stores.get(n.id):
+            return ""
+        return ".".join([names.get(n.id, n.id), *reversed(parts)])
+
+    for n in nodes:
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            binds[n.targets[0].id] = ("is", n.value)
+        elif isinstance(n, (ast.AnnAssign, ast.NamedExpr)) and isinstance(n.target, ast.Name) and n.value is not None:
+            binds[n.target.id] = ("is", n.value)
+        elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+            t = n.target
+            if isinstance(t, ast.Name):
+                binds[t.id] = ("each", n.iter)
+            elif isinstance(t, ast.Tuple) and len(t.elts) == 3 and all(isinstance(e, ast.Name) for e in t.elts) \
+                    and isinstance(n.iter, ast.Call) and dotted(n.iter.func) == "os.walk" and n.iter.args:
+                binds[t.elts[0].id] = ("below", n.iter.args[0])      # for root, dirs, files in os.walk(top)
+                binds[t.elts[1].id] = binds[t.elts[2].id] = ("names", None)
+        elif isinstance(n, ast.withitem) and isinstance(n.optional_vars, ast.Name):
+            binds[n.optional_vars.id] = ("with", n.context_expr)
+
+    def under(a: str, b: str) -> str:
+        """b as it lies in folder a: a path that begins at the top stands alone, as the path classes have it."""
+        if not a or b.startswith(("/", "\\", IN_TEMP)) or re.match(r"[A-Za-z]:[\\/]", b):
+            return b
+        return (a.rstrip("/\\") or "") + "/" + b
+
+    def ways(parts: list, glue) -> list | None:
+        """Every way the parts go together, or None if one of them is not seen."""
+        out = None
+        for p in parts:
+            if p is None:
+                return None
+            out = p if out is None else [glue(x, y) for x in out for y in p]
+            if len(out) > 64:
+                return None
+        return out
+
+    # A name is seen only while the text can give it no other value than the one that is written: not when the text
+    # reaches names by a road that is not written (`globals()['d'] = ...`, `exec`), and not a name that is imported too.
+    blind = any(isinstance(n, ast.Name) and n.id in PY_BLIND for n in nodes) \
+        or any(isinstance(n, ast.Attribute) and n.attr in ("__dict__", "__builtins__") for n in nodes)
+    # A written list is all there is to it only while it is used for nothing but going through it: handed to anything
+    # else, or kept under a second name, it may have been added to (`extra(targets)`, `t = targets; t.append(x)`).
+    plain_use: set = set()
+    for n in nodes:
+        if isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+            plain_use.add(id(n.iter))
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in PY_GOES_THROUGH and len(n.args) == 1 \
+                and not n.keywords and not stores.get(n.func.id):
+            plain_use.add(id(n.args[0]))
+    loose = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and id(n) not in plain_use}
+
+    def bound(name: str) -> tuple:
+        return binds.get(name, ("", None)) if stores.get(name) == 1 and name not in names and not blind else ("", None)
+
+    def val(n, deep: int = 0) -> list | None:
+        """The paths a piece of the text can stand for, or None when that is not seen."""
+        if n is None or deep > 16:
+            return None
+        if isinstance(n, ast.Constant):
+            seen.add(id(n))
+            return [n.value] if isinstance(n.value, str) else [n.value.decode("utf-8", "replace")] if isinstance(n.value, bytes) else None
+        if isinstance(n, ast.JoinedStr):
+            return ways([val(p.value, deep + 1) if isinstance(p, ast.FormattedValue) and p.conversion == -1 and p.format_spec is None
+                         else val(p, deep + 1) if isinstance(p, ast.Constant) else None for p in n.values], lambda x, y: x + y)
+        if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Div)):
+            return ways([val(n.left, deep + 1), val(n.right, deep + 1)], under if isinstance(n.op, ast.Div) else lambda x, y: x + y)
+        if isinstance(n, ast.Name):
+            how, src = bound(n.id)
+            if how == "is":
+                return val(src, deep + 1)
+            if how == "each":
+                return each(src, deep + 1)
+            if how == "with":
+                return made(src, deep + 1)
+            if how == "below":                  # the folder a walk is in: the top, or one below it
+                top = val(src, deep + 1)
+                return None if top is None else top + [under(t, "*") for t in top]
+            return None
+        if isinstance(n, ast.Call):
+            if any(isinstance(a, ast.Starred) for a in n.args) or any(k.arg is None for k in n.keywords):
+                return None
+            name = dotted(n.func)
+            attr = n.func.attr if isinstance(n.func, ast.Attribute) else ""
+            if not n.keywords:
+                if name in PY_PATHS or name == "os.path.join":
+                    return ways([val(a, deep + 1) for a in n.args], under) if n.args else ["."]
+                if attr == "joinpath" and not name:
+                    return ways([val(n.func.value, deep + 1), *[val(a, deep + 1) for a in n.args]], under)
+                if name in PY_SAME and len(n.args) == 1:
+                    return val(n.args[0], deep + 1)
+                if attr in ("resolve", "absolute", "as_posix") and not name and not n.args:
+                    return val(n.func.value, deep + 1)
+                if name in ("os.getcwd", "pathlib.Path.cwd", "Path.cwd") and not n.args:
+                    return ["."]
+            return made(n, deep + 1)
+        return None
+
+    def made(n, deep: int = 0) -> list | None:
+        """What `tempfile` makes: a folder in the temporary folder, or in the folder it is told (`dir=`). Not seen:
+        one whose name is given a beginning or an end with a folder in it (`prefix='../x'`)."""
+        if not isinstance(n, ast.Call):
+            return None
+        name = dotted(n.func)
+        if name == "tempfile.gettempdir":
+            return [IN_TEMP] if not n.args and not n.keywords and not moved_temp else None
+        if name not in ("tempfile.mkdtemp", "tempfile.TemporaryDirectory") or len(n.args) > 3:
+            return None
+        where: list | None = [IN_TEMP]
+        for key, v in [*zip(("suffix", "prefix", "dir"), n.args), *((k.arg, k.value) for k in n.keywords)]:
+            if isinstance(v, ast.Constant) and v.value is None:
+                continue
+            if key == "dir":
+                where = val(v, deep + 1)
+            elif key in ("suffix", "prefix"):
+                if not (isinstance(v, ast.Constant) and isinstance(v.value, str) and not re.search(r"[\\/]", v.value)):
+                    return None
+            elif key not in ("ignore_cleanup_errors", "delete"):
+                return None
+        return None if where is None else [under(w, "made") for w in where]
+
+    def each(n, deep: int = 0) -> list | None:
+        """What the name of a loop stands for, turn by turn."""
+        if n is None or deep > 16:
+            return None
+        if isinstance(n, (ast.List, ast.Tuple, ast.Set)):
+            out: list = []
+            for e in n.elts:
+                v = None if isinstance(e, ast.Starred) else val(e, deep + 1)
+                if v is None:
+                    return None
+                out += v
+            return out if len(out) <= 64 else None
+        if isinstance(n, ast.Name):
+            how, src = bound(n.id)
+            if how == "is" and isinstance(src, (ast.List, ast.Set)) and n.id in loose:
+                return None
+            return each(src, deep + 1) if how == "is" else ["*"] if how == "names" else None
+        if isinstance(n, ast.Call) and not any(isinstance(a, ast.Starred) for a in n.args):
+            name = dotted(n.func)
+            attr = n.func.attr if isinstance(n.func, ast.Attribute) else ""
+            if name in ("sorted", "list", "reversed", "set", "tuple", "iter") and n.args:
+                return each(n.args[0], deep + 1)
+            if n.keywords:
+                return None
+            if name in ("glob.glob", "glob.iglob") and len(n.args) == 1:
+                return val(n.args[0], deep + 1)             # the pattern stands for the names it finds
+            if name == "os.listdir" and len(n.args) <= 1:
+                return ["*"]                                # names without a folder, whatever folder was listed
+            if attr in ("glob", "rglob") and not name and len(n.args) == 1:
+                return ways([val(n.func.value, deep + 1), val(n.args[0], deep + 1)], under)
+            if attr == "iterdir" and not name and not n.args:
+                return ways([val(n.func.value, deep + 1), ["*"]], under)
+        return None
+
+    stand = [None] if any((isinstance(n, ast.Attribute) and n.attr in ("chdir", "fchdir"))
+                          or (isinstance(n, ast.Name) and n.id in ("chdir", "fchdir")) for n in nodes) else [base or None]
+
+    def outside(form: str) -> bool:
+        if form.startswith(IN_TEMP):            # in the temporary folder, unless it climbs out of it again
+            lies = posixpath.normpath("/tmp/t" + form[1:].replace("\\", "/"))
+            return not (lies == "/tmp/t" or lies.startswith("/tmp/t/"))
+        if IN_TEMP in form or not form.strip() or re.search(r"[$~%`\n]", form):
+            return True                         # Python fills in no `$` and no `~`: such a name is not weighed as a shell's
+        return _lies_outside(form, stand)
+
+    def run_text(call) -> str | None:
+        """The command a call hands to another program, as a shell would be given it; None: nothing of it is seen."""
+        unseen = '"$UNSEEN"'
+
+        def one(x) -> str | None:
+            v = val(x)
+            return v[0].replace(IN_TEMP, "$TMPDIR") if v and len(v) == 1 else None
+
+        def said(x, deep: int = 0) -> str | None:
+            if deep > 8:
+                return None
+            if isinstance(x, ast.Name) and bound(x.id)[0] == "is":
+                return said(bound(x.id)[1], deep + 1)
+            if isinstance(x, (ast.List, ast.Tuple)):
+                words = [None if isinstance(e, ast.Starred) else one(e) for e in x.elts]
+                return " ".join(unseen if w is None else shlex.quote(w) for w in words)
+            if isinstance(x, ast.JoinedStr):
+                return "".join(one(p.value if isinstance(p, ast.FormattedValue) else p) or unseen for p in x.values)
+            if isinstance(x, ast.BinOp) and isinstance(x.op, ast.Add):
+                a, b = said(x.left, deep + 1), said(x.right, deep + 1)
+                return None if a is None and b is None else (unseen if a is None else a) + (unseen if b is None else b)
+            return one(x)
+        name = dotted(call.func)
+        given = next((a for a in call.args if isinstance(a, (ast.List, ast.Tuple))), None)
+        if given is None and len(call.args) > 1 and re.search(r"(?:exec|spawn)l\w*$|create_subprocess_exec$", name):
+            given = ast.Tuple(elts=list(call.args), ctx=ast.Load())      # each word handed over by itself
+        if given is None:
+            given = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg in ("args", "cmd", "command")), None)
+        return None if given is None or isinstance(given, ast.Starred) else said(given)
+
+    called = {id(n.func) for n in nodes if isinstance(n, ast.Call)}
+    found = 0                   # the removals that were read
+    for n in nodes:
+        if isinstance(n, ast.Call):
+            name = dotted(n.func)
+            attr = n.func.attr if isinstance(n.func, ast.Attribute) else ""
+            if name in PY_REMOVERS or (isinstance(n.func, ast.Name) and name in PY_REMOVING):
+                target = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg in ("path", "name")), None)
+                forms = None if isinstance(target, ast.Starred) or any(k.arg in ("dir_fd", None) for k in n.keywords) else val(target)
+            elif attr in PY_REMOVING:           # p.unlink(), p.rmdir(): the path itself
+                # (handed a name of its own, it is some other thing's word for it: `ftp.rmdir('/srv/data')`)
+                own = all(isinstance(a, ast.Constant) and isinstance(a.value, bool) for a in n.args) \
+                    and all(k.arg == "missing_ok" for k in n.keywords)
+                forms = val(n.func.value) if own else None
+            elif PY_RUNS.fullmatch(name):
+                said = run_text(n)
+                if said is not None and _named_outside(said, None if any(k.arg == "cwd" for k in n.keywords) else stand[0], 1):
+                    return True
+                found += said is not None and bool(REMOVER_WORD.search(said))
+                continue
+            elif name == "getattr" and len(n.args) > 1 and isinstance(n.args[1], ast.Constant) \
+                    and n.args[1].value in PY_REMOVING | {"remove", "system", "popen"}:
+                return True                     # getattr(os, "remove"): a remover reached by its name as a string
+            else:
+                continue
+            if forms is None or any(outside(f) for f in forms):
+                return True
+            found += 1
+        elif isinstance(n, (ast.Attribute, ast.Name)) and id(n) not in called and isinstance(n.ctx, ast.Load):
+            # a remover that is named and not called here: handed on, or kept under another name
+            if dotted(n) in PY_REMOVERS or (isinstance(n, ast.Attribute) and n.attr in PY_REMOVING):
+                return True
+            # ... and so for what runs another program (`run = subprocess.run`); `subprocess.PIPE` is no such thing
+            if isinstance(n, ast.Attribute) and n.attr.islower() and PY_RUNS.fullmatch(dotted(n)):
+                return True
+    if any(isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in seen
+           and says(DELETES_FILES, n.value[:4000]) for n in nodes):
+        return True
+    if found:
+        return False
+    # No removal was read. If the text, its comments apart, still holds the words of one, it is not Python as read
+    # here (`rm /srv/data/x`, text for another program, is a division to Python): what it removes is not seen.
+    plain = ast.unparse(tree)
+    return bool(TYPED_HINT.search(plain) or says(DELETES_FILES, plain))
+
+
+# The same weighing for a shell that is not POSIX. The tool named PowerShell, and on Windows every shell tool but
+# Bash, may be PowerShell or cmd: their quotes and signs mean other things, and until this was asked the words of
+# such a command were not taken apart at all (`Remove-Item build -Recurse 2> $env:TEMP\err.log` in a work folder was
+# a delete of temporary files).
+PS_REMOVERS = {"remove-item", "ri", "rm", "rmdir", "del", "erase", "rd", "clear-content", "clc"}
+PS_LISTERS = {"get-childitem", "gci", "ls", "dir", "get-item", "gi"}
+PS_SIFTS = {"where-object", "where", "?", "sort-object", "sort"}       # between a listing and a removal: the names stay the listing's
+PS_MOVES = {"cd", "chdir", "sl", "set-location", "push-location", "pushd", "pop-location", "popd"}
+# what stands in their braces runs in another folder, or on another machine
+PS_AWAY = {"invoke-command", "icm", "start-job", "sajb", "start-threadjob", "start-process", "saps", "start", "enter-pssession",
+           "new-pssession", "invoke-wmimethod", "invoke-cimmethod", "wsl", "docker", "podman", "kubectl"}
+PS_KEYWORDS = {"if", "elseif", "else", "foreach", "for", "while", "do", "until", "try", "catch", "finally", "switch", "return"}
+# programs whose words are words: a delete named in them is not done by them
+PS_SAYS = {"write-host", "write-output", "write-verbose", "write-warning", "write-error", "write-debug", "write-information",
+           "echo", "select-string", "sls", "findstr", "get-content", "gc", "cat", "type", "test-path", "get-help",
+           "get-command", "gcm", "get-childitem", "gci", "ls", "dir", "get-item", "gi", "where-object", "where", "?",
+           "sort-object", "sort", "select-object", "select", "foreach-object", "%", "measure-object", "out-null",
+           "out-string", "format-table", "ft", "format-list", "fl", "join-path", "split-path", "resolve-path"}
+PS_CARRIERS = {"ssh", "bash", "sh", "zsh", "dash", "plink"}             # what they are handed is for a POSIX shell
+PS_TAKES = ("path", "literalpath", "lp", "pspath", "include", "exclude", "filter", "erroraction", "ea", "warningaction", "wa",
+            "informationaction", "infa", "errorvariable", "ev", "warningvariable", "wv", "outvariable", "ov", "outbuffer",
+            "ob", "pipelinevariable", "pv", "stream", "credential", "depth", "attributes")
+PS_NAMED = ("path", "literalpath", "lp", "pspath")
+PS_REDIRECT = re.compile(r"(?:\d|\*)?>>?(&\d|.+)?", re.S)
+PS_EACH = re.compile(r"\$(?:_|PSItem)(?:\.(?:FullName|PSPath|Name))?", re.I)     # the thing a pipeline hands on
+PS_CALLS = re.compile(r"(?:::|\.)(?:Delete|Remove)\w*\s*\(", re.I)             # [IO.File]::Delete(...), $x.Delete()
+PS_REDEFINES = re.compile(r"(?<![\w.-])(?:function|filter|set-alias|new-alias|sal|nal|set-variable|new-variable|sv|nv)(?![\w.-])", re.I)
+PS_SETS = re.compile(r"(?:^|[;\n{(]\s*)\$(?!env:)([A-Za-z_]\w*)\s*=\s*(\"[^\"`\n]*\"|'[^'\n]*'|[^\s;|&(){}'\"`,]+)\s*(?=$|[;\n}])", re.I)
+PS_TEMP_VAR = re.compile(r"(?:\$env:TEMP|\$\{env:TEMP\}|%TEMP%|\$TMPDIR)(?![\\/\"']|$)", re.I)    # $env:TEMPLATES is not $env:TEMP
+
+
+def _ps_stages(text: str) -> list[dict]:
+    """The commands of a text for PowerShell (or cmd), in order: for each its words with the quotes taken off, its
+    own text (`raw`), whether a bracket or a brace stands among its words (`holed`: something there is worked out
+    and not written), the first command of the pipeline that feeds it (`fed`) and those between the two (`via`).
+    What stands in ( ) and in { } is read as commands of its own; in braces after a `|` it is fed by the pipeline
+    the braces stand in (`Get-ChildItem x | ForEach-Object { Remove-Item $_ }`). In single quotes a `$` fills
+    nothing in and is set aside (KEPT). Raises ValueError for a quote left open or a block comment."""
+    out: list[dict] = []
+    stack: list = []            # for each open brace: (who feeds what stands in it, those between, the pipeline around it)
+    chain: list = []            # the commands of the pipeline being read
+    word: list[str] = []
+    inword, quote, i, n = False, "", 0, len(text)
+
+    def fresh(start: int, piped: bool = False) -> dict:
+        fed, via = (chain[0], chain[1:]) if piped and chain else (stack[-1][0], stack[-1][1]) if stack and not piped else (None, [])
+        return {"words": [], "holed": False, "fed": fed, "via": list(via), "piped": piped, "from": start, "raw": ""}
+
+    st = fresh(0)
+
+    def end_word() -> None:
+        nonlocal inword
+        if inword:
+            st["words"].append("".join(word))
+        word.clear()
+        inword = False
+
+    def end_stage(at: int, piped: bool = False, closing: str = "") -> None:
+        nonlocal st, chain
+        end_word()
+        st["raw"] = text[st["from"]:at] + closing
+        if st["words"]:
+            out.append(st)
+            chain.append(st)
+        if not piped:
+            chain = []
+        st = fresh(at + 1, piped)
+
+    while i < n:
+        c, nxt = text[i], text[i + 1:i + 2]
+        if quote == "'":
+            if c == "'" and nxt == "'":
+                word.append("'"); i += 1
+            elif c == "'":
+                quote = ""
+            else:
+                word.append(KEPT if c == "$" else c)
+        elif quote == '"':
+            if c == "`" and nxt:
+                word.append(KEPT if nxt == "$" else nxt); i += 1
+            elif c == '"' and nxt == '"':
+                word.append('"'); i += 1
+            elif c == '"':
+                quote = ""
+            else:
+                word.append(c)
+        elif c in "'\"":
+            quote, inword = c, True
+        elif c == "`" and nxt:
+            if nxt not in "\r\n":               # (a line that goes on: nothing)
+                word.append(KEPT if nxt == "$" else nxt); inword = True
+            i += 1
+        elif c == "<" and nxt == "#":
+            raise ValueError("a block comment")
+        elif c == "#" and not inword:
+            while i + 1 < n and text[i + 1] != "\n":
+                i += 1
+        elif c in " \t\r":
+            end_word()
+        elif c == "\n":
+            if inword or st["words"] or not st["piped"]:        # (after a `|` the pipeline goes on in the next line)
+                end_stage(i)
+        elif c == ";":
+            end_stage(i)
+        elif c == "|":
+            end_stage(i, nxt != "|")
+            i += nxt == "|"
+        elif c == "&":
+            if nxt == "&":
+                end_stage(i); i += 1
+            elif inword:
+                word.append(c)                  # 2>&1
+        elif c == "(":
+            if inword or st["words"]:
+                st["holed"] = True
+            end_stage(i, False, "(")
+        elif c == ")":
+            end_stage(i)
+        elif c == "{" and inword and word[-1:] == ["$"] and "}" in text[i:]:
+            j = text.index("}", i)              # ${name}: a variable's name in braces
+            word.append(text[i:j + 1]); i = j
+        elif c == "{":
+            if inword or st["words"]:
+                st["holed"] = True
+            end_word()
+            st["raw"] = text[st["from"]:i] + "{"
+            if st["words"]:
+                out.append(st)
+                chain.append(st)
+            feeds = (chain[0], chain[1:-1]) if st["piped"] and len(chain) > 1 else (stack[-1][0], stack[-1][1]) if stack else (None, [])
+            stack.append((feeds[0], feeds[1], chain))
+            chain = []
+            st = fresh(i + 1)
+        elif c == "}":
+            end_stage(i)
+            if stack:
+                chain = stack.pop()[2]
+                st = fresh(i + 1)
+        else:
+            word.append(c); inword = True
+        i += 1
+    if quote:
+        raise ValueError("open quote")
+    end_stage(n)
+    return out
+
+
+def _ps_first(words: list[str]) -> tuple[str, list[str]]:
+    """(the program of a command, its words from the program on): a word of the language before it (`if`, `else`)
+    and a variable the outcome is put in (`$r = `) are taken off."""
+    words = list(words)
+    while words and (words[0].lower() in PS_KEYWORDS or words[0] in ("&", ".")):
+        words = words[1:]
+    if len(words) > 2 and words[0].startswith("$") and words[1] == "=":
+        words = words[2:]
+    return (re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe") if words else ""), words
+
+
+def _ps_names(words: list[str]) -> list[str] | None:
+    """The things a PowerShell command is given by name: its words without its options, the word an option takes
+    (`-ErrorAction x`, `-Filter x`) and what is redirected; with what `-Path` and `-LiteralPath` take. A list
+    (`a, b`) is each of its names. None when an option's word is missing."""
+    names: list[str] = []
+    k = 0
+
+    def listed(first: str) -> list[str]:
+        nonlocal k
+        got = [first]
+        while got[-1].endswith(",") and k < len(words):         # `-Path a, b`: the list goes on
+            got.append(words[k]); k += 1
+        return [x for one in got for x in one.split(",") if x]
+    while k < len(words):
+        w = words[k]
+        k += 1
+        m = PS_REDIRECT.fullmatch(w)
+        if m:
+            k += not m.group(1)                 # `2> x`: the next word is where it goes
+        elif re.match(r"-[A-Za-z]", w):
+            key, _, joined = w[1:].partition(":")
+            key = key.lower()
+            takes = key in PS_TAKES or (len(key) > 1 and any(t.startswith(key) for t in PS_TAKES if len(t) > 3))
+            if joined:                          # -Path:x, -Confirm:$false
+                names += listed(joined) if key in PS_NAMED else []
+            elif takes:
+                if k >= len(words):
+                    return None
+                k += 1
+                got = listed(words[k - 1])
+                names += got if key in PS_NAMED or "literalpath".startswith(key) or (len(key) > 1 and "path".startswith(key)) else []
+        elif w not in ("--", "--%"):
+            names += [x for x in w.split(",") if x]
+    return names
+
+
+def _ps_set(text: str) -> dict:
+    """The variables a PowerShell command sets once, to a value that is written: {name: value}."""
+    out: dict = {}
+    for m in PS_SETS.finditer(text):
+        name, value = m.group(1).lower(), m.group(2)
+        times = len(re.findall(r"\$" + re.escape(name) + r"\s*(?:[-+*/]|\?\?)?=(?!=)", text, re.I))
+        if times == 1 and not re.search(r"\$" + re.escape(name) + r"\s+in\b", text, re.I):
+            out[name] = value[1:-1].replace("$", KEPT) if value[:1] == "'" else value.strip('"')
+    return out
+
+
+def _ps_lies_outside(name: str, here: str | None, table: dict) -> bool:
+    """Whether a thing a PowerShell delete names is not seen to lie in a temporary folder: weighed as `_lies_outside`
+    weighs a name for a POSIX shell, after the variables the command sets once are written out. Outside as well: a
+    name whose `$` stood in single quotes (nothing is filled in there), a list handed over whole (`@names`), a place
+    that is no folder (`HKLM:\\...`, `Env:\\x`), and a variable that only begins like the temporary folder's."""
+    form = name
+    for _ in range(6):
+        new = re.sub(r"\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)(?![\w:])",
+                     lambda m: table.get((m.group(1) or m.group(2)).lower(), m.group(0)), form)
+        if new == form:
+            break
+        form = new
+    if not form or KEPT in form or form[:1] in "@-" or "::" in form or re.match(r"[A-Za-z_][\w.]+:|[A-Za-z]:(?![\\/])", form) \
+            or PS_TEMP_VAR.search(form):
+        return True                             # (`C:build` lies in whatever folder that drive stands in: not known)
+    return _lies_outside(form, [here])
+
+
+def _ps_outside(text: str, base: str | None, deep: int = 0) -> bool:
+    """Whether a delete in a text for PowerShell (or cmd) removes something that is not seen to lie in a temporary
+    folder, though the paths in the command, taken as words, all look temporary. `base`: the folder it is run in.
+
+    Weighed: what Remove-Item, Clear-Content and their short names (ri, rm, del, erase, rd, rmdir, clc) are given by
+    name, positionally or after -Path or -LiteralPath, each name of a list. A name without a folder lies in the
+    folder the command stands in, and that is the folder of the run only if nothing in the text changes folder
+    (cd, Set-Location, Push-Location and their kin): PowerShell goes on to the next command when a change of folder
+    fails. A variable the command sets once to a written value is written out; `$env:TEMP` is the temporary folder.
+    A removal that is handed its names by a pipeline is weighed by the folders the pipeline's first command lists
+    (Get-ChildItem, Get-Item), also where the removal stands in braces after it (`... | ForEach-Object { Remove-Item
+    $_.FullName }`), if nothing between the two does more than sift or sort. A command for another shell is read
+    there: `cmd /c`, `powershell -Command`; what ssh or bash is handed, as a POSIX shell reads it. A word that holds
+    Python (`python -c "..."`) is read as Python. (A switch of cmd, `/s` or `/q`, is a word with a slash, and was
+    weighed as a path that is not temporary before this was asked: with one, a removal is one of files, as it was.)
+
+    Not seen, and so outside: a name that is worked out (in brackets, in braces, through a variable that is not
+    written, a list handed over whole), names from any other pipeline, a removal by any other means (a framework's
+    own call such as `[IO.File]::Delete`, text handed to Invoke-Expression), and everything in a command that
+    defines a function or an alias, holds a here-string or cannot be read."""
+    if deep > 3 or re.search(r"@['\"][ \t]*\r?\n|<#", text) or PS_REDEFINES.search(text):
+        return True
+    stages = _ps_stages(text)
+    table = _ps_set(text)
+    read = [_ps_first(st["words"]) for st in stages]
+    here = None if any(first in PS_MOVES or first in PS_AWAY for first, _ in read) else base
+    for st, (first, words) in zip(stages, read):
+        if not first:
+            continue
+        if first in PS_REMOVERS:
+            names = None if st["holed"] else _ps_names(words[1:])
+            if names is None:
+                return True
+            if not names or all(PS_EACH.fullmatch(x) for x in names):
+                # its names come down the pipeline: those of the listing that feeds it, and no others
+                fed = st["fed"]
+                lister, listed = _ps_first(fed["words"]) if fed else ("", [])
+                if lister not in PS_LISTERS or fed["holed"] or any(_ps_first(v["words"])[0] not in PS_SIFTS for v in st["via"]) \
+                        or any(x.lower().endswith(".name") for x in names) or any(re.fullmatch(r"-na(?:me?)?", w, re.I) for w in listed):
+                    return True
+                names = _ps_names(listed[1:])
+                if names is None:
+                    return True
+                names = names or ["."]
+            if any(_ps_lies_outside(x, here, table) for x in names):
+                return True
+            continue
+        if first in PS_SAYS:
+            continue
+        raw = st["raw"]
+        # a delete that is not this shell's own word: handed to another shell, written for Python, or not read
+        low = [w.lower() for w in words]
+        at = next((k for k, w in enumerate(low) if w in (("/c", "/k") if first == "cmd" else ("-command", "-c"))), None) \
+            if first in ("cmd", "powershell", "pwsh") else None
+        if at is not None:
+            # (a `$` that stood in single quotes is the inner shell's to fill)
+            if _ps_outside(" ".join(words[at + 1:]).replace(KEPT, "$"), here, deep + 1):
+                return True
+            continue
+        kept, k = [], 0
+        while k < len(words):
+            m = PS_REDIRECT.fullmatch(words[k])
+            k += 1
+            if m:
+                k += not m.group(1)
+            else:
+                kept.append(words[k - 1])
+        if first in PS_CARRIERS:
+            # (a `$` that stood in single quotes is the other shell's to fill, and is weighed there as written; one
+            # that PowerShell fills is not seen)
+            if any(re.search(r"[`$@{}%]", w) for w in kept):
+                if REMOVER_WORD.search(raw):
+                    return True
+            elif _named_outside(" ".join(shlex.quote(w.replace(KEPT, "$")) for w in kept), None, 1):
+                return True
+            continue
+        typed = [w for w in kept[1:] if re.search(r"[\s(]", w) and (TYPED_HINT.search(w) or says(DELETES_FILES, w))]
+        if not (typed or says(DELETES_FILES, raw) or PS_CALLS.search(raw) or TYPED_HINT.search(raw)):
+            continue
+        if not typed or any(_python_outside(w.replace(KEPT, "$"), here) for w in typed):
+            return True
+    return False
+
+
+def _other_outside(shown: str, cwd: str | None) -> bool:
+    """`_ps_outside` for the command's own lines. What cannot be read is not read more kindly: it counts as outside."""
+    try:
+        return _ps_outside(shown, cwd or None)
+    except (ValueError, IndexError, TypeError, KeyError, AttributeError, RecursionError):
+        return True
+
+
 def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
     """(type, one-line summary, detail) if this call is a high-risk type, else None."""
+    # What is worked out about a piece of text is kept while this one call is judged (`_ONCE`), and dropped with it.
+    kept = _ONCE.set({"said": {}, "words": {}})
+    try:
+        return _classify(tool, tool_input)
+    finally:
+        _ONCE.reset(kept)
+
+
+def _classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
     name = tool.lower()
     cmd = tool_input.get("command") if isinstance(tool_input, dict) else None
     if isinstance(cmd, list):
@@ -2493,6 +4472,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             f = forms[0]
             here = os.path.normpath(os.path.join(here, f))
             stands += [here, os.path.normpath(os.path.join(cwd, f))]
+        _TYPED.set([])
         _CWD.set(tuple(dict.fromkeys(stands)))
         _INNER.set(set())
         _GUESSED.set(set())
@@ -2509,8 +4489,14 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             before. Every kind found goes into `kinds`: a command can hold several kinds of act, and which of them
             the owner wants to be asked about most is his rules' to say, not the order of this list (1.2.3)."""
             found = None
-            for typ, pat in SHELL:
-                hits = [t for t in texts if not t.startswith(QUIET) and says(pat, t.lstrip(INSIDE))]
+            said_in: dict = {}          # place in SHELL -> the pieces that say its pattern, in their order (`_said` asks each piece once)
+            for t in texts:
+                if not t.startswith(QUIET):
+                    for place in _said(t.lstrip(INSIDE)):
+                        said_in.setdefault(place, []).append(t)
+            in_lines = None             # place in SHELL -> (script, line) of the lines read that say it: made when first needed
+            for place, (typ, pat) in enumerate(SHELL):
+                hits = said_in.get(place, [])
                 if not hits and typ in ACROSS:
                     # The service's address and the word that makes the call a change may stand in different pieces:
                     # the address in a variable, the call behind a function (`cf(){ curl ... "$@"; }; cf -X PUT
@@ -2518,14 +4504,23 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
                     # The command's own variables are written out first: the verb may be in one (`M=PATCH; curl -X "$M"`).
                     whole = " ; ".join(t for t in texts if not t.startswith((INSIDE, QUIET)))
                     # (every value a variable is given stands in one of the copies; the halves may stand in any two)
-                    if re.search(pat, " ; ".join([whole, *_written_out(whole)]), re.I | re.S):
+                    if _in(pat, re.I | re.S, " ; ".join([whole, *_written_out(whole)])):
                         hits = [whole]
-                lines = [(word, line.strip()) for word, body in read for line in body.replace("\\\n", " ").splitlines()
-                         if says(pat, line.strip(), re.I)]
-                shown_before = read and any(says(pat, t.lstrip(INSIDE)) for t in known)
+                if not hits:
+                    continue
+                if in_lines is None:
+                    in_lines = {}
+                    for word, body in read:
+                        # (a line holds no line end, so a dot in a pattern meets none: it is asked as a piece is)
+                        for line in body.replace("\\\n", " ").splitlines():
+                            line = line.strip()
+                            for at in _said(line):
+                                in_lines.setdefault(at, []).append((word, line))
+                lines = in_lines.get(place, [])
+                shown_before = read and any(place in _said(t.lstrip(INSIDE)) for t in known)
                 # (a delete the command shows may be of temporary files only, and the script's of anything: the
                 # script's deleting lines are judged for themselves)
-                if not hits or (shown_before and not (typ == "delete.files" and lines)):
+                if shown_before and not (typ == "delete.files" and lines):
                     continue
                 if all(t.startswith(INSIDE) for t in hits):      # it happens inside a container only
                     if typ.startswith("production."):
@@ -2542,7 +4537,15 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
                     # made a delete of anything, written in the text fed to a shell, a delete of temporary files.
                     # They can only make it the heavier kind; what was a delete of files without them stays one.
                     fed = [] if read else [x or y or z for x, y, z in PATHISH.findall("\n".join(_FED.get() or ()))]
-                    if paths and all(TEMP.search(" " + p) for p in paths + fed):
+                    # A thing named without a folder (`rm -rf build 2> /tmp/err.log`) is no path: it lies where the
+                    # command stands, and is weighed there (`_outside_temp`). This too can only make it the heavier
+                    # kind. A command for a shell that is not POSIX is weighed by `_other_outside` (a script it runs is
+                    # a POSIX shell's, and its lines are weighed as such); text for a program that is no shell (Python
+                    # above all), by `_typed_outside`.
+                    if paths and all(TEMP.search(" " + p) for p in paths + fed) \
+                            and not ((posix or read) and _outside_temp(shown, [line for _, line in lines] if read else None, cwd)) \
+                            and not (not posix and not read and _other_outside(shown, cwd)) \
+                            and not _typed_outside(shown, cwd, bool(read)):
                         typ = "delete.temp"
                 if typ not in kinds:
                     kinds.append(typ)
@@ -2579,7 +4582,7 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             # folder named anywhere and one of the owner's names anywhere), ordinary commands that keep a folder in
             # a variable were asked about by the dozen; found by running the check over a session's real commands.
             table = _VARS.get() or {}
-            return bool(table) and any(protected(form) for word in re.findall(r"\S*\$\S*", t)
+            return bool(table) and "$" in t and any(protected(form) for word in re.findall(r"\S*\$\S*", t)
                                        if any((m.group(1) or m.group(2)) in table for m in VAR.finditer(word))
                                        for form in _filled(word))
         if any(names_protected(t) for t in plain) or relative_protected(plain, cmd, cwd, posix):
@@ -2610,7 +4613,8 @@ def classify(tool: str, tool_input: dict) -> tuple[str, str, dict] | None:
             _RAN.set(None)
         if read:
             second = judged(texts, read, plain)
-            in_script = any(names_protected(t) for t in texts if t not in plain)
+            shown = set(plain)
+            in_script = any(names_protected(t) for t in dict.fromkeys(texts) if t not in shown)
             if in_script and "protect.rules" not in kinds:
                 kinds.append("protect.rules")
             if heavy:

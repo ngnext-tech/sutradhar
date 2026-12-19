@@ -1601,3 +1601,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Happened:** every command of it was stopped. The hook started `pythonw.exe`, PowerShell did not wait for it, and no exit code came back. The proof passed, since both its parts ask only that a call is stopped.
 - **Wrong idea:** that a check which stops what it must is a check that works.
 - **Rule:** a proof of a check has a call that must be stopped and one that must be let through.
+
+## 2026-12-19: eight fixes to one file, made side by side in eight copies
+
+- **Expected:** faults of the check found on one day are mended faster by a run for each.
+- **Happened:** each run worked on its own copy of the same file, opened more tickets for what it met, and asked the owner for its own approval. Two fixes used one name for two things, two used one name for two functions, one no longer fitted, and nobody had run them together; the owner was asked again and again about what looked the same.
+- **Wrong idea:** that work which can be named apart can be done apart.
+- **Rule:** fixes to one file are one piece of work, with one set of tests over all of them, and one question to the owner at most.
