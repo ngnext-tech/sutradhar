@@ -1636,3 +1636,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Happened:** found by a second model's review, before the release: the second turn was told to put the ticket to the owner, and the code looked only at a turn that had done nothing. A turn that handed the work on instead kept the ticket from him, and the next silence could be handed on again. The tests had the model do nothing, never the wrong thing.
 - **Wrong idea:** that an instruction with a fallback for silence is a guard. The likely failure of a model that is told to ask is that it helps.
 - **Rule:** a limit the owner set is checked in code by what is true afterwards (is the ticket with him or closed), and its tests have the model do each thing it was told not to.
+
+## 2026-12-20: a lock added to a loop, and a check read before the moment it was for
+
+- **Expected:** the fixes close what the review of the chief's turns found.
+- **Happened:** a second reading found two faults the fixes had made. Looking through the chief's waiting turns took one ticket's lock after another, in a request that a runner sends every few seconds, while the sweep holds several locks in its own order: each could wait for the other, and the sweep swallows the error. And whether a ticket was still open was read after the job was claimed, with nothing holding the ticket until the claim was final, so it could still be closed in between. The tests changed the ticket before the read, never during it.
+- **Wrong idea:** that reading once more, later, closes a race, and that a lock taken the usual way is safe wherever it is taken.
+- **Rule:** code that goes through several tickets, or already holds the queue's lock, only tries a ticket's lock and leaves a busy one for later; a check that something depends on holds its lock until the result is final. The test for it holds the lock from a second connection.

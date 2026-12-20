@@ -240,7 +240,9 @@ settle. This does not rest on the chief doing as it is told. If that turn ends a
 nor put it to him (it handed it on, set it to wait, or did nothing), and nobody else has moved it meanwhile, the console
 puts the ticket on his list itself, at once, also while work the chief handed on goes on (the line names it), with the next step "This came
 back to the chief twice and nothing was settled. What was done is in the note below: say what happens next." Decided means:
-anyone but the console moved the ticket's status, or the owner answered or started it. Giving the next step to an agent is
+anyone but the console moved the ticket's status, or the owner answered or started it. What
+he says while that second turn runs goes before it: when he starts the ticket, replies to it in a chat or approves a step
+of it, that work goes on and the ticket is not put on his list over it. Giving the next step to an agent is
 not a decision: if that agent too ends without a word on where the ticket stands, that is the second time. A run of the
 chief's own that ends so counts as one coming back, like any agent's.
 
@@ -260,8 +262,12 @@ chief's own that ends so counts as one coming back, like any agent's.
 for with it, or has been started with the result (`docs/THREADS.md`, "One voice"; `docs/CHIEF.md`), the ticket waits for
 that, however long the queue is. Only if it ends with the ticket open and nothing said does the ticket come to the chief
 this way. When it is the chief's own turn with the result that cannot start, the ticket goes to the owner with the reason,
-and no second turn is made beside it. A turn of the chief's that has not started over a ticket decided meanwhile is set
-aside, also in the moment it is handed out; a ticket closed and opened again before that keeps its turn.
+and no second turn is made beside it. That turn is the one for everything asked for in the same run: it is told which of
+those tickets stand open, also one whose work had ended before the run did. "Cannot start" is read all the way along: work
+that goes first may itself stand behind work on a machine that is not answering. A turn of the chief's that has not
+started over a ticket decided meanwhile is set aside, also in the moment it is handed out (the ticket cannot change until
+the machine has the turn, and a turn whose ticket is being changed at that moment is asked for again); a ticket closed and
+opened again before that keeps its turn.
 
 **Work that has not started is waited for.** When a step he approved, or other work on the ticket, waits for a free place on
 its machine or for a limit that resets at a known time, it runs by itself and there is nothing to decide: the ticket

@@ -1283,6 +1283,12 @@ def lock_ticket(c: psycopg.Connection, tid: str) -> None:
     c.execute("select pg_advisory_xact_lock(hashtextextended(%s, 0))", (tid,))
 
 
+def try_lock_ticket(c: psycopg.Connection, tid: str) -> bool:
+    """The same lock, when nobody has it; False when somebody is changing the ticket now. For whoever holds other locks
+    already, or goes through several tickets: it waits for nobody, so it can never stand in a ring of waiting."""
+    return bool(c.execute("select pg_try_advisory_xact_lock(hashtextextended(%s, 0)) as got", (tid,)).fetchone()["got"])
+
+
 NOT_TAKEN = {"done": "It was not closed", "drop": "It was not closed", "start": "It was not started", "later": "It was not put off"}
 
 
@@ -1762,6 +1768,9 @@ CHIEF_AGAIN = (
     "with a fixed sentence.")
 
 
+TURN_WAITS = 2.0        # seconds a machine's ask for work goes on while the ticket of the chief's turn is being changed
+
+
 def the_chief() -> str:
     """The chief, the first by name when there are several, as for an Answer nobody else can act on. "" with none."""
     return next(iter(sorted(n for n, pr in profiles.all_profiles().items() if pr.chief)), "")
@@ -1800,11 +1809,15 @@ def turn_stuck(c: psycopg.Connection, j: dict) -> str:
                 f"before {when_words(j['not_before'])}")
     if runner_away(c, j["runner"]):
         return AWAY if j["runner"] else NONE_THERE
-    ahead = c.execute("select q.runner from jobs q where q.state = 'queued' and q.id <> %s and q.links && %s::text[] "
-                      "and q.not_before <= now() and (q.front or (q.created_at, q.seq) < (%s, %s))",
-                      (j["id"], j["links"] or [], j["created_at"], j["seq"])).fetchall()
+    # Work connected to it that goes first, and what goes before that, all the way along: one of them on a machine that
+    # is away holds them all, however many steps before it.
+    ahead = c.execute("with recursive a as (select id, links, front, created_at, seq, runner from jobs where id = %s union "
+                      "select q.id, q.links, q.front, q.created_at, q.seq, q.runner from a join jobs q on q.state = 'queued' and q.id <> a.id "
+                      "and q.links && a.links and q.not_before <= now() and (q.front and not a.front or "
+                      "(q.front = a.front and (q.created_at, q.seq) < (a.created_at, a.seq)))) "
+                      "select distinct runner from a where id <> %s", (j["id"], j["id"])).fetchall()
     if any(runner_away(c, q["runner"]) for q in ahead):
-        return "other work on this ticket is ahead of it, on a machine that is not answering"
+        return "other work is ahead of it, on a machine that is not answering"
     return ""
 
 
@@ -1872,19 +1885,27 @@ def turn_over(c: psycopg.Connection, tid: str) -> bool:
     return not t or t["status"] != "open"
 
 
+def turn_not_needed(c: psycopg.Connection, j: dict, on: bool) -> bool:
+    """Whether the chief's turn `j` over a ticket that came back is not to start: the setting is off (`on`), the ticket
+    was decided since (closed, put in the owner's hands, set to wait), or it was taken up again on his word and that
+    work is on it. A ticket that is open and that no other work is on keeps its turn, whatever moved it in between
+    (closed and opened again): nobody else would look at it. Read with the ticket's lock held."""
+    tid = j["ticket_id"]
+    return not on or turn_over(c, tid) or (not times_at_chief(c, tid) and c.execute(
+        "select 1 from jobs j where j.state in ('queued', 'claimed') and j.kind = any(%(kinds)s) and j.id <> %(but)s "
+        "and coalesce(j.payload->>'review', '') <> 'true' and " + ON_TICKET + " limit 1",
+        on_ticket(tid, kinds=list(WORK_KINDS), but=j["id"])).fetchone() is not None)
+
+
 def settled_turns(c: psycopg.Connection) -> int:
-    """The chief's turns that have not started over tickets decided since (closed, put in his hands, set to wait, or
-    taken up again on his word): set aside, so the chief is not started over nothing. Asked before work is handed out,
-    and by the sweep. A ticket that is open and that no other work is on keeps its turn, whatever moved it in between
-    (closed and opened again): nobody else would look at it. With the setting turned off none is kept; the sweep then
-    brings those tickets to the owner."""
+    """The chief's turns that have not started and are not needed any more: set aside, so the chief is not started over
+    nothing. Asked before work is handed out, and by the sweep. With the setting turned off none is kept; the sweep then
+    brings those tickets to the owner. A ticket somebody is changing at this moment is left for the next time: this goes
+    through several tickets, and waiting for one while holding another is how two of them stood against each other."""
     n, on = 0, settings.ended_work_to_chief()
     for j in c.execute("select id, agent, ticket_id from jobs where state = 'queued' and payload ? 'came_back'").fetchall():
-        lock_ticket(c, j["ticket_id"])          # the ticket first, then its jobs, as everywhere
-        if on and not turn_over(c, j["ticket_id"]) and (times_at_chief(c, j["ticket_id"]) or not c.execute(
-                "select 1 from jobs j where j.state in ('queued', 'claimed') and j.kind = any(%(kinds)s) and j.id <> %(but)s "
-                "and coalesce(j.payload->>'review', '') <> 'true' and " + ON_TICKET + " limit 1",
-                on_ticket(j["ticket_id"], kinds=list(WORK_KINDS), but=j["id"])).fetchone()):
+        # the ticket first, then its jobs, as everywhere
+        if not try_lock_ticket(c, j["ticket_id"]) or not turn_not_needed(c, j, on):
             continue
         if c.execute("update jobs set state = 'cancelled', finished_at = now() where id = %s and state = 'queued'",
                      (j["id"],)).rowcount:
@@ -1916,14 +1937,18 @@ def asker_at_it(c: psycopg.Connection, jobs: list[dict], chief: str) -> tuple[bo
     """Whether the agent that asked for any of this work is at it or will be by itself: its own job still runs, other work
     it asked for with this has not ended (it is started once, with all of it), or it was started with the result. One
     coming back is one turn, so the ticket waits for that one, however long the queue is (docs/THREADS.md, "One voice").
-    When that turn is the chief's and cannot start, why: a second turn beside it would be two for one coming back."""
-    ids, askers = [str(j["id"]) for j in jobs], [str((j.get("payload") or {}).get("asked_in") or "") for j in jobs]
+    The turn it is started with is for all it asked for in one run, also what ended before that run did and is not in it
+    (say_where names those tickets to it). When that turn is the chief's and cannot start, why: a second turn beside it
+    would be two for one coming back."""
+    ids = [str(j["id"]) for j in jobs]
+    askers = [a for a in (str((j.get("payload") or {}).get("asked_in") or "") for j in jobs) if a]
     stuck = ""
     for x in c.execute("select id, agent, state, runner, not_before, result, links, created_at, seq, "
                        "(payload ? 'handed_back' and created_by = %s) as back from jobs where state in ('queued', 'claimed') and ("
-                       "(created_by = %s and (payload->>'handed_back' = any(%s) or payload->'brought' ?| %s)) "
+                       "(created_by = %s and (payload->>'handed_back' = any(%s) or payload->'brought' ?| %s or exists (select 1 from jobs b "
+                       "where jobs.payload->'brought' ? b.id::text and b.payload->>'asked_in' = any(%s)))) "
                        "or id::text = any(%s) or (kind = 'call' and payload ? 'home' and payload->>'asked_in' = any(%s))) and id::text <> all(%s)",
-                       (S.console.name, S.console.name, ids, ids, [a for a in askers if a], [a for a in askers if a], ids)).fetchall():
+                       (S.console.name, S.console.name, ids, ids, askers, askers, askers, ids)).fetchall():
         why = turn_stuck(c, x)
         if not why:
             return True, ""
@@ -2246,6 +2271,16 @@ REPORTED = (
     "     and coalesce(p.payload->'set', p.payload->'fields') ? 'status' order by p.seq desc limit 1) limit 1")
 
 
+def his_word_since(c: psycopg.Connection, tid: str, since: dt.datetime) -> bool:
+    """Whether the owner has spoken on this ticket since then: he changed or started it (a start of an open ticket moves
+    no status), or work of his making on it (a reply of his bound to it, a step he approved) still goes."""
+    return c.execute("select 1 from events where ticket_id = %s and writer = %s and kind = 'ticket.changed' and recorded_at > %s limit 1",
+                     (tid, S.owner.name, since)).fetchone() is not None or c.execute(
+        "select 1 from jobs j where j.created_by = 'owner' and j.state in ('queued', 'claimed') and j.kind = any(%(kinds)s) "
+        "and j.created_at > %(since)s and " + ON_TICKET + " limit 1",
+        on_ticket(tid, kinds=list(WORK_KINDS), since=since)).fetchone() is not None
+
+
 def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict, only: str = "") -> list[str]:
     """A job that carried a ticket has ended: make sure the ticket heard. The reason a job failed is always put on the
     ticket. When the job failed, or ended without anyone but the console setting the ticket's status or evidence since it
@@ -2304,10 +2339,12 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
         busy = work_waiting(c, tid, but=jid, running=True) or card_waiting(c, tid, pending=True) or outcome_due(c, tid, but=jid)
         # The chief's second turn over a ticket that came back has one task: to put it to the owner. When it has done
         # something else (handed it on, set it to wait) and nobody but the chief has moved the ticket since, the ticket
-        # goes to him now: work it handed on does not hold it, a request of its own at the check does (that asks him).
+        # goes to him now: work it handed on does not hold it, a request of its own at the check does (that asks him). Not
+        # when he has spoken on the ticket since: his own word is what goes on, whether it moved the status or not.
         came = p.get("came_back") if j["created_by"] == S.console.name and settings.ended_work_to_chief() else None
         last = bool(came) and int(came.get("times") or 1) >= CHIEF_TIMES and t["status"] in ("open", "waiting-outside") and not c.execute(
-            REPORTED.replace("e.writer <> %s", "e.writer <> all(%s)"), (tid, [S.console.name, j["agent"] or ""], since, "", 0)).fetchone()
+            REPORTED.replace("e.writer <> %s", "e.writer <> all(%s)"), (tid, [S.console.name, j["agent"] or ""], since, "", 0)).fetchone() \
+            and not his_word_since(c, tid, j["created_at"])
         if last:
             heard, busy = False, card_waiting(c, tid, pending=True) or outcome_due(c, tid, but=jid)
         said, noted = final_answer(c, tid, j, result)
@@ -2429,6 +2466,12 @@ def outcome_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict
             on_it = work_waiting(c, tid, but=jid, running=True) if last else None
             if on_it:
                 why = f"Work on it that was handed on still goes on: {on_it['agent']}."
+            # The line shows the beginning of an answer no note holds. The owner, and the fresh reader who is sent to the
+            # ticket, find the whole there: a draft may stand at its end.
+            for one, its, has in [(j, said, noted), *((h, *final_answer(c, tid, h, h["result"] or {})) for h in held if h["state"] == "done")]:
+                if settings.ended_work_to_chief() and (state if one is j else "done") != "failed" and not has and cut_shown(its) != its:
+                    store.append(c, S.console, tid, "ticket.note", {"job": str(one["id"]), "text": (
+                        f"The whole answer of job {str(one['id'])[:8]} ({one['agent'] or 'a job'}): {its}")})
             if why and why != "twice":
                 next_step += " " + why
                 text += " " + why
@@ -6967,13 +7010,26 @@ def api_claim(ctx=Depends(signed)):
                   "o.id::text = s.result->>'held_behind' and o.state in ('done', 'failed', 'cancelled'))")
         settled_turns(c)        # a turn of the chief over a ticket decided since is not handed out
         c.commit()              # (its tickets' locks are let go: none is held while the queue's own lock is asked for)
+        until = time.monotonic() + TURN_WAITS
         while True:
             j = c.execute("select * from claim_next(%s, %s, %s)", (who, max(1, settings.get("per_agent")), only)).fetchone()
-            if not j or "came_back" not in (j.get("payload") or {}) or not turn_over(c, j["ticket_id"]):
+            if not j or "came_back" not in (j.get("payload") or {}):
+                break
+            # The chief's turn is handed out with its ticket's lock held until this claim is final, so nothing closes or
+            # parks the ticket in between. While somebody is changing the ticket the claim is undone and asked again:
+            # it never waits for that lock with the queue's in its hands.
+            if not try_lock_ticket(c, j["ticket_id"]):
+                c.rollback()
+                if time.monotonic() > until:
+                    return {"job": None}
+                time.sleep(0.1)
+                continue
+            if not turn_not_needed(c, j, settings.ended_work_to_chief()):
                 break
             # decided between the two: not handed out either, and the next job in the queue is asked for
             c.execute("update jobs set state = 'cancelled', finished_at = now(), result = coalesce(result, '{}'::jsonb) || %s where id = %s",
                       (Jsonb({"error": "its ticket was decided before it started"}), j["id"]))
+            c.commit()
         if j and (j.get("payload") or {}).get("approval") and any(
                 c.execute("select 1 from jobs where id::text = %s and state in ('queued', 'claimed')", (ln[4:],)).fetchone()
                 for ln in (j.get("links") or []) if ln.startswith("job:") and ln[4:] != str(j["id"])):
@@ -7413,6 +7469,9 @@ def results_come_back(c: psycopg.Connection, jid: uuid.UUID) -> uuid.UUID | None
     if not may_come_back(c, home, asker):
         return None
     parts = []
+    # (the tickets of all it asked for in that run, also of what ended while it still ran: this turn is the one for them)
+    asked = [x["tid"] for x in c.execute("select coalesce(ticket_id, payload->>'for_ticket') as tid from jobs where payload->>'asked_in' = %s "
+                                         "and kind = 'call'", (p["asked_in"],)).fetchall()]
     for x in ended:
         m = c.execute("select body from messages where id = %s", (uuid.uuid5(x["id"], "reply"),)).fetchone()
         said = (str(m["body"]) if m else str((x["result"] or {}).get("said") or (x["result"] or {}).get("error") or "")).strip()
@@ -7422,7 +7481,7 @@ def results_come_back(c: psycopg.Connection, jid: uuid.UUID) -> uuid.UUID | None
                       f"(“{_short((x['payload'] or {}).get('instruction') or '')}”):\n\n")
                      + (said[:12000] + "\n\n[... cut ...]\n\n" + said[-6000:] if len(said) > 18000 else said or "nothing was said"))
     msg = store.say(c, S.console, asker, at, "\n\n".join(parts) + "\n\nGo on with the work from here."
-                    + say_where(c, [x["ticket_id"] or (x["payload"] or {}).get("for_ticket") for x in ended]) + (BACK_RULE if at == home else
+                    + say_where(c, asked) + (BACK_RULE if at == home else
                     f" Your answer goes to {voice_of(home)}, who speaks to the owner about this work: say what came of it and what is left."))
     q = was["payload"] or {}
     return store.enqueue_job(c, "console", "talk", agent=asker, runner=profiles.all_profiles()[asker].runner or None,

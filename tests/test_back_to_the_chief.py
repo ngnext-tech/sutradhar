@@ -8,6 +8,7 @@ puts a real decision to him; a ticket that comes back twice with nothing settled
 Most tests drive the console as a runner does: they take the job, end it, and read what became of the ticket."""
 import itertools
 import json
+import threading
 import time
 import uuid
 
@@ -83,6 +84,10 @@ def desk(site, monkeypatch):  # noqa: F811
         def has(self, tid):
             with console.S.pool.connection() as c:
                 return c.execute("select status, fields from tickets where id = %s", (tid,)).fetchone()
+
+        def seen(self, tid):
+            with console.S.pool.connection() as c:
+                return c.execute("select max(seq) as n from events where ticket_id = %s", (tid,)).fetchone()["n"]
 
         def step(self, tid):
             t = self.has(tid)
@@ -654,13 +659,15 @@ def test_the_chiefs_turn_with_the_result_is_the_one_turn_however_long_it_waits(d
         assert "Lead, the chief, was to go on with it and could not start: its machine is not answering." in desk.step(tid)
 
 
-def test_an_agent_that_waits_for_two_results_is_started_once_and_the_ticket_waits_for_it(desk):
-    """It is started when all it asked for has ended: the ticket of the first one to end is not given out meanwhile."""
+def test_an_agent_that_waits_for_two_results_is_started_once_and_both_tickets_wait_for_it(desk):
+    """The first result came while the one that asked still ran, so the turn it is started with later carries only the
+    second. That turn is still the one for both: it is told that both tickets stand open, and neither is given out
+    beside it. Left open by that turn, each comes back once."""
     one, two = desk.ticket(), desk.ticket()
     turn = desk.job(None, by="owner", agent="lead", kind="talk", thread="agent/lead", home="agent/lead")
     for tid in (one, two):
         desk.lead.call("POST", "/api/jobs", {"agent": "helper", "kind": "call", "ticket": tid, "job": str(turn), "payload": {"instruction": "Check it."}})
-    first, second = desk.take(), None
+    first = desk.take()
     desk.end(first["id"], "The first is fine.")
     desk.sweep()
     assert not desk.turns(one)                                  # the one that asked is still at it
@@ -668,10 +675,18 @@ def test_an_agent_that_waits_for_two_results_is_started_once_and_the_ticket_wait
     second = desk.take()
     assert second["ticket_id"] == two
     desk.sweep()
-    assert desk.has(one)["status"] == "open" and not desk.turns(one)        # its other work still runs
+    assert not desk.turns(one)                                  # its other work still runs
     desk.end(second["id"], "The second is fine.")
+    desk.sweep()
+    assert not desk.turns(one) and not desk.turns(two), "a turn was made beside the one that is queued"
     woke = desk.take()
     assert woke["agent"] == "lead" and second["id"] in woke["payload"]["brought"]
+    with desk.console.S.pool.connection() as c:
+        told = c.execute("select body from messages where id::text = %s", (woke["payload"]["message"],)).fetchone()["body"]
+    assert f"Still open: {one}, {two}." in told
+    desk.end(woke["id"], "NOTHING")
+    desk.sweep()
+    assert (len(desk.turns(one)), len(desk.turns(two))) == (1, 1)
 
 
 def second_turn(desk, tid):
@@ -785,3 +800,125 @@ def test_turned_off_an_agent_given_a_result_is_told_what_it_always_was(desk, mon
     _, woke = asked(desk, desk.ticket())
     with desk.console.S.pool.connection() as c:
         assert "Still open" not in c.execute("select body from messages where id::text = %s", (woke["payload"]["message"],)).fetchone()["body"]
+
+
+# ---- and what its reading of those fixes found
+
+def soon(do, seconds=5):
+    """What do() returns, and whether it did without waiting for anyone."""
+    got = []
+    t = threading.Thread(target=lambda: got.append(do()), daemon=True)
+    t.start()
+    t.join(seconds)
+    return (got[0] if got else None), not t.is_alive()
+
+
+def test_a_machine_asking_for_work_waits_for_no_tickets_lock(desk):
+    """It held the lock of one ticket and asked for the next one's, which the sweep held while it asked for the first:
+    neither could go on. A ticket somebody is changing is left for the next time."""
+    a, b = desk.ticket(), desk.ticket()
+    for tid in (a, b):
+        desk.end(desk.job(tid), "Done.")
+    with desk.console.S.pool.connection() as c:
+        desk.console.lock_ticket(c, b)
+        job, free = soon(desk.take)
+        n, sweeps = soon(lambda: desk.sweep())
+    assert free and job["ticket_id"] == a
+    assert sweeps and len(desk.turns(b, ("queued",))) == 1
+
+
+def test_a_turn_is_not_handed_out_while_its_ticket_is_being_changed(desk):
+    """The ticket was read as open, and closed or set to wait before the claim was final."""
+    tid = desk.ticket()
+    desk.end(desk.job(tid), "Done.")
+    with desk.console.S.pool.connection() as c:
+        desk.console.lock_ticket(c, tid)
+        job, free = soon(desk.take)
+        assert free and job is None
+        store.append(c, desk.console.S.owner, tid, "ticket.changed", {"set": {"status": "waiting-outside", "waiting_on": "the vendor"}})
+    assert desk.take() is None and not desk.turns(tid)
+
+
+def test_a_turn_being_handed_out_keeps_its_ticket_from_changing_until_it_is(desk, monkeypatch):
+    tid = desk.ticket()
+    desk.end(desk.job(tid), "Done.")
+    seen, held = desk.console.turn_over, []
+
+    def asked_by_another(c, t):
+        over = seen(c, t)
+        with desk.console.S.pool.connection() as c2:
+            held.append(not c2.execute("select pg_try_advisory_xact_lock(hashtextextended(%s, 0)) as got", (t,)).fetchone()["got"])
+        return over
+    monkeypatch.setattr(desk.console, "turn_over", asked_by_another)
+    assert desk.take()["ticket_id"] == tid and held and all(held)
+
+
+@pytest.mark.parametrize("word", ["starts it", "replies in a chat"])
+def test_his_word_during_the_second_turn_is_what_goes_on(desk, word):
+    """He told the agents to go on while the chief was writing its question to him: the ticket is theirs again. It was
+    put back on his list over his own instruction, since the status had not changed."""
+    tid = desk.ticket()
+    turn = second_turn(desk, tid)
+    if word == "starts it":
+        desk.client.post(f"/ticket/{tid}/answer", data={"action": "start", "text": "Go on with the second copy.", "seen": str(desk.seen(tid))})
+    else:
+        with desk.console.S.pool.connection() as c:
+            store.enqueue_job(c, "owner", "talk", agent="helper", runner="runner-t", payload={"instruction": "Go on.", "bound": [{"id": tid}]})
+    desk.end(turn["id"], "Hm.")
+    desk.sweep()
+    assert desk.has(tid)["status"] == "open" and not desk.turns(tid)
+    his = desk.take()
+    assert his["created_by"] == "owner"
+    desk.end(his["id"], "Done as he said.")
+    assert desk.has(tid)["status"] == ("open" if word == "starts it" else "waiting-owner")     # a start of his begins the count again
+    assert len(desk.turns(tid)) == (1 if word == "starts it" else 0)
+
+
+def test_a_step_he_approved_during_the_second_turn_runs_before_the_ticket_comes_to_him(desk):
+    from sutradhar_agent.gate import classify, fingerprint
+    tid = desk.ticket()
+    turn = second_turn(desk, tid)
+    typ, summary, detail = classify("Bash", {"command": f"git push origin rel-{tid}"})
+    aid = desk.lead.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                     "fingerprint": fingerprint(typ, detail), "job": turn["id"]})["approval"]
+    for n in ("0", "1"):                                        # (a push needs his yes twice)
+        desk.client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": n})
+    desk.end(turn["id"], "The push waits for him.")
+    desk.sweep()
+    assert desk.has(tid)["status"] == "open"
+    step = desk.take()
+    assert step["payload"]["approval"] == aid
+    desk.end(step["id"], "Pushed.")
+    assert desk.step(tid).startswith(TWICE)
+
+
+def test_a_turn_behind_work_that_waits_for_a_machine_that_is_away_does_not_hold_the_ticket(desk):
+    """The chief's turn with the result stands behind another job of its thread. That job's own machine is there, but it
+    stands behind a third one, whose machine is away: none of them starts."""
+    tid = desk.ticket()
+    made, woke = asked(desk, tid)
+    with desk.console.S.pool.connection() as c:
+        far, mid = (store.enqueue_job(c, "owner", "call", agent="helper", runner=r, payload={"instruction": "x"}) for r in ("runner-u", "runner-t"))
+        c.execute("update jobs set links = array['x:1'], created_at = now() - interval '3 hours', not_before = now() - interval '3 hours' where id = %s", (far,))
+        c.execute("update jobs set links = array['x:1', 'x:2'], created_at = now() - interval '2 hours', not_before = now() - interval '2 hours' where id = %s", (mid,))
+        c.execute("update jobs set links = links || array['x:2'], created_at = now() - interval '1 hour', not_before = now() - interval '1 hour' where id = %s", (woke["id"],))
+    desk.sql("update jobs set finished_at = now() - interval '1 hour' where state = 'done'")
+    desk.console.SEEN["runner-u"] = time.time()
+    desk.sweep()
+    assert desk.has(tid)["status"] == "open" and not desk.turns(tid)
+    desk.console.SEEN["runner-u"] = time.time() - 9000
+    desk.sweep()
+    assert "could not start: other work is ahead of it, on a machine that is not answering." in desk.step(tid)
+
+
+def test_the_reader_finds_the_whole_draft_when_the_console_puts_the_ticket_to_him(desk):
+    tid = desk.ticket(title="Quarter plan")
+    long = "background " * 300 + "Email this draft to the customer: Dear team, the plan is ready. END-OF-DRAFT"
+    desk.end(desk.job(tid), long[:1500], unnoted=long)
+    for _ in (1, 2):
+        desk.end(desk.take()["id"], "Hm.")
+    assert desk.step(tid).startswith(TWICE)
+    with desk.console.S.pool.connection() as c:
+        notes = [r["t"] for r in c.execute("select payload->>'text' as t from events where ticket_id = %s and kind = 'ticket.note'", (tid,)).fetchall()]
+        read = c.execute("select count(*) as n from jobs where ticket_id = %s and payload->>'review' = 'true'", (tid,)).fetchone()["n"]
+    assert read == 1 and sum("END-OF-DRAFT" in str(t) for t in notes) == 1
