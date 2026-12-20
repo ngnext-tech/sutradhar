@@ -922,3 +922,124 @@ def test_the_reader_finds_the_whole_draft_when_the_console_puts_the_ticket_to_hi
         notes = [r["t"] for r in c.execute("select payload->>'text' as t from events where ticket_id = %s and kind = 'ticket.note'", (tid,)).fetchall()]
         read = c.execute("select count(*) as n from jobs where ticket_id = %s and payload->>'review' = 'true'", (tid,)).fetchone()["n"]
     assert read == 1 and sum("END-OF-DRAFT" in str(t) for t in notes) == 1
+
+
+# ---- and what its third reading found
+
+def turn_put_back_behind_its_step(desk, tid):
+    """The chief's turn asked for a step, he approved it, and the turn's machine went away before it ended: the turn is
+    back in the queue, and the step, which stands in front, waits for it."""
+    from sutradhar_agent.gate import classify, fingerprint
+    desk.end(desk.job(tid), "Done.")
+    turn = desk.take()
+    typ, summary, detail = classify("Bash", {"command": f"git push origin rel-{tid}"})
+    aid = desk.lead.call("POST", "/api/gate/check", {"type": typ, "summary": summary, "detail": detail,
+                                                     "fingerprint": fingerprint(typ, detail), "job": turn["id"]})["approval"]
+    for n in ("0", "1"):
+        desk.client.post(f"/approval/{aid}", data={"action": "approve", "text": "", "treat": "", "seen_n": n})
+    desk.sql("update jobs set state = 'queued', claimed_by = null, claimed_at = null where id = %s", (turn["id"],))
+    return turn["id"]
+
+
+def test_a_turn_handed_out_in_place_of_its_step_is_held_to_the_same(desk):
+    """A step that waits for the job it was stopped in gives its place to that job. When that is the chief's turn, its
+    ticket was neither locked nor looked at: it could be handed out over a ticket parked in that moment."""
+    tid = desk.ticket()
+    tj = turn_put_back_behind_its_step(desk, tid)
+    with desk.console.S.pool.connection() as c:
+        desk.console.lock_ticket(c, tid)
+        job, free = soon(desk.take)
+        assert free and job is None
+        store.append(c, desk.console.S.owner, tid, "ticket.changed", {"set": {"status": "waiting-outside", "waiting_on": "the vendor"}})
+    job = desk.take()
+    assert not job or job["id"] != tj
+    assert not desk.turns(tid)
+
+
+def test_a_turn_in_place_of_its_step_over_a_ticket_decided_is_set_aside(desk, monkeypatch):
+    tid = desk.ticket()
+    tj = turn_put_back_behind_its_step(desk, tid)
+    monkeypatch.setattr(desk.console, "settled_turns", lambda c: 0)         # decided after it looked
+    with desk.console.S.pool.connection() as c:
+        store.append(c, desk.console.S.owner, tid, "ticket.changed", {"set": {"status": "waiting-outside", "waiting_on": "the vendor"}})
+    job = desk.take()
+    assert not job or job["id"] != tj
+    assert not desk.turns(tid)
+
+
+def test_a_turn_in_place_of_its_step_is_still_handed_out(desk):
+    tid = desk.ticket()
+    tj = turn_put_back_behind_its_step(desk, tid)
+    assert desk.take()["id"] == tj
+
+
+def test_what_goes_before_a_job_is_what_the_queue_itself_says(desk):
+    """The console says why a job does not start from its own reading of the queue's rule. The two are held against each
+    other over made-up queues: the next job by the console's rule is the one the queue gives out, until none is left."""
+    import random
+    from psycopg.types.json import Jsonb
+    rnd, A = random.Random(1303), desk.console
+    with A.S.pool.connection() as c:
+        shut = desk.ticket()
+        store.append(c, A.S.owner, shut, "ticket.changed", {"set": {"status": "dropped", "evidence": ["not needed"]}})
+        next_by_rule = ("select j.id from jobs j where j.state = 'queued' and j.not_before <= now() and (j.runner is null or j.runner = 'runner-t') "
+                        "and not " + A.ANSWERS_CLOSED.format("j") + " and not exists (select 1 from jobs q where " + A.GOES_BEFORE + ") "
+                        "order by j.front desc, j.created_at, j.seq limit 1")
+        given = 0
+        for _ in range(200):
+            c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+            for n in range(rnd.randint(3, 7)):
+                kind = rnd.choice(["call", "call", "talk", "codereview"])
+                p = {"instruction": "x", **rnd.choice([{}, {}, {}, {"beside": True}, {"answer": {"ticket": shut, "seq": 1}},
+                                                       {"answer": {"ticket": shut, "seq": 1}, "answer_only": True}, {"bound": [{"id": shut}]}])}
+                jid = store.enqueue_job(c, rnd.choice(["owner", "owner", "lead"]), kind, agent=f"a{n}", runner=rnd.choice([None, "runner-t", "runner-t", "runner-u"]),
+                                        ticket=shut if "answer" in p else None, payload=p, front=rnd.random() < .25)
+                c.execute("update jobs set links = %s, result = %s, not_before = now() + make_interval(hours => %s), created_at = now() - make_interval(hours => %s) where id = %s",
+                          (rnd.sample(["x:1", "x:2", "x:3"], rnd.randint(1, 2)), (lambda r: None if r is None else Jsonb(r))(rnd.choice([None, {}, {"held_cli": "codex"}, {"waits_window": "w"}, {"held_behind": "j"}])),
+                           rnd.choice([-1, -1, 1]), rnd.randint(1, 4), jid))
+            while True:
+                want = c.execute(next_by_rule).fetchone()
+                got = c.execute("select id from claim_next('runner-t', 99, null)").fetchone()
+                assert (got or {}).get("id") == (want or {}).get("id")
+                if not got:
+                    break
+                given += 1
+                c.execute("update jobs set state = 'done' where id = %s", (got["id"],))
+        assert given > 100
+        c.rollback()
+
+
+def line_ahead(desk, woke, step=None, later=False, far_runner="runner-u"):
+    """Before the chief's turn with the result: a job on this machine, and before that one a third."""
+    with desk.console.S.pool.connection() as c:
+        far = store.enqueue_job(c, "owner", "call", agent="helper", runner=far_runner, payload={"instruction": "x"})
+        mid = store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t", payload={"instruction": "x", **(step or {})})
+        c.execute("update jobs set links = array['x:1'], created_at = now() - interval '3 hours', not_before = now() - interval '3 hours' where id = %s", (far,))
+        c.execute("update jobs set links = array['x:1', 'x:2'], created_at = now() - interval '2 hours', not_before = now() + make_interval(hours => %s), result = '{}' where id = %s",
+                  (5 if later else -2, mid))
+        c.execute("update jobs set links = links || array['x:2'], created_at = now() - interval '1 hour', not_before = now() - interval '1 hour' where id = %s", (woke["id"],))
+        c.execute("update jobs set finished_at = now() - interval '1 hour' where state = 'done'")
+    desk.console.SEEN["runner-u"] = time.time() - 9000
+
+
+def test_a_step_that_runs_beside_older_work_holds_nothing_up(desk):
+    """The job before the chief's turn is a step that may run beside older work: the machine that is away holds the older
+    work, not the step, so the turn will start and nothing is put to him."""
+    tid = desk.ticket()
+    made, woke = asked(desk, tid)
+    line_ahead(desk, woke, step={"beside": True})
+    desk.sweep()
+    assert desk.has(tid)["status"] == "open" and not desk.turns(tid)
+
+
+def test_work_set_for_a_later_time_goes_first_and_the_ticket_waits_for_it(desk):
+    """A job that ran once and was set for a later time keeps its place in the line. It starts by itself at that time, so there is
+    nothing to decide; but what stands before it counts, as for any other."""
+    tid = desk.ticket()
+    made, woke = asked(desk, tid)
+    line_ahead(desk, woke, later=True, far_runner="runner-t")
+    desk.sweep()
+    assert desk.has(tid)["status"] == "open" and not desk.turns(tid)
+    desk.sql("update jobs set runner = 'runner-u' where links = array['x:1']")
+    desk.sweep()
+    assert "other work is ahead of it, on a machine that is not answering" in desk.step(tid)

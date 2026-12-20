@@ -1795,6 +1795,36 @@ def runner_away(c: psycopg.Connection, runner: str | None) -> bool:
         "limit 1", (runner, quiet)).fetchone()
 
 
+# Which queued job q goes before queued job j, as claim_next has it (migration 0029, the same rule in the same order; the
+# test test_what_goes_before_a_job_is_what_the_queue_itself_says holds the two against each other, so a change of one
+# that is not made in the other fails). An answer or a reply of his for a closed ticket is never started, so it holds
+# nothing up; a job held for a limit, a window or the job it was stopped in does not either, until its time has come. Nor
+# does one set for a later time that has no result yet (`sut later`, a reminder): the condition is null there, in both.
+ANSWERS_CLOSED = ("(({0}.created_by = 'owner' and {0}.payload ? 'answer' and not coalesce(({0}.payload->>'answer_only')::boolean, false) "
+                  "and exists (select 1 from tickets t where t.id = {0}.ticket_id and t.status in ('done', 'dropped'))) "
+                  "or coalesce({0}.created_by = 'owner' and {0}.kind = 'talk' and jsonb_typeof({0}.payload->'bound') = 'array' "
+                  "and exists (select 1 from jsonb_array_elements({0}.payload->'bound') b join tickets t on t.id = b->>'id' "
+                  "where t.status in ('done', 'dropped')), false))")
+GOES_BEFORE = ("coalesce(j.payload->>'beside', '') <> 'true' and q.state = 'queued' and q.id <> j.id and q.links && j.links "
+               "and (j.kind <> 'codereview' or q.kind = 'codereview') "
+               "and not (q.not_before > now() and (q.result ? 'held_cli' or q.result ? 'waits_window' or q.result ? 'held_behind' "
+               "or q.kind = 'codereview')) and not " + ANSWERS_CLOSED.format("q") + " "
+               "and (q.front and not j.front or (q.front = j.front and (q.created_at, q.seq) < (j.created_at, j.seq)))")
+
+
+def goes_before(c: psycopg.Connection, jid) -> list[dict]:
+    """The queued jobs that start before this one does, and what starts before those, all the way along."""
+    return c.execute("with recursive a(id) as (select %s::uuid union select q.id from a join jobs j on j.id = a.id join jobs q on "
+                     + GOES_BEFORE + ") select j.id, j.runner, j.not_before from jobs j join a on a.id = j.id where j.id <> %s",
+                     (jid, jid)).fetchall()
+
+
+def in_line(c: psycopg.Connection, j: dict) -> str:
+    """What a job that nothing is wrong with waits for, in the owner's words."""
+    later = [q["not_before"] for q in goes_before(c, j["id"]) if q["not_before"] > dt.datetime.now(dt.timezone.utc)]
+    return f"other work goes before it, and that starts at {when_words(max(later))}" if later else "it waits for a free place"
+
+
 def turn_stuck(c: psycopg.Connection, j: dict) -> str:
     """Why a turn of the chief that waits to start will not start now, in the owner's words; "" when it is running, or
     waits only for a free place."""
@@ -1809,14 +1839,10 @@ def turn_stuck(c: psycopg.Connection, j: dict) -> str:
                 f"before {when_words(j['not_before'])}")
     if runner_away(c, j["runner"]):
         return AWAY if j["runner"] else NONE_THERE
-    # Work connected to it that goes first, and what goes before that, all the way along: one of them on a machine that
-    # is away holds them all, however many steps before it.
-    ahead = c.execute("with recursive a as (select id, links, front, created_at, seq, runner from jobs where id = %s union "
-                      "select q.id, q.links, q.front, q.created_at, q.seq, q.runner from a join jobs q on q.state = 'queued' and q.id <> a.id "
-                      "and q.links && a.links and q.not_before <= now() and (q.front and not a.front or "
-                      "(q.front = a.front and (q.created_at, q.seq) < (a.created_at, a.seq)))) "
-                      "select distinct runner from a where id <> %s", (j["id"], j["id"])).fetchall()
-    if any(runner_away(c, q["runner"]) for q in ahead):
+    # One job ahead of it on a machine that is away holds it, however many steps before it. One set for a later time is
+    # in line like any other: it starts by itself then, and only then is its machine asked for.
+    now = dt.datetime.now(dt.timezone.utc)
+    if any(q["not_before"] <= now and runner_away(c, q["runner"]) for q in goes_before(c, j["id"])):
         return "other work is ahead of it, on a machine that is not answering"
     return ""
 
@@ -1834,7 +1860,7 @@ def not_started(c: psycopg.Connection, tid: str, but=None) -> tuple[str, list[st
         timed = j["not_before"] > dt.datetime.now(dt.timezone.utc) and (j["result"] or {}).get("held_how") != "credits"
         if not stuck or (timed and not runner_away(c, j["runner"])):
             by_itself = by_itself or f"{str(j['agent'] or 'an agent').capitalize()}'s work on it has not started: " + (
-                stuck or "it waits for a free place") + "."
+                stuck or in_line(c, j)) + "."
         else:
             lines.append(f"job {str(j['id'])[:8]} ({j['agent'] or 'a job'})" + (
                 ", a step the owner approved" if (j["payload"] or {}).get("approval") else "") + f": {stuck}")
@@ -1914,6 +1940,20 @@ def settled_turns(c: psycopg.Connection) -> int:
                 if on else "will not: that work which ended goes to the chief first was turned off."))})
             n += 1
     return n
+
+
+def turn_may_start(c: psycopg.Connection, j: dict) -> str:
+    """Asked of every chief's turn over a ticket that came back, in the claim that would hand it out, whichever way it was
+    chosen: "yes", and its ticket is locked until the claim is final, so nothing closes or parks it in between; "busy",
+    somebody is changing the ticket now (undo the claim: never wait for that lock with the queue's in hand); "over", it
+    is not needed any more and has been set aside."""
+    if not try_lock_ticket(c, j["ticket_id"]):
+        return "busy"
+    if not turn_not_needed(c, j, settings.ended_work_to_chief()):
+        return "yes"
+    c.execute("update jobs set state = 'cancelled', finished_at = now(), result = coalesce(result, '{}'::jsonb) || %s where id = %s",
+              (Jsonb({"error": "its ticket was decided before it started"}), j["id"]))
+    return "over"
 
 
 def his_to_hear(c: psycopg.Connection, tid: str, jobs: list[dict]) -> bool:
@@ -2023,7 +2063,8 @@ def with_the_chief(c: psycopg.Connection, tid: str) -> str:
     return (f"{who}, the chief, has it: the work on it ended without saying whether it is finished. " + (
             "It came back twice, so it is being put to you with the reason." if int(j["payload"]["came_back"].get("times") or 1) > 1 else
             f"{who} closes it, gives the next step to an agent, or asks you.")
-            + ("" if j["state"] == "claimed" else f" Not started: {stuck}." if stuck else " Waiting for a free place to start."))
+            + ("" if j["state"] == "claimed" else f" Not started: {stuck}." if stuck else
+               " Waiting for a free place to start." if (line := in_line(c, j)) == "it waits for a free place" else f" Not started yet: {line}."))
 
 
 # The jobs a ticket's cards come from, and the jobs that are work on it: one that carries it, a chat reply of his the
@@ -7015,21 +7056,16 @@ def api_claim(ctx=Depends(signed)):
             j = c.execute("select * from claim_next(%s, %s, %s)", (who, max(1, settings.get("per_agent")), only)).fetchone()
             if not j or "came_back" not in (j.get("payload") or {}):
                 break
-            # The chief's turn is handed out with its ticket's lock held until this claim is final, so nothing closes or
-            # parks the ticket in between. While somebody is changing the ticket the claim is undone and asked again:
-            # it never waits for that lock with the queue's in its hands.
-            if not try_lock_ticket(c, j["ticket_id"]):
-                c.rollback()
-                if time.monotonic() > until:
-                    return {"job": None}
-                time.sleep(0.1)
-                continue
-            if not turn_not_needed(c, j, settings.ended_work_to_chief()):
+            may = turn_may_start(c, j)
+            if may == "yes":
                 break
-            # decided between the two: not handed out either, and the next job in the queue is asked for
-            c.execute("update jobs set state = 'cancelled', finished_at = now(), result = coalesce(result, '{}'::jsonb) || %s where id = %s",
-                      (Jsonb({"error": "its ticket was decided before it started"}), j["id"]))
-            c.commit()
+            if may == "over":
+                c.commit()      # set aside for good; the next job in the queue is asked for
+                continue
+            c.rollback()        # its ticket is being changed: asked again in a moment
+            if time.monotonic() > until:
+                return {"job": None}
+            time.sleep(0.1)
         if j and (j.get("payload") or {}).get("approval") and any(
                 c.execute("select 1 from jobs where id::text = %s and state in ('queued', 'claimed')", (ln[4:],)).fetchone()
                 for ln in (j.get("links") or []) if ln.startswith("job:") and ln[4:] != str(j["id"])):
@@ -7044,7 +7080,10 @@ def api_claim(ctx=Depends(signed)):
             j = None if only else c.execute("update jobs set state = 'claimed', claimed_by = %s, claimed_at = now(), heartbeat_at = now(), "
                           "attempts = attempts + 1 where id::text = %s and state = 'queued' and not_before <= now() "
                           "and (runner is null or runner = %s) returning *", (who, first, who)).fetchone()
-            if not j:
+            may = turn_may_start(c, j) if j and "came_back" in (j.get("payload") or {}) else "yes"
+            if may == "busy":
+                c.rollback()    # as it was; the next ask finds both again
+            if not j or may != "yes":
                 return {"job": None}
         if j and (j.get("result") or {}).get("held_behind"):
             # handed out at last: the mark of its hold behind the job ends here, so a later hold of its own stays held
