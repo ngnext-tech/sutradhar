@@ -569,3 +569,26 @@ def test_a_tap_on_a_tag_narrows_the_list_names_it_and_leaves_the_card_shut(live,
     page.locator("#lreset").click()
     page.locator('.chip.pick[data-show="nodate"]').first.click()
     assert ": No date." in page.inner_text("#wshown")
+
+
+def test_a_ticket_the_chief_has_says_so_on_its_page_and_on_work(live, page, monkeypatch):
+    """Work that ended without saying where its ticket stands goes to the chief first (1.3.2): the two places the owner
+    would look say who has it and that nothing is asked of him, on a phone too."""
+    _, console = live
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_ENDED_WORK_TO_CHIEF", "yes")
+    monkeypatch.setitem(console.SEEN, "runner-t", time.time())
+    tid = "T-8011"
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "lane": "ops", "status": "open",
+                     "title": "Nightly copies of the photo store", "waiting_on": ""}})
+        jid = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, runner="runner-t", payload={"instruction": "x"})
+        c.execute("update jobs set state = 'done', claimed_at = now(), finished_at = now() where id = %s", (jid,))
+        assert console.outcome_back(c, jid, "done", {"said": "The first copy runs tonight."}) == []
+    has = "Lead, the chief, has it: the work on it ended without saying whether it is finished."
+    for at in ("/work", f"/ticket/{tid}"):
+        page.goto(at)
+        assert has in page.inner_text("main") and no_sideways_scroll(page), at
+        if os.environ.get("SHOTS"):
+            page.screenshot(path=os.path.join(os.environ["SHOTS"], at.strip("/").replace("/", "-") + ".png"))
+    page.goto("/waiting")
+    assert tid not in page.inner_html("main")

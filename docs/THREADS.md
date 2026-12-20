@@ -45,7 +45,7 @@ Work the owner begins in a thread stays in that thread, whoever does it. On one 
 - **One line says what is going on**, at the foot of the thread, and changes in place: who works on what, for how long, and, where the machine's transcripts may go to the server, the step in hand.
 - **Not for ever.** Agents that keep answering each other are stopped after twelve turns since his last word in the thread (`COMES_BACK_MOST`), and he is told.
 
-The setting `handoff_wakes_chief` turns the coming back off, for the chief's handoffs and for calls alike. Work that began on a ticket and not in a thread is as it was: its outcome comes back on the ticket.
+The setting `handoff_wakes_chief` turns the coming back off, for the chief's handoffs and for calls alike. Work that began on a ticket and not in a thread has its outcome on the ticket: when that does not say where the ticket stands, the chief looks first, then the owner (1.3.2, `docs/INTAKE.md`, section 5). An agent started with a result is told which of the tickets it was for still stand open. While it is at it, the ticket does not start the chief a second time; and the chief is not started this way in a thread whose agents have had their twelve turns.
 
 ## An agent that cannot reach the console
 

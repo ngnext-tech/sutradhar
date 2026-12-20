@@ -75,6 +75,10 @@ DEFAULTS: dict = {
     # its ticket open: the minutes its caller has to move the ticket on before it goes to the owner's Waiting list.
     # 0 ("none"): it goes to him at once, as before 0.9.89.
     "called_work_waits_minutes": 30,
+    # Whether work that ends and leaves its ticket open, saying nothing of where it stands, goes to the chief first
+    # (docs/INTAKE.md, section 5): the chief closes it, hands the next step on, or asks the owner. "no": it goes to the
+    # owner's Waiting list, as before 1.3.2.
+    "ended_work_to_chief": "yes",       # "yes" or "no"
     # Work an agent holds that nothing has moved for this many days is shown to the owner as stuck (the Work page).
     "stuck_after_days": 5,
     # "Later" on a ticket that waits on the owner takes it off his list for this many days; then it is back by itself.
@@ -264,6 +268,10 @@ def handoff_wakes_chief() -> bool:
     return str(get("handoff_wakes_chief")).strip().lower() not in ("no", "false", "0", "off")
 
 
+def ended_work_to_chief() -> bool:
+    return str(get("ended_work_to_chief")).strip().lower() not in ("no", "false", "0", "off")
+
+
 def refuse_browser_name(runner: str = "") -> bool:
     return str(get("refuse_browser_name", runner)).strip().lower() not in ("no", "false", "0", "off")
 
@@ -401,7 +409,7 @@ def parse(key: str, text: str):
         if word not in FILES_FROM:
             raise ValueError(", ".join(FILES_FROM[:-1]) + " or " + FILES_FROM[-1])
         return word
-    if key in ("refuse_browser_name", "questions_answer_first", "answer_starts_work", "probe_tools", "handoff_wakes_chief",
+    if key in ("refuse_browser_name", "questions_answer_first", "answer_starts_work", "probe_tools", "handoff_wakes_chief", "ended_work_to_chief",
                "second_look", "named_acts", "read_words"):
         if word not in ("yes", "no"):
             raise ValueError("yes or no")

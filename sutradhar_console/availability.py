@@ -24,6 +24,7 @@ from psycopg.types.json import Jsonb
 
 from sutradhar_agent import limits, settings
 
+ACCOUNT = "(its account)"   # for blocks: only what holds the whole account counts, not one model's own limit
 LEASE_MINUTES = 10          # a test call handed to a runner is not handed out again for this long
 
 

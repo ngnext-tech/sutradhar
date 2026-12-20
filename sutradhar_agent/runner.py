@@ -791,8 +791,8 @@ def bound_part(p: dict) -> str:
 def outcome_part(job: dict, p: dict) -> str:
     """The rule to write the outcome to the ticket, for work on one (not a question, not a review)."""
     worked = ([job["ticket_id"]] if job.get("ticket_id") else []) + [b["id"] for b in p.get("bound") or [] if b.get("id")]
-    if not worked or job.get("kind") not in ("talk", "call") or p.get("answer_only") or p.get("review"):
-        return ""
+    if not worked or job.get("kind") not in ("talk", "call") or p.get("answer_only") or p.get("review") or p.get("came_back"):
+        return ""           # (the chief's turn over a ticket that came back is told its own three ways, or its one)
     return OUTCOME_RULE.format(tids=", ".join(dict.fromkeys(worked)), tid=worked[0])
 
 
@@ -831,7 +831,8 @@ OUTCOME_RULE = (
     "done with evidence that can be checked now (`sut set {tid} status=done evidence='[\"...\"]' --note \"...\"`: "
     "a commit in a named repository, a web address that answers, a file), or in his hands with one clear question in "
     "plain words (`sut set {tid} status=waiting-owner waiting_on=owner next_step=\"...\" --note \"...\"`). "
-    "If you change nothing on the ticket, your final answer is put on it and it goes back on his Waiting list.")
+    "If you change nothing on the ticket, your final answer is put on it and someone else has to find out where it "
+    "stands: the chief, or the owner himself.")
 
 
 def approved_step(job: dict) -> bool:

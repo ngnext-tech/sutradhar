@@ -285,6 +285,9 @@ def now_text(n: dict) -> str:
     def block(title, rows, line):
         out.extend(["", f"{title}:"] + ([line(r) for r in rows] or ["- none"]))
     block("Releases open (tickets named with a version)", n.get("releases") or [], lambda r: f"- {r['id']} ({one(r['status'])}): {one(r['title'])}")
+    block("With the chief (the work ended without saying where the ticket stands)", n.get("with_chief") or [],
+          lambda r: f"- {one(r['ticket'])}: {one(r['title'])} ({one(r['agent'])}, " + ("at it" if r["state"] == "claimed" else "to start")
+          + (", for the second time: to be put to the owner" if r["times"] > 1 else "") + f", since {short(r['since'])} UTC)")
     block("Running", n.get("running") or [], lambda r: f"- {r['id'][:8]} {one(r['agent'])} {one(r['kind'])}"
           + (f" on {one(r['ticket'])}" if r["ticket"] else "") + f", {one(r['runner'])}" + (f", {one(r['model'])}" if r["model"] else "")
           + f", since {short(r['since'])} UTC" + (f": {one(r['step'])}" if r["step"] else ""))
@@ -419,6 +422,8 @@ def main() -> int:
             for k, v in t["fields"].items():
                 if k != "id":
                     print(f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}")
+            if t.get("with_chief"):
+                print(f"now: {t['with_chief']}")
             print("\n## Log (last lines)")
             for ln in t["log"]:
                 print(f"- {ln['at'][:16]} [{ln['writer']}] {ln['text']}" if ln["at"] else ln["text"])

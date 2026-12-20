@@ -1615,3 +1615,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Happened:** the note named `scp`, so every word of it was taken for something that is copied, and a script in a folder so "named" put a card titled "delete data in a database" before the owner. Five versions of a rule that looks away from such a note were written in one morning. Each passed its own tests, and a reviewer of another maker, trying its own commands on both versions, got a script past every one: a name in quotes, an option in quotes, `xargs`, `cat` into a network name, `&>`. The last version spared 6 of 1,789 past commands. It was left out.
 - **Wrong idea:** that each hole was the last, and that tests written by the author of a rule show it holds. And that a needless card is as bad as a missed one: it costs a tap.
 - **Rule:** before a check is told to look away, measure what it would save. Set beforehand how many holes end the attempt, and end it. Have another maker's model try its own commands on both versions from the first one on.
+
+## 2026-12-20: "nobody said" was read as "his to decide"
+
+- **Expected:** the owner's Waiting list holds what only he can decide.
+- **Happened:** a run that ended and left its ticket open, without a word on where it stood, put the ticket on his list with "say what happens next". That was made so that nothing finished in silence would be lost, and it lost nothing; but most of those tickets needed someone to read the answer and close the ticket or pass the next step on, not a decision of his.
+- **Wrong idea:** that when the tool does not know where work stands, the owner is the one to ask. He is the last who can tell: someone has to read what was done first, and an agent can.
+- **Rule:** a state the tool cannot place goes first to whoever can look, with what there is to read, and a fixed number of tries; it reaches the owner with a question, or with the reason why nobody could settle it.
+
+## 2026-12-20: the suite failed inside a continued run
+
+- **Expected:** the tests say the same whoever runs them.
+- **Happened:** run by an agent whose session was being continued, tests of the runner failed: that run's environment named the session to go on with, and the code under test read it. The names of the job, the run and the thread had been cleared for this very reason; the two about the session were not among them.
+- **Wrong idea:** that a list of names made from the failures seen is the list of what a job's environment holds.
+- **Rule:** what a runner gives its job's environment is kept out of the tests from the place where the runner sets it: a name added there is added to the tests' list in the same change.
