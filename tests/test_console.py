@@ -4261,6 +4261,24 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
     api.call("POST", f"/api/jobs/{asked}/finish", {"state": "done", "result": {"chars": 1}})
     t = now(tid)
     assert t["fields"]["fix_card"] and "an agent had asked you" not in t["fields"]["next_step"] and not t["fields"].get("step_before")
+    # he goes back, and the run that switches cannot and also leaves a question of its own: the choices still come
+    # back, with why it could not (found by the second reading of 1.3.3)
+    tid, asked = ticket("Went back, and the switch left a question")
+    verdict(tid, say.format("fix first"), asked)
+    signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "I do not see how to settle this"})
+    api.call("POST", f"/api/jobs/{asked}/finish", {"state": "done", "result": {"chars": 1}})
+    seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
+    assert tap(tid, console.GO_BACK, seen).status_code == 200
+    (back,) = queued(tid)
+    with console.S.pool.connection() as c:
+        store.append(c, remote["helper"], tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
+                                                                          "next_step": "Which of the two dates do you want"}, "note": "asked"})
+    r = signed(client, remote["helper"], "POST", "/api/reviews/stuck", {"ticket": tid, "why": "A database change stands in the way"})
+    assert r.status_code == 200 and r.json().get("later") and "fix_card" not in (now(tid)["fields"].get("choices") or [])
+    end(back["id"])
+    t = now(tid)
+    assert t["status"] == "waiting-owner" and console.FIX in t["fields"]["choices"] and "database change stands in the way" in t["fields"]["next_step"] \
+        and "Which of the two dates do you want" in t["fields"]["next_step"]
 
 
 

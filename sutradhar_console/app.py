@@ -5731,16 +5731,8 @@ def go_on_from_review(c: psycopg.Connection, tid: str, words: str = "", pick: di
                  "limit 1", (asked, tid)).fetchone():
         return ""                               # the run that asked goes on itself (it may be waiting for this very verdict),
                                                 # and one a verdict started counts also while it is held for a limit
-    if t["status"] == "waiting-owner":
-        # In his hands already, with a question that is not this review's card: no agent goes on with a fix while he
-        # holds the ticket, so what the review said is put before him at once, with the question (1.3.3). Until then
-        # he answered the question and never saw the verdict.
-        # (not what he has settled himself: a commit he accepted, or one he chose to go back from)
-        if r["verdict"] != "fix first" or review_card_stands(c, tid, t["fields"] or {}) or accepted_by_him(c, tid, r["head"]) or \
-                (not his and left_by_him(c, tid, r["head"])):
-            return ""
-        ask_him_of_review(c, tid, r, "the ticket was in your hands with another question when the review came")
-        return "asked"
+    if t["status"] == "waiting-owner" and (r["verdict"] != "fix first" or review_card_stands(c, tid, t["fields"] or {})):
+        return ""               # in his hands: nothing but the card of a fix first is put there, and only once
     agent = r["requested_by"]
     if agent not in profiles.all_profiles():
         agent = next((p.name for p in profiles.all_profiles().values() if p.chief), "")
@@ -5774,6 +5766,12 @@ def go_on_from_review(c: psycopg.Connection, tid: str, words: str = "", pick: di
         return "asked"
     if not his and left_by_him(c, tid, r["head"]):
         return ""               # (after the agent's word: one that cannot switch back says so, and he gets the choices again)
+    if t["status"] == "waiting-owner":
+        # In his hands already, with a question that is not this review's card: no agent goes on with a fix while he
+        # holds the ticket, so what the review said is put before him, with the question (1.3.3). Until then he
+        # answered the question and never saw the verdict. Not for what he has settled himself (above).
+        ask_him_of_review(c, tid, r, "the ticket was in your hands with another question when the review came")
+        return "asked"
     if not his and tried >= most:
         bad = c.execute("select result->>'error' as e from jobs where ticket_id = %s and payload ? 'fix' and state = 'failed' "
                         "order by created_at desc limit 1", (tid,)).fetchone()
@@ -5875,8 +5873,9 @@ def api_review_stuck(ctx=Depends(signed)):
             raise HTTPException(400, f"the last review of {tid} did not say fix first; a question of another kind is put on the ticket itself")
         if c.execute("select 1 from code_reviews where ticket_id = %s and state in ('waiting', 'running')", (tid,)).fetchone():
             raise HTTPException(409, f"a review of {tid} is waiting or running; wait for what it says")
-        t = c.execute("select status from tickets where id = %s", (tid,)).fetchone()
-        if t["status"] != "open":
+        t = c.execute("select status, fields from tickets where id = %s", (tid,)).fetchone()
+        # (in his hands with a question of another kind, the word is still taken: the card of the review then stands there)
+        if t["status"] != "open" and not (t["status"] == "waiting-owner" and not review_card_stands(c, tid, t["fields"] or {})):
             raise HTTPException(409, f"{tid} is {t['status']}, not in the agents' hands")
         chief = getattr(profiles.all_profiles().get(who), "chief", False)
         if who != r["requested_by"] and not chief and not c.execute(
