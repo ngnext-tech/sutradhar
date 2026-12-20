@@ -5724,17 +5724,6 @@ def go_on_from_review(c: psycopg.Connection, tid: str, words: str = "", pick: di
     asked = str((r["ask"] or {}).get("asked_in") or "")
     if not asked and not his:
         return ""
-    if t["status"] == "waiting-owner":
-        # In his hands already, with a question that is not this review's card: no agent goes on with a fix while he
-        # holds the ticket, so what the review said is put before him at once, with the question (1.3.3). Until then
-        # he answered the question and never saw the verdict.
-        # (not what he has settled himself: a commit he accepted, or one he chose to go back from)
-        if r["verdict"] != "fix first" or review_card_stands(c, tid, t["fields"] or {}) or accepted_by_him(c, tid, r["head"]) or \
-                (not his and left_by_him(c, tid, r["head"])) or \
-                c.execute("select 1 from code_reviews where ticket_id = %s and state in ('waiting', 'running')", (tid,)).fetchone():
-            return ""
-        ask_him_of_review(c, tid, r, "the ticket was in your hands with another question when the review came")
-        return "asked"
     if c.execute("select 1 from code_reviews where ticket_id = %s and state in ('waiting', 'running')", (tid,)).fetchone() or \
             work_waiting(c, tid, running=True) or card_waiting(c, tid, pending=True):
         return ""
@@ -5742,6 +5731,16 @@ def go_on_from_review(c: psycopg.Connection, tid: str, words: str = "", pick: di
                  "limit 1", (asked, tid)).fetchone():
         return ""                               # the run that asked goes on itself (it may be waiting for this very verdict),
                                                 # and one a verdict started counts also while it is held for a limit
+    if t["status"] == "waiting-owner":
+        # In his hands already, with a question that is not this review's card: no agent goes on with a fix while he
+        # holds the ticket, so what the review said is put before him at once, with the question (1.3.3). Until then
+        # he answered the question and never saw the verdict.
+        # (not what he has settled himself: a commit he accepted, or one he chose to go back from)
+        if r["verdict"] != "fix first" or review_card_stands(c, tid, t["fields"] or {}) or accepted_by_him(c, tid, r["head"]) or \
+                (not his and left_by_him(c, tid, r["head"])):
+            return ""
+        ask_him_of_review(c, tid, r, "the ticket was in your hands with another question when the review came")
+        return "asked"
     agent = r["requested_by"]
     if agent not in profiles.all_profiles():
         agent = next((p.name for p in profiles.all_profiles().values() if p.chief), "")
