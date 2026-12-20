@@ -1557,3 +1557,10 @@ def test_the_dots_that_mean_a_folder_are_not_looked_for_as_a_file_name(tmp_path,
         script(home / "files" / f"{i:04d}", "part", "df -h\n")
     got = gate.classify("Bash", {"command": "rsync -a .. db-host:/srv/copy/ && ssh db-host 'cat /srv/copy/part'", "_cwd": cwd})
     assert got and got[0] == "production.deploy" and "not read" in got[1] and got[2]["unread"] > 0
+
+
+def test_every_way_printf_ends_a_line_is_read_as_one():
+    for end in (r"\n", r"\012", r"\0012", r"\12", r"\x0a", r"\xa", r"\u000a"):
+        assert kind(f"printf '%b' 'cd /srv{end}rm -rf data' | bash") == "delete.files", end
+        if end != r"\0012":         # (in the format it is \001 and a 2: no line ends there, and nothing is deleted)
+            assert kind(f"printf 'cd /srv{end}rm -rf data' | bash") == "delete.files", end

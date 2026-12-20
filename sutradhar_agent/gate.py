@@ -2396,10 +2396,16 @@ def _by_path(prog: str, written: str) -> str:
         return ""
 
 
+# every way `printf` is told to end a line: a letter, an octal number, a hexadecimal one. An octal number has three
+# digits at most in the format, and one more, a leading 0, in an argument printed with %b.
+LINE_END = re.compile(r"\\(?:[nr]|01[25]|1[25](?![0-7])|x0[aAdD]|x[aAdD](?![0-9a-fA-F])|[uU]0*[aAdD](?![0-9a-fA-F]))")
+LINE_END_B = re.compile(r"\\001[25]|" + LINE_END.pattern)
+
+
 def _printed(args: list[str]) -> str:
     """What `printf FORMAT ARG...` prints, near enough to read it as commands: the format's line ends are line ends,
     each %s (or %b, %q, %d) takes the next argument, and the format is used again while arguments are left."""
-    form = re.sub(r"\\[nr]", "\n", args[0]).replace("\\t", " ")
+    form = LINE_END.sub("\n", args[0]).replace("\\t", " ")
     rest, holes = list(args[1:]), len(re.findall(r"%[-0-9.]*[sbqd]", args[0]))
     if not holes:
         return form
@@ -2407,7 +2413,7 @@ def _printed(args: list[str]) -> str:
     for _ in range(40):
         fill = iter(rest[:holes] + [""] * holes)
         # (`%b` prints the escapes in its argument too: a `\n` there ends a line, 1.3.0)
-        lines.append(re.sub(r"%[-0-9.]*([sbqd])", lambda m: re.sub(r"\\(?:n|r|012|015|x0[aAdD])", "\n", next(fill)) if m.group(1) == "b" else next(fill), form))
+        lines.append(re.sub(r"%[-0-9.]*([sbqd])", lambda m: LINE_END_B.sub("\n", next(fill)) if m.group(1) == "b" else next(fill), form))
         rest = rest[holes:]
         if not rest:
             break

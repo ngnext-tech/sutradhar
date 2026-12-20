@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import socket
 import stat
 import sys
@@ -96,6 +97,23 @@ home = os.environ["FAKE"]; a = sys.argv[1:]
 if a == ["--version"]: print("grok 1.0.112 (87734434fd21)")
 elif a == ["models"]: print("You are logged in with grok.com." if os.path.exists(home + "/gk") else "You are not authenticated.")
 elif a == ["update", "--check", "--json"]: print(json.dumps({"currentVersion": "1.0.112", "latestVersion": "1.0.113"}))
+elif a == ["usage"]:
+    if not os.path.exists(home + "/gu"): sys.exit("Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.")
+    print(open(home + "/gu").read())
+elif a == ["dashboard"]:
+    draw = lambda t: print("\\x1b[2J\\x1b[H" + t, end="", flush=True)
+    if os.path.exists(home + "/shut"): sys.exit(1)
+    if os.path.exists(home + "/ask"):
+        draw("Do you trust the contents of this directory?\\r\\n" + os.getcwd() + "\\r\\n  Yes, proceed  y\\r\\n")
+        import termios, tty
+        as_it_was = termios.tcgetattr(0); tty.setcbreak(0)
+        open(home + "/answered", "w").write(os.read(0, 1).decode())
+        termios.tcsetattr(0, termios.TCSANOW, as_it_was)
+    draw("\\u2502 \\u276f ")
+    said = input()
+    open(home + "/typed", "a").write(said + "\\n")
+    draw(open(home + "/screen", encoding="utf-8").read())
+    time.sleep(30)
 elif a == ["login", "--device-auth"]:
     print("\\nTo sign in, open this URL in your browser:\\n\\n  https://accounts.x.ai/oauth2/device?user_code=2KSG-YGXT\\n\\nConfirm this code in your browser:\\n\\n  2KSG-YGXT\\n\\n\\x1b[90mOnly continue with a code you requested.\\x1b[0m", flush=True)
     while not os.path.exists(home + "/entered"): time.sleep(0.05)
@@ -145,8 +163,9 @@ def test_each_tool_is_asked_in_its_own_way_and_says_account_end_usage_and_versio
     assert tools.look("codex")["signed_in"] is False
     assert tools.look("grok")["signed_in"] is False
     (fakes / "gk").touch()
+    (fakes / "shut").touch()                # a version whose window does not open
     r = tools.look("grok")
-    assert r["signed_in"] is True and r["behind"] and r["newest"] == "1.0.113" and "its own window" in r["usage_note"]
+    assert r["signed_in"] is True and r["behind"] and r["newest"] == "1.0.113" and "its own window" in r["usage_note"] and "windows" not in r
 
 
 @posix
@@ -759,3 +778,70 @@ def test_an_agent_is_stopped_before_it_signs_a_tool_in_or_out_or_changes_its_ver
               "npm view @openai/codex version", "npm install left-pad", "curl https://claude.ai/docs", "npm update", "npm update -g typescript",
               "npm ls -g", "yarn upgrade", "npm update -g typescript > a.log", "npm update > a.log"):
         assert not re.search(kind, c, re.I), c
+
+
+# ---------------------------------------------------------------- how much of Grok is used (1.3.1)
+
+GROK_SCREEN = """\u2502  Context usage  Usage limit  Session info       \u2502
+\u2502  Weekly limit (SuperGrok)                       \u2502
+\u2502  \u2588\u2588\u2588\u2588\u2588\u2588\u2591\u2591\u2591\u2591  %s  \u2502
+\u2502  Resets: December 20, 20:07                     \u2502
+\u2502  Session usage: no model calls yet in this session.  \u2502"""
+
+
+def test_groks_own_words_for_its_limit_are_read_whole_or_not_at_all():
+    at = lambda *a: time.mktime((*a, 0, 0, 0, -1))
+    plan, w = tools.grok_usage(GROK_SCREEN % "70%", at(2026, 12, 20, 9, 0))
+    assert plan == "SuperGrok" and w == [{"window": "weekly", "model": "", "pct": 70.0, "resets_at": int(at(2026, 12, 20, 20, 7))}]
+    assert tools.grok_usage("Weekly limit 5%\nResets: January 2, 08:00", at(2026, 12, 30, 9, 0))[1][0]["resets_at"] == int(at(2027, 1, 2, 8, 0))
+    assert [x["window"] for x in tools.grok_usage("5-hour limit\n3%\nResets: May 1, 10:00\nWeekly limit\n9.5%\nResets: May 4, 10:00", at(2026, 5, 1, 9, 0))[1]] == ["5-hour", "weekly"]
+    for words in (GROK_SCREEN % "", GROK_SCREEN % "700%", "70%\nResets: December 20, 20:07", "Weekly limit\n70%", "Weekly limit\n70%\nResets: soon",
+                  "Weekly limit\n70%\nResets: December 20, 8:07 pm", "Weekly limit\n70%\nResets: Smarch 20, 20:07", ""):
+        assert tools.grok_usage(words, at(2026, 12, 20, 9, 0))[1] == [], words
+
+
+@posix
+@pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+def test_groks_figure_is_read_off_its_window_and_nothing_is_left(fakes, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "t")); (tmp_path / "t").mkdir()
+    monkeypatch.setattr(tools.tempfile, "tempdir", None)
+    (fakes / "gk").touch()
+    (fakes / "screen").write_text((GROK_SCREEN % "70%").replace("\n", "\r\n"), encoding="utf-8")
+    (fakes / "ask").touch()                 # the first time, it asks whether the folder is trusted
+    r = tools.look("grok")
+    assert (r["plan"], [(w["window"], w["pct"]) for w in r["windows"]]) == ("SuperGrok", [("weekly", 70.0)]) and "usage_note" not in r
+    assert (fakes / "answered").read_text() == "y" and (fakes / "typed").read_text() == "/usage\n"
+    assert list((tmp_path / "t").iterdir()) == []
+    (fakes / "ask").unlink()
+    (fakes / "gu").write_text("Weekly limit (SuperGrok): 71%\nResets: December 20, 20:07")     # a version that answers by itself
+    assert tools.look("grok")["windows"][0]["pct"] == 71.0 and (fakes / "typed").read_text() == "/usage\n"
+
+
+@posix
+def test_a_machine_without_a_terminal_for_it_says_so(fakes, monkeypatch):
+    (fakes / "gk").touch()
+    monkeypatch.setattr(tools.shutil, "which", lambda x, **k: None if x == "tmux" else f"{fakes}/bin/{x}")
+    r = tools.look("grok")
+    assert "windows" not in r and "a machine with tmux" in r["usage_note"]
+
+
+def test_work_is_not_moved_to_a_tool_whose_week_is_nearly_used_up(bench):
+    client, console, api, _, _ = bench
+    from zoneinfo import ZoneInfo
+    soon = int(time.time() + 3 * 86400)
+    row = lambda pct=None, **k: {"cli": "grok", "installed": True, "signed_in": True, "plan": "SuperGrok",
+                                 "windows": [{"window": "weekly", "model": "", "pct": pct, "resets_at": soon}] if pct is not None else [], **k}
+    full = lambda q="&moving=1": api.call("GET", "/api/limits/window?cli=grok&model=&at=90" + q)["full"]
+    api.call("POST", "/api/tools/look", {"row": row(70)})
+    assert full() is None
+    api.call("POST", "/api/tools/look", {"row": row(93)})
+    assert full()["window"] == "weekly" and full()["used"] == 0.93
+    assert full("") is None                 # work that is its own already is not held for a week
+    # this machine cannot read it; one signed in to the same account can
+    api.call("POST", "/api/tools/look", {"row": row()})
+    assert full() is None
+    console.DESK.saw("runner-lab", row(95), ZoneInfo)
+    assert full()["used"] == 0.95
+    console.DESK.saw("runner-lab", row(95, account="another@example.org"), ZoneInfo)
+    assert full() is None

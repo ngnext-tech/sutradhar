@@ -4444,11 +4444,31 @@ def api_found(jid: uuid.UUID, ctx=Depends(signed)):
     return {"ok": bool(j)}
 
 
+def account_nearly_full(cli: str, runner: str, at: float) -> dict | None:
+    """For work that could be moved to this tool: a window of its account, a weekly one too, that the tool itself says
+    is `at` or more used. Work that only waits for a 5-hour window goes on soon; work sent to a tool whose week is
+    used up has to be moved again. A machine that cannot read the tool's figures goes by one signed in to the same
+    account, as the Tools page shows them (docs/TOOLS.md)."""
+    now, mine = time.time(), (DESK.rows.get(runner) or {}).get(cli) or {}
+    if not mine.get("signed_in"):
+        return None
+    rows = [mine] if mine.get("windows") else [
+        r for r in ((x or {}).get(cli) or {} for x in list(DESK.rows.values()))
+        if r.get("signed_in") and (r.get("account"), r.get("workspace")) == (mine.get("account"), mine.get("workspace"))]
+    full = [w for r in rows if now - r.get("at", 0) <= 86400 for w in r.get("windows") or []
+            if not w["model"] and w["resets_at"] > now and w["pct"] >= at * 100]
+    if not full:
+        return None
+    w = max(full, key=lambda x: x["resets_at"])
+    return {"until": w["resets_at"], "window": w["window"], "used": w["pct"] / 100}
+
+
 @app.get("/api/limits/window")
-def api_limit_window(cli: str = "", model: str = "", at: int = 90, ctx=Depends(signed)):
-    """For a runner about to start work nobody waits on: whether its model's usage window keeps it back, and until when."""
-    who = runner_only(ctx[0])
-    return {"full": window_full(cli.lower(), model, who, max(50, min(at, 100)) / 100)}
+def api_limit_window(cli: str = "", model: str = "", at: int = 90, moving: int = 0, ctx=Depends(signed)):
+    """For a runner about to start work nobody waits on: whether its model's usage window keeps it back, and until when.
+    With `moving`, for work that could be moved to this tool: a weekly window counts then too."""
+    who, part = runner_only(ctx[0]), max(50, min(at, 100)) / 100
+    return {"full": window_full(cli.lower(), model, who, part) or (account_nearly_full(cli.lower(), who, part) if moving else None)}
 
 
 @app.post("/api/jobs/{jid}/later")

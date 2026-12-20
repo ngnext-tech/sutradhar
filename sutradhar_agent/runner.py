@@ -1252,7 +1252,7 @@ def makers_now(api: Client, name: str, home: str) -> tuple[list[str], set]:
             continue
         try:
             at = int(settings.get("window_wait_at", name) or 90)
-            if api.call("GET", f"/api/limits/window?cli={urllib.parse.quote(t)}&model=&at={at or 90}").get("full"):
+            if api.call("GET", f"/api/limits/window?cli={urllib.parse.quote(t)}&model=&at={at or 90}&moving=1").get("full"):
                 continue
         except (ApiError, Offline, TypeError, ValueError):
             continue

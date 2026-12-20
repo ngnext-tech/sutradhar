@@ -15,7 +15,11 @@ The work runs on the model CLIs of each machine, each signed in with a subscript
 |---|---|---|
 | `claude` | `claude auth status`; `claude -p "/usage"`, answered by the program itself with no model | account, plan, when the sign-in ends, usage |
 | `codex` | its app server: `account/read`, `account/rateLimits/read` | account, plan, workspace, usage; not when a sign-in ends |
-| `grok` | `grok models` | whether it is signed in; not the account, and usage only in its own window |
+| `grok` | `grok models`; `grok usage`, and while that refuses, `/usage` in its own window, read in a terminal nobody sees | whether it is signed in, plan, usage; not the account |
+
+**Grok's usage** (1.3.1). Grok 1.0.116 has a command for it, `grok usage`, that refuses without its newer background service, so it is tried first and its window is read while it refuses. The runner opens `grok dashboard` in `tmux`, with a server of its own and in an empty folder of its own (`~/.cache/sutradhar/look`), types `/usage`, reads the screen and ends it: no session is started and no model is called. Enter is pressed only when `/usage` stands at Grok's prompt; the one question it answers is whether that empty folder is trusted. A figure counts only when the window, its percentage and its reset are all read; otherwise the page says it could not be read, never a guess. A machine without `tmux` (Windows) does not read it: the subscription shows the figure of a machine that does. Grok does not name its account, so all machines signed in to Grok are taken to be signed in to the same one.
+
+Work is not moved to a tool (`makers_on`) when the tool's own figure says a window of its account, the weekly one too, is as full as `window_wait_at`; a tool's own work is still never held for a weekly window (`docs/ROUTING.md`).
 
 The newest version comes from the tool (`grok update --check`) or its maker's package list. A machine looks every `tools_look_hours` (6), when the page is opened and what it shows is over ten minutes old, and on **Look again**. A tool that cannot be read is said to be so, and what was last known of its sign-in stands.
 

@@ -31,6 +31,7 @@ import os
 import http.server
 import queue
 import re
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -257,13 +258,104 @@ def look_codex(exe: str) -> dict:
         return {"signed_in": None, "problem": f"it could not be asked: {str(e)[:200]}"}
 
 
+GROK_LIMIT = re.compile(r"\b(\d+-hour|daily|weekly|monthly) limit\b(?:\s*\(([^)]{1,40})\))?", re.I)
+
+
+def grok_usage(text: str, now: float | None = None) -> tuple[str, list[dict]]:
+    """Grok's own words on its limits, off its screen or from `grok usage`: (the plan, its windows). A window counts
+    only with its percentage and its reset both read; with anything less the figure is not known."""
+    import datetime as dt
+    plan, out, window, pct = "", [], "", None
+    here = dt.datetime.fromtimestamp(now or time.time())
+    for line in clean(text).splitlines():
+        m = GROK_LIMIT.search(line)
+        if m:
+            window, pct, plan = m.group(1).lower(), None, m.group(2) or plan
+        m = re.search(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s?%", line)
+        if m and window and pct is None and float(m.group(1)) <= 100:
+            pct = float(m.group(1))
+        m = re.search(r"Resets:?\s+([A-Z][a-z]+ \d{1,2}), (\d{1,2}:\d{2})\b(?! ?[ap]m)", line, re.I)
+        if m and window and pct is not None:
+            try:                                # (the time of the machine it runs on; it names no year and no zone)
+                at = dt.datetime.strptime(f"{here.year} {m.group(1)} {m.group(2)}", "%Y %B %d %H:%M")
+            except ValueError:
+                continue
+            if at < here - dt.timedelta(days=180):
+                at = at.replace(year=at.year + 1)
+            out.append({"window": window, "model": "", "pct": pct, "resets_at": int(at.timestamp())})
+            window = ""
+    return plan, out
+
+
+def grok_screen(exe: str, wait: float = 15) -> str:
+    """What Grok's own window shows for /usage, read in a terminal nobody sees (tmux, with a server of its own that ends
+    with this); "" when there is none. Its dashboard is opened, which starts no session and calls no model. Enter is
+    pressed only when the command stands at its prompt, so no question of another screen is ever answered by it, but
+    one: whether the folder is trusted, which is an empty one made here."""
+    tmux = shutil.which("tmux")
+    if not tmux:
+        return ""
+    folder = Path.home() / ".cache" / "sutradhar" / "look"
+    folder.mkdir(parents=True, exist_ok=True)
+    room = tempfile.TemporaryDirectory(prefix="sutradhar-look-")        # (its socket lies in it, and goes with it)
+    base = [tmux, "-u", "-S", str(Path(room.name) / "s"), "-f", os.devnull]
+
+    def do(*words: str) -> str:
+        p = subprocess.run([*base, *words], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+                           stdin=subprocess.DEVNULL, cwd=folder, env=environment())
+        return p.stdout if p.returncode == 0 else ""
+
+    def until(seen) -> str:
+        end = time.time() + wait
+        while time.time() < end:
+            shown = do("capture-pane", "-p", "-t", "look")
+            if not shown or seen(shown):
+                return shown                    # (no screen any more: it ended by itself)
+            time.sleep(0.4)
+        return ""
+
+    asks = lambda s: "Do you trust" in s and "/sutradhar/look" in s
+    ready = lambda s: bool(re.search(r"\u276f\s*(?:\u2502|$)", s, re.M))
+    try:
+        do("new-session", "-d", "-s", "look", "-x", "120", "-y", "45", exe, "dashboard")
+        shown = until(lambda s: asks(s) or ready(s))
+        if asks(shown):
+            do("send-keys", "-t", "look", "y")
+            shown = until(ready)
+        if not shown or not ready(shown):
+            return ""
+        do("send-keys", "-t", "look", "-l", "/usage")
+        if not until(lambda s: re.search(r"\u276f\s*/usage\s*(?:\u2502|$)", s, re.M)):
+            return ""
+        do("send-keys", "-t", "look", "Enter")
+        return until(lambda s: grok_usage(s)[1])
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    finally:
+        try:
+            do("kill-server")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        room.cleanup()
+
+
 def look_grok(exe: str) -> dict:
     code, out, err = ask([exe, "models"])
     said = clean(out + "\n" + err)
     row = {"signed_in": False if re.search(r"not (?:authenticated|logged in|signed in)", said, re.I)
            else True if re.search(r"logged in|signed in", said, re.I) else None}
     if row["signed_in"]:
-        row["usage_note"] = "It does not say how much is used, except in its own window (type /usage there)"
+        # `grok usage` is its own command for this. Version 1.0.116 refuses it without its background service, so its
+        # window is read then; a version that answers is read without one.
+        code, out, err = ask([exe, "usage"], 30)
+        plan, windows = grok_usage(out) if code == 0 else ("", [])
+        if not windows:
+            plan, windows = grok_usage(grok_screen(exe))
+        if windows:
+            row.update(plan=plan, windows=windows)
+        else:
+            row["usage_note"] = ("How much is used could not be read. Type /usage in its own window to see it" if shutil.which("tmux")
+                                 else "How much is used is read only on a machine with tmux. Type /usage in its own window to see it")
     elif row["signed_in"] is None:
         row["problem"] = "it did not say whether it is signed in"
     return row

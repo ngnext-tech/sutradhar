@@ -1608,3 +1608,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Happened:** each run worked on its own copy of the same file, opened more tickets for what it met, and asked the owner for its own approval. Two fixes used one name for two things, two used one name for two functions, one no longer fitted, and nobody had run them together; the owner was asked again and again about what looked the same.
 - **Wrong idea:** that work which can be named apart can be done apart.
 - **Rule:** fixes to one file are one piece of work, with one set of tests over all of them, and one question to the owner at most.
+
+## 2026-12-20: a needless card that was not worth its cure
+
+- **Expected:** writing a note for another agent is no high-risk act, and a small change to the check would stop asking about it.
+- **Happened:** the note named `scp`, so every word of it was taken for something that is copied, and a script in a folder so "named" put a card titled "delete data in a database" before the owner. Five versions of a rule that looks away from such a note were written in one morning. Each passed its own tests, and a reviewer of another maker, trying its own commands on both versions, got a script past every one: a name in quotes, an option in quotes, `xargs`, `cat` into a network name, `&>`. The last version spared 6 of 1,789 past commands. It was left out.
+- **Wrong idea:** that each hole was the last, and that tests written by the author of a rule show it holds. And that a needless card is as bad as a missed one: it costs a tap.
+- **Rule:** before a check is told to look away, measure what it would save. Set beforehand how many holes end the attempt, and end it. Have another maker's model try its own commands on both versions from the first one on.
