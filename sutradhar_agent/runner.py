@@ -44,7 +44,8 @@ HOW = """## How you work here
     sut call AGENT "what to do" --ticket T-0001    start a run as another named agent (see the shared rules for when)
     sut open --on MACHINE --folder PATH "first message"    open a full interactive session, as yourself, on the machine the owner names (also --as AGENT, --name NAME). Use this when the owner asks you to open or start a session; do not start one any other way.
     sut routines                   the scheduled routines; `sut routine NAME` runs one now
-    sut remind WHEN "text" --ticket T-0001    a reminder to the owner at that time (2026-12-08 09:00, tomorrow 09:00, +3h, +2d). If you promise a follow-up, set it with this in the same breath, or do not promise it.
+    sut remind WHEN "text" --ticket T-0001    a reminder to the owner at that time (2026-12-08 09:00, tomorrow 09:00, +3h, +2d): only for something he himself must do then. It rings his phone.
+    sut later WHEN "what to look at"          you are started again then, on the ticket or in the thread you work in. For a follow-up of your own: if you promise one, set it with this in the same breath, or do not promise it. Never use him as your alarm clock.
     sut search "words"             search the ledger, Sutradhar's own files and every past session of every CLI on both machines (`sut search --open c:KEY` shows what surrounds a hit)
     sut notify "text"              a notification on the owner's phone and other devices. This is the only way to notify the owner; do not use any other notification tool.
     sut now                        what is in flight, from the ledger: each machine's version and commit, running and held work, reviews and their verdicts, what waits on the owner

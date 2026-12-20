@@ -5666,9 +5666,16 @@ def version_before(head: str) -> str:
 def ask_him_of_review(c: psycopg.Connection, tid: str, r: dict, why: str) -> None:
     """The one case that reaches him: the ticket is put in his hands with what is wrong in plain words and the choices
     as buttons. `why`: what the agents tried, as a sentence."""
-    t = c.execute("select title, status, fields->>'next_step' as step, fields->>'step_before' as kept from tickets where id = %s", (tid,)).fetchone()
-    if not t or t["status"] != "open":
+    t = c.execute("select title, status, fields->>'next_step' as step, fields->>'step_before' as kept, fields from tickets where id = %s", (tid,)).fetchone()
+    if not t or t["status"] not in ("open", "waiting-owner"):
         return
+    asked = ""
+    if t["status"] == "waiting-owner":
+        # An agent's own question stood on his list first, and the review's card was not put there: he answered the
+        # question and never saw that the review said fix first (1.3.3). The card takes its place and carries it.
+        if review_card_stands(c, tid, t["fields"] or {}):
+            return                          # (the card of a review is there already)
+        asked = " ".join(str(t["step"] or "").split())[:600]
     # a card shown again after he chose to go back: the step now is the sentence his answer left, not the ticket's own,
     # and the one kept with the card before it stands (1.1.0)
     step = t["kept"] if t["kept"] and str(t["step"] or "").startswith(decisions.ANSWER_STEP) else t["step"]
@@ -5685,7 +5692,8 @@ def ask_him_of_review(c: psycopg.Connection, tid: str, r: dict, why: str) -> Non
         "step_before": step or "",         # the card takes the place of the ticket's next step; his choice puts it back
         "next_step": f"A review found what must be fixed, and {why.rstrip('.')}.\n\n{listed}\n\n"
                      + ("It is already running." if live else "It is not released yet.")
-                     + f" “{ACCEPT}” keeps these on a ticket and " + ("closes this one." if live else "lets the work go on.")},
+                     + f" “{ACCEPT}” keeps these on a ticket and " + ("closes this one." if live else "lets the work go on.")
+                     + (f"\n\nBefore the review an agent had asked you this, which still stands: {asked}" if asked else "")},
         "note": f"Put to the owner: {why}"})
     S.push.notify("Waiting on you", f"{tid} {t['title']}", f"/ticket/{tid}", tag=tid)
 
@@ -7530,6 +7538,28 @@ def results_come_back(c: psycopg.Connection, jid: uuid.UUID) -> uuid.UUID | None
                              job_id=uuid.UUID(str(msg["id"])))
 
 
+LOOKS_ON_A_TICKET = 3       # looks an agent may set for itself on one ticket after the owner's last word on it
+
+
+def look_again_on_ticket(c: psycopg.Connection, who: str, tid: str, when: dt.datetime, what: str) -> dict:
+    """An agent working on a ticket is started again on it at the time it names (1.3.3). Until then its only way to
+    come back to something was a reminder, and a reminder is said to the owner: he was the alarm clock of his agents.
+    One look is set for a ticket by one agent at a time, and so many after his last word on it; then it must say
+    where the work stands instead."""
+    c.execute("select pg_advisory_xact_lock(hashtext(%s))", (f"later:{who}:{tid}",))     # two asks at once are taken one after the other
+    his = c.execute("select coalesce(max(at), 'epoch') as at from events where ticket_id = %s and writer = %s", (tid, S.owner.name)).fetchone()["at"]
+    n = c.execute("select count(*) as n from jobs where agent = %s and ticket_id = %s and payload ? 'later' and state <> 'cancelled' and created_at > %s",
+                  (who, tid, his)).fetchone()["n"]
+    if n >= LOOKS_ON_A_TICKET:
+        raise HTTPException(409, f"you have looked again at {tid} {n} times by yourself since his last word on it: write on the ticket where it stands")
+    c.execute("update jobs set state = 'cancelled', finished_at = now() where agent = %s and ticket_id = %s and state = 'queued' and payload ? 'later'", (who, tid))
+    jid = store.enqueue_job(c, S.console.name, "call", agent=who, ticket=tid, runner=profiles.all_profiles()[who].runner or None, not_before=when,
+                            payload={"later": what, "instruction": f"You set yourself to look at this on {when.strftime('%d %b, %H:%M')}: {what}\n\n"
+                                     f"That time has come. Look now, go on with the work on {tid}, and write on the ticket what you found. "
+                                     "Nobody else was told: what the owner must know or decide, you put on the ticket."})
+    return {"id": str(jid), "due": when.strftime("%Y-%m-%d %H:%M %Z")}
+
+
 @app.post("/api/later")
 def api_look_again(ctx=Depends(signed)):
     """An agent that must wait for something (a check that runs at a set time, a build) ends its run and looks again at
@@ -7548,7 +7578,10 @@ def api_look_again(ctx=Depends(signed)):
         p = (mine or {}).get("payload") or {}
         at = THREAD_NAME.fullmatch(str(p.get("thread") or p.get("reply_thread") or ""))
         if not home or not at or at.group(1) != who:
-            raise HTTPException(400, "sut later is for work the owner began in a thread; on a ticket, use sut remind")
+            tid = str((mine or {}).get("ticket_id") or "")
+            if not tid:
+                raise HTTPException(400, "sut later is for work the owner began in a thread, or for work on a ticket")
+            return look_again_on_ticket(c, who, tid, when, what)
         if not may_come_back(c, home, who):
             raise HTTPException(409, "this thread has had as many turns by itself as are allowed since his last word: tell him where it stands")
         # one look is set for a thread at a time: a new one takes the place of the one before it (a time set wrong)

@@ -1650,3 +1650,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Happened:** a third reading found both untrue. The console's own query for "what goes before this job" left out what the queue's rule lets pass (a step that may run beside older work, some held jobs) and what it does not (a job set for a later time). And a step that waits for the job it was stopped in hands its place to that job by a statement of its own, a few lines below the check that had just been added, and past it.
 - **Wrong idea:** that the order of the queue is simple enough to write again, and that work is handed out in one place.
 - **Rule:** a rule that has to stand in two languages is copied clause by clause and tested against the original over made-up cases, and each clause is broken once to see the test fail. Before a check is added to a path, every statement that reaches the same state is listed. (Written clause by clause, the copy also showed that a job set for later with no result yet holds nothing up: the condition is null there, and no one had written that down.)
+
+## 2026-12-20: the owner was his agents' alarm clock
+
+- **Expected:** what reaches the owner's phone is his: a decision, a result he asked for, something only he can do.
+- **Happened:** an agent on a ticket that wanted to look at its own work later could only set a reminder, and a reminder is said to the owner. The agents' brief told them to do exactly that ("if you promise a follow-up, set it with this"). In one day four such reminders rang his phone, one of them for a release that had gone out two hours before; he typed "proceed" on a card that needed nothing.
+- **Wrong idea:** that a follow-up is a kind of reminder. A reminder has a person at its end; a follow-up has the agent that promised it.
+- **Rule:** every way an agent can ask for something later says who is woken. What wakes the owner is only what he must do himself; a page that needs nothing from him holds out no box to type in.

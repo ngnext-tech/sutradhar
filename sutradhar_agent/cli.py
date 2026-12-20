@@ -367,7 +367,7 @@ def main() -> int:
     p = sub.add_parser("rules"); p.add_argument("area", nargs="?", default="")
     p = sub.add_parser("remind"); p.add_argument("when"); p.add_argument("text")
     p.add_argument("--as", dest="face", default=""); p.add_argument("--ticket", default="")
-    p = sub.add_parser("later", help="end your run and look again at a set time, in the thread the owner opened")
+    p = sub.add_parser("later", help="end your run and look again at a set time, on the ticket or in the thread you work in")
     p.add_argument("when"); p.add_argument("what")
     p = sub.add_parser("reminders"); p.add_argument("--cancel", default="")
     p = sub.add_parser("usage"); p.add_argument("--days", type=int, default=7)
@@ -576,7 +576,7 @@ def main() -> int:
             print(f"reminder set for {j['due']}, to be said under {face} (id {j['id'][:8]})")
         elif a.cmd == "later":
             j = api.call("POST", "/api/later", {"when": a.when, "what": a.what, "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")})
-            print(f"you are started again in this thread at {j['due']} (a look set before for this thread is taken back). "
+            print(f"you are started again here at {j['due']} (a look set before for the same thread or ticket is taken back). "
                   "End your run now, and tell the owner when you look again.")
         elif a.cmd == "reminders":
             if a.cancel:

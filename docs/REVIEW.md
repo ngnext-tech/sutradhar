@@ -126,3 +126,5 @@ A sentence under the heading says what Sutradhar would pick right now.
 - The reviewer can mark wrongly: a grave finding marked `[can wait]` ships. It is on its ticket, in the reviewer's words, and not lost; nothing else reads the mark over.
 - A review asked for before 1.0.8, or by hand, is not moved on by itself.
 - The standby page shows such a card's words without its buttons: each choice acts on the server, so it waits until the server is back. What he types there is taken as a plain answer.
+
+**A failed review reaches him past an agent's own question** (1.3.3). The card of a review was put on a ticket only while the ticket stood with the agents. When an agent had put a question of its own in the owner's hands first, the card was not placed: he answered the question and never saw that the review said fix first. The card now takes the question's place and carries it as its last paragraph.

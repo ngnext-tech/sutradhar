@@ -234,3 +234,62 @@ def test_work_that_needs_only_his_tap_stands_on_both_pages(site, work):  # noqa:
         page = client.get(path).text
         assert "Ready to start" not in page or "Ask T-7301" not in page[page.index("<h2>Ready to start</h2>"):][:page[page.index("<h2>Ready to start</h2>"):].index("</section>")], path
     assert "Ask T-7301" in client.get("/waiting").text          # it is still his to answer
+
+
+def test_an_agent_on_a_ticket_wakes_itself_and_not_the_owner(site, monkeypatch):  # noqa: F811
+    """1.3.3. An agent's only way to come back to its own work on a ticket was a reminder, which is said to the owner."""
+    client, console, remote, _ = site
+    rung = []
+    monkeypatch.setattr(console.S.push, "notify", lambda *a, **k: rung.append(a))
+    with console.S.pool.connection() as c:
+        tid = c.execute("select next_ticket_id() as t").fetchone()["t"]
+        store.append(c, remote["helper"], tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "title": "A mail goes at night", "status": "open", "waiting_on": ""}})
+        mine = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, payload={"instruction": "see that it went"})
+        c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (mine,))
+        said = c.execute("select count(*) as n from messages where recipient = 'owner'").fetchone()["n"]
+    ask = lambda when="+2h": signed(client, remote["helper"], "POST", "/api/later", {"when": when, "what": "whether the mail went", "job": str(mine)})
+    first, second = ask(), ask("+1h")
+    assert first.status_code == 200 and second.status_code == 200
+    with console.S.pool.connection() as c:
+        rows = c.execute("select id, kind, agent, ticket_id, state, created_by, payload, not_before > now() as later from jobs where payload ? 'later' and ticket_id = %s order by created_at", (tid,)).fetchall()
+    assert [(str(r["id"]), r["state"]) for r in rows] == [(first.json()["id"], "cancelled"), (second.json()["id"], "queued")]      # one look at a time
+    look = rows[1]
+    assert (look["kind"], look["agent"], look["ticket_id"], look["later"]) == ("call", "helper", tid, True) and "whether the mail went" in look["payload"]["instruction"]
+    assert rung == []                                   # nobody's phone rings for it
+    with console.S.pool.connection() as c:
+        assert said == c.execute("select count(*) as n from messages where recipient = 'owner'").fetchone()["n"]
+    def looked():                                       # the look that was set has run (one put in its place does not count)
+        with console.S.pool.connection() as c:
+            c.execute("update jobs set state = 'done', finished_at = now() where ticket_id = %s and payload ? 'later' and state = 'queued'", (tid,))
+    codes = []
+    for _ in range(3):
+        looked()
+        codes.append(ask().status_code)
+    assert codes == [200, 200, 409]                     # three by itself, then it says where the work stands
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, tid, "ticket.note", {"text": "Look once more."})
+    assert ask().status_code == 200                     # his word on the ticket opens it again
+    # a run that belongs to no ticket and no thread of his has nowhere to come back to
+    with console.S.pool.connection() as c:
+        loose = store.enqueue_job(c, "owner", "call", agent="helper", payload={"instruction": "x"})
+        c.execute("update jobs set state = 'claimed', claimed_by = 'runner-t', claimed_at = now() where id = %s", (loose,))
+    assert signed(client, remote["helper"], "POST", "/api/later", {"when": "+1h", "what": "x", "job": str(loose)}).status_code == 400
+
+
+def test_a_ticket_that_needs_nothing_from_him_does_not_hold_out_an_answer_box(site):  # noqa: F811
+    """1.3.3. A card that said "nothing is needed from you" still showed a box and "Tell the agents": he typed "proceed"."""
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    with console.S.pool.connection() as c:
+        tid = c.execute("select next_ticket_id() as t").fetchone()["t"]
+        store.append(c, remote["helper"], tid, "ticket.created", {"fields": {**FIELDS, "id": tid, "title": "Being carried out", "status": "waiting-outside",
+                                                                             "waiting_on": "the report", "next_step": "Nothing is needed from you."}})
+        job = store.enqueue_job(c, "owner", "call", agent="helper", ticket=tid, payload={"instruction": "do it"})
+    page = client.get(f"/ticket/{tid}").text
+    assert '<details class="saymore">' in page and page.index('<details class="saymore">') < page.index('class="answer"') and "Tell the agents" in page
+    with console.S.pool.connection() as c:
+        c.execute("update jobs set state = 'done' where id = %s", (job,))
+    assert "saymore" not in client.get(f"/ticket/{tid}").text and "Start it now" in client.get(f"/ticket/{tid}").text       # nothing runs: the box is there
+    with console.S.pool.connection() as c:
+        store.append(c, remote["helper"], tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner"}, "note": "asked"})
+    assert "saymore" not in client.get(f"/ticket/{tid}").text and "Send answer" in client.get(f"/ticket/{tid}").text

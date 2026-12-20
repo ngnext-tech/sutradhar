@@ -21,7 +21,9 @@
 <p class="pre">{{ asked }}</p>{% endif %}
 <p class="pre first"><span class="nextfor">Next for them:</span> {{ f.next_step or "(no next step is written)" }}</p>
 {% endif %}
+{% set quiet_box = t.status in ("open", "waiting-outside") and busy %}
 <article class="card" data-ticket="{{ t.id }}">
+  {% if quiet_box %}<details class="saymore"><summary>Nothing is needed from you. Say something to the agents anyway</summary>{% endif %}
   <form class="answer" method="post" action="/ticket/{{ t.id }}/answer" data-seen="{{ t.last_seq }}">
     <input type="hidden" name="seen" value="{{ t.last_seq }}">
     <input type="hidden" name="sub" value="{{ new_sub() }}">
@@ -43,6 +45,7 @@
     {% elif t.status not in ("done", "dropped") %}<p class="does">Start it now sends it to your agents, with anything you write. Closing needs no words. A note changes nothing.</p>{% endif %}
     <p class="result" role="status" hidden></p>
   </form>
+  {% if quiet_box %}</details>{% endif %}
 </article>
 {% if t.status in ("done", "dropped") %}
 {# his words on finished work open a new ticket; this one stays closed (1.0.1) #}

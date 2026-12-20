@@ -35,6 +35,8 @@ A routine may name a script. The script runs first, on the agent's machine, with
 
 ## Reminders
 
+A reminder is for something the owner himself must do at that time: it rings his phone. An agent that wants to come back to its own work uses `sut later` (`docs/THREADS.md`), which starts the agent and tells nobody. Until 1.3.3 an agent on a ticket had only the reminder, and the owner was its alarm clock.
+
     sut remind WHEN "text" [--as FACE] [--ticket T-0001]
     sut reminders            what is waiting
     sut reminders --cancel ID
