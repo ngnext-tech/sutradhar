@@ -595,3 +595,17 @@ def test_a_ticket_the_chief_has_says_so_on_its_page_and_on_work(live, page, monk
             page.screenshot(path=os.path.join(os.environ["SHOTS"], at.strip("/").replace("/", "-") + ".png"))
     page.goto("/waiting")
     assert tid not in page.inner_html("main")
+
+
+def test_a_file_named_in_what_is_asked_of_him_opens_with_one_tap(live, page):
+    """20 Dec 2026: a ticket in his hands said "Open the paste sheet: /home/.../paste-sheet.md" as plain words. He could
+    not open a path on the server from his phone or his laptop."""
+    base, console = live
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.owner, "T-8031", "ticket.created", {"fields": {
+            **FIELDS, "id": "T-8031", "lane": "ops", "status": "waiting-owner", "waiting_on": "owner", "title": "Paste three answers",
+            "next_step": "Open the paste sheet: /home/someone/work/baseline/paste-sheet.md Then do three things. 1) Ask. 2) Copy."}})
+    page.goto(base + "/ticket/T-8031")
+    link = page.locator("main a.filelink")
+    assert link.count() == 1 and link.get_attribute("href") == "/file?path=" + "%2Fhome%2Fsomeone%2Fwork%2Fbaseline%2Fpaste-sheet.md"
+    assert "Then do three things" in page.inner_text("main") and no_sideways_scroll(page)

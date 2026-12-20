@@ -10,7 +10,7 @@
 <h1 class="tt">{{ t.title }}</h1>
 <p class="meta"><span class="st st-{{ t.status }}" title="{{ t.status }}">{{ t.status | plain_status }}</span>{% if t.status == "waiting-owner" %} · asked <span title="{{ f.asked }}">{{ asked_words or f.asked }}</span>{% else %} · last moved {{ moved }}{% endif %}{% if due_said %} · <span class="{{ 'late' if due_late }}" title="{{ f.due }}">{{ due_said }}</span>{% endif %} · <span class="tid">{{ t.id }}</span></p>
 {% if t.status == "waiting-owner" %}<h2 class="first">What is asked of you</h2>
-<p class="pre first">{{ f.next_step or f.ask }}</p>
+<div class="pre first md">{{ f.next_step or f.ask }}</div>
 {% elif t.status in ("done", "dropped") %}<h2 class="first">{{ "The result" if t.status == "done" else "Why it was closed" }}</h2>
 <p class="pre first md">{{ result or ("Its files are below." if cards or pages else "Nothing was written when it was closed.") }}</p>
 {% include "_cards.html" %}

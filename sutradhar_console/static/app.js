@@ -199,10 +199,16 @@
     });
   }
   function inline(parent, text) {
-    var re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^()\s]+\)|\bT-\d{4,}\b)/g, last = 0, m, el;
+    // (a full path to a file, written bare, is one too: "Open the sheet: /home/x/work/sheet.md" gave him nothing to tap, 1.3.3)
+    var re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^()\s]+\)|\bT-\d{4,}\b|(?<![\w\/`~.])(?:~|\/home\/[a-z0-9_-]+)\/[^\s`"'<>|()]+\.[A-Za-z0-9]{1,8}(?=[\s.,;:)]|$))/g, last = 0, m, el;
     while ((m = re.exec(text))) {
       if (m.index > last) { parent.append(text.slice(last, m.index)); }
       if (m[0].charAt(0) === "T") { el = ticketLink(m[0]); }
+      else if (m[0].charAt(0) === "/" || m[0].charAt(0) === "~") {
+        el = document.createElement("code"); el.textContent = m[0];
+        if (m[0].length > 22) { el.className = "long"; }
+        el = fileLink(m[0], m[0].length > 22 ? placeNodes(m[0]) : el); el.title = m[0];
+      }
       else if (m[0].charAt(0) === "[") {
         var lk = LINK.exec(m[0]); el = linked(lk[1], lk[2]);
       } else if (m[0].charAt(0) === "`") {
