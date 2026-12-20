@@ -222,7 +222,10 @@ def test_his_words_on_a_ticket_his_agents_hold_are_sent_from_its_page(live, page
     page.locator('textarea[name="text"]').fill("yes, renew it")
     page.get_by_role("button", name="Start it now").click()
     page.wait_for_function("() => document.querySelector('main').innerText.includes('Lead has it now')")
-    assert page.get_by_role("button", name="Tell the agents").count() == 1 and no_sideways_scroll(page)
+    # work on it waits now: the box is folded behind one line, and opens when he wants to say more (1.3.3)
+    assert page.get_by_role("button", name="Tell the agents").count() == 0 and no_sideways_scroll(page)
+    page.locator("details.saymore > summary").click()
+    assert page.get_by_role("button", name="Tell the agents").count() == 1 and page.locator('textarea[name="text"]').is_visible()
     with console.S.pool.connection() as c:
         job = c.execute("select agent, payload->>'instruction' as said from jobs where ticket_id = 'T-8004' and state = 'queued'").fetchone()
         assert job["agent"] == "lead" and "yes, renew it" in job["said"] and status_of(console, "T-8004") == "open"
