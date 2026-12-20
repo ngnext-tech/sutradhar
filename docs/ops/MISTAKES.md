@@ -1629,3 +1629,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Happened:** run by an agent whose session was being continued, tests of the runner failed: that run's environment named the session to go on with, and the code under test read it. The names of the job, the run and the thread had been cleared for this very reason; the two about the session were not among them.
 - **Wrong idea:** that a list of names made from the failures seen is the list of what a job's environment holds.
 - **Rule:** what a runner gives its job's environment is kept out of the tests from the place where the runner sets it: a name added there is added to the tests' list in the same change.
+
+## 2026-12-20: a limit that was only told to the model
+
+- **Expected:** a ticket comes to the chief at most twice; the second time it goes to the owner.
+- **Happened:** found by a second model's review, before the release: the second turn was told to put the ticket to the owner, and the code looked only at a turn that had done nothing. A turn that handed the work on instead kept the ticket from him, and the next silence could be handed on again. The tests had the model do nothing, never the wrong thing.
+- **Wrong idea:** that an instruction with a fallback for silence is a guard. The likely failure of a model that is told to ask is that it helps.
+- **Rule:** a limit the owner set is checked in code by what is true afterwards (is the ticket with him or closed), and its tests have the model do each thing it was told not to.

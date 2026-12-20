@@ -236,7 +236,9 @@ devices. The chief does one of three things:
 
 **Twice at most.** When the same ticket comes back a second time and nothing in between decided where it stands, the
 chief's second turn has one task: to put it to the owner, beginning with one plain sentence that says why it did not
-settle. If that turn ends without doing it, the console puts the ticket on his list itself, with the next step "This came
+settle. This does not rest on the chief doing as it is told. If that turn ends and the chief has neither closed the ticket
+nor put it to him (it handed it on, set it to wait, or did nothing), and nobody else has moved it meanwhile, the console
+puts the ticket on his list itself, at once, also while work the chief handed on goes on (the line names it), with the next step "This came
 back to the chief twice and nothing was settled. What was done is in the note below: say what happens next." Decided means:
 anyone but the console moved the ticket's status, or the owner answered or started it. Giving the next step to an agent is
 not a decision: if that agent too ends without a word on where the ticket stands, that is the second time. A run of the
@@ -245,7 +247,7 @@ chief's own that ends so counts as one coming back, like any agent's.
 **When it goes to the owner at once**, as before, and where there is a reason to give, the line says it:
 
 - there is no chief; its machine is not answering; its tool or its account is at a limit, out of credits or broken, with
-  no other model set to carry its work on; its usage window is nearly full (`window_wait_at`). The same holds when the
+  no other model set to carry its work on (a chief whose profile names no machine is away when every machine is); its usage window is nearly full (`window_wait_at`). The same holds when the
   chief's turn was queued and one of these came in the way before it started: the turn is taken back. A machine that is
   only full of other work is waited for;
 - his Answer, or a chat reply of his bound to the ticket, failed or was not acted on: his instruction would be lost, or be
@@ -254,10 +256,12 @@ chief's own that ends so counts as one coming back, like any agent's.
 - he stopped the work himself;
 - the agents have passed the work of his thread between them as often as they may (`docs/THREADS.md`, "Not for ever").
 
-**One coming back starts one turn.** When the agent that asked for the work has been started with its result
-(`docs/THREADS.md`, "One voice"; `docs/CHIEF.md`), the ticket waits for that turn. Only if it ends with the ticket open and
-nothing said does the ticket come to the chief this way. A turn of the chief's that has not started over a ticket decided
-meanwhile is set aside.
+**One coming back starts one turn.** While the agent that asked for the work still runs, or waits for other work it asked
+for with it, or has been started with the result (`docs/THREADS.md`, "One voice"; `docs/CHIEF.md`), the ticket waits for
+that, however long the queue is. Only if it ends with the ticket open and nothing said does the ticket come to the chief
+this way. When it is the chief's own turn with the result that cannot start, the ticket goes to the owner with the reason,
+and no second turn is made beside it. A turn of the chief's that has not started over a ticket decided meanwhile is set
+aside, also in the moment it is handed out; a ticket closed and opened again before that keeps its turn.
 
 **Work that has not started is waited for.** When a step he approved, or other work on the ticket, waits for a free place on
 its machine or for a limit that resets at a known time, it runs by itself and there is nothing to decide: the ticket
@@ -268,13 +272,16 @@ chief, who is told which work that is and not to give it out a second time.
 While the chief has it, the ticket's page, the Work page, `sut ticket` and `sut now` say so. The caller's time
 (`called_work_waits_minutes`), a card at the check and work still going hold the ticket first, as described above. A draft
 in a run's answer is read by the fresh reader when the ticket is put in the owner's hands, by the chief or by the console,
-and not before (`docs/PROOF.md`). The setting `ended_work_to_chief` (`yes`) turns all of this off: then such a ticket goes
-to the owner's list, as it did until 1.3.2.
+and not before (`docs/PROOF.md`); an answer no note on the ticket holds is put there whole first. The setting
+`ended_work_to_chief` is `yes`; `no` turns all of this off: such a ticket goes to the owner's list, as it did until 1.3.2,
+and a turn of the chief's that had not started is set aside (one that runs already ends as any job does).
 
 Known limits, to be lifted in a later release:
 
 - Nothing starts by itself on the date a ticket carries. A wait the chief sets is on the ticket and on the Work page, and
   is called stuck after `stuck_after_days`; somebody has to take it up.
+- A ticket closed, its turn set aside, and opened again later is an open ticket like any other: it starts nobody. So is one
+  a fresh reader opens again because its closing does not hold.
 - The chief is asked by its brief to be short (look, decide, hand on). It is a rule for a model, not a limit in code.
 
 ## 6. His answer is never dropped or asked again (0.9.88)
