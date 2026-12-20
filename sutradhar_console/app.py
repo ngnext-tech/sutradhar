@@ -5675,10 +5675,14 @@ def ask_him_of_review(c: psycopg.Connection, tid: str, r: dict, why: str) -> Non
         # question and never saw that the review said fix first (1.3.3). The card takes its place and carries it.
         if review_card_stands(c, tid, t["fields"] or {}):
             return                          # (the card of a review is there already)
-        asked = " ".join(str(t["step"] or "").split())[:600]
+        by = c.execute("select writer from events where ticket_id = %s and payload->'set'->>'status' = 'waiting-owner' order by seq desc limit 1", (tid,)).fetchone()
+        own = bool(by) and by["writer"] != S.console.name     # (the console's own sentence, "the work ended without saying", is no question of an agent)
+        asked = " ".join(str(t["step"] or "").split())[:600] if own else ""
     # a card shown again after he chose to go back: the step now is the sentence his answer left, not the ticket's own,
     # and the one kept with the card before it stands (1.1.0)
     step = t["kept"] if t["kept"] and str(t["step"] or "").startswith(decisions.ANSWER_STEP) else t["step"]
+    if t["status"] == "waiting-owner":      # the step kept before stands; else the agent's question, never the console's sentence
+        step = t["kept"] or (t["step"] if asked else "")
     must = review.judge(r["findings"] or "")["must"]
     turned = console_reason(r.get("why"))
     listed = "\n".join(f"{i}. {review.first_sentence(f['text'])}" for i, f in enumerate(must[:6], 1)) or (
@@ -5715,11 +5719,22 @@ def go_on_from_review(c: psycopg.Connection, tid: str, words: str = "", pick: di
     lock_ticket(c, tid)
     t = c.execute("select title, status, fields from tickets where id = %s", (tid,)).fetchone()
     r = last_review(c, tid)
-    if not t or t["status"] != "open" or not r:
+    if not t or t["status"] not in ("open", "waiting-owner") or not r:
         return ""
     asked = str((r["ask"] or {}).get("asked_in") or "")
     if not asked and not his:
         return ""
+    if t["status"] == "waiting-owner":
+        # In his hands already, with a question that is not this review's card: no agent goes on with a fix while he
+        # holds the ticket, so what the review said is put before him at once, with the question (1.3.3). Until then
+        # he answered the question and never saw the verdict.
+        # (not what he has settled himself: a commit he accepted, or one he chose to go back from)
+        if r["verdict"] != "fix first" or review_card_stands(c, tid, t["fields"] or {}) or accepted_by_him(c, tid, r["head"]) or \
+                (not his and left_by_him(c, tid, r["head"])) or \
+                c.execute("select 1 from code_reviews where ticket_id = %s and state in ('waiting', 'running')", (tid,)).fetchone():
+            return ""
+        ask_him_of_review(c, tid, r, "the ticket was in your hands with another question when the review came")
+        return "asked"
     if c.execute("select 1 from code_reviews where ticket_id = %s and state in ('waiting', 'running')", (tid,)).fetchone() or \
             work_waiting(c, tid, running=True) or card_waiting(c, tid, pending=True):
         return ""
@@ -7547,7 +7562,7 @@ def look_again_on_ticket(c: psycopg.Connection, who: str, tid: str, when: dt.dat
     One look is set for a ticket by one agent at a time, and so many after his last word on it; then it must say
     where the work stands instead."""
     c.execute("select pg_advisory_xact_lock(hashtext(%s))", (f"later:{who}:{tid}",))     # two asks at once are taken one after the other
-    his = c.execute("select coalesce(max(at), 'epoch') as at from events where ticket_id = %s and writer = %s", (tid, S.owner.name)).fetchone()["at"]
+    his = c.execute("select coalesce(max(recorded_at), 'epoch') as at from events where ticket_id = %s and writer = %s", (tid, S.owner.name)).fetchone()["at"]
     n = c.execute("select count(*) as n from jobs where agent = %s and ticket_id = %s and payload ? 'later' and state <> 'cancelled' and created_at > %s",
                   (who, tid, his)).fetchone()["n"]
     if n >= LOOKS_ON_A_TICKET:

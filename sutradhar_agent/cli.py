@@ -577,7 +577,7 @@ def main() -> int:
         elif a.cmd == "later":
             j = api.call("POST", "/api/later", {"when": a.when, "what": a.what, "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")})
             print(f"you are started again here at {j['due']} (a look set before for the same thread or ticket is taken back). "
-                  "End your run now, and tell the owner when you look again.")
+                  "End your run now. Nobody is told: when you look again, write what you found on the ticket, or say it in the thread.")
         elif a.cmd == "reminders":
             if a.cancel:
                 full = [r["id"] for r in api.call("GET", "/api/reminders")["reminders"] if r["id"].startswith(a.cancel)]

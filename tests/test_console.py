@@ -4230,22 +4230,38 @@ def test_the_agents_deal_with_a_fix_first_and_only_a_stuck_one_reaches_him(site,
                   (rid, tid, head, base, "a submodule moved to a commit no review accepted (abc); review it where it lives first"))
         assert console.go_on_from_review(c, tid) == "fix"
     assert "because a submodule moved to a commit no review accepted" in queued(tid)[0]["payload"]["instruction"]
-    # an agent's own question stood on his list before the verdict came: the review's card still reaches him, and carries
-    # the question, so that he does not answer the one and never see the other (1.3.3)
+    # an agent's own question stood on his list before the verdict came: the review's card still reaches him, by the way
+    # a verdict really comes (the run that asked ends), and carries the question; his choice puts back the step that
+    # was kept before, not the question (1.3.3)
     tid, asked = ticket("Asked before the review said no")
-    verdict(tid, say.format("fix first"), asked)
     with console.S.pool.connection() as c:
-        c.execute("update jobs set state = 'cancelled' where ticket_id = %s and state in ('queued', 'claimed')", (tid,))
+        store.append(c, console.S.console, tid, "ticket.changed", {"set": {"step_before": "Send the invoice on Friday"}, "note": "kept"})
         store.append(c, remote["helper"], tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
                                                                           "next_step": "Which of the two dates do you want"}, "note": "asked"})
-        console.ask_him_of_review(c, tid, console.last_review(c, tid), "the agents tried twice")
+    verdict(tid, say.format("fix first"), asked)
+    assert now(tid)["fields"]["next_step"] == "Which of the two dates do you want"      # the run that asked still goes
+    api.call("POST", f"/api/jobs/{asked}/finish", {"state": "done", "result": {"chars": 1}})
     t = now(tid)
     assert t["status"] == "waiting-owner" and console.FIX in t["fields"]["choices"] and t["fields"]["fix_card"]
-    assert "A review found what must be fixed" in t["fields"]["next_step"] and "Which of the two dates do you want" in t["fields"]["next_step"]
+    assert "A review found what must be fixed" in t["fields"]["next_step"] and "an agent had asked you this" in t["fields"]["next_step"] \
+        and "Which of the two dates do you want" in t["fields"]["next_step"]
     with console.S.pool.connection() as c:              # (the card is put there once)
         before = c.execute("select last_seq from tickets where id = %s", (tid,)).fetchone()["last_seq"]
-        console.ask_him_of_review(c, tid, console.last_review(c, tid), "the agents tried twice")
+        assert console.go_on_from_review(c, tid) == ""
+        console.ask_him_of_review(c, tid, console.last_review(c, tid), "again")
         assert c.execute("select last_seq from tickets where id = %s", (tid,)).fetchone()["last_seq"] == before
+    seen = re.search(r'name="seen" value="(\d+)"', client.get(f"/ticket/{tid}").text).group(1)
+    assert tap(tid, console.FIX, seen).status_code == 200 and now(tid)["fields"]["next_step"] == "Send the invoice on Friday"
+    # the console's own sentence for work that ended without a word is no question of an agent, and is not put back
+    tid, asked = ticket("Ended without a word, then the review said no")
+    with console.S.pool.connection() as c:
+        store.append(c, console.S.console, tid, "ticket.changed", {"set": {"status": "waiting-owner", "waiting_on": "owner",
+                                                                           "next_step": console.OUTCOME_WORDS.format(more="")}, "note": "ended"})
+    verdict(tid, say.format("fix first"), asked)
+    api.call("POST", f"/api/jobs/{asked}/finish", {"state": "done", "result": {"chars": 1}})
+    t = now(tid)
+    assert t["fields"]["fix_card"] and "an agent had asked you" not in t["fields"]["next_step"] and not t["fields"].get("step_before")
+
 
 
 def test_a_pass_after_fix_first_reads_only_what_changed_since_and_the_full_review_at_the_end_closes(site, monkeypatch, tmp_path):

@@ -413,8 +413,9 @@
     var c = document.getElementById("say") || null;
     if (c && givingForm(c.querySelector(".give"))) { return c; }
     // a row narrowed out of sight, or one already answered, takes nothing: only what he can see open
-    var open = Array.prototype.filter.call(document.querySelectorAll("details.card[open] form.answer, article.card > form.answer"), function (f) {
-      var c = f.closest(".card"); return !c.hidden && !c.classList.contains("gone") && c.offsetParent !== null;
+    var open = Array.prototype.filter.call(document.querySelectorAll("details.card[open] form.answer, article.card form.answer"), function (f) {
+      // (a box folded away while work runs takes nothing either, 1.3.3)
+      var c = f.closest(".card"); return !c.hidden && !c.classList.contains("gone") && c.offsetParent !== null && f.offsetParent !== null;
     });
     return open.length === 1 && givingForm(open[0].querySelector(".give")) ? open[0] : null;
   }
