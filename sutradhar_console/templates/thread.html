@@ -9,7 +9,7 @@
 {% endblock %}
 {% block main %}
 <div id="waitcard" class="waitwrap">{% include "_waitcard.html" %}</div>
-<ol id="thread" class="thread" data-agent="{{ agent.name }}" data-t="{{ t }}" data-cursor="{{ msgs[-1].recorded_at.isoformat() if msgs else '' }}">
+<ol id="thread" class="thread" data-agent="{{ agent.name }}" data-t="{{ t }}" data-cursor="{{ cursor }}">
 {% for kind, m in items %}{% if kind == "asks" %}{% set a = m %}
   <li class="them ask">{% include "_approval.html" %}</li>
 {% elif m.aside %}

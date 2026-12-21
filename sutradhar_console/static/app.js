@@ -399,7 +399,21 @@
         return items.filter(function (it) { return it.path; })
           .map(function (it) { return "Attached: `" + it.path + "` (" + it.size + ")"; }).join("\n");
       },
-      clear: function () { items.forEach(drop); items.length = 0; list.textContent = ""; list.hidden = true; }
+      clear: function () { items.forEach(drop); items.length = 0; list.textContent = ""; list.hidden = true; },
+      // For a form that sends while its box stays open: what stands in the list is taken out of it when the send
+      // starts (a file given after that is not part of the send), given up when the send is answered, and put back
+      // in front when it failed.
+      take: function () {
+        var out = items.splice(0, items.length);
+        out.forEach(function (it) { if (it.li) { it.li.remove(); } });
+        list.hidden = !items.length;
+        return out;
+      },
+      put: function (back) {
+        back.slice().reverse().forEach(function (it) { items.unshift(it); if (it.li) { list.insertBefore(it.li, list.firstChild); } });
+        list.hidden = !items.length;
+      },
+      gone: function (sent) { sent.forEach(drop); }
     };
   }
   // One per form, made when the form is first met: a card drawn later (an approval in a thread) gets its own too.
@@ -884,18 +898,59 @@
       thread.insertBefore(li, open ? open.closest("li") : null); localTimes(li); nameCommits(li);
       li.scrollIntoView({ block: "end" });
     }
+    // One question at a time. The timer, a tab coming back and a send can all ask in the same moment: two answers
+    // on their way could arrive in the wrong order, and the older one set the place back. A question asked while one
+    // is out waits for it, and only one waits. The page asks from the place it has read to and is given what comes
+    // after it, the oldest first; while the answer says more waits there, it asks again at once.
+    var asking = false, askAgain = false;
     function poll() {
-      fetch("/talk/" + agent + "/messages?after=" + encodeURIComponent(thread.dataset.cursor)
+      if (asking) { askAgain = true; return; }
+      asking = true;
+      var from = thread.dataset.cursor || "";
+      fetch("/talk/" + agent + "/messages?cursor=" + encodeURIComponent(from)
             + (thread.dataset.t ? "&t=" + encodeURIComponent(thread.dataset.t) : ""), { credentials: "same-origin" })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (j) {
+        .then(function (r) {
+          // a place the console does not take (its key changed): the page is drawn again, as after a reset
+          if (r.status === 400 && from) { drawAgain(); return null; }
+          return r.ok ? r.json() : null;
+        })
+        .then(function (j) { polled(from, j); })
+        .catch(function () {})
+        .then(function () { asking = false; if (askAgain) { askAgain = false; poll(); } });
+    }
+    // The thread was put back to an earlier state on the console (a restore), or the place this page holds is not
+    // taken any more: what the page shows may be of a history that is gone, and appending to it would leave a gap.
+    // The page is loaded again from the thread's record, with what stands in the box kept and a line that says so.
+    var AGAIN = "drawnAgain:" + location.pathname + location.search;
+    function drawAgain() {
+      var was = null;
+      try { was = JSON.parse(sessionStorage.getItem(AGAIN) || "null"); } catch (e) { was = null; }
+      if (was && Date.now() - was.at < 30000) { return; }            // just done: no loop if the console keeps saying so
+      try { sessionStorage.setItem(AGAIN, JSON.stringify({ at: Date.now(), text: say.elements.text.value, fresh: true })); } catch (e) { /* private mode */ }
+      location.reload();
+    }
+    (function () {
+      var was = null;
+      try { was = JSON.parse(sessionStorage.getItem(AGAIN) || "null"); } catch (e) { was = null; }
+      if (!was || !was.fresh) { return; }
+      try { sessionStorage.setItem(AGAIN, JSON.stringify({ at: was.at })); } catch (e) { /* private mode */ }
+      if (was.text) { say.elements.text.value = was.text; }
+      var note = document.createElement("p"); note.className = "pending"; note.id = "drawnagain";
+      note.textContent = "This thread was put back to an earlier state on the console. It is shown again from its record.";
+      pending.parentNode.insertBefore(note, pending);
+    })();
+    function polled(from, j) {
           if (!j) { return; }
+          if (j.reset) { drawAgain(); return; }
+          if ((thread.dataset.cursor || "") !== from) { return; }      // the place moved since this was asked: an old answer
           if (j.version && loadedAs && j.version !== loadedAs && sessionStorage.getItem("reloadedFor") !== j.version
               && !say.elements.text.value.trim() && !given.busy()) {
             sessionStorage.setItem("reloadedFor", j.version);      // once per version: no loop if the page cannot change
             location.reload(); return;
           }
-          j.messages.forEach(function (m) { add(m); thread.dataset.cursor = m.cursor; });
+          j.messages.forEach(add);                          // what is shown already is left out by its id
+          if (j.next_cursor) { thread.dataset.cursor = j.next_cursor; }
+          if (j.has_more) { askAgain = true; }                // it slept through more than one answer holds
           // The panel's thread list and this thread's title change once something is said in it.
           var list = document.getElementById("threadlist"), title = document.getElementById("ttitle");
           if (list && j.threads_html && list.dataset.was !== j.threads_html) {
@@ -948,19 +1003,33 @@
             }
             if (!have) { thread.append(li); li.scrollIntoView({ block: "end" }); }
           });
-        }).catch(function () {});
     }
+    // One send at a time. The button is shut while a send is on its way, but the keyboard sends too (Enter, and
+    // Ctrl+Enter everywhere), and that does not ask the button: the form itself refuses a second send until the first
+    // is answered. What he types meanwhile waits in the box.
+    var sending = false;
     say.addEventListener("submit", function (ev) {
       ev.preventDefault();
+      if (sending) { return; }
       var text = say.elements.text, whole = withFiles(text.value, given);
       if (given.busy()) { pending.hidden = false; pending.textContent = "A file is still being sent. Wait for it, then send."; return; }
       if (given.failed()) { pending.hidden = false; pending.textContent = "A file was not sent. Take it off (the cross on it), then send; give it again if you want it sent."; return; }
       if (!whole) { return; }
+      // What is sent leaves the box and the list at this moment, so what he types and gives while the send is on its
+      // way is new, whatever it is: nothing has to be guessed from the words when the answer comes (words he wrote
+      // over the sent ones lost their beginning when it was). A send that fails puts its words and files back, above
+      // what he has typed since.
+      sending = true;
+      var sent = text.value, files = given.take ? given.take() : [];
+      text.value = ""; grow();
       var b = say.querySelector("button[type=submit]"); b.disabled = true;
       post(say.getAttribute("action"), { text: whole, tool: say.elements.tool ? say.elements.tool.value : "" })
-        .then(function () { text.value = ""; given.clear(); grow(); poll(); })
-        .catch(function (e) { pending.hidden = false; pending.textContent = e.message; })
-        .finally(function () { b.disabled = false; });
+        .then(function () { if (given.gone) { given.gone(files); } poll(); })
+        .catch(function (e) {
+          text.value = sent + (text.value ? "\n" + text.value : ""); if (given.put) { given.put(files); } grow();
+          pending.hidden = false; pending.textContent = e.message;
+        })
+        .finally(function () { sending = false; b.disabled = false; });
     });
     // Enter sends where there is a keyboard (Shift+Enter is a new line); on a touch screen Enter is a new line
     // and the send button sends. Ctrl+Enter sends everywhere.
