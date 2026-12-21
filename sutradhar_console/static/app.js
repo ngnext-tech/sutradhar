@@ -1023,7 +1023,8 @@
       var sent = text.value, files = given.take ? given.take() : [];
       text.value = ""; grow();
       var b = say.querySelector("button[type=submit]"); b.disabled = true;
-      post(say.getAttribute("action"), { text: whole, tool: say.elements.tool ? say.elements.tool.value : "" })
+      // `seen`: the place this page has read to, so that a short reply is matched against what he was shown
+      post(say.getAttribute("action"), { text: whole, tool: say.elements.tool ? say.elements.tool.value : "", seen: thread.dataset.cursor || "" })
         .then(function () { if (given.gone) { given.gone(files); } poll(); })
         .catch(function (e) {
           text.value = sent + (text.value ? "\n" + text.value : ""); if (given.put) { given.put(files); } grow();

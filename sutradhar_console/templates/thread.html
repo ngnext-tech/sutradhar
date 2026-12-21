@@ -24,6 +24,7 @@
 </ol>
 <p id="pending" class="pending" role="status" {{ 'hidden' if not pending }}>{{ pending|safe }}</p>
 <form id="say" class="say" method="post" action="/talk/{{ agent.name }}{{ '?t=' ~ t if t }}">
+  <input type="hidden" name="seen" value="{{ cursor }}">
   <ul class="given" hidden></ul>
   <div class="box">
     {% include "_give.html" %}

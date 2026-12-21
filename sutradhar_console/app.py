@@ -3627,6 +3627,15 @@ def old_page_read(c: psycopg.Connection, thread: str, after: str, cards: list[di
     return msgs, more
 
 
+def seen_place(thread: str, seen: str) -> int | None:
+    """The place a page says it had read to when it sent something (the page's own place, handed back), or None when
+    it says nothing or nothing this console gave."""
+    try:
+        return place_of(thread, seen)[0] if seen else None
+    except ValueError:
+        return None
+
+
 def thread_read(c: psycopg.Connection, thread: str, cursor: str = "", limit: int = 60) -> tuple[list[dict], str, bool]:
     """A thread's messages for whoever reads it over time: (the rows, the oldest first; the place to ask from next;
     whether more wait there now). Without a place: the newest `limit`, and the place after them (the first view; an
@@ -3681,18 +3690,27 @@ def dressed(c: psycopg.Connection, thread: str, rows: list[dict]) -> list[dict]:
     return rows
 
 
-def agent_asked_other(c: psycopg.Connection, agent: str, thread: str, mid: uuid.UUID, text: str, pending: list[dict]) -> bool:
+def agent_asked_other(c: psycopg.Connection, agent: str, thread: str, mid: uuid.UUID, text: str, pending: list[dict],
+                      upto: int | None = None) -> bool:
     """Whether his short reply answers the question the agent asked last in this thread rather than a ticket waiting on
     him (0.9.88): the agent's last message asks something and names none of the pending tickets, and his reply names
     no ticket, no number from the list and not "all". On 13 Dec 2026 a "Yes" to "shall I log in to the router?" was
     recorded as his answer on the one ticket pending there, whose question it did not answer."""
     if intake.TICKET.search(text) or intake.ALL.search(text) or re.search(r"(?<![\w-])\d{1,2}(?![\w-])", text):
         return False
-    # The last one that has a place: what a reader has been given. A message that ended late and that nobody has
-    # read yet has none; taken for the last thing said, it stood in front of the question he is answering.
-    last = c.execute("select m.sender, m.body from message_index i join messages m on m.recorded_at = i.recorded_at and m.id = i.id "
-                     "where i.thread = %s and i.id <> %s and i.pos is not null and m.sender <> 'console' order by i.pos desc limit 1",
-                     (thread, mid)).fetchone()
+    # `upto`: the place his page had read to when he sent the reply. The last thing said is then the last one up to
+    # that place: what he was shown. A message that ended after it (late, or simply since) is not what he answers;
+    # taken for the last thing said, a late statement stood in front of the question in sight and his "yes" went to
+    # a ticket. A sender that does not say what it was shown (a program, a page from before places) is answered as
+    # before: by the last message there is, one that has no place yet being later than all that have.
+    if upto is None:
+        last = c.execute("select m.sender, m.body from message_index i join messages m on m.recorded_at = i.recorded_at and m.id = i.id "
+                         "where i.thread = %s and i.id <> %s and m.sender <> 'console' order by i.pos desc nulls first, i.seq desc limit 1",
+                         (thread, mid)).fetchone()
+    else:
+        last = c.execute("select m.sender, m.body from message_index i join messages m on m.recorded_at = i.recorded_at and m.id = i.id "
+                         "where i.thread = %s and i.id <> %s and i.pos <= %s and m.sender <> 'console' order by i.pos desc limit 1",
+                         (thread, mid, upto)).fetchone()
     if not last or last["sender"] != agent:
         return False
     try:
@@ -3880,7 +3898,7 @@ def tool_for(pr, asked: str) -> dict:
 
 @app.post("/talk/{agent}")
 def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = Form(""), t: str = "",
-              _: str = Depends(owner)):
+              _: str = Depends(owner), seen: str = Form("")):
     pr = profiles.all_profiles().get(agent)
     if not pr:
         raise HTTPException(404, "no such agent")
@@ -3912,7 +3930,7 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
         pending = (pending_for(c, agent) if not t and intake.is_short_reply(text) and not intake.named_folders(text)
                    and not payload.get("answer_only")      # a question is answered, never taken as his decision
                    else [])
-        if pending and agent_asked_other(c, agent, thread, mid, text, pending):
+        if pending and agent_asked_other(c, agent, thread, mid, text, pending, seen_place(thread, seen)):
             pending = []
         how, ids = intake.resolve(text, pending)
         if how == "which":

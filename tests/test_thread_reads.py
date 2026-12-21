@@ -730,9 +730,10 @@ def test_a_message_he_has_not_been_given_does_not_decide_what_his_short_reply_an
         "id": tid, "title": "Pay the printer", "status": "waiting-owner", "lane": "general", "asked": "2026-12-04", "source": "test",
         "ask": "Pay the printer", "done_means": "It is paid", "next_step": "Yes or no: pay the printer", "waiting_on": "owner", "due": "", "evidence": []}})
     helper.message("owner", "agent/helper", "Shall I also look at the router while I am there" + chr(63))
-    Page(client, "")                                # his page reads the thread: the question has its place and is in sight
-    helper.message("owner", "agent/helper", "The backup of last night is complete.")       # ended late: no reader has been given it
-    r = client.post("/talk/helper", data={"text": "Yes"}, headers={"x-requested-with": "fetch"})
+    seen = Page(client, "").place                   # his page reads the thread: the question is in sight
+    helper.message("owner", "agent/helper", "The backup of last night is complete.")       # ended late: his page has not been given it
+    Page(client, "")                                # (another reader has, meanwhile: it has a place, and still he has not seen it)
+    r = client.post("/talk/helper", data={"text": "Yes", "seen": seen}, headers={"x-requested-with": "fetch"})
     assert r.status_code == 200 and "asked" not in r.json()
     with console.S.pool.connection() as c:
         assert c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"] == "waiting-owner"
