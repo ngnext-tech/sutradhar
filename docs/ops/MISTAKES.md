@@ -1657,3 +1657,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Happened:** an agent on a ticket that wanted to look at its own work later could only set a reminder, and a reminder is said to the owner. The agents' brief told them to do exactly that ("if you promise a follow-up, set it with this"). In one day four such reminders rang his phone, one of them for a release that had gone out two hours before; he typed "proceed" on a card that needed nothing.
 - **Wrong idea:** that a follow-up is a kind of reminder. A reminder has a person at its end; a follow-up has the agent that promised it.
 - **Rule:** every way an agent can ask for something later says who is woken. What wakes the owner is only what he must do himself; a page that needs nothing from him holds out no box to type in.
+
+## 2026-12-21: a tool renewing its sign-in was told to the owner as signed out
+
+- **Expected:** the line "Grok is signed out" at the top of every page, and the message on the owner's phone, mean that Grok needs him to sign in.
+- **Happened:** the line stood for both machines while Grok worked on both. Grok's sign-in is a ticket of six hours that it renews by itself in the first command after the ticket ran out, and that command answers "not logged in" from the ticket it started with. When the Tools page's question was that first command, the page believed it; the owner signed in again, and six hours later the line was back. Grok's own log showed the ticket run out ten seconds before the question and renewed within the same second.
+- **Wrong idea:** that one answer of a tool about its own sign-in is a fact. It was the state of one moment, and the question itself changed the state. The first search for the cause also looked only for a sign-out in the tool's log, found none, and stopped at "nothing happened", before asking the owner which screen had said so.
+- **Rule:** a "no" that calls the owner to act is asked for a second time when asking is cheap and can itself change the answer. When the owner reports something a log does not show, first find the screen he saw and the code that draws it.

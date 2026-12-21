@@ -95,7 +95,11 @@ for line in sys.stdin:
 GROK = '''import json, os, sys, time
 home = os.environ["FAKE"]; a = sys.argv[1:]
 if a == ["--version"]: print("grok 1.0.112 (87734434fd21)")
-elif a == ["models"]: print("You are logged in with grok.com." if os.path.exists(home + "/gk") else "You are not authenticated.")
+elif a == ["models"]:
+    open(home + "/asked", "a").write("m")
+    if os.path.exists(home + "/renewing"):      # its ticket ran out: it renews it during this command, which still answers from the old one
+        os.remove(home + "/renewing"); print("You are not logged in.")
+    else: print("You are logged in with grok.com." if os.path.exists(home + "/gk") else "You are not authenticated.")
 elif a == ["update", "--check", "--json"]: print(json.dumps({"currentVersion": "1.0.112", "latestVersion": "1.0.113"}))
 elif a == ["usage"]:
     if not os.path.exists(home + "/gu"): sys.exit("Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.")
@@ -816,6 +820,19 @@ def test_groks_figure_is_read_off_its_window_and_nothing_is_left(fakes, monkeypa
     (fakes / "ask").unlink()
     (fakes / "gu").write_text("Weekly limit (SuperGrok): 71%\nResets: December 20, 20:07")     # a version that answers by itself
     assert tools.look("grok")["windows"][0]["pct"] == 71.0 and (fakes / "typed").read_text() == "/usage\n"
+
+
+@posix
+def test_grok_renewing_its_sign_in_is_not_read_as_signed_out(fakes, monkeypatch):
+    monkeypatch.setattr(tools.shutil, "which", lambda x, **k: None if x == "tmux" else f"{fakes}/bin/{x}")
+    asked = lambda: len((fakes / "asked").read_text())
+    (fakes / "gk").touch()
+    assert tools.look("grok")["signed_in"] is True and asked() == 1          # signed in: asked once
+    (fakes / "renewing").touch()
+    r = tools.look("grok")
+    assert r["signed_in"] is True and "problem" not in r and asked() == 3    # "not logged in" while it renews: asked once more
+    (fakes / "gk").unlink()
+    assert tools.look("grok")["signed_in"] is False and asked() == 5         # really signed out: no, both times
 
 
 @posix

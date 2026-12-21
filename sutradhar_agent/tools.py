@@ -339,11 +339,19 @@ def grok_screen(exe: str, wait: float = 15) -> str:
         room.cleanup()
 
 
-def look_grok(exe: str) -> dict:
+def grok_says(exe: str) -> bool | None:
+    """Whether `grok models` says it is signed in; None when it does not say."""
     code, out, err = ask([exe, "models"])
     said = clean(out + "\n" + err)
-    row = {"signed_in": False if re.search(r"not (?:authenticated|logged in|signed in)", said, re.I)
-           else True if re.search(r"logged in|signed in", said, re.I) else None}
+    return (False if re.search(r"not (?:authenticated|logged in|signed in)", said, re.I)
+            else True if re.search(r"logged in|signed in", said, re.I) else None)
+
+
+def look_grok(exe: str) -> dict:
+    # Grok's sign-in is a ticket of a few hours that it renews by itself, in the first command after the ticket ran
+    # out; that command still answers from the ticket it started with: "not logged in", while it is (1.3.4). So an
+    # answer other than yes is asked for once more. A sign-in that has really ended says no both times.
+    row = {"signed_in": grok_says(exe) or grok_says(exe)}
     if row["signed_in"]:
         # `grok usage` is its own command for this. Version 1.0.116 refuses it without its background service, so its
         # window is read then; a version that answers is read without one.
