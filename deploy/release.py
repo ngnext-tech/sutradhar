@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
 import subprocess
 import sys
@@ -111,20 +112,48 @@ def _shape(kind: str, rec) -> None:
 
 
 def write_record(kind: str, where: Path, rec: dict) -> dict:
-    """Sign a record and put it in place whole. Only the three scripts call this, each for what it has just seen."""
+    """Sign a record and put it in place whole. Only the scripts call this, each for what it has just seen.
+
+    The folder of records is looked at before anything is written: it is made if it is not there, and it must be a
+    folder and no link, since a link could lead the write, and the change of the folder's mode, somewhere else. The
+    record is first written to a file of a name nobody can know beforehand, made so that nothing already there is
+    opened, inside that very folder, and then given its name."""
     rec = {k: v for k, v in rec.items() if k not in ("signed_by", "signature")}
     _shape(kind, rec)
     if where.name != rec["commit"] + ".json" or where.parent.name != kind:
         raise Refused(f"a {kind} record of {rec['commit']} belongs in {kind}/{rec['commit']}.json")
     key_id, sig = _sign(kind + "\n" + canonical(rec))
     out = {**rec, "signed_by": key_id, "signature": sig}
-    where.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(where.parent, 0o700)
-    tmp = where.with_name("." + where.name + f".{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(json.dumps(out, indent=1) + "\n")
-    os.replace(tmp, where)
+    folder = where.parent
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.mkdir(folder, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(folder)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise Refused(f"{folder} is a link or no folder: a record is not written through one")
+    text = json.dumps(out, indent=1) + "\n"
+    tmp = f".{where.name}.{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    if os.open in os.supports_dir_fd and hasattr(os, "O_DIRECTORY"):
+        # held by the folder itself, opened as a folder and never through a link: nothing can be put in its place meanwhile
+        try:
+            at = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError as e:
+            raise Refused(f"{folder} is a link or no folder: a record is not written through one ({e})") from None
+        try:
+            os.fchmod(at, 0o700)
+            with os.fdopen(os.open(tmp, flags, 0o600, dir_fd=at), "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, where.name, src_dir_fd=at, dst_dir_fd=at)
+        finally:
+            os.close(at)
+    else:
+        os.chmod(folder, 0o700)
+        with os.fdopen(os.open(folder / tmp, flags, 0o600), "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(folder / tmp, where)
     return out
 
 
@@ -192,6 +221,9 @@ def migrations(store: str, commit: str) -> list[str]:
 def proof(state: Path, store: str, commit: str, had: list[str] | None) -> str:
     """How this commit is proved, in one sentence. Raises Refused with what its record does not say of it."""
     rec = read_record("proved", state, commit)
+    if subprocess.run(["git", "--git-dir", store, "cat-file", "-e", commit + "^{commit}"], capture_output=True).returncode != 0:
+        raise Refused(f"the checkout asked ({store}) does not hold the commit {commit}: fetch it there first, so that its "
+                      "lock files and its test files can be compared with the record")
     if rec["result"] != "passed" or rec["failed"] or rec["errors"] or rec["tests"] <= 0 \
             or rec["tests"] != rec["collected"] or rec["passed"] + rec["skipped"] != rec["tests"] or rec["by"] != "deploy/prove.sh":
         raise Refused("its record does not say that every test that was collected ran and passed")
@@ -205,8 +237,8 @@ def proof(state: Path, store: str, commit: str, had: list[str] | None) -> str:
     if rec["inventory_sha256"] != inventory_hash(files) or sorted(rec["inventory"]) != files \
             or sum(rec["inventory"].values()) != rec["tests"]:
         raise Refused("its record is of another set of test files than the commit holds")
-    if had is None:
-        raise Refused("the migrations the database holds cannot be read, so what the commit brings is not known")
+    if not had:                     # (not read, or read as nothing: an installation's database always holds some)
+        raise Refused("the migrations the database holds were not read (the list given is empty), so what the commit brings is not known")
     rehearsed = rec["migrations_rehearsed"].split()
     for m in migrations(store, commit):
         if m not in had and m not in rehearsed:

@@ -122,9 +122,107 @@ def test_what_the_staging_script_may_never_contain():
     # run from the staging checkout, a copy of it runs: the checkout moves under it
     assert code.index('exec /bin/sh "$H/state/stage-run.sh"') < code.index("git checkout -q --detach")
     # the record is written only after every page answered, and never half
-    assert code.index("these pages did not answer 200") < code.index("os.replace(tmp, record)")
+    assert code.index("these pages did not answer 200") < code.index("json.dump(out, f, indent=1)")
     # the owner's password is made and kept in a file of this user's only, and never shown
     assert 'chmod 600 "$H/owner-password"' in code and "umask 077" in code
     assert "cat \"$H/owner-password\"" not in code and "echo \"$(cat" not in code
     # its database is dropped by nothing, and the made-up content is written only into an empty one
     assert "drop database" not in code.lower() and "select count(*) from sutradhar.tickets" in code
+
+
+@posix
+def test_a_staging_folder_that_leads_into_the_installation_is_refused(tmp_path):
+    """1.3.5, from its reading: the folders were compared as they are written. A staging folder that is a link to the
+    installation's own passed, and the commit would have been checked out into the live one. They are compared as
+    what they resolve to, and nothing staging keeps may be a link that leads out of its folder."""
+    go = (COMMIT, "--source", "x")
+    (tmp_path / "sutradhar" / "app").mkdir(parents=True)
+    (tmp_path / "sutradhar-data").mkdir()
+    for target in (tmp_path / "sutradhar", tmp_path / "sutradhar" / "app", tmp_path / "sutradhar-data"):
+        os.symlink(target, tmp_path / "staging")
+        r = run(tmp_path, *go)
+        assert r.returncode == 2 and "lie in one another" in r.stderr, (target, r.stdout, r.stderr)
+        assert sorted(p.name for p in target.iterdir()) in (["app"], []), "something was put into the installation's folder"
+        os.unlink(tmp_path / "staging")
+    # a staging folder of its own, with one of its subfolders a link that leads out of it
+    (tmp_path / "staging").mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    for sub in ("app", "state", "venv", "data"):
+        os.symlink(tmp_path / "elsewhere", tmp_path / "staging" / sub)
+        r = run(tmp_path, *go)
+        assert r.returncode == 2 and f"the staging folder's {sub}" in r.stderr and "leads out of the staging folder" in r.stderr, (sub, r.stderr)
+        os.unlink(tmp_path / "staging" / sub)
+    assert not list((tmp_path / "elsewhere").iterdir())
+    # (a link that stays inside is a link all the same: staging's folders are its own, as they are named)
+    (tmp_path / "staging" / "real").mkdir()
+    os.symlink(tmp_path / "staging" / "real", tmp_path / "staging" / "app")
+    assert "leads out of the staging folder" in run(tmp_path, *go).stderr
+
+
+def _the_check():
+    """The check of the staging console as the script holds it: the Python between its marks."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    start = text.index("\n", text.index('"$PY" - "http://127.0.0.1:$PORT" "$H" "$FULL"')) + 1
+    return text[start:text.index("\nEOF\n", start)]
+
+
+def test_a_page_that_sends_the_visitor_elsewhere_has_not_answered(tmp_path):
+    """1.3.5, from its reading: the check followed redirects. A page that sent the visitor to the sign-in form was
+    written down as answering 200, the form's own answer. A page that redirects has not answered; the one redirect
+    that belongs is the sign-in's own."""
+    import http.server
+    import json
+    import sys
+    import threading
+    box = {"redirects": "/settings", "sign_in": True, "asked": []}
+
+    class Console(http.server.BaseHTTPRequestHandler):
+        def answer(self, code, body=b"ok", **headers):
+            self.send_response(code)
+            for k, v in headers.items():
+                self.send_header(k.replace("_", "-"), v)
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if box["sign_in"]:
+                self.answer(303, b"", Location="/", Set_Cookie="session=made-up; Path=/")
+            else:
+                self.answer(200, b"the form again")
+
+        def do_GET(self):
+            box["asked"].append(self.path)
+            if self.path == "/api/health":
+                self.answer(200, json.dumps({"ok": True, "version": "2.0.1", "commit": "c" * 40}).encode())
+            elif self.path == box["redirects"]:
+                self.answer(303, b"", Location="/login")
+            else:
+                self.answer(200)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Console)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    home, seen = tmp_path / "home", tmp_path / "seen.json"
+    home.mkdir(); (home / "owner-password").write_text("a made-up password\n", encoding="utf-8")
+
+    def check():
+        seen.write_text("", encoding="utf-8")
+        return subprocess.run([sys.executable, "-", f"http://127.0.0.1:{server.server_address[1]}", str(home), "c" * 40,
+                               str(tmp_path / "none-yet.json"), "", "requirements.lock", "c" * 64, "no", "0002_more", "d" * 64, str(seen)],
+                              input=_the_check(), capture_output=True, text=True, timeout=120)
+    try:
+        r = check()
+        assert r.returncode != 0 and "these pages did not answer 200: /settings (303)" in r.stderr, (r.stdout, r.stderr)
+        assert seen.read_text() == "" and "/login" not in box["asked"]          # nothing was written down, and nothing was followed
+        box["redirects"] = "none"
+        r = check()
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        saw = json.loads(seen.read_text())
+        assert saw["commit"] == "c" * 40 and saw["pages"]["/settings"] == 200 and set(saw["pages"].values()) == {200}
+        box["sign_in"] = False
+        r = check()
+        assert r.returncode != 0 and "sign-in was not accepted" in r.stderr, (r.stdout, r.stderr)
+    finally:
+        server.shutdown(); server.server_close()

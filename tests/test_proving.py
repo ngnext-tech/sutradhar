@@ -382,6 +382,81 @@ def test_a_record_goes_only_where_its_kind_and_commit_say(machine):
     assert "it answered on this machine's staging console" in release.staged(machine, "a" * 40)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="links and modes as a server has them")
+def test_a_record_is_not_written_through_a_link(tmp_path, machine):
+    """1.3.5, from its reading: the signer made the folder of records if it was not there and set its mode, through
+    a link if it was one. A folder of records that is a link into another tree had a file written into that tree and
+    the tree's mode changed. The folder is looked at before anything is written, and the record's first file has a
+    name nobody can know beforehand, made inside that very folder."""
+    elsewhere = tmp_path / "another-tree"
+    elsewhere.mkdir(); elsewhere.chmod(0o755)
+    machine.mkdir(parents=True, exist_ok=True)
+    os.symlink(elsewhere, machine / "staged")
+    with pytest.raises(release.Refused, match="is a link or no folder"):
+        release.write_record("staged", machine / "staged" / ("a" * 40 + ".json"), STAGED)
+    assert not list(elsewhere.iterdir()) and (elsewhere.stat().st_mode & 0o777) == 0o755          # nothing written there, nothing changed
+    os.unlink(machine / "staged")
+    (machine / "staged").write_text("no folder", encoding="utf-8")
+    with pytest.raises(release.Refused, match="is a link or no folder"):
+        release.write_record("staged", machine / "staged" / ("a" * 40 + ".json"), STAGED)
+    (machine / "staged").unlink()
+    # a link laid where a file of a guessable name would be made is not written through
+    (machine / "staged").mkdir()
+    target = tmp_path / "not-to-be-written"
+    target.write_text("as it was", encoding="utf-8")
+    for guess in ("a" * 40 + ".json.tmp", "." + "a" * 40 + f".json.{os.getpid()}.tmp", "a" * 40 + ".json.unsigned"):
+        os.symlink(target, machine / "staged" / guess)
+    release.write_record("staged", machine / "staged" / ("a" * 40 + ".json"), STAGED)
+    assert target.read_text() == "as it was" and "it answered on this machine's staging console" in release.staged(machine, "a" * 40)
+    assert ((machine / "staged").stat().st_mode & 0o777) == 0o700
+    assert sorted(p.name for p in (machine / "staged").iterdir() if not p.is_symlink()) == ["a" * 40 + ".json"]      # and no first file is left
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("git"), reason="runs the proof script's own start")
+def test_a_proof_does_not_take_silence_for_no_installation(tmp_path):
+    """1.3.5, from its reading: when the installation's database could not be asked which migrations it holds, the
+    proof went on as if the machine held no installation, and rehearsed nothing. That it could not be asked stops the
+    run; a machine that holds none is proved on by saying so, by name."""
+    repo = tmp_path / "repo"
+    (repo / "deploy").mkdir(parents=True); (repo / "tests").mkdir()
+    for name in ("prove.sh", "prove.py", "release.py", "testpg.sh"):
+        shutil.copy(DEPLOY / name, repo / "deploy" / name)
+    (repo / "tests" / "test_it.py").write_text("def test_it():\n    pass\n", encoding="utf-8")
+    _git("init", "-q", "-b", "main", cwd=repo); _git("add", "-A", cwd=repo); _git("commit", "-q", "-m", "one", cwd=repo)
+    head = _git("rev-parse", "HEAD", cwd=repo)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NG_NEXT_SUTRADHAR_")}
+    env.update(NG_NEXT_SUTRADHAR_STATE=str(tmp_path / "state"), NG_NEXT_SUTRADHAR_PROVE_PYTHON=sys.executable, TMPDIR=str(tmp_path))
+
+    def prove(way, *more):
+        return subprocess.run(["sh", "deploy/prove.sh", "--inside", head, *more], capture_output=True, text=True, cwd=repo,
+                              env={**env, "NG_NEXT_SUTRADHAR_ADMIN_PSQL": way}, timeout=120)
+    r = prove("false")                                             # the way to the database fails
+    assert r.returncode == 1 and "could not be asked which migrations its database holds" in r.stdout and "--no-installation" in r.stdout, (r.stdout, r.stderr)
+    r = prove("true")                                              # it answers, with nothing
+    assert r.returncode == 1 and "holds no migration at all" in r.stdout, (r.stdout, r.stderr)
+    r = prove("false", "--no-installation")                        # said by name: the run goes on (and stops at the next thing this made-up commit lacks)
+    assert "could not be asked" not in r.stdout + r.stderr and "requirements.lock and requirements-dev.lock are needed" in r.stderr, (r.stdout, r.stderr)
+    assert not (tmp_path / "state" / "proved").exists()
+    text = (DEPLOY / "prove.sh").read_text(encoding="utf-8")
+    assert 'set -- "$@" --no-installation' in text                 # the proof of a named commit hands the word on to its own copy
+
+
+@pytest.mark.skipif(os.name != "posix", reason="runs a piece of the proof script in a shell")
+def test_the_proof_takes_no_options_for_pytest_from_the_shell(tmp_path):
+    """1.3.5, from its reading: PYTEST_ADDOPTS in the shell reached both the collection and the run. A filter there
+    left the same tests out of both, the two agreed, and a pass was signed for a run that left tests out."""
+    text = (DEPLOY / "prove.sh").read_text(encoding="utf-8")
+    start = text.index("alone() {")
+    alone = text[start:text.index("\n}\n", start) + 3]
+    r = subprocess.run(["sh", "-c", f'SAFE_HOME="{tmp_path}" OUT="{tmp_path}" BROWSERS="{tmp_path}"\n{alone}\nalone env'],
+                       capture_output=True, text=True, env={**os.environ, "PYTEST_ADDOPTS": "-k test_one_only", "PYTEST_PLUGINS": "made_up"})
+    assert r.returncode == 0 and "PYTEST_ADDOPTS" not in r.stdout and "PYTEST_PLUGINS" not in r.stdout, (r.stdout, r.stderr)
+    assert f"HOME={tmp_path}" in r.stdout
+    # the collection and every part run through it, and nothing else starts pytest
+    starts = [ln.strip() for ln in text.splitlines() if "-m pytest" in ln and not ln.lstrip().startswith("#")]
+    assert len(starts) == 2 and all(ln.startswith("alone ") for ln in starts), starts
+
+
 def _git(*a, cwd):
     return subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "user.name=Test", "-c", "user.email=test@example.org", *a],
                           cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
@@ -442,6 +517,15 @@ def test_the_releasers_check_reads_the_records_strictly(tmp_path, machine):
     # a migration the database does not hold must have been rehearsed, and what the database holds must be known
     code, said = asked(had="0001_core")
     assert code == 10 and "brings the migration 0002_more, which its record does not show rehearsed" in said, said
+    # a list that is empty was not read (a query that failed behind a pipe gives one): no yes on it
+    code, said = asked(had="")
+    assert code == 10 and "were not read" in said, said
+    # and a checkout that does not hold the commit cannot be compared with the record
+    other = tmp_path / "another"
+    other.mkdir(); _git("init", "-q", "-b", "main", cwd=other)
+    r = subprocess.run([sys.executable, str(DEPLOY / "release.py"), "gate", "--state", str(machine), "--store", str(other / ".git"),
+                        "--commit", commit, "--had", "0001_core 0002_more"], capture_output=True, text=True)
+    assert r.returncode == 10 and "does not hold the commit" in r.stdout, (r.stdout, r.stderr)
     where.unlink(); release.write_record("proved", where, {**true, "migrations_rehearsed": "0002_more", "rehearsal": "a-dump"})
     assert asked(had="0001_core")[0] == 0
     # staging, when it is asked for: a signed record that every page answered
@@ -559,7 +643,7 @@ def test_the_staging_script_signs_what_it_saw_and_a_record_by_hand_is_none(tmp_p
     """1.3.5: deploy/stage.sh writes what it saw of the staging console and has deploy/release.py sign it; only then is
     it a record."""
     code = (DEPLOY / "stage.sh").read_text(encoding="utf-8")
-    assert code.index("os.replace(tmp, record)") < code.index('release.py" sign staged') < code.index('say "staged: $FULL answers')
+    assert code.index("json.dump(out, f, indent=1)") < code.index('release.py" sign staged') < code.index('say "staged: $FULL answers')
     commit = "b" * 40
     saw = {"commit": commit, "at": "2026-12-21T09:00:00+00:00", "first_at": "2026-12-21T09:00:00+00:00", "version": "2.0.1",
            "console": "http://127.0.0.1:8748", "pages": {"/": 200, "/waiting": 200}, "migrations_applied": ["0035_x"],
@@ -579,9 +663,13 @@ def test_the_staging_script_signs_what_it_saw_and_a_record_by_hand_is_none(tmp_p
     assert code.index("these pages did not answer 200") < code.index('release.py" sign staged')
     # Signed only after the
     # checkout that answered was found to be exactly the commit, nothing in it changed, and the console said the commit.
-    look = code.index('exact || { rm -f "$STATE/staged/$FULL.json.unsigned"')
+    look = code.index('exact || { rm -f "$UNSIGNED"')
     said = code.index("the staging console does not say that it runs $FULL")
-    assert code.index("os.replace(tmp, record)") < look < said < code.index('release.py" sign staged')
+    assert code.index("json.dump(out, f, indent=1)") < look < said < code.index('release.py" sign staged')
+    # what the check saw is written to a file made for this run alone, in staging's own folder; the folder of records
+    # is first touched by the signer, which looks at it before it writes
+    assert 'UNSIGNED=$(mktemp "$H/state/staged.XXXXXXXXXX")' in code and 'mkdir -p "$STATE/staged"' not in code
+    assert 'record + ".tmp"' not in code and 'record + ".unsigned"' not in code
     assert '[ "$(git -C "$H/app" rev-parse HEAD 2> /dev/null)" = "$FULL" ] && [ -z "$(git -C "$H/app" status --porcelain 2> /dev/null)" ]' in code
     # it is this machine's record: signed with the key of whoever started the script, not with a key of staging's own
     assert code.index('MKEYS="${NG_NEXT_SUTRADHAR_KEYS-}"') < code.index('NG_NEXT_SUTRADHAR_KEYS="$H/keys"')

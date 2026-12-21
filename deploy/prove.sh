@@ -4,7 +4,7 @@
 #
 # deploy/prove.sh: prove a commit before it goes live. One command, nothing to retype, no file to forget.
 #
-#   sh deploy/prove.sh [--parts N] [--keep]
+#   sh deploy/prove.sh [--parts N] [--keep] [--no-installation]
 #       proves the commit the checkout it stands in is at.
 #   sh deploy/prove.sh --commit COMMIT --source BUNDLE_OR_REMOTE [--ref REF] [--parts N] [--keep]
 #       proves that commit: the way to prove what is about to go live, on the machine it goes live on.
@@ -27,27 +27,31 @@
 #      or a part that ended oddly fails the whole run. So does a test skipped for want of something on the machine
 #      (a browser that is not installed): only a test that is for another operating system may be skipped, and it is
 #      listed with its reason.
-#   5. Where this machine holds an installation and the commit brings a migration its database does not have: the
-#      migrations are rehearsed on the newest nightly dump (deploy/rehearse.sh), and every one the database lacks must
-#      have been applied there.
+#   5. The installation on this machine is asked which migrations its database holds; if it cannot be asked the run
+#      stops (a machine that holds no installation is proved on with --no-installation, said by name). Where the
+#      commit brings a migration that database does not have, the migrations are rehearsed on the newest nightly
+#      dump (deploy/rehearse.sh), and every one the database lacks must have been applied there.
 #   6. The pass record, <state folder>/proved/<commit>.json, signed with this machine's writer key
 #      (deploy/release.py). No script brings a commit live on it: whoever carries out a release reads it before the
 #      switch (python deploy/release.py gate; docs/INSTALL.md, "Releasing").
 #
 # The tests run with a home folder, a session archive and a dumps folder of their own, so that nothing they do by
 # default reads or lands in this user's own configuration, state or archive (the suite makes itself a home too).
+# No options for pytest are taken from the shell (PYTEST_ADDOPTS): a filter there would leave tests out of the
+# collection and of the run alike, and the two would still agree.
 # Environment: NG_NEXT_SUTRADHAR_STATE (default ~/.local/state/sutradhar);
 # NG_NEXT_SUTRADHAR_PROVE_PYTHON (default python3): the Python the environment is made with;
 # NG_NEXT_SUTRADHAR_PROVE_LIMIT (default 3600): seconds one part may run.
 # POSIX only: a machine that cannot run it (a Windows second machine) is brought the commit that was proved on the server.
 set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-PARTS="" KEEP=0 COMMIT="" SOURCE="" REF="main" INSIDE=""
-usage() { echo "usage: prove.sh [--parts N] [--keep] [--commit COMMIT --source BUNDLE_OR_REMOTE [--ref REF]]" >&2; exit 2; }
+PARTS="" KEEP=0 COMMIT="" SOURCE="" REF="main" INSIDE="" NOINST=0
+usage() { echo "usage: prove.sh [--parts N] [--keep] [--no-installation] [--commit COMMIT --source BUNDLE_OR_REMOTE [--ref REF]]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --parts) PARTS="${2:-}"; shift 2 ;;
     --keep) KEEP=1; shift ;;
+    --no-installation) NOINST=1; shift ;;
     --commit) COMMIT="${2:-}"; shift 2 ;;
     --source) SOURCE="${2:-}"; shift 2 ;;
     --ref) REF="${2:-}"; shift 2 ;;
@@ -83,6 +87,7 @@ if [ -z "$INSIDE" ]; then
   set -- --inside "$FULL"
   [ -z "$PARTS" ] || set -- "$@" --parts "$PARTS"
   [ "$KEEP" = 0 ] || set -- "$@" --keep
+  [ "$NOINST" = 0 ] || set -- "$@" --no-installation
   rc=0; sh "$WORK/app/deploy/prove.sh" "$@" || rc=$?
   exit "$rc"
 fi
@@ -114,7 +119,16 @@ trap 'exit 130' INT TERM
 # An installation on this machine: asked now, read only, before a cluster of our own stands in the way.
 LIVE_PSQL="${NG_NEXT_SUTRADHAR_ADMIN_PSQL:-sudo -n -u postgres psql}"
 LIVE_DB="${NG_NEXT_SUTRADHAR_DB:-sutradhar}"
-LIVE_HAD=$( (cd / && $LIVE_PSQL -X -At -d "$LIVE_DB" -c 'select version from sutradhar.schema_migrations order by version') 2> /dev/null) || LIVE_HAD="?"
+# That the database could not be asked is not "there is no installation": the query's own result is looked at, and a
+# machine that holds none is said to hold none, by name (--no-installation).
+LIVE_HAD=""
+if [ "$NOINST" = 0 ]; then
+  LIVE_HAD=$( (cd / && $LIVE_PSQL -X -At -d "$LIVE_DB" -c 'select version from sutradhar.schema_migrations order by version') 2> "$OUT/installation.err") \
+    || { sed 's/^/prove:   /' "$OUT/installation.err"
+         say "FAILED: this machine's installation could not be asked which migrations its database holds, so the proof would not know which need a rehearsal. Mend the way to its database (NG_NEXT_SUTRADHAR_ADMIN_PSQL, NG_NEXT_SUTRADHAR_DB); on a machine that holds no installation, say so: --no-installation"
+         exit 1; }
+  [ -n "$LIVE_HAD" ] || { say "FAILED: this machine's installation says its database holds no migration at all: that is no answer to prove against"; exit 1; }
+fi
 # From here on nothing the shell was started with names a PostgreSQL: the only one the tests can reach is their own.
 unset PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE PGSERVICE PGSERVICEFILE PGPASSFILE PGOPTIONS PGSSLMODE \
       NG_NEXT_SUTRADHAR_ADMIN_PSQL NG_NEXT_SUTRADHAR_DB_HOST NG_NEXT_SUTRADHAR_DB_PORT NG_NEXT_SUTRADHAR_TEST_PG 2> /dev/null || true
@@ -170,7 +184,7 @@ alone() {
       -u NG_NEXT_SUTRADHAR_WRITER -u NG_NEXT_SUTRADHAR_URL -u NG_NEXT_SUTRADHAR_RUNNER -u NG_NEXT_SUTRADHAR_OUTBOX \
       -u NG_NEXT_SUTRADHAR_STATE -u NG_NEXT_SUTRADHAR_HOME -u NG_NEXT_SUTRADHAR_RECORD_WRITER \
       -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME \
-      -u NG_NEXT_SUTRADHAR_WORK -u CODEX_HOME \
+      -u NG_NEXT_SUTRADHAR_WORK -u CODEX_HOME -u PYTEST_ADDOPTS -u PYTEST_PLUGINS \
       HOME="$SAFE_HOME" NG_NEXT_SUTRADHAR_ARCHIVE="$OUT/archive" NG_NEXT_SUTRADHAR_BACKUPS="$OUT/backups" \
       PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" PYTHONDONTWRITEBYTECODE=1 "$@"
 }
@@ -205,8 +219,8 @@ PG=""
 
 # 5. the migrations, on the newest nightly dump, where there is an installation they would be applied to
 MIGRATIONS="" REHEARSAL="none needed: this machine's installation holds every migration of this commit"
-if [ "$LIVE_HAD" = "?" ]; then
-  REHEARSAL="no installation on this machine"
+if [ "$NOINST" = 1 ]; then
+  REHEARSAL="no installation on this machine (said with --no-installation)"
 else
   for f in db/migrations/*.sql; do
     v=$(basename "$f" .sql)

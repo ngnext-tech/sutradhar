@@ -86,9 +86,20 @@ case "$UNIT" in ""|*[!a-z0-9-]*) refuse "the unit name may hold small letters, d
 case "$H" in /*) ;; *) refuse "the staging folder must be a full path" ;; esac
 case "$H" in *[!A-Za-z0-9_./-]*) refuse "the staging folder's path may hold letters, digits and . _ - / only (it is written into a unit file)" ;; esac
 inside() { case "$1/" in "$2"/*) return 0 ;; esac; return 1; }
+# Folders are compared as what they resolve to, not as they are written: a staging folder that is a link into the
+# installation's own would pass a comparison of names and put a checkout into the live one.
+real() { readlink -m -- "$1" 2> /dev/null || refuse "the path $1 cannot be resolved (readlink -m is needed)"; }
+HR=$(real "$H") || exit 2
 for live in "$LIVE_HOME" "$LIVE_DATA"; do
-  if inside "$H" "$live" || inside "$live" "$H"; then
+  LR=$(real "$live") || exit 2
+  if inside "$H" "$live" || inside "$live" "$H" || inside "$HR" "$LR" || inside "$LR" "$HR"; then
     refuse "the staging folder ($H) and an installation's folder ($live) lie in one another"
+  fi
+done
+# And everything staging keeps lies in its own folder: none of its subfolders may be a link that leads out of it.
+for sub in app venv pg data keys conf state backups; do
+  if [ -e "$H/$sub" ] || [ -L "$H/$sub" ]; then
+    [ "$(real "$H/$sub")" = "$HR/$sub" ] || refuse "the staging folder's $sub ($H/$sub) is a link, or leads out of the staging folder"
   fi
 done
 [ "$DB" != "$LIVE_DB" ] || refuse "the database name $DB is the installation's own; staging has its own (NG_NEXT_SUTRADHAR_STAGE_DB)"
@@ -275,13 +286,27 @@ if [ ! -f "$H/owner-password" ]; then
   "$PY" -c 'import secrets; print(secrets.token_urlsafe(24))' > "$H/owner-password"
 fi
 chmod 600 "$H/owner-password"
-mkdir -p "$STATE/staged"
-"$PY" - "http://127.0.0.1:$PORT" "$H" "$FULL" "$STATE/staged/$FULL.json" "$APPLIED" "$REQ" "$SUM" "$SEEDED" "$DBAT" "$FROZEN" << 'EOF' || { say "STOPPED: the check of the staging console failed; no record is written for this commit"; exit 9; }
+# What the check saw is written to a file made here, for this run alone, in staging's own state folder (a name
+# nobody can know beforehand, made so that nothing already there is opened); deploy/release.py then looks at the
+# folder of records before it writes the record there.
+UNSIGNED=$(mktemp "$H/state/staged.XXXXXXXXXX") || { say "STOPPED: no file could be made in $H/state for what the check sees"; exit 1; }
+"$PY" - "http://127.0.0.1:$PORT" "$H" "$FULL" "$STATE/staged/$FULL.json" "$APPLIED" "$REQ" "$SUM" "$SEEDED" "$DBAT" "$FROZEN" "$UNSIGNED" << 'EOF' || { rm -f "$UNSIGNED"; say "STOPPED: the check of the staging console failed; no record is written for this commit"; exit 9; }
 import datetime, http.cookiejar, json, os, sys, urllib.error, urllib.parse, urllib.request
-base, home, commit, record, applied, req, req_sum, seeded, db_at, frozen = sys.argv[1:11]
+base, home, commit, record, applied, req, req_sum, seeded, db_at, frozen, seen = sys.argv[1:12]
 password = open(os.path.join(home, "owner-password"), encoding="utf-8").read().strip()
 jar = http.cookiejar.CookieJar()
-web = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A page that sends the visitor somewhere else has not answered: the page it sends to (the sign-in form, say)
+    answering 200 is not this page answering."""
+
+    def redirect_request(self, *a, **k):
+        return None
+
+
+web = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), NoRedirect)
 
 
 def ask(path, form=None):
@@ -298,7 +323,8 @@ if os.path.isfile(code):            # the first time: the owner's password is se
     status, _ = ask("/setup", {"code": open(code, encoding="utf-8").read().strip(), "password": password})
 else:
     status, _ = ask("/login", {"password": password})
-if status != 200 or not len(jar):
+# (signing in answers by sending the visitor on, with the session's cookie: that one redirect is the sign-in's own)
+if status not in (200, 302, 303) or not len(jar):
     sys.exit(f"sign-in was not accepted (answer {status})")
 health = json.loads(ask("/api/health")[1] or "{}")
 pages = ["/api/health", "/waiting", "/work", "/finished", "/talk", "/activity", "/search", "/routines", "/versions", "/settings", "/tools"]
@@ -311,7 +337,7 @@ bad = {p: s for p, s in got.items() if s != 200}
 if bad:
     sys.exit("these pages did not answer 200: " + ", ".join(f"{p} ({s})" for p, s in bad.items()))
 now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-prev, record = record, record + ".unsigned"     # (what is written here is signed by deploy/release.py, below, and only then a record)
+prev = record                       # (what is written below is signed by deploy/release.py, and only then a record)
 try:                                # staged before: when it first was, and what that run applied, are kept
     was = json.load(open(prev, encoding="utf-8"))
 except (OSError, ValueError):
@@ -322,18 +348,16 @@ out = {"commit": commit, "at": now, "first_at": was.get("first_at") or was.get("
        "migrations_applied": ran or was.get("migrations_applied") or [], "database_at": db_at,
        "libraries": {"file": req, "sha256": req_sum, "installed_sha256": frozen},
        "content": "made-up" if os.path.isfile(os.path.join(home, "data", "agents", "asha.md")) else "its own"}
-tmp = record + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f:
+with open(seen, "w", encoding="utf-8") as f:
     json.dump(out, f, indent=1)
-os.replace(tmp, record)
 EOF
 # The record is signed with this machine's writer key (deploy/release.py, 1.3.5): `release.py gate` reads only a
 # record that is, so one written by hand is refused there. And it is signed only for what was seen: the checkout that
 # answered is exactly the commit, nothing in it is changed, and the console itself says that it runs that commit. A
 # console that does not say which commit it runs (older than 1.3.5) is never signed for.
-exact || { rm -f "$STATE/staged/$FULL.json.unsigned"; say "STOPPED: the staging checkout is not exactly $FULL, or a file in it is changed; no record is written for this commit"; exit 1; }
+exact || { rm -f "$UNSIGNED"; say "STOPPED: the staging checkout is not exactly $FULL, or a file in it is changed; no record is written for this commit"; exit 1; }
 case "$(health)" in *"\"commit\":\"$FULL\""*|*"\"commit\": \"$FULL\""*) ;;
-  *) rm -f "$STATE/staged/$FULL.json.unsigned"; say "STOPPED: the staging console does not say that it runs $FULL (it says: $(health)); no record is written for this commit"; exit 1 ;; esac
-as_machine "$PY" "$H/app/deploy/release.py" sign staged "$STATE/staged/$FULL.json.unsigned" --state "$STATE" > /dev/null \
-  || { rm -f "$STATE/staged/$FULL.json.unsigned"; say "STOPPED: the staged record could not be signed (deploy/release.py of $FULL, and this machine's writer key); no record is written for this commit"; exit 1; }
+  *) rm -f "$UNSIGNED"; say "STOPPED: the staging console does not say that it runs $FULL (it says: $(health)); no record is written for this commit"; exit 1 ;; esac
+as_machine "$PY" "$H/app/deploy/release.py" sign staged "$UNSIGNED" --state "$STATE" > /dev/null \
+  || { rm -f "$UNSIGNED"; say "STOPPED: the staged record could not be signed (deploy/release.py of $FULL, and this machine's writer key); no record is written for this commit"; exit 1; }
 say "staged: $FULL answers on http://127.0.0.1:$PORT; record: $STATE/staged/$FULL.json"
