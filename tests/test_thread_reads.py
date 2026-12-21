@@ -152,7 +152,7 @@ class Room:
     def places(self):
         """The thread's messages by place, as a reader finds them: (place, id)."""
         with self.console.S.pool.connection() as c:
-            self.console.placed(c, self.name)
+            c.execute("select place_thread(%s)", (self.name,))
             return [(r["pos"], str(r["id"])) for r in c.execute("select pos, id from message_index where thread = %s order by pos", (self.name,))]
 
     def page(self):
@@ -410,10 +410,10 @@ def test_a_reader_that_has_written_gives_no_places_and_holds_no_lock(room):
     busy = console.S.pool.getconn()
     try:
         store.say(busy, console.S.owner, "helper", "agent/helper", "This transaction has written.")
-        console.placed(busy, room.name)             # asked to give places: it does not
+        busy.execute("select place_thread(%s)", (room.name,))      # asked to give places: it does not
         with console.S.pool.connection() as c:
             c.execute("set local lock_timeout = '3s'")
-            console.placed(c, room.name)            # another reader is not kept waiting
+            c.execute("select place_thread(%s)", (room.name,))     # another reader is not kept waiting
             assert [r["pos"] for r in c.execute("select pos from message_index where thread = %s order by pos", (room.name,))] == [1, 2]
     finally:
         busy.rollback()
@@ -594,13 +594,16 @@ def test_a_threads_title_and_the_last_word_with_an_agent_go_by_place(room):
 def test_the_same_read_for_another_reader_of_the_thread(room):
     """What the phone's app is built on: the rows, the place to ask from next, whether more wait."""
     console = room.console
+    console.placed(room.name)                   # a reader gives the places first, by itself
     with console.S.pool.connection() as c:
         rows, place, more = console.thread_read(c, room.name)
         assert (rows, more) == ([], False) and console.thread_read(c, room.name, place) == ([], place, False)
     said = room.each(5)
+    console.placed(room.name)                   # a reader gives the places first, by itself
     with console.S.pool.connection() as c:
         rows, mid, more = console.thread_read(c, room.name, place, limit=3)
         assert [str(r["id"]) for r in rows] == said[:3] and more is True
+    console.placed(room.name)                   # a reader gives the places first, by itself
     with console.S.pool.connection() as c:              # a reader that comes back with nothing but its place
         rows, end, more = console.thread_read(c, room.name, str(mid), limit=3)
         assert [str(r["id"]) for r in rows] == said[3:] and more is False
@@ -614,3 +617,124 @@ def test_the_same_read_for_another_reader_of_the_thread(room):
             console.thread_read(c, room.name, "x")
         with pytest.raises(console.PlaceLost):
             console.thread_read(c, room.name, console.place_text(room.name, 99, uuid.uuid4()))
+
+
+# ---------------------------------------------------------------- the last bounded round
+
+def test_a_message_that_ends_between_the_placing_and_the_read_is_not_in_the_first_view(room, monkeypatch):
+    """A message ends its transaction after the places were given and before the newest are read. It has no place: it
+    stood first among the newest, and in an empty thread the page came with a place its next question was refused
+    for. What has no place is not read; the next question places and brings it."""
+    console = room.console
+    first = room.each(2)
+    real, late = console.placed, []
+
+    def then_one_more(*args):
+        real(*args)
+        late.extend(room.each(1, "Ended just after the places were given."))
+
+    monkeypatch.setattr(console, "placed", then_one_more)
+    page = room.page()
+    monkeypatch.setattr(console, "placed", real)
+    assert page.shown == first
+    assert page.catch_up() == late[:1]              # its place was taken, and it comes with the next question
+    empty = Room(room.client, console)
+    monkeypatch.setattr(console, "placed", lambda *a: (real(*a), late.extend(empty.each(1))))
+    page = empty.page()
+    monkeypatch.setattr(console, "placed", real)
+    assert page.shown == [] and page.catch_up() == late[-1:]
+
+
+def test_a_reader_stuck_after_placing_does_not_keep_another_from_reading(room, monkeypatch):
+    """The places are given under a lock on the thread. A reader held that lock through everything else its page
+    needs; stuck there, it kept every other reader of the thread waiting, each on a connection of its own. The places
+    are given in a transaction that ends at once."""
+    console = room.console
+    room.each(1)
+    page = room.page()
+    stuck, go, real = threading.Event(), threading.Event(), console.waiting_jobs
+
+    def held(*args, **kw):
+        if not stuck.is_set():
+            stuck.set()
+            assert go.wait(30)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(console, "waiting_jobs", held)
+    said = room.each(1, "Said while one reader is stuck.")
+    first = threading.Thread(target=lambda: room.client.get("/talk/helper/messages", params={"t": room.t, "cursor": page.place}))
+    first.start()
+    assert stuck.wait(10)                           # it has given the places and is stuck in the rest of its page
+    more = room.each(1, "And one more, for the second reader to place.")
+    got = []
+    second = threading.Thread(target=lambda: got.extend(page.catch_up()))
+    second.start()
+    second.join(8)
+    try:
+        assert not second.is_alive() and got == said + more
+    finally:
+        go.set()
+        first.join(20), second.join(20)
+
+
+def test_a_tab_from_before_places_is_read_from_the_message_it_drew_last(room):
+    """The tab last drew one message. Another reader places 61 newer ones; then a transaction that began before all of
+    them ends, and its message gets the last place with the oldest time. The tab was read from 60 places before the
+    last place whose time is not after its own, which was that late one: the first two of the 61 were skipped."""
+    writer, slow = room.begin("Written before everything, ended after the 61.")
+    first = room.each(1)
+    old = OldPage(room.client, room.t)
+    assert old.shown == first
+    said = room.each(61)
+    assert room.page().shown == said[-60:]          # another reader gives them their places
+    room.end(writer)
+    room.page()                                     # and the late one its place, the last
+    assert old.catch_up() == said + [slow]
+
+
+def test_a_threads_title_is_chosen_from_what_the_page_shows(room, monkeypatch):
+    """The title is how his first message in the thread begins. It was chosen before the places were given: with one
+    message in sight and an earlier-written one ending in between, the page was titled from the second and showed the
+    first above it."""
+    console = room.console
+    writer, a = room.begin("Alpha was written first.")
+    b = room.each(1, "Beta was written second.")
+    real = console.thread_read
+
+    def a_ends_first(*args, **kw):
+        if writer.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+            room.end(writer)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(console, "thread_read", a_ends_first)
+    r = room.client.get("/talk/helper", params={"t": room.t})
+    shown = re.findall(r'<li class="[^"]*" data-id="([0-9a-f-]{36})"', r.text)
+    title = re.search(r'id="ttitle"[^>]*>([^<]*)<', r.text).group(1)
+    assert (shown == b and title.startswith("Beta")) or (shown == [a] + b and title.startswith("Alpha"))
+
+
+def test_a_message_he_has_not_been_given_does_not_decide_what_his_short_reply_answers(site):  # noqa: F811
+    """One thing waits on him from the agent, and the agent has asked him something else in the thread: his "Yes" is
+    the answer to that question, not to the ticket. A statement of the agent's that ended late, and that no reader
+    has been given yet, stood as the last thing said: the question was no longer the last, and his "Yes" was recorded
+    as his answer on the ticket."""
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    helper = Via(client, remote["helper"])
+    with console.S.pool.connection() as c:
+        for t in console.pending_for(c, "helper"):
+            console.owner_decision(c, t["id"], "drop", "cleared for the test")
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    tid = helper.call("GET", "/api/next-ticket-id")["id"]
+    helper.event(tid, "ticket.created", {"fields": {
+        "id": tid, "title": "Pay the printer", "status": "waiting-owner", "lane": "general", "asked": "2026-12-04", "source": "test",
+        "ask": "Pay the printer", "done_means": "It is paid", "next_step": "Yes or no: pay the printer", "waiting_on": "owner", "due": "", "evidence": []}})
+    helper.message("owner", "agent/helper", "Shall I also look at the router while I am there" + chr(63))
+    Page(client, "")                                # his page reads the thread: the question has its place and is in sight
+    helper.message("owner", "agent/helper", "The backup of last night is complete.")       # ended late: no reader has been given it
+    r = client.post("/talk/helper", data={"text": "Yes"}, headers={"x-requested-with": "fetch"})
+    assert r.status_code == 200 and "asked" not in r.json()
+    with console.S.pool.connection() as c:
+        assert c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"] == "waiting-owner"
+        job = c.execute("select payload from jobs where id = %s", (r.json()["id"],)).fetchone()
+    assert job and "bound" not in job["payload"]
