@@ -16,6 +16,7 @@ import datetime as dt
 import hashlib
 import html
 import json
+import logging
 import os
 import re
 import threading
@@ -42,7 +43,7 @@ from sutradhar_db import export, signing, store
 
 from sutradhar_agent import about, intake, limits, platforms, settings, subjects
 from sutradhar_memory import load as memload, search as memsearch
-from . import access, archive, auth, availability, commits, decisions, files, his_words, proof, push, results, routines, second_look, toolpage, versions
+from . import access, archive, auth, availability, background, commits, decisions, logs, files, his_words, proof, push, results, routines, second_look, toolpage, versions
 from sutradhar_agent import gittree, review
 from sutradhar_agent.notes import take_notes
 
@@ -62,6 +63,8 @@ class State:
     console: signing.Writer
     auth: auth.OwnerAuth
     push: push.Sender
+    routines: routines.Scheduler
+    workers: background.Workers | None = None     # the background threads of this console, from its start to its end
     keys: dict = {}
 
 
@@ -75,31 +78,82 @@ def load_keys() -> None:
             "join writers w on w.name = k.writer where k.retired_at is null and w.retired_at is null")}
 
 
-def housekeeping() -> None:
-    while True:
-        time.sleep(60)
-        try:
-            with S.pool.connection() as c:
-                sweep(c, time.time())
-        except Exception:
-            pass
+# ---------------------------------------------------------------- what the console does by itself
+# Each is a task of its own (background.py): one that fails is logged with its name, counted and tried again at its
+# next turn, and the ones beside it still run. Until 1.3.4 the two loops caught every error and said nothing: one
+# fault in the minute's sweep would have stopped every part of it, every minute, with no line anywhere.
+
+def sweep_once() -> None:
+    """The minute's look at work that is not moving, in one transaction."""
+    with S.pool.connection() as c:
+        sweep(c, time.time())
 
 
-def keep_memory() -> None:
-    """Keep what is searched current: read what is new in the archive every minute (the
-    messages, then what was spent in tokens), and Sutradhar's own files every five. Each
-    file is its own transaction."""
-    n = 0
-    while True:
-        time.sleep(60)
-        try:
-            memload.sweep(S.pool.connection, log=lambda s: None, budget=45, keeper=True)
-            memload.sweep_use(S.pool.connection, log=lambda s: None, budget=15, keeper=True)
-            if n % 5 == 0:
-                memload.sweep_docs(S.pool.connection)
-        except Exception:
-            pass
-        n += 1
+def routines_once() -> None:
+    S.routines.tick(dt.datetime.now(routines.zone()))
+
+
+UNREAD_FILES: dict[str, int] = {}       # per pass of what search reads: how many files could not be read last time
+
+
+def read_for_search(name: str, read, budget: int) -> str:
+    """One pass of what search reads from the archive, every file its own transaction. A file that cannot be read
+    does not stop the pass: how many could not is a note on the Settings page, and one log line when that number
+    changes, which gives the count and nothing of the files."""
+    bad = int(read(S.pool.connection, log=lambda s: None, budget=budget, keeper=True).get("failed", 0))
+    if bad != UNREAD_FILES.get(name, 0):
+        logs.line(f"background: {name}: {bad} file{'' if bad == 1 else 's'} could not be read this time",
+                  logging.WARNING if bad else logging.INFO)
+    UNREAD_FILES[name] = bad
+    return f"{bad} file{'' if bad == 1 else 's'} could not be read." if bad else ""
+
+
+def files_for_search() -> None:
+    memload.sweep_docs(S.pool.connection)
+
+
+def background_loops() -> list[tuple[str, float, list, bool]]:
+    """(the loop's name, seconds between its turns, its tasks, whether the first turn comes at once). The times are
+    the ones the console always kept: the sweep and what search reads every minute, Sutradhar's own files every
+    five, the clock for routines twice a minute."""
+    T = background.Task
+    loops = [("housekeeping", 60, [T("sweep", "The check of work that is not moving",
+                                     "work is not put back when a runner stops, and you are not told of a runner that is off "
+                                     "or of a job that runs long", sweep_once)], False),
+             ("routines", 25, [T("routines", "Starting routines", "no routine is started", routines_once)], True)]
+    if os.environ.get("NG_NEXT_SUTRADHAR_MEMORY", "1") != "0":
+        loops.append(("memory", 60, [
+            T("memory", "Reading session history for search", "new session history is not found by search",
+              lambda: read_for_search("memory", memload.sweep, 45)),
+            T("usage", "Counting the tokens used", "the count of tokens used is not brought up to date",
+              lambda: read_for_search("usage", memload.sweep_use, 15)),
+            T("files", "Reading Sutradhar's own files for search", "changes to Sutradhar's own files are not found by search",
+              files_for_search, every=5)], False))
+    return loops
+
+
+def background_said(task: background.Task, back: bool) -> None:
+    """To the owner, once each: a piece of the console's own work keeps failing; it works again."""
+    what = task.label[0].lower() + task.label[1:]
+    if back:
+        text, title = f"Background work is running again: {what}.", "Background work is running again"
+    else:
+        text = (f"Background work is failing: {what} has failed {task.failing} times in a row. Until it works again, {task.means}. "
+                f"Settings, under Background work, shows when it last worked; each failure is in the console's log ({task.error}).")
+        title = "Background work is failing"
+    with S.pool.connection() as c:
+        tell_owner(c, "", text, title=title, tag=f"background-{task.name}", urgent=not back)
+
+
+def background_view() -> list[dict]:
+    return S.workers.view() if S.workers else []
+
+
+def stop_workers(timeout: float = 10.0) -> list[str]:
+    """Ends this console's background threads and waits for them (at most `timeout` seconds in all), so that nothing
+    of it uses the pool once the pool is closed. Safe to call again. Returns the names of threads still at work."""
+    w, S.workers = S.workers, None
+    return w.stop(timeout) if w else []
 
 
 SEEN: dict = {}               # runner -> when it last asked for work
@@ -489,7 +543,8 @@ def push_contact() -> str:
 
 
 def startup() -> None:
-    print(f"{about.line()}: console", flush=True)
+    logs.setup()
+    logs.line(f"console: {about.line()}")
     S.console = signing.load_writer("console")
     S.owner = signing.load_writer("owner")
     S.fetch = proof.url_answers            # how a web address in evidence is checked; tests replace it
@@ -505,19 +560,24 @@ def startup() -> None:
         with S.pool.connection() as c:
             WINDOWS.update(availability.all_windows(c))
     except psycopg.Error as e:
-        print(f"usage windows on record could not be read: {e}", flush=True)
+        logs.warn(f"console: usage windows on record could not be read: {e}")
     S.push = push.Sender(S.pool, push_contact, on_gone=device_gone)
     S.routines = routines.Scheduler(queue_routine)
-    threading.Thread(target=housekeeping, daemon=True).start()
-    if os.environ.get("NG_NEXT_SUTRADHAR_MEMORY", "1") != "0":
-        threading.Thread(target=keep_memory, daemon=True).start()
+    S.workers = background.Workers(tell=background_said, tell_after=lambda: settings.get("background_tell_after"))
+    S.workers.own(S.push)
+    for name, seconds, tasks, at_once in background_loops():
+        S.workers.loop(name, seconds, tasks, at_once)
+    S.workers.start()
 
 
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI):
     startup()
-    yield
-    S.pool.close()
+    try:
+        yield
+    finally:
+        stop_workers()                  # first the threads that use the pool, then the pool
+        S.pool.close()
 
 
 app = FastAPI(title="Sutradhar", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -540,7 +600,7 @@ async def public_name_needs_access(request: Request, call_next):
         if not conf:
             return JSONResponse({"detail": "sign-in through Cloudflare Access is not set up on this console"}, status_code=403)
         try:
-            request.state.access_owner = access.admit(token or "", conf)
+            request.state.access_owner = access.admit(token or "", conf, log=logs.line)
         except ValueError as err:
             return JSONResponse({"detail": f"refused: {err}"}, status_code=403)
     return await call_next(request)
@@ -1046,7 +1106,7 @@ def steps_left(c: psycopg.Connection, agents: dict | None = None) -> int:
     try:
         return sum(1 for s in setup_steps(c, agents) if s["need"] and not s["done"])
     except (psycopg.Error, OSError, ValueError) as e:
-        print(f"setup steps could not be read: {e}", flush=True)
+        logs.warn(f"setup: its steps could not be read: {e}")
         return 0
 
 
@@ -2594,7 +2654,7 @@ def release_waits(c: psycopg.Connection) -> int:
                 with c.transaction():
                     back = outcome_back(c, j["id"], j["state"], j["result"] or {}, only=tid)
             except Exception as err:
-                print(f"job {str(j['id'])[:8]}: its ticket {tid} could not be brought back yet: {err}", flush=True)
+                logs.warn(f"jobs: {str(j['id'])[:8]}: its ticket {tid} could not be brought back yet: {err}")
                 continue
             for b in back:
                 n += 1
@@ -2602,7 +2662,7 @@ def release_waits(c: psycopg.Connection) -> int:
                 try:
                     S.push.notify("Waiting on you", f"{b} {t['title'] if t else ''}", f"/ticket/{b}", tag=b)
                 except Exception as err:
-                    print(f"{b} is back on the Waiting list; the notification could not be sent: {err}", flush=True)
+                    logs.warn(f"tickets: {b} is back on the Waiting list; the notification could not be sent: {err}")
     return n
 
 
@@ -2613,7 +2673,7 @@ def bring_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) 
         with c.transaction():
             back = outcome_back(c, jid, state, result)
     except Exception as err:        # any error, not only the database's: the job's own end is never taken back by it
-        print(f"job {str(jid)[:8]} ended, but its outcome could not be put on its ticket yet: {err}", flush=True)
+        logs.warn(f"jobs: {str(jid)[:8]} ended, but its outcome could not be put on its ticket yet: {err}")
         c.execute("update jobs set result = coalesce(result, '{}'::jsonb) || '{\"outcome_due\": true}'::jsonb where id = %s", (jid,))
         return False
     c.execute("update jobs set result = result - 'outcome_due' where id = %s and result ? 'outcome_due'", (jid,))
@@ -2622,7 +2682,7 @@ def bring_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) 
         try:
             S.push.notify("Waiting on you", f"{tid} {t['title'] if t else ''}", f"/ticket/{tid}", tag=tid)
         except Exception as err:    # the ticket is on his list whatever the phone hears
-            print(f"{tid} is back on the Waiting list; the notification could not be sent: {err}", flush=True)
+            logs.warn(f"tickets: {tid} is back on the Waiting list; the notification could not be sent: {err}")
     return True
 
 
@@ -2642,7 +2702,7 @@ def job_ended(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict) -
             with c.transaction():
                 go_on_from_review(c, t["id"])
         except Exception as err:        # the job's own end is never taken back by it
-            print(f"{t['id']}: its review's verdict could not be moved on: {err}", flush=True)
+            logs.warn(f"reviews: {t['id']}: its review's verdict could not be moved on: {err}")
     return bring_back(c, jid, state, result)
 
 
@@ -4509,7 +4569,7 @@ async def api_files_brought_file(request: Request, id: str = "", name: str = "",
             return {"ok": False, "problem": str(e)}
         c.execute("update file_requests set state = 'here', answered_at = now(), stored = %s, bytes = %s, mtime = %s where id = %s",
                   (str(f), len(body), at, r["id"]))
-    print(f"files: {who} sent {len(body)} bytes of {r['path'][:200]} at the owner's asking", flush=True)
+    logs.line(f"files: {who} sent {len(body)} bytes of {r['path'][:200]} at the owner's asking")
     return {"ok": True, "stored": str(f), "bytes": len(body)}
 
 
@@ -5591,7 +5651,7 @@ def api_review_result(rid: uuid.UUID, ctx=Depends(signed)):
             with c.transaction():
                 go_on_from_review(c, r["ticket_id"])
         except Exception as err:
-            print(f"{r['ticket_id']}: its review's verdict could not be moved on: {err}", flush=True)
+            logs.warn(f"reviews: {r['ticket_id']}: its review's verdict could not be moved on: {err}")
     return {"ok": True, "line": line, "verdict": verdict}
 
 
@@ -5985,6 +6045,7 @@ SETTING_ROWS = {
     "long_job_minutes": ("Tell me when a job has run for (none: never)", "number", "minutes"),
     "stale_job_minutes": ("Hand a job back when its runner goes quiet for", "number", "minutes"),
     "runner_quiet_seconds": ("Tell me when a runner with work waiting has been quiet for", "number", "seconds"),
+    "background_tell_after": ("Tell me when the console's own background work has failed this many times in a row (none: never)", "number", "times"),
     "poll_seconds": ("An idle runner looks for work every", "number", "seconds"),
     "helper_tool": ("Tool for Sutradhar's own small jobs (splitting a message, choosing a folder)", "text", ""),
     "reviewer_agent": ("Agent that reads what goes out to other people before you are asked", "agent", ""),
@@ -6030,7 +6091,8 @@ CHOICE_LABELS = {"auto": "Sutradhar picks (another tool if one is free)", "claud
 SETTING_SECTIONS = (
     ("general", "General", (("Names and links", ("server_name", "source_url")),)),
     ("machines", "Machines", (("Work at once", ("parallel", "per_agent")),
-                              ("When something hangs", ("job_timeout_seconds", "long_job_minutes", "stale_job_minutes", "runner_quiet_seconds")),
+                              ("When something hangs", ("job_timeout_seconds", "long_job_minutes", "stale_job_minutes", "runner_quiet_seconds",
+                                                        "background_tell_after")),
                               ("Checking for work", ("poll_seconds",)))),
     ("tools", "Tools", (("Sutradhar's own work", ("helper_tool", "reviewer_agent")),
                         ("Your questions and answers", ("questions_answer_first", "answer_starts_work", "handoff_wakes_chief",
@@ -6282,7 +6344,7 @@ def settings_view(request: Request, saved: str = "", refused: str = "", why: str
             c["iso"] = ""
     machines = machines_now()
     same, verdict = versions.verdict(machines)
-    return page(request, "settings.html", devices=devices, machines=machines, same=same, verdict=verdict, change_rows=changes, server_label=settings.server(), rows=rows, sections=sections, agents=agents, runners=runner_names(), notice=notice,
+    return page(request, "settings.html", background=background_view(), devices=devices, machines=machines, same=same, verdict=verdict, change_rows=changes, server_label=settings.server(), rows=rows, sections=sections, agents=agents, runners=runner_names(), notice=notice,
                 changes=settings.changes(), refused=refused, file=str(settings._file() or "settings.json"), on=on, source_url=settings.get("source_url"),
                 choice_labels=CHOICE_LABELS, review_pick=review_pick_words(),
                 agent_names=sorted(profiles.all_profiles()), usage=usage_now(), held=held, carries_now=[
@@ -6661,7 +6723,7 @@ def name_subjects(c, text: str, payload: dict, pr, ticket: str = "") -> dict:
         cards = saved_cards(c)
         found = subjects.match(text, cards) if cards else []
     except Exception as e:
-        print(f"cards: not read for a request ({type(e).__name__}: {e})", flush=True)
+        logs.warn(f"cards: not read for a request ({type(e).__name__}: {e})")
         return payload
     try:
         out = cards_out([s for s, _ in found], cards, text, broken_cards(c, cards))
@@ -6902,7 +6964,7 @@ def subjects_save(request: Request, name: str = Form(""), title: str = Form(""),
             accept_card(c, s)               # the card he saved, by its own fingerprint: not the file read back
     except (OSError, ValueError, psycopg.Error) as e:
         return no(f"Not saved: {e}.")
-    print(f"cards: {s.name} {'added' if new else 'changed'} by the owner", flush=True)
+    logs.line(f"cards: {s.name} {'added' if new else 'changed'} by the owner")
     return RedirectResponse(f"/subjects?saved={s.name}#card-{s.name}", status_code=303)
 
 
@@ -6922,7 +6984,7 @@ def subjects_aside(request: Request, name: str, _: str = Depends(owner)):
             c.execute("update subject_cards set sha256 = '', saved_at = now() where name = %s", (name,))
     except (OSError, ValueError, psycopg.Error) as e:
         return cards_page(request, problem=f"Not set aside: {e}.", open_=name, status=400)
-    print(f"cards: {name} set aside by the owner", flush=True)
+    logs.line(f"cards: {name} set aside by the owner")
     return RedirectResponse("/subjects?aside=1", status_code=303)
 
 
@@ -7993,7 +8055,7 @@ def tools_press(request: Request, runner: str = Form(...), cli: str = Form(...),
         if what != "update" or not last or last["back"] != version:
             raise HTTPException(400, "that version is not the one the last update replaced")
     DESK.press(runner, cli, what, version)
-    print(f"tools: the owner pressed {what} for {cli} on {runner}", flush=True)
+    logs.line(f"tools: the owner pressed {what} for {cli} on {runner}")
     return RedirectResponse(f"/tools#{short_runner(runner)}-{cli}", status_code=303)
 
 
@@ -8022,8 +8084,26 @@ def api_tools_look(ctx=Depends(signed)):
     kept = DESK.saw(who, d.get("row"), ZoneInfo)[1]
     if not kept:
         raise HTTPException(400, "row must say what one tool is")
+    logs.line(look_line(who, d["row"]))
     its_own_word(who, kept)
     return {"ok": True}
+
+
+def look_line(who: str, row: dict) -> str:
+    """What one tool answered when a machine asked it about itself, for the log: whether it is there, what it said of
+    its sign-in this time (not what was known before), its version, whether its usage was read, and a problem it
+    named. Never the account, the plan or an address: a search for why a page said "signed out" needs the answer,
+    not who is signed in."""
+    cli = str(row.get("cli") or "")[:20]
+    if not row.get("installed"):
+        return f"tools: {cli} on {who}: not installed"
+    said = {True: "signed in", False: "not signed in"}.get(row.get("signed_in"), "it did not say whether it is signed in")
+    windows = row.get("windows") if isinstance(row.get("windows"), list) else []
+    parts = [said, f"version {str(row.get('version') or 'not read')[:30]}",
+             f"usage read ({len(windows)} window{'' if len(windows) == 1 else 's'})" if windows else "usage not read"]
+    if row.get("problem"):
+        parts.append("problem: " + re.sub(r"\S+@\S+", "(an address)", " ".join(str(row["problem"]).split()))[:160])
+    return f"tools: {cli} on {who}: " + ", ".join(parts)
 
 
 @app.post("/api/tools/ask")

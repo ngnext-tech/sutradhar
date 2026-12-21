@@ -19,6 +19,7 @@
   <a href="#usage">Usage and limits</a>
   <a href="#notifications">Notifications</a>
   <a href="#updates">Updates</a>
+  <a href="#background">Background work</a>
   <a href="#changes">Changes</a>
 </nav>
 <div class="setbody">
@@ -101,6 +102,14 @@
   <p class="{{ 'hint' if same else 'notice' }}" role="status">{{ verdict }}{% if not same %} Update the one behind on that machine itself, from its own checkout, as the install guide's section on updating says.{% endif %}</p>
   <p class="hint"><a href="/versions">Version history</a></p>
   <p class="hint"><a href="{{ source_url }}">Source of this copy</a></p>
+</section>
+
+<section id="background" class="setsec">
+  <h2>Background work</h2>
+  <p class="hint">What the console does by itself, every minute or so. When one of these keeps failing you are told, and again when it works.</p>
+  {% if background %}<div class="setcard">{% for b in background %}
+    <div class="setrow"><div class="setlabel"><label>{{ b.label }}</label>{% if b.failing %}<p class="notice" role="status">{% else %}<p class="help">{% endif %}{{ b.words }}</p></div></div>
+  {% endfor %}</div>{% else %}<p class="hint">Nothing is running in the background.</p>{% endif %}
 </section>
 
 <section id="changes" class="setsec">

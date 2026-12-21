@@ -16,8 +16,10 @@ Standard library plus `cryptography`.
 from __future__ import annotations
 
 import base64
+import contextlib
 import http.client
 import json
+import logging
 import os
 import queue
 import socket
@@ -27,6 +29,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+from . import logs
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -171,16 +175,44 @@ def post(sub: dict, payload: dict, contact: str, urgent: bool = False) -> int:
 class Sender:
     """Takes notifications from the console and delivers them in the background."""
 
-    def __init__(self, pool, contact, log=print, on_gone=None):
+    def __init__(self, pool, contact, log=logs.line, on_gone=None):
         self.pool, self.contact, self.log, self.on_gone = pool, contact, log, on_gone
         self.q: queue.Queue = queue.Queue(maxsize=200)
-        threading.Thread(target=self._run, daemon=True).start()
+        self.thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        """Starts the thread that delivers. Whoever starts it also stops it (the console's workers do both)."""
+        if not self.alive():
+            with self.q.mutex:              # a word to stop left from an earlier stop is not for this thread
+                kept = [x for x in self.q.queue if x is not None]
+                self.q.queue.clear()
+                self.q.queue.extend(kept)
+            self.thread = threading.Thread(target=self._run, name="sutradhar-push", daemon=True)
+            self.thread.start()
+
+    def stop(self, timeout: float = 5.0) -> bool:
+        """Ends the thread once it has sent what waits in the queue. Returns whether it has ended within `timeout`
+        seconds; if not, it ends when it comes to the word to stop (it is a daemon thread and holds nothing up)."""
+        if self.thread is None:
+            return True
+        try:
+            self.q.put_nowait(None)
+        except queue.Full:                  # a full queue: one waiting notification gives way to the word to stop
+            with contextlib.suppress(queue.Empty):
+                self.q.get_nowait()
+            with contextlib.suppress(queue.Full):
+                self.q.put_nowait(None)
+        self.thread.join(timeout)
+        return not self.thread.is_alive()
+
+    def alive(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
 
     def notify(self, title: str, body: str, url: str = "/waiting", tag: str = "", urgent: bool = False) -> None:
         try:
             self.q.put_nowait(({"title": title[:80], "body": body[:240], "url": url, "tag": tag}, urgent))
         except queue.Full:
-            self.log("push: queue full, a notification was dropped", flush=True)
+            self.log("push: queue full, a notification was dropped", level=logging.WARNING)
 
     def deliver(self, payload: dict, urgent: bool = False) -> dict:
         """Send to every device now. Returns {endpoint host: status}."""
@@ -202,13 +234,16 @@ class Sender:
                 else:
                     c.execute("update push_subscriptions set failures = failures + 1 where endpoint = %s", (s["endpoint"],))
             if not 200 <= status < 300:
-                self.log(f"push: {host} answered {status or 'nothing'}", flush=True)
+                self.log(f"push: {host} answered {status or 'nothing'}", level=logging.WARNING)
         return out
 
     def _run(self) -> None:
         while True:
-            payload, urgent = self.q.get()
+            item = self.q.get()
+            if item is None:                              # the word to stop
+                return
+            payload, urgent = item
             try:
                 self.deliver(payload, urgent)
             except Exception as e:                        # never let one failure stop the thread
-                self.log(f"push: {e!r}", flush=True)
+                self.log(f"push: a notification could not be sent ({logs.where(e)})", level=logging.WARNING)

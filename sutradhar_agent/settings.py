@@ -49,6 +49,7 @@ DEFAULTS: dict = {
     # What the console does about work that is not moving.
     "stale_job_minutes": 3,         # a running job whose runner has not been heard from is put back
     "runner_quiet_seconds": 600,    # the owner is told when a runner has not asked for work this long while work waits
+    "background_tell_after": 5,     # the owner is told when a piece of the console's own work failed this often in a row (0: never)
     # The named agent that reads what is about to go out to other people before the owner is asked.
     # No agent of that name: nothing is reviewed.
     "reviewer_agent": "reviewer",
@@ -349,11 +350,11 @@ def copy_transcripts(runner: str = "") -> str:
 
 WHOLE_NUMBERS = ("per_agent", "parallel", "job_timeout_seconds", "stale_job_minutes", "runner_quiet_seconds", "review_small_lines",
                  "long_job_minutes", "model_catalog_every", "called_work_waits_minutes", "stuck_after_days", "later_days", "fix_tries",
-                 "tools_look_hours", "signin_notice_days")
+                 "tools_look_hours", "signin_notice_days", "background_tell_after")
 # Where "none" (kept as 0) means no limit, or never.
 LIMIT_MOVES = ("no", "model", "any")
 NONE_IS_ZERO = ("job_timeout_seconds", "long_job_minutes", "window_wait_at", "called_work_waits_minutes", "fix_tries",
-                "tools_look_hours", "signin_notice_days")
+                "tools_look_hours", "signin_notice_days", "background_tell_after")
 REVIEW_WITH = ("auto", "claude", "codex", "grok")
 KEPT_COPIES = 30
 # The largest whole number a setting takes: far beyond any sensible value, and within what the database can count in

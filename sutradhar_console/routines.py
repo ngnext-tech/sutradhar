@@ -43,14 +43,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-import threading
-import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from sutradhar_agent import profiles
+from . import logs
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 SPACE = uuid.UUID("6f1c0c7e-5a43-4b0e-9d43-3f1d5a8f2b11")
@@ -231,12 +230,12 @@ def job_for(r: Routine, minute: dt.datetime | None) -> tuple[uuid.UUID, dict]:
 
 
 class Scheduler:
-    """Looks at the clock twice a minute and queues what is due."""
+    """Queues what is due when it is asked what time it is. It has no thread of its own: the console's workers call
+    `tick` twice a minute (sutradhar_console/background.py), count a failure and say it."""
 
-    def __init__(self, enqueue, log=print):
+    def __init__(self, enqueue, log=logs.line):
         self.enqueue, self.log = enqueue, log
         self.told: set[str] = set()
-        threading.Thread(target=self._run, daemon=True).start()
 
     def tick(self, now: dt.datetime) -> list[str]:
         now = now.replace(second=0, microsecond=0)
@@ -244,23 +243,15 @@ class Scheduler:
         for name, why in bad.items():
             if name not in self.told:
                 self.told.add(name)
-                self.log(f"routines: {name}.md cannot be used: {why}", flush=True)
+                self.log(f"routines: {name}.md cannot be used: {why}")
         agents, queued = profiles.all_profiles(), []
         for r in good.values():
             if r.enabled and is_due(r.schedule, now):
                 if r.agent not in agents:
-                    self.log(f"routines: {r.name} is due but there is no agent {r.agent}", flush=True)
+                    self.log(f"routines: {r.name} is due but there is no agent {r.agent}")
                     continue
                 jid, payload = job_for(r, now)
                 if self.enqueue(agents[r.agent], jid, payload):
                     queued.append(r.name)
-                    self.log(f"routines: {r.name} queued for {r.agent}", flush=True)
+                    self.log(f"routines: {r.name} queued for {r.agent}")
         return queued
-
-    def _run(self) -> None:
-        while True:
-            try:
-                self.tick(dt.datetime.now(zone()))
-            except Exception as e:                # one bad file or a lost connection must not stop the clock
-                self.log(f"routines: {e!r}", flush=True)
-            time.sleep(25)
