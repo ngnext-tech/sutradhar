@@ -6,13 +6,14 @@ a send that is slow to be answered takes away only what was sent, and a tab from
 import os
 import pathlib
 import re
+import urllib.parse
 
 import pytest
 
 pytest.importorskip("playwright.sync_api", reason="the browser tests need the playwright package")
 
 from sutradhar_db import store  # noqa: E402
-from test_pages_browser import browser, live, page  # noqa: E402,F401
+from test_pages_browser import PASSWORD, browser, live, page  # noqa: E402,F401
 
 SEND = re.compile(r".*/talk/helper\?t=[^/]*$")           # the form's own address, not the page's questions
 SHOWN = "document.querySelectorAll('#thread li[data-id]').length"
@@ -87,7 +88,9 @@ def test_a_slow_send_takes_only_what_was_sent_and_a_second_press_does_not_send_a
     page.unroute(SEND)
 
 
-def test_a_send_that_fails_puts_its_words_back_above_what_was_typed_since(live, page):  # noqa: F811
+def test_a_send_the_console_refused_puts_its_words_back_above_what_was_typed_since(live, page):  # noqa: F811
+    """A send the console answered with a refusal was not made: its words go back into the box, above what he has
+    typed since, and the reason is said."""
     base, console = live
     thread = room(console, page, base)
     held = []
@@ -97,10 +100,10 @@ def test_a_send_that_fails_puts_its_words_back_above_what_was_typed_since(live, 
     page.locator("#say button.send").click()
     page.wait_for_function("() => document.querySelector('#say button.send').disabled")
     box.fill("A later thought.")
-    held[0].abort()
+    held[0].fulfill(status=409, content_type="application/json", body='{"detail": "It could not be sent just now."}')
     page.wait_for_function("() => !document.querySelector('#say button.send').disabled")
     assert box.input_value() == "The first thing.\nA later thought."
-    assert not page.locator("#pending").is_hidden()
+    assert "It could not be sent just now." in page.locator("#pending").inner_text() and page.locator("#unsure").count() == 0
     with console.S.pool.connection() as c:
         assert c.execute("select count(*) as n from messages where thread = %s", (thread,)).fetchone()["n"] == 0
     page.unroute(SEND)
@@ -189,3 +192,125 @@ def test_a_thread_put_back_to_an_earlier_state_is_drawn_again(live, page):  # no
     assert drawn == kept[-60:] and not set(drawn) & set(gone)
     assert page.locator("#say textarea").input_value() == "Kept while the page is drawn again."
     assert "put back to an earlier state" in page.locator("#drawnagain").inner_text()
+
+
+def test_a_send_with_no_answer_stays_one_send_while_he_types_on(live, page):  # noqa: F811
+    """The third reading's sequence. He sends an instruction and types more while it is on its way. The console takes
+    it and its answer is lost. The page had put the instruction back into the box above the new words, and the next
+    Send sent both under a new id: the instruction ran a second time. The send that has no answer is kept as it was,
+    with its id; the next press sends that again; what he typed since stays in the box and is a new send."""
+    base, console = live
+    thread = room(console, page, base)
+    sent = []
+
+    def on_the_way(route):
+        if route.request.method != "POST":
+            return route.continue_()
+        form = urllib.parse.parse_qs(route.request.post_data)
+        sent.append((form["text"][0], form["intent"][0]))
+        if len(sent) == 1:
+            page.locator("#say textarea").fill("And then tidy the folder.")       # he types on while it is on its way
+            route.fetch()                           # the console takes it, and its answer is lost on the way back
+            return route.abort()
+        route.continue_()
+
+    page.route(SEND, on_the_way)
+    box = page.locator("#say textarea")
+    box.fill("Restart the report.")
+    page.locator("#say button.send").click()
+    page.wait_for_selector("#unsure")
+    page.wait_for_function("() => !document.querySelector('#say button.send').disabled")
+    assert box.input_value() == "And then tidy the folder."             # not merged with what has no answer yet
+    assert "Restart the report." in page.locator("#unsure").inner_text()
+    page.locator("#say button.send").click()        # the send without an answer goes again, as it was
+    page.wait_for_function("() => !document.getElementById('unsure') && document.querySelectorAll('#thread li.me').length === 1")
+    assert box.input_value() == "And then tidy the folder."
+    page.locator("#say button.send").click()        # and now the new words, as a new send
+    page.wait_for_function("() => document.querySelectorAll('#thread li.me').length === 2")
+    assert [w for w, _ in sent] == ["Restart the report.", "Restart the report.", "And then tidy the folder."]
+    assert sent[0][1] == sent[1][1] != sent[2][1]
+    with console.S.pool.connection() as c:
+        said = [r["body"] for r in c.execute("select m.body from message_index i join messages m on m.id = i.id and m.recorded_at = i.recorded_at "
+                                             "where m.thread = %s and m.sender = 'owner' order by i.seq", (thread,))]
+        jobs = c.execute("select count(*) as n from jobs where kind = 'talk' and payload->>'thread' = %s", (thread,)).fetchone()["n"]
+    assert said == ["Restart the report.", "And then tidy the folder."] and jobs == 2
+    page.unroute(SEND)
+
+
+def test_a_send_pressed_during_another_is_not_sent_then(live, page):  # noqa: F811
+    """While a first send is on its way he types a second and presses the keyboard's send: nothing is sent then. When
+    the first is answered the second is still in the box, and goes as a send of its own."""
+    base, console = live
+    thread = room(console, page, base)
+    held, ids = [], []
+
+    def on_the_way(route):
+        if route.request.method != "POST":
+            return route.continue_()
+        ids.append(urllib.parse.parse_qs(route.request.post_data)["intent"][0])
+        if len(ids) == 1:
+            return held.append(route)
+        route.continue_()
+
+    page.route(SEND, on_the_way)
+    box = page.locator("#say textarea")
+    box.fill("The first.")
+    page.locator("#say button.send").click()
+    page.wait_for_function("() => document.querySelector('#say button.send').disabled")
+    box.fill("The second.")
+    box.press("Control+Enter")
+    page.wait_for_timeout(300)
+    assert len(ids) == 1
+    held[0].continue_()
+    page.wait_for_function("() => document.querySelectorAll('#thread li.me').length === 1 && !document.querySelector('#say button.send').disabled")
+    assert box.input_value() == "The second."
+    page.locator("#say button.send").click()
+    page.wait_for_function("() => document.querySelectorAll('#thread li.me').length === 2")
+    assert len(ids) == 2 and ids[0] != ids[1]
+    page.unroute(SEND)
+
+
+def test_without_script_a_page_brought_back_with_its_spent_id_does_not_swallow_a_second_send(live, browser):  # noqa: F811
+    """With JavaScript off. A browser can bring a page back with Back exactly as it was, its form holding the id of a
+    send that was made (the test's browser does not, so the form's body is put back by hand as that page would send
+    it). The same words sent from it on purpose were taken for the first send again, and nothing came of them. Now
+    the page that comes back says the message was sent, holds the words and a new id, and one more press sends them."""
+    base, console = live
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, base_url=base, java_script_enabled=False)
+    try:
+        pg = ctx.new_page()
+        pg.goto("/login")
+        pg.fill("input[type=password]", PASSWORD)
+        pg.press("input[type=password]", "Enter")
+        pg.wait_for_url("**/waiting")
+        pg.goto("/talk/helper")
+        pg.locator("form.newthread button").click()
+        pg.wait_for_url("**/talk/helper*t=*")
+        thread = "agent/helper/" + pg.url.rsplit("=", 1)[1]
+        bodies = []
+
+        def as_the_kept_page_sends_it(route):
+            if route.request.method != "POST":
+                return route.continue_()
+            bodies.append(route.request.post_data)
+            if len(bodies) == 2:
+                return route.continue_(post_data=bodies[0])     # the page brought back: the first form, with its spent id
+            route.continue_()
+
+        pg.route(SEND, as_the_kept_page_sends_it)
+        pg.locator("#say textarea").fill("Said twice, on purpose.")
+        pg.locator("#say button.send").click()
+        pg.wait_for_selector("#thread li.me")
+        pg.locator("#say textarea").fill("Said twice, on purpose.")
+        pg.locator("#say button.send").click()      # from the kept page
+        pg.wait_for_selector("#notice")
+        assert "was already sent" in pg.locator("#notice").inner_text()
+        assert pg.locator("#say textarea").input_value() == "Said twice, on purpose."
+        assert pg.locator("#thread li.me").count() == 1
+        pg.locator("#say button.send").click()      # one more press: the words go as a new message
+        pg.wait_for_selector("#thread li.me >> nth=1")
+        with console.S.pool.connection() as c:
+            n = c.execute("select count(*) as n from messages where thread = %s and sender = 'owner'", (thread,)).fetchone()["n"]
+        assert n == 2 and len(bodies) == 3
+    finally:
+        ctx.close()

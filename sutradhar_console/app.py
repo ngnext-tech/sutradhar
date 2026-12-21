@@ -3769,6 +3769,13 @@ def last_words(c: psycopg.Connection) -> dict:
 
 @app.get("/talk/{agent}", response_class=HTMLResponse)
 def talk(request: Request, agent: str, t: str = "", _: str = Depends(owner)):
+    return thread_view(request, agent, t)
+
+
+def thread_view(request: Request, agent: str, t: str = "", notice: str = "", draft: str = "", status: int = 200) -> HTMLResponse:
+    """A thread's page. `notice`: one plain line above the box (what became of a send made by the form without
+    script); `draft`: words to stand in the box. The page is never kept by the browser: its form carries the id of one
+    send, and a page brought back by Back would carry one that is spent."""
     pr = profiles.all_profiles().get(agent)
     if not pr:
         raise HTTPException(404, "no such agent")
@@ -3797,9 +3804,12 @@ def talk(request: Request, agent: str, t: str = "", _: str = Depends(owner)):
             k += 1
         items.append(("said", m))
     items += [("asks", a) for a in asks[k:]]
-    return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending, back=thread_page(thread), tools=choices_for(pr),
-                items=items, threads=threads, thread=thread, t=t, here=here,
-                panel=panel, pinned_here=agent in pinned(), cursor=place)
+    out = page(request, "thread.html", agent=pr, msgs=msgs, pending=pending, back=thread_page(thread), tools=choices_for(pr),
+               items=items, threads=threads, thread=thread, t=t, here=here,
+               panel=panel, pinned_here=agent in pinned(), cursor=place, notice=notice, draft=draft)
+    out.status_code = status
+    out.headers["Cache-Control"] = "no-store"
+    return out
 
 
 def agent_panel(c: psycopg.Connection, pr) -> dict:
@@ -3896,60 +3906,171 @@ def tool_for(pr, asked: str) -> dict:
     return out
 
 
-@app.post("/talk/{agent}")
-def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = Form(""), t: str = "",
-              _: str = Depends(owner), seen: str = Form("")):
-    pr = profiles.all_profiles().get(agent)
-    if not pr:
-        raise HTTPException(404, "no such agent")
+# What the owner's own sign-in on the console may do with a message: say it to an agent, have a short reply taken as his
+# answer to what waits on him, and be shown the way to a request's card for a bare "approved". This is where a session's
+# authority meets the message path. A session with less (the phone's app, later) is refused outright by owner_says for
+# now: the runner does not yet keep such a session's words to conversation (docs/state/NOW.md, pending milestones).
+# message_disposed holds the second line all the same: without "answer" words are never bound to a ticket, recorded as
+# a decision or queued as a reply; without "approve" they are never met with a card.
+OWNER_MAY = frozenset({"converse", "answer", "approve"})
+
+
+class SendSpent(HTTPException):
+    """The id of a send that was already used for another act: said apart from every other refusal of a send."""
+
+
+def send_digest(agent: str, thread: str, tool: str, text: str, may: frozenset) -> str:
+    """What one send is, for its receipt: to whom, where, with which tool, with what authority, in which words."""
+    return hashlib.sha256(json.dumps([agent, thread, tool, text, sorted(may)]).encode("utf-8")).hexdigest()
+
+
+def receipt_before(c: psycopg.Connection, operation: str, intent: str, digest: str) -> dict | None:
+    """One deliberate act of his is done once (migration 0036). The first time an id is seen its row is written, in the
+    transaction of what the act does, and None is returned: go on. The same id again waits until the first has ended;
+    if that one was kept, what it came to is returned and nothing is done again; if it was undone, this one is the
+    first. The same id for anything else (other words, another place, another tool, another authority) is refused:
+    an id is of one act."""
+    if c.execute("insert into owner_receipts (operation, intent, payload) values (%s, %s, %s) on conflict do nothing returning intent",
+                 (operation, intent, digest)).fetchone():
+        return None
+    was = c.execute("select payload, result from owner_receipts where owner = 'owner' and operation = %s and intent = %s",
+                    (operation, intent)).fetchone()
+    if not was or was["payload"] != digest:
+        raise SendSpent(409, "This page's send was already used once, for other words or for another place, tool or sign-in, "
+                             "so nothing was sent now. Load the page again and send it from there.")
+    return was["result"]
+
+
+def message_disposed(c: psycopg.Connection, pr, thread: str, t: str, mid: uuid.UUID, text: str, with_tool: dict,
+                     may: frozenset = OWNER_MAY, upto: int | None = None) -> str:
+    """What becomes of a message of his that has just been written, in the same transaction: the console's answer to
+    it, the tickets it is bound to as his answer, the work it starts. Returns "" (work was queued), "card", "which", or
+    "elsewhere" (the sender's session may not do what these words would have done: nothing was done, and no agent is
+    started on them, since an agent that read "yes" in its thread would act on it, which is the answer by another
+    door)."""
+    agent = pr.name
+    if "approve" not in may and intake.is_bare_approval(text):
+        store.say(c, S.console, "owner", thread, intake.APPROVAL_ELSEWHERE)
+        return "elsewhere"
+    payload = {"thread": thread, "message": str(mid), **with_tool,
+               **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) else {})}
+    if "answer" not in may and intake.is_short_reply(text) and not payload.get("answer_only"):
+        # a reply of a few words is an answer to something, in any thread and whatever waits: not from this session
+        store.say(c, S.console, "owner", thread, intake.ANSWER_ELSEWHERE)
+        return "elsewhere"
+    cards = card_links(c, agent) if intake.is_bare_approval(text) else []
+    if cards:
+        store.say(c, S.console, "owner", thread, intake.card_text(cards))
+        return "card"
+    # A short reply is bound to what is pending by rule, before any agent reads it.
+    # ("T-0042 in D:\x" names a folder for a ticket: that is for the agent, not an answer to bind.)
+    # Only in the agent's first thread, where its questions to him stand: in a thread he opened,
+    # a "yes" is the next turn of that conversation, not an answer to some other ticket.
+    pending = (pending_for(c, agent) if not t and intake.is_short_reply(text) and not intake.named_folders(text)
+               and not payload.get("answer_only")      # a question is answered, never taken as his decision
+               else [])
+    if pending and agent_asked_other(c, agent, thread, mid, text, pending, upto):      # upto: what his page had shown him
+        pending = []
+    how, ids = intake.resolve(text, pending)
+    if how != "none" and "answer" not in may:
+        store.say(c, S.console, "owner", thread, intake.ANSWER_ELSEWHERE)
+        return "elsewhere"
+    if how == "which":
+        store.say(c, S.console, "owner", thread, intake.which_text(pending))
+        return "which"
+    if how == "bind":
+        items = [p for p in pending if p["id"] in ids]
+        seqs = {p["id"]: owner_decision(c, p["id"], "answer", text)["seq"] for p in items}
+        store.say(c, S.console, "owner", thread, intake.bound_text(text, items))
+        # Each with the number of his answer's event there: the runner acts on it only if nobody changed it after.
+        payload["bound"] = [{"id": p["id"], "title": p["title"], "seq": seqs[p["id"]]} for p in items]
+    # the cards his message names (docs/SUBJECTS.md): who and what it is about, and where that work lives
+    payload = name_subjects(c, text, payload, pr)
+    if may != OWNER_MAY:
+        payload["may"] = sorted(may)        # said by a session with less than the owner's own: kept with the work
+    store.enqueue_job(c, "owner", "talk", agent=agent, runner=pr.runner or None, payload=payload, job_id=mid)
+    return ""
+
+
+def owner_says(agent: str, text: str, tool: str = "", t: str = "", intent: str = "", may: frozenset = OWNER_MAY,
+               seen: str = "") -> dict:
+    """A message of the owner to an agent and everything that becomes of it, as one act in one transaction: the message,
+    what the console answers, the tickets it is bound to as his answer, and the work it starts. Either all of it is on
+    record or none: before this the message was kept by a transaction of its own, and a failure after it left his words
+    in the thread with nothing done about them and nothing said.
+    `intent`: the id the page gave this send. The same send arriving again (its answer was lost) is answered with what
+    the first came to and starts nothing. It is looked up before anything that can change between the two (the agents'
+    files, the tools on offer, what waits on him): a send that was made is made, whatever changed since.
+    `may`: what the caller's session may do. Anything less than the owner's own is refused here, before a word is
+    recorded.
+    Returns {"id": the message, "asked": "" or "card", "which", "elsewhere", "thread", and "again" for a repeat}."""
+    if not may >= OWNER_MAY:
+        raise HTTPException(403, "this sign-in may not send messages to agents yet")
     text = text.strip()
     if not text:
         raise HTTPException(400, "empty message")
-    with_tool = tool_for(pr, tool)
+    if intent and not SUBMISSION.fullmatch(intent):
+        raise HTTPException(400, "not the id of a send")
     thread = thread_named(agent, t)
-    mid = uuid.uuid4()
     with S.pool.connection() as c:
+        if intent:
+            was = receipt_before(c, "talk.send", intent, send_digest(agent, thread, tool, text, may))
+            if was is not None:
+                return {**was, "thread": thread, "again": True}
+        pr = profiles.all_profiles().get(agent)
+        if not pr:
+            raise HTTPException(404, "no such agent")
+        with_tool = tool_for(pr, tool)
         if not thread_exists(c, thread):
             raise HTTPException(404, "no such thread")
+        mid = uuid.uuid4()
+        # His message first: within one transaction messages are placed in the order they were written (0035), so
+        # what the console answers below stands under it.
         store.say(c, S.owner, agent, thread, text, message_id=mid)
-    # His message is recorded in a transaction of its own: a message is stamped with its transaction's time, and the
-    # console's answer to it, recorded in the same transaction, had the same time and could stand above it.
-    with S.pool.connection() as c:
-        cards = card_links(c, agent) if intake.is_bare_approval(text) else []
-        if cards:
-            store.say(c, S.console, "owner", thread, intake.card_text(cards))
-            if request.headers.get("x-requested-with") == "fetch":
-                return JSONResponse({"id": str(mid), "asked": "card"})
-            return RedirectResponse(thread_page(thread), status_code=303)
-        payload = {"thread": thread, "message": str(mid), **with_tool,
-                   **({"answer_only": True} if settings.questions_answer_first() and questions.asks(text) else {})}
-        # A short reply is bound to what is pending by rule, before any agent reads it.
-        # ("T-0042 in D:\x" names a folder for a ticket: that is for the agent, not an answer to bind.)
-        # Only in the agent's first thread, where its questions to him stand: in a thread he opened,
-        # a "yes" is the next turn of that conversation, not an answer to some other ticket.
-        pending = (pending_for(c, agent) if not t and intake.is_short_reply(text) and not intake.named_folders(text)
-                   and not payload.get("answer_only")      # a question is answered, never taken as his decision
-                   else [])
-        if pending and agent_asked_other(c, agent, thread, mid, text, pending, seen_place(thread, seen)):
-            pending = []
-        how, ids = intake.resolve(text, pending)
-        if how == "which":
-            store.say(c, S.console, "owner", thread, intake.which_text(pending))
-            if request.headers.get("x-requested-with") == "fetch":
-                return JSONResponse({"id": str(mid), "asked": "which"})
-            return RedirectResponse(thread_page(thread), status_code=303)
-        if how == "bind":
-            items = [p for p in pending if p["id"] in ids]
-            seqs = {p["id"]: owner_decision(c, p["id"], "answer", text)["seq"] for p in items}
-            store.say(c, S.console, "owner", thread, intake.bound_text(text, items))
-            # Each with the number of his answer's event there: the runner acts on it only if nobody changed it after.
-            payload["bound"] = [{"id": p["id"], "title": p["title"], "seq": seqs[p["id"]]} for p in items]
-        # the cards his message names (docs/SUBJECTS.md): who and what it is about, and where that work lives
-        payload = name_subjects(c, text, payload, pr)
-        store.enqueue_job(c, "owner", "talk", agent=agent, runner=pr.runner or None, payload=payload, job_id=mid)
-    if request.headers.get("x-requested-with") == "fetch":
-        return JSONResponse({"id": str(mid)})
-    return RedirectResponse(thread_page(thread), status_code=303)
+        out = {"id": str(mid), "asked": message_disposed(c, pr, thread, t, mid, text, with_tool, may, seen_place(thread, seen))}
+        if intent:
+            c.execute("update owner_receipts set result = %s where owner = 'owner' and operation = 'talk.send' and intent = %s",
+                      (Jsonb(out), intent))
+    return {**out, "thread": thread}
+
+
+ALREADY_SENT = ("That message was already sent, so it was not sent a second time. "
+                "To send the same words again as a new message, press Send.")
+ALREADY_SENT_PLAIN = "That message was already sent; it was not sent a second time."
+SEND_SPENT = ("This page's send was already used for other words. These words were not sent: they are back in the box below, "
+              "send them from here.")
+
+
+@app.post("/talk/{agent}")
+def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = Form(""), t: str = "",
+              _: str = Depends(owner), intent: str = Form(""), seen: str = Form("")):
+    """The thread's message box. The form and the page's script send the same thing; owner_says does all of it.
+    The page's script is answered in JSON and says what happened itself. The form without script is answered with a
+    page, and what happened is said on it: a refusal with its own reason and his words back in the box; the same send
+    again with the thread, a line that it was sent already, and the words in the box under a new id. That last case
+    is two things the form cannot tell apart: its answer was lost and the browser sent it again, or the browser
+    brought the page back with its spent id and he sent the same words on purpose. Neither is done silently: nothing
+    is sent twice by itself, and one more press sends it anew."""
+    script = request.headers.get("x-requested-with") == "fetch"
+    try:
+        out = owner_says(agent, text, tool, t, intent, seen=seen)
+    except HTTPException as e:
+        if script:
+            raise
+        notice = SEND_SPENT if isinstance(e, SendSpent) else f"Your message was not sent: {e.detail}"
+        try:
+            return thread_view(request, agent, t, notice=notice, draft=text, status=e.status_code)
+        except HTTPException:
+            raise e from None       # the thread itself cannot be shown: the refusal as it is
+    if script:
+        return JSONResponse({"id": out["id"], **({"asked": out["asked"]} if out["asked"] else {})})
+    if out.get("again"):
+        try:
+            return thread_view(request, agent, t, notice=ALREADY_SENT, draft=text)
+        except HTTPException:       # the thread cannot be shown any more (its agent's file is gone): said all the same
+            return HTMLResponse("<!doctype html><meta charset=\"utf-8\"><title>Sutradhar</title><p>" + html.escape(ALREADY_SENT_PLAIN)
+                                + "</p><p><a href=\"/waiting\">Back to what waits on you</a></p>")
+    return RedirectResponse(thread_page(out["thread"]), status_code=303)
 
 
 @app.get("/talk/{agent}/messages")
@@ -7720,12 +7841,13 @@ def handed_back(c: psycopg.Connection, jid: uuid.UUID, state: str, result: dict)
             + "\nMove it on: start the next step, hand it to whoever does it, or tell the owner what waits on him."
             + say_where(c, [(j["payload"] or {}).get("for_ticket")]) + BACK_RULE)
     home = str((j["payload"] or {}).get("home") or src)
-    if not may_come_back(c, home, chief):
+    turn = turn_to_follow(c, home, chief)
+    if turn is None:
         return None
     msg = store.say(c, S.console, chief, src, text)
     tid = str((j["payload"] or {}).get("for_ticket") or "")
     return store.enqueue_job(c, "console", "talk", agent=chief, runner=profiles.all_profiles()[chief].runner or None,
-                             payload={"thread": src, "message": str(msg["id"]), "handed_back": str(jid), "home": home,
+                             payload={"thread": src, "message": str(msg["id"]), "handed_back": str(jid), "home": home, "after_turn": turn,
                                       **({"for_ticket": tid} if tid else {})},
                              job_id=uuid.UUID(str(msg["id"])))
 
@@ -7760,22 +7882,41 @@ def results_left(c: psycopg.Connection) -> int:
                                     "and finished_at > now() - interval '1 day' order by finished_at").fetchall() if results_come_back(c, r["id"]))
 
 
-def turns_by_itself(c: psycopg.Connection, home: str) -> int:
-    """The turns the console started for a thread of his since his last word in it."""
+def owner_turn(c: psycopg.Connection, home: str) -> str:
+    """His last word in a thread, as the id of that message ("" when he has said nothing there). By place; a message
+    of this very transaction has no place yet and is later than all that have."""
+    r = c.execute("select i.id from message_index i join messages m on m.recorded_at = i.recorded_at and m.id = i.id "
+                  "where i.thread = %s and m.sender = 'owner' order by i.pos desc nulls first, i.seq desc limit 1", (home,)).fetchone()
+    return str(r["id"]) if r else ""
+
+
+def turns_by_itself(c: psycopg.Connection, home: str, turn: str | None = None) -> int:
+    """The turns the console started for a thread of his since his last word in it. Each such turn says which word of
+    his it follows (`after_turn`, read when the turn is queued). It was told by times: the turn's from the start of
+    the transaction that queued it, his word's from its own, and a turn queued by a transaction that began before his
+    word and saw it was counted as before it. A turn from before `after_turn` is still told by its time."""
     return c.execute("select count(*) as n from jobs where kind = 'talk' and created_by = 'console' and payload ? 'handed_back' and "
-                     "payload->>'home' = %s and created_at > coalesce((select max(recorded_at) from messages where thread = %s and sender = 'owner'), 'epoch')",
-                     (home, home)).fetchone()["n"]
+                     "payload->>'home' = %s and (payload->>'after_turn' = %s or (not payload ? 'after_turn' and created_at > "
+                     "coalesce((select max(recorded_at) from messages where thread = %s and sender = 'owner'), 'epoch')))",
+                     (home, owner_turn(c, home) if turn is None else turn, home)).fetchone()["n"]
 
 
-def may_come_back(c: psycopg.Connection, home: str, voice: str) -> bool:
-    """Agents that answer each other could go on for ever: after so many turns since his last word he is told, once."""
-    n = turns_by_itself(c, home)
-    if n >= COMES_BACK_MOST and not c.execute("select 1 from messages where thread = %s and sender = %s and body like 'The agents have passed this work%%' and "
-                                              "recorded_at > coalesce((select max(recorded_at) from messages where thread = %s and sender = 'owner'), 'epoch') limit 1",
-                                              (home, S.console.name, home)).fetchone():
+def turn_to_follow(c: psycopg.Connection, home: str, voice: str) -> str | None:
+    """For a turn the console is about to start by itself in a thread of his: the word of his it follows (the id of
+    his last message there, "" when he has said nothing), or None when the agents have had their turns since that
+    word. Agents that answer each other could go on for ever: after so many turns since his last word he is told,
+    once. His last word is read once, here, and the turn that is then queued is tagged with what this returns: read a
+    second time when the job is queued, it could be a later word than the one the allowance was counted for."""
+    turn = owner_turn(c, home)
+    n = turns_by_itself(c, home, turn)
+    # told already since his last word: of his words and these lines, the last one in the thread is such a line
+    last = c.execute("select m.sender from message_index i join messages m on m.recorded_at = i.recorded_at and m.id = i.id "
+                     "where i.thread = %s and (m.sender = 'owner' or (m.sender = %s and m.body like 'The agents have passed this work%%')) "
+                     "order by i.pos desc nulls first, i.seq desc limit 1", (home, S.console.name)).fetchone()
+    if n >= COMES_BACK_MOST and not (last and last["sender"] == S.console.name):
         tell_owner_in(c, home, f"The agents have passed this work between them {n} times since your last word here, so I stopped it. "
                                f"Say how to go on, or ask {voice} where it stands.")
-    return n < COMES_BACK_MOST
+    return turn if n < COMES_BACK_MOST else None
 
 
 def tell_owner_in(c: psycopg.Connection, thread: str, text: str) -> None:
@@ -7802,7 +7943,8 @@ def results_come_back(c: psycopg.Connection, jid: uuid.UUID) -> uuid.UUID | None
                       (p["asked_in"], was["finished_at"])).fetchall()
     if not ended:
         return None
-    if not may_come_back(c, home, asker):
+    turn = turn_to_follow(c, home, asker)
+    if turn is None:
         return None
     parts = []
     # (the tickets of all it asked for in that run, also of what ended while it still ran: this turn is the one for them)
@@ -7821,7 +7963,7 @@ def results_come_back(c: psycopg.Connection, jid: uuid.UUID) -> uuid.UUID | None
                     f" Your answer goes to {voice_of(home)}, who speaks to the owner about this work: say what came of it and what is left."))
     q = was["payload"] or {}
     return store.enqueue_job(c, "console", "talk", agent=asker, runner=profiles.all_profiles()[asker].runner or None,
-                             payload={"thread": at, "message": str(msg["id"]), "handed_back": str(jid), "brought": [str(x["id"]) for x in ended], "home": home,
+                             payload={"thread": at, "message": str(msg["id"]), "handed_back": str(jid), "brought": [str(x["id"]) for x in ended], "home": home, "after_turn": turn,
                                       **({"handoff": q["handoff"]} if isinstance(q.get("handoff"), dict) else {}),
                                       **({"for_ticket": q["for_ticket"]} if q.get("for_ticket") else {})},
                              job_id=uuid.UUID(str(msg["id"])))
@@ -7871,7 +8013,8 @@ def api_look_again(ctx=Depends(signed)):
             if not tid:
                 raise HTTPException(400, "sut later is for work the owner began in a thread, or for work on a ticket")
             return look_again_on_ticket(c, who, tid, when, what)
-        if not may_come_back(c, home, who):
+        turn = turn_to_follow(c, home, who)
+        if turn is None:
             raise HTTPException(409, "this thread has had as many turns by itself as are allowed since his last word: tell him where it stands")
         # one look is set for a thread at a time: a new one takes the place of the one before it (a time set wrong)
         c.execute("update jobs set state = 'cancelled', finished_at = now() where agent = %s and state = 'queued' and payload ? 'later' and payload->>'thread' = %s",
@@ -7879,7 +8022,7 @@ def api_look_again(ctx=Depends(signed)):
         msg = store.say(c, S.console, who, at.group(0), f"To look at on {when.strftime('%d %b, %H:%M')}: {what}\n\nThat time has come when you read this as your message. "
                         "Look now, and go on with the work." + (BACK_RULE if at.group(0) == home else ""))
         jid = store.enqueue_job(c, "console", "talk", agent=who, runner=profiles.all_profiles()[who].runner or None, not_before=when,
-                                payload={"thread": at.group(0), "message": str(msg["id"]), "handed_back": "later", "home": home, "later": what,
+                                payload={"thread": at.group(0), "message": str(msg["id"]), "handed_back": "later", "home": home, "after_turn": turn, "later": what,
                                          **({"handoff": p["handoff"]} if isinstance(p.get("handoff"), dict) else {}),
                                          **({"for_ticket": p["for_ticket"]} if p.get("for_ticket") else {})}, job_id=uuid.UUID(str(msg["id"])))
     return {"id": str(jid), "due": when.strftime("%Y-%m-%d %H:%M %Z")}
