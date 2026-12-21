@@ -621,6 +621,10 @@ PROTECTED = re.compile(
     # the model catalog (the server's, and the copy its sync brings a runner): which model does what is the owner's
     r"|sutradhar-data[\\/]+(working-copy[\\/]+)?models\.json"
     r"|[\\/]\.config[\\/]+sutradhar(?![\w.-])"
+    # the records of a release (1.3.5): a commit's proof, and that it answered on staging. Only the scripts that saw
+    # those things write them; in a state folder kept somewhere of its own a record is known by its name, the full
+    # commit id in one of the two folders (the folder's bare name is too common a word to go by)
+    r"|[\\/](proved|staged)[\\/]+[0-9a-f]{40}\.json"
     r"|gate-rules\.json|sutradhar_agent[\\/]+gate\.py|[\\/]\.grok[\\/]+hooks[\\/]+sutradhar-gate"
     # the folders as a command names them through the variables that hold them, in sh, PowerShell or cmd
     r"|(\$\{?(env:)?|%)NG_NEXT_SUTRADHAR_(DATA|WORKING_COPY)(:?-[^}]*)?(\}|%)?[\"']?"

@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+import conftest
 from sutradhar_console import background, logs, push, routines, toolpage
 from sutradhar_db import signing, store
 
@@ -191,6 +192,7 @@ def ground(tmp_path_factory):
     mp.setattr(signing, "db_role", lambda name: f"sut_t{tag}_" + name.replace("-", "_"))
     made, console = [], None
     try:
+        conftest.own_cluster()          # before anything is made: only in a PostgreSQL that is the run's own (1.3.5)
         store.init_db(db)
         store.migrate(db)
         for name, kind, relay in (("console", "script", True), ("owner", "owner", False)):

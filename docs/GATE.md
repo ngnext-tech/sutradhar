@@ -15,6 +15,10 @@ Status: built and verified on 2026-12-03 (step 6 of the first cut). Code: `sutra
 
 A type nobody has ruled on yet is treated as "always ask" and marked as new on the card.
 
+**The records of a release** (1.3.5). A commit's proof and that it answered on the staging console are files in the state folder (`proved/`, `staged/`, each named by the full commit). They are signed with the machine's writer key and read strictly (`docs/INSTALL.md`, "Who can write a record"), and one operating-system user cannot be walled off from itself: an agent's process could read that key and write that folder. So a command that writes such a record (the full commit id in one of the two folders) is asked of the owner as a change to his rules is (`protect.rules`), wherever the state folder is kept, as a command that names the key already was. The scripts that make the records are run like any script under `deploy/`: asked as `production.deploy`.
+
+**What this check does not do for a release.** It does not hold a switch back until the commit was proved and staged, and neither does the switch itself (1.3.5). `deploy/prove.sh` and `deploy/stage.sh` enforce what their own records say; that a switch comes only after both is the procedure of whoever carries out the release (`docs/INSTALL.md`, "Releasing: prove, stage, then switch"). A switch that enforces it is a pending milestone (`docs/state/NOW.md`).
+
 ## Types and the seed rules
 
 Seeded, all "ask twice", as agreed: `delete`, `pay`, `post`, `production`. Actions are classified into finer types so the owner can relax one without relaxing the rest; a finer type with no rule of its own uses its parent's.

@@ -239,7 +239,7 @@ def test_his_model_for_a_message_keeps_its_tool(data):
         (data / "routing-rules.json").unlink()
 
 
-def test_a_fast_model_belongs_to_its_own_tool():
+def test_a_fast_model_belongs_to_its_own_tool(data):      # (an installation of its own: run alone, it had none until 1.3.5)
     """Found by the review of 0.9.81: a rule naming grok's fast model, with no tool, started claude with that name."""
     from sutradhar_agent import routing
     fast = next(r["fast_model"] for r in routing.catalog()["models"] if r.get("cli") == "grok" and r.get("fast_model"))

@@ -1564,3 +1564,19 @@ def test_every_way_printf_ends_a_line_is_read_as_one():
         assert kind(f"printf '%b' 'cd /srv{end}rm -rf data' | bash") == "delete.files", end
         if end != r"\0012":         # (in the format it is \001 and a 2: no line ends there, and nothing is deleted)
             assert kind(f"printf 'cd /srv{end}rm -rf data' | bash") == "delete.files", end
+
+
+def test_the_records_of_a_release_are_only_the_scripts_to_write():
+    """1.3.5: a commit's proof and that it answered on staging are files in the state folder, and one operating-system
+    user cannot be walled off from itself: an agent's command that names them is asked of the owner, as a change to
+    his rules is, wherever the state folder is kept."""
+    sha = "a" * 40
+    for cmd in (f"cp /tmp/x.json /srv/sut/state/proved/{sha}.json", f"echo '{{}}' > /home/someone/.local/state/sutradhar/staged/{sha}.json",
+                f"tee /var/lib/thing/proved/{sha}.json < x.json", f"sed -i s/failed/passed/ /srv/sut/state/proved/{sha}.json",
+                "cp x.json /home/someone/.local/state/sutradhar/proved/x.json"):
+        assert kind(cmd) == "protect.rules", cmd
+    # (the script that makes a pass record is run as any script under deploy/ is: asked by that kind's rule, not as a record's writing)
+    assert kind("sh deploy/prove.sh --commit 0123abcd --source /tmp/b.bundle") == "production.deploy"
+    for cmd in ("ls proved", "cat notes/proved.md", "mkdir -p build/staged",
+                "scp -q NOW.md db-host:~/data/state/ && echo the list is done", "cp report.json /srv/app/state/staged/report.json"):
+        assert kind(cmd) is None, cmd

@@ -6,7 +6,7 @@ Sutradhar ("the one who holds the thread") keeps one person's work moving across
 
 It runs only the official command-line tools (Claude Code, Codex and Grok Build), each signed in with your own subscription. A run that reaches a usage limit is held and tried again after the limit resets (a job the owner's Answer started that already changed its ticket comes back to him instead; `docs/SURVIVE.md`). Sutradhar does not pool accounts, rotate between accounts or get around any plan's limits, and it never reads a tool's sign-in.
 
-Status: 1.3.4, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
+Status: 1.3.5, in daily use by its owner since the ledger moved into the database on 2026-12-04. Built and running on two machines: the ledger and queue in PostgreSQL, the console, a runner on each machine, the session archive and search, routines, the check before commands, and the two-way sync of session threads. The state of the project, and what is in flight, is in `docs/state/NOW.md`: start there. To install it, read `docs/INSTALL.md`.
 
 <img src="docs/img/console-waiting.png" alt="The console on a phone: the tabs For you, Work and Finished over the list of what waits on the owner; one row is open, with its answer box, buttons named by what they do, and the controls to give a photo or a file" width="320">
 
@@ -92,7 +92,7 @@ Sutradhar is built from those findings. It began as a ticket system and has grow
 | `sutradhar_memory/` | The archive's search store: reading transcripts, loading, searching, usage |
 | `bin/sut` | The command an agent or a session uses to read and write the ledger |
 | `deploy/` | Install scripts and service files for the two machines |
-| `tools/` | Small standalone scripts: the file-format checker, the mail watch, imports |
+| `tools/` | Small standalone scripts: the file-format checker, the mail watch, imports, a demo's made-up content |
 | `tests/` | The test suite. Most of it needs a local PostgreSQL and builds its own throwaway database |
 | `CLAUDE.md`, `AGENTS.md` | Read-first pointers for Claude Code and Codex |
 | `SETUP-PROMPT.md` | What an agent follows to install Sutradhar for its owner: what to ask, the order, the check after each step |

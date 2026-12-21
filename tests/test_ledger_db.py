@@ -26,19 +26,19 @@ FIELDS = {
 def env(tmp_path_factory):
     tag = secrets.token_hex(4)
     db = f"sutradhar_test_{tag}"
-    os.environ["NG_NEXT_SUTRADHAR_KEYS"] = str(tmp_path_factory.mktemp("keys"))
-    names = [f"test-a-{tag}", f"test-b-{tag}"]
-    store.init_db(db)
-    store.migrate(db)
-    writers = []
-    for n in names:
-        w = signing.create_writer(n)
-        store.register_writer(db, w.name, w.key_id, w.public_bytes, "script", w.role, w.password, True)
-        writers.append(w)
-    yield db, writers[0], writers[1]
-    store.admin_psql(f'drop database "{db}" with (force)', "postgres")
-    for w in writers:
-        store.admin_psql(f'drop role "{w.role}"', "postgres")
+    from conftest import made_in_the_cluster
+    with made_in_the_cluster(db) as (patch, logins):        # put back and dropped when it ends, however it ends (1.3.5)
+        patch.setenv("NG_NEXT_SUTRADHAR_KEYS", str(tmp_path_factory.mktemp("keys")))
+        names = [f"test-a-{tag}", f"test-b-{tag}"]
+        store.init_db(db)
+        store.migrate(db)
+        writers = []
+        for n in names:
+            w = signing.create_writer(n)
+            logins.append(w.role)
+            store.register_writer(db, w.name, w.key_id, w.public_bytes, "script", w.role, w.password, True)
+            writers.append(w)
+        yield db, writers[0], writers[1]
 
 
 @pytest.fixture()

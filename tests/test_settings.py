@@ -79,6 +79,10 @@ def test_sutradhars_own_small_jobs_use_the_tool_the_owner_chose_and_none_is_assu
         return 0, _json.dumps({"result": "from claude"}), ""
     monkeypatch.setattr(adapters, "run_process", ran)
 
+    # An installation of its own. Until 1.3.5 this test passed only after a file whose fixture had left
+    # NG_NEXT_SUTRADHAR_DATA set for the rest of the run, and failed when run alone.
+    (tmp_path / "data").mkdir()
+    monkeypatch.setenv("NG_NEXT_SUTRADHAR_DATA", str(tmp_path / "data"))
     monkeypatch.delenv("NG_NEXT_SUTRADHAR_HELPER_TOOL")                    # no answer: nothing is started
     assert settings.DEFAULTS["helper_tool"] == "ask" and settings.helper_tool() == ""
     assert runner.helper("split this", str(tmp_path), 30) == "" and calls == []

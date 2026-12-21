@@ -35,31 +35,40 @@ def site(tmp_path_factory):
     (root / "data" / "agents" / "helper.md").write_text(
         '---\nname: helper\ntitle: "A test agent"\ncli: claude\nrunner: runner-t\n---\nYou help.\n',
         encoding="utf-8")
-    os.environ.update(NG_NEXT_SUTRADHAR_KEYS=str(root / "keys"), NG_NEXT_SUTRADHAR_CONF=str(root / "conf"),
-                      NG_NEXT_SUTRADHAR_DATA=str(root / "data"), NG_NEXT_SUTRADHAR_DB=db, NG_NEXT_SUTRADHAR_MEMORY="0")
-    store.init_db(db)
-    store.migrate(db)
-    made = []
-    # The test database is new, but logins are cluster-wide: use names no real writer has.
-    signing.db_role = lambda name: f"sut_t{tag}_" + name.replace("-", "_")
-    for name, kind, relay in (("console", "script", True), ("owner", "owner", False)):
-        w = signing.create_writer(name)
-        store.register_writer(db, w.name, w.key_id, w.public_bytes, kind, w.role, w.password, True, relay)
-        made.append(w)
-    remote = {}
-    for name, kind in (("runner-t", "script"), ("runner-u", "script"), ("helper", "agent")):
-        w = signing.create_writer(name, with_login=False)
-        store.register_writer(db, w.name, w.key_id, w.public_bytes, kind)
-        remote[name] = w
-    from fastapi.testclient import TestClient
-    from sutradhar_console import app as console
-    with TestClient(console.app, base_url="http://console.test", follow_redirects=False) as client:
-        with console.S.pool.connection() as c:
-            store.append(c, made[1], "T-0001", "ticket.created", {"fields": FIELDS})
-        yield client, console, remote, root
-    store.admin_psql(f'drop database "{db}" with (force)', "postgres")
-    for w in made:
-        store.admin_psql(f'drop role "{w.role}"', "postgres")
+    from conftest import made_in_the_cluster
+    # What is set in this process is put back, and what is made in the cluster is dropped, when the module's tests are
+    # over and also when this setup stops half-way (1.3.5).
+    with made_in_the_cluster(db) as (patch, logins):
+        for key, value in dict(NG_NEXT_SUTRADHAR_KEYS=str(root / "keys"), NG_NEXT_SUTRADHAR_CONF=str(root / "conf"),
+                               NG_NEXT_SUTRADHAR_DATA=str(root / "data"), NG_NEXT_SUTRADHAR_DB=db,
+                               NG_NEXT_SUTRADHAR_MEMORY="0").items():
+            patch.setenv(key, value)
+        store.init_db(db)
+        store.migrate(db)
+        made = []
+        # The test database is new, but logins are cluster-wide: use names no real writer has.
+        patch.setattr(signing, "db_role", lambda name: f"sut_t{tag}_" + name.replace("-", "_"))
+        for name, kind, relay in (("console", "script", True), ("owner", "owner", False)):
+            w = signing.create_writer(name)
+            logins.append(w.role)
+            store.register_writer(db, w.name, w.key_id, w.public_bytes, kind, w.role, w.password, True, relay)
+            made.append(w)
+        remote = {}
+        for name, kind in (("runner-t", "script"), ("runner-u", "script"), ("helper", "agent")):
+            w = signing.create_writer(name, with_login=False)
+            store.register_writer(db, w.name, w.key_id, w.public_bytes, kind)
+            remote[name] = w
+        from fastapi.testclient import TestClient
+        from sutradhar_console import app as console
+        # (the console's own workers end with its lifespan, which this block leaves before the database is dropped;
+        # a start that stopped half-way is told to stop them too, where the console has the word for it)
+        try:
+            with TestClient(console.app, base_url="http://console.test", follow_redirects=False) as client:
+                with console.S.pool.connection() as c:
+                    store.append(c, made[1], "T-0001", "ticket.created", {"fields": FIELDS})
+                yield client, console, remote, root
+        finally:
+            getattr(console, "stop_workers", lambda: None)()
 
 
 @pytest.fixture(autouse=True)
@@ -3574,6 +3583,7 @@ def test_codex_and_grok_continue_their_own_sessions(tmp_path, monkeypatch):
     from what it prints; grok by --resume, its id from its JSON. Where each keeps its sessions is checked."""
     from types import SimpleNamespace as NS
     from sutradhar_agent import adapters, runner
+    monkeypatch.setattr(adapters, "find", lambda name: name)      # (no CLI of this machine is needed: until 1.3.5 this found the user's own)
     argv = adapters.codex_resume_argv("read-only", "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "/tmp/last")
     assert argv[1:3] == ["exec", "resume"] and argv[-2:] == ["0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "-"]
     assert 'sandbox_mode="read-only"' in argv and "-s" not in argv

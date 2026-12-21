@@ -3981,7 +3981,8 @@ def jsonable(row: dict) -> dict:
 def health():
     with S.pool.connection() as c:
         c.execute("select 1")
-    return {"ok": True, "version": VERSION}
+    # (the commit this process started from: deploy/stage.sh signs its record only for a console that says the commit)
+    return {"ok": True, "version": VERSION, "commit": about.commit()}
 
 
 @app.post("/api/notify")

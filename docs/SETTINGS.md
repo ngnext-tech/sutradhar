@@ -138,3 +138,13 @@ Only the signed-in owner can save, and only from the console's own page: a form 
 | Scheduled work | One file each in `<data folder>/routines/` (`docs/ROUTINES.md`) |
 | Which folder on one machine is which folder on the other | `<data folder>/reference/folder-map.json` (`sutradhar_agent/threads/pathmap.py`) |
 | Where the data folder is, and which writer a process is | Environment: `NG_NEXT_SUTRADHAR_DATA`, `NG_NEXT_SUTRADHAR_WRITER` |
+
+## What a release asks for
+
+None of this is a setting, and it is listed here so that nobody looks for one.
+
+| What | How it is decided | As it comes |
+|---|---|---|
+| Whether a commit must have been proved, and must have answered on the staging console, before a switch brings it | Not a setting, and not enforced by the switch in this release: it is the procedure of whoever carries out the release (`docs/INSTALL.md`, "Releasing: prove, stage, then switch") | by procedure |
+| Whether a proof may pass with a test failed, left out, or skipped for want of something on the machine | Not a setting: it never does (`deploy/prove.sh`) | never |
+| Whether the suite may run in a PostgreSQL other than its own throwaway one | Not a setting: it never does. `deploy/testpg.sh` makes it one | never |

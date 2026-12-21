@@ -1,0 +1,13 @@
+# What the tests need beyond requirements.lock, each at one version (requirements-dev.txt and what those need).
+# deploy/prove.sh builds its environment from both lock files; the server's own environment needs only the first.
+certifi==2026.11.20
+greenlet==3.5.6
+httpcore==1.0.9
+httpx==0.29.0
+iniconfig==2.3.1
+packaging==26.4
+playwright==1.66.0
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0
+ruff==0.17.8

@@ -32,7 +32,7 @@ See `docs/ARCHITECTURE.md` for the decisions behind this.
 | A Linux server with systemd and `sudo` | The scripts use `systemctl`, `sudo tee` and `sudo -n -u postgres`. Installed and tested on Ubuntu 24.04 with Python 3.12 and PostgreSQL 16; nothing older has been tried. Python 3.11 or later is needed on every machine with a runner (the check before commands is started with `python -P`; on an older one it cannot start, and no agent work runs) | `deploy/*.sh`, `sutradhar_db/store.py` |
 | PostgreSQL with PL/Python | Used so far with PostgreSQL 16 and the Debian/Ubuntu packages `postgresql-16` and `postgresql-plpython3-16`. The first migration creates the extension `plpython3u` | `db/migrations/0001_core.sql` |
 | `python3-cryptography` for the system Python | The database's own signature check (`sutradhar.ed25519_verify`) imports it inside PostgreSQL | `db/migrations/0001_core.sql` |
-| Python and a virtual environment on the server | The system package for making one (Debian and Ubuntu: `python3-venv`). Packages: `requirements.txt` (`psycopg[binary,pool]>=3.1`, `cryptography>=41`, `fastapi>=0.115`, `uvicorn>=0.30`, `jinja2>=3.1`, `python-multipart>=0.0.9`). For tests also `requirements-dev.txt` (`pytest>=8`, `httpx>=0.27`) | `requirements.txt`, `requirements-dev.txt` |
+| Python and a virtual environment on the server | The system package for making one (Debian and Ubuntu: `python3-venv`). Packages: `requirements.txt` says what is needed (`psycopg[binary,pool]>=3.1`, `cryptography>=41`, `fastapi>=0.115`, `uvicorn>=0.30`, `jinja2>=3.1`, `python-multipart>=0.0.9`) and `requirements.lock` says exactly which versions, with everything those need: install from the lock. For tests also `requirements-dev.txt` (`pytest>=8`, `httpx>=0.27`, `playwright>=1.47`, `ruff>=0.17`) and its `requirements-dev.lock`; `deploy/prove.sh` makes the environment for them by itself | `requirements.txt`, `requirements.lock`, `requirements-dev.txt`, `requirements-dev.lock` |
 | Optional: `pdftoppm` on the server (Debian and Ubuntu: the package `poppler-utils`) | The console shows a finished PDF by its first page. Without it the file is shown by its name and kind |
 | Python on the second machine | Python 3.11 or later (the check before commands is started with `python -P`). Only `cryptography>=41` for a runner. The standby console adds `fastapi`, `uvicorn`, `jinja2`, `python-multipart`. A routine there that runs `tools/mail_watch.py` in a named time zone needs `tzdata` on Windows (UTC works without it) | `deploy/install-laptop.ps1`, `deploy/install-standby.ps1` |
 | The official CLIs | `claude`, `codex` and/or `grok`, installed and signed in by you, as the user the runner runs as. Sutradhar installs none. It updates one or signs one in only at your press on the Tools page, with the tool's own command (`docs/TOOLS.md`), and never reads a login token | `README.md`, `docs/DESIGN.md` (terms guardrails) |
@@ -74,7 +74,7 @@ The `deploy/` scripts and unit files hard-code these paths under the home folder
 | `~/sutradhar/files/<id>/<name>` | Files given through the console or attached by agents. A file given through the console is kept from the moment it arrives: also when the message it was for is never sent, or he takes it back off the message (`docs/CONSOLE.md`, a known limit) |
 | `~/.config/sutradhar/writers/<name>.json` | One credential file per writer: signing key and database password, mode 600 (override: `NG_NEXT_SUTRADHAR_KEYS`) |
 | `~/.config/sutradhar/` | Also `console.json`, `console-setup-code`, `push-key.json`, `tunnel-token`, `sessions/<job id>/`, `runner-settings-files.json` (which runner last said its machine's settings file cannot be read; it is read when the console starts, so to clear a line stop the console, remove the file, and start it) (override for the console's files: `NG_NEXT_SUTRADHAR_CONF`) |
-| `~/.local/state/sutradhar/` | A runner's state: what it has shipped, proofs that the check is called, routine script state (override: `NG_NEXT_SUTRADHAR_STATE`) |
+| `~/.local/state/sutradhar/` | A runner's state: what it has shipped, proofs that the check is called, routine script state; on the server also the pass records of commits (`proved/`), the environments they were proved in (`prove-envs/`) and the records of what answered on the staging console (`staged/`) (override: `NG_NEXT_SUTRADHAR_STATE`) |
 
 ## 4. The private data folder
 
@@ -146,7 +146,7 @@ Do this as the user that will own the files and run the services. That user need
    ```sh
    git clone https://github.com/ngnext-tech/sutradhar ~/sutradhar/app
    python3 -m venv ~/sutradhar/venv
-   ~/sutradhar/venv/bin/pip install -r ~/sutradhar/app/requirements.txt
+   ~/sutradhar/venv/bin/pip install --no-deps -r ~/sutradhar/app/requirements.lock
    ```
 
 4. Make the data folder: `mkdir -m 700 ~/sutradhar-data`. Add a `settings.json` in it if you want a `timezone` or other keys; with none, every setting has its default. Decide here whether this machine's session transcripts are to be copied into the archive and the search store (`copy_transcripts`: `all` or `none`; section 8 says what that covers). Left out, nothing is copied. For example:
@@ -192,7 +192,7 @@ systemctl is-active sutradhar-console
 journalctl -u sutradhar-console
 ```
 
-The console's own answer is at `/api/health` on its address: `{"ok": true, "version": "..."}`.
+The console's own answer is at `/api/health` on its address: `{"ok": true, "version": "...", "commit": "..."}`, the commit it runs from.
 
 ## 6. First sign-in to the console
 
@@ -370,6 +370,18 @@ In the console, open Settings, Notifications on each device, press "Turn on for 
 | Search over the ledger, files and session history | `docs/SEARCH.md`. The console keeps the store current. `NG_NEXT_SUTRADHAR_MEMORY=0` turns that off. Session history is there only from machines whose owner set `copy_transcripts` to `all` (section 8) |
 | Carrying session threads between two machines | `python -m sutradhar_agent.threads -h`, `sutradhar_agent/threads/sync.py` |
 
+### A second console to try a release on
+
+`deploy/stage.sh COMMIT --source BUNDLE_OR_REMOTE [--ref REF]` brings a staging installation to a commit on the machine it is run on, beside the installation and apart from it, so that a release is looked at before the installation is switched to it.
+
+- **What it makes**, all in one folder of its own (`~/sutradhar-staging`): a checkout at the commit, a virtual environment of its own (from the commit's `requirements.lock` when it has one, else `requirements.txt`), a PostgreSQL cluster of its own on its own port with its own socket, and the data, keys and config folders an installation keeps. Two units of the user's systemd run it, `sutradhar-staging-pg.service` and `sutradhar-staging-console.service`; they come back after a restart of the machine when the user's manager lingers (`loginctl enable-linger`). It moves its checkout and its environment in place; it starts no switch and needs none.
+- **What it never does:** it uses no `sudo`, starts no runner (nothing queued there is ever worked on, and its settings ask no model anything), listens on the machine itself only (`127.0.0.1:8748`), and refuses when its folder, its database name, its database port or its console port is the installation's own, or when something else holds one of its ports.
+- **Content:** an empty staging database is filled with made-up content by `tools/seed_demo.py` (six agents, some twenty tickets in every status, two requests for the owner's yes, threads with one of 150 messages); a database that holds tickets is left as it is, so staging moves to a later commit with what it holds, and the commit's migrations are applied to it. `--no-seed` leaves an empty one empty. The same script fills any empty installation for a demonstration: `python tools/seed_demo.py`, with the installation's environment.
+- **Sign-in:** the console's own password sign-in. The password is made on the first run and kept in `owner-password` in the staging folder, readable by that user only; it is never printed.
+- **The check and its record:** the script ends by signing in and asking for the main pages (the Waiting list, Work, Finished, a thread, Activity, Search, Routines, Versions, Settings, Tools). Only when all answer, and the checkout that answered is exactly the commit with nothing in it changed, and the console itself says that it runs that commit, does it write `staged/<commit>.json` into the machine's state folder (`NG_NEXT_SUTRADHAR_STATE`): the commit, when it was staged and when first, the version, each page and what it answered, the migrations applied on the way and the newest one the database holds, the file the libraries were installed from and a fingerprint of what is installed. The record is signed with the machine's own writer key, never with a key of the staging installation (`deploy/release.py`). A console that does not say which commit it runs (older than 1.3.5) is never signed for. A checkout that holds a change is refused before it is moved.
+- **To look at it from another machine:** `ssh -N -L 8748:127.0.0.1:8748 USER@SERVER`, then `http://127.0.0.1:8748` in a browser there. Nothing of it is reachable from outside the machine otherwise.
+- `deploy/stage.sh status` says what runs and at which commit; `deploy/stage.sh stop` stops both units and keeps the folder. To remove it: stop it, disable the two units, delete their two files in `~/.config/systemd/user/` and the staging folder.
+
 ## 10. Day to day
 
 On the server, run commands from `~/sutradhar/app` with `NG_NEXT_SUTRADHAR_DATA` set and the venv's Python (`python` below stands for `~/sutradhar/venv/bin/python`). `NAME` after `--as` is any writer with a database login on this machine; `console` exists after the install.
@@ -390,12 +402,23 @@ On the server, run commands from `~/sutradhar/app` with `NG_NEXT_SUTRADHAR_DATA`
 ### Tests
 
 ```sh
-cd ~/sutradhar/app
-~/sutradhar/venv/bin/pip install -r requirements-dev.txt
-~/sutradhar/venv/bin/python -m pytest -q tests
+sh deploy/prove.sh                                            # the checkout it stands in
+sh deploy/prove.sh --commit COMMIT --source BUNDLE_OR_REMOTE  # that commit, in a clone of its own
 ```
 
-Most tests need a local PostgreSQL and the administrative `psql`, so they run on the server; `requirements-dev.txt` adds what they need. They create and drop a throwaway database of their own and do not touch `sutradhar`. Run them as their own step and read the result before you commit or ship (`docs/ops/MISTAKES.md`).
+`deploy/prove.sh` is the way a commit is proved (1.3.5). The tests make and drop databases and logins, and logins belong to a whole PostgreSQL cluster: a run that is stopped half-way leaves both behind. So the suite makes a database only in a PostgreSQL it has found to be its own throwaway one: the folder `deploy/testpg.sh` names, the mark that script leaves in it, and the cluster that answers saying its data is kept there, all three. Started without one (`python -m pytest` by hand), it stops at the first fixture that would make a database and says how to get one. Nothing is guessed about installations, so one whose database has another name is safe from it too. What `prove.sh` does:
+
+1. **A checkout of its own, pinned to the full commit id.** Whether it is told a commit or proves the one its folder stands at, the run is made in a private clone at exactly that commit, with that commit's own copy of the script, removed afterwards. A change in the folder it was started in is not part of the proof (and is said). The private checkout is looked at again before the record is written: a file that changed there while the tests ran fails the proof.
+2. **An environment of its own**, built whole from `requirements.lock` and `requirements-dev.lock` and kept by their hashes in the state folder (`prove-envs/`, the three last used): never the environment the installation runs in. Each time it is used it must hold exactly what the two files name: no package besides, and nothing installed from a folder or an address.
+3. **Every Python file compiles**, and `ruff` looks for syntax errors and names that are not defined (nothing wider yet).
+4. **A PostgreSQL of its own** (`deploy/testpg.sh`), thrown away afterwards. If it does not start, the run ends there: the script looks at the start's own result, not at what `eval` leaves of it. Connection settings the shell was started with (`PGHOST` and the like) are put aside first. The logins every database of the tool shares are made in it once, before the parts start side by side. The tests also get a home folder, a session archive and a dumps folder of their own.
+5. **Every test file under `tests/`, in any folder**, in parts side by side. Every test pytest collects is matched, by its id, with one that was run: a test collected and not run, one run twice in another's place, a failure, or a part that ended oddly fails the whole run. So does a test skipped for want of something on the machine (a browser that is not installed). Only a test that is for another operating system may be skipped, and it is listed with its reason: such a test carries the mark `only_on` (`tests/conftest.py`), the mark is what skips it, and the proof takes the skip from the list of marked tests the suite writes as it collects, never from the words of a skip's message.
+6. **The migrations, rehearsed** (`deploy/rehearse.sh`), where the machine holds an installation and the commit brings a migration its database does not have: the newest nightly dump is restored into a PostgreSQL of its own, with the installation's logins and without their passwords, the commit's migrations are applied to it, and the copy is thrown away. Every migration the installation lacks must have been applied there (a nightly dump that is behind the installation has more applied to it, which is as it should be). A migration that fails there, or that changes how many tickets, events or messages there are, fails the proof.
+7. **The pass record**, `proved/<commit>.json` in the state folder, signed with this machine's writer key (`deploy/release.py`). It names the commit, the hashes of both lock files, the hash of what the environment held, the hash of the names of the test files, each file with the number of tests in it, the counts, every skip with its reason, and the migrations that were rehearsed. No script brings a commit live on it: whoever carries out a release reads it before the switch ("Releasing", below).
+
+**Who can write a record.** The two records of a release (`proved/` and `staged/` in the state folder) are written only by the script that saw the thing itself: `prove.sh` a run that passed, `stage.sh` a staging console that answered. Each is signed with this machine's writer key (the console's, or the writer `NG_NEXT_SUTRADHAR_RECORD_WRITER` names) and read strictly: a plain file, never a link, in a folder that is no link, with exactly the fields of its kind and a signature that fits. A record written by hand is refused. This has a plain limit: one operating-system user cannot be walled off from itself, and a process of the user the tool runs as can read the same key and write the same folder. That is why there are two halves. The signature and the strict reading stop a mistake, a stale file and a record brought from elsewhere; the check before commands asks the owner every time an agent's command names these records or the key (`docs/GATE.md`), which is what stands between an agent and a record of its own making.
+
+By hand, on a machine with PostgreSQL's server programs: `MADE=$(deploy/testpg.sh start) && eval "$MADE"`, then `python -m pytest -q tests`, then `deploy/testpg.sh stop "$NG_NEXT_SUTRADHAR_TEST_PG"`. `prove.sh` is POSIX only. A Windows second machine does not prove: it follows the server (below).
 
 ### Dump and restore
 
@@ -415,7 +438,7 @@ A machine with a standby console (section on the standby above): let its outbox 
 
 1. Wait until no job is running (below).
 2. Take a dump.
-3. Bring `~/sutradhar/app` to the new commit (`git pull`; if it was cloned from another folder on the machine, bring that folder up to date first). Install any new packages from `requirements.txt`.
+3. Bring `~/sutradhar/app` to the new commit (`git pull`; if it was cloned from another folder on the machine, bring that folder up to date first). Bring the environment to the commit's lock: `~/sutradhar/venv/bin/pip install --no-deps -r requirements.lock`.
 4. `sh deploy/install-console.sh`. It applies new migrations (`python -m sutradhar_db init`; each migration runs in one transaction and is recorded in `sutradhar.schema_migrations`), keeps the address and port the console listens on, and restarts the console. (The header of the first migration file names a command `migrate`; there is none, `init` is the one.)
 5. `sudo systemctl restart sutradhar-runner` on the server.
 6. A second machine runs from its own checkout: bring that checkout to the same commit and restart its runner there, after the console (Settings, Updates shows the version it reports when it next asks for work). If it has a standby console, restart that too (`Stop-ScheduledTask` then `Start-ScheduledTask -TaskName 'Sutradhar standby'`): a standby left running keeps the code it started with, and one from before 0.9.84 records an Answer without starting any work. From 0.9.84 a standby whose files were updated while it ran refuses answers until it is restarted, and says so.
@@ -461,6 +484,40 @@ Restart only when that is 0 and no routine is due in the next minute. The check 
 
 Commands: `sudo systemctl restart sutradhar-console`, `sudo systemctl restart sutradhar-runner`. Note that `install-console.sh` and `install-runner.sh` restart their service every time they run. On a Windows second machine: `Stop-ScheduledTask -TaskName 'Sutradhar runner'`, then `Start-ScheduledTask -TaskName 'Sutradhar runner'`.
 
+### Releasing: prove, stage, then switch (1.3.5)
+
+A commit should go live only after every test passed on it and after it answered on a console. Since 1.3.5 two scripts make that evidence, and they cannot be made to say it falsely. No script holds the switch back for it yet. `deploy/switch.sh` and `deploy/switch-laptop.ps1` are as they were in 1.3.4 and bring whatever commit they are given. A switch that reads the records itself is a pending milestone (`docs/state/NOW.md`), not part of this release. Until then the order is kept by whoever carries out the release, and this section says which part is which.
+
+**What a script enforces**
+
+| Script | What it will not do |
+|---|---|
+| `deploy/prove.sh` | Write a pass record for anything but the exact commit, proved in a checkout and an environment of its own, on a PostgreSQL of its own, with every test collected matched to one that ran and passed, every skip one that is marked for another operating system, and every migration the installation lacks rehearsed on its newest nightly dump ("Tests", above). It has no option that lets a failed run through |
+| `deploy/stage.sh` | Write a staged record unless every page answered, the checkout that answered is exactly the commit with nothing changed, and the console itself says that it runs that commit ("A second console to try a release on", above) |
+| `deploy/release.py gate` | Say yes to a record that is not signed with this machine's writer key, is not of this very commit (its lock files, its test files), or does not say a pass. It only reads |
+| The test suite (`tests/conftest.py`) | Make a database or a login in a PostgreSQL other than the throwaway one `deploy/testpg.sh` made for the run |
+| The check before commands (`docs/GATE.md`) | Let an agent's command write one of those records or name the key without asking the owner. An agent's command that runs a script under `deploy/` is asked as any change to a live machine is |
+
+**What the releaser does, in this order, on the server.** Nothing enforces the order. A switch started without these steps goes through as it always did.
+
+1. Bring the commit to the server (a bundle or a remote) and prove it there: `sh deploy/prove.sh --commit COMMIT --source BUNDLE_OR_REMOTE --ref BRANCH`. Go on only when it ends with `PASSED` and names its record.
+2. Run it on the staging console: `sh deploy/stage.sh COMMIT --source BUNDLE_OR_REMOTE --ref BRANCH`. Go on only when it ends with `staged:` and names its record. Look at the staging console (`ssh -N -L 8748:127.0.0.1:8748 USER@SERVER`).
+3. Read both records, from a checkout that holds the commit (the one the two scripts were started in), with the installation's own Python:
+
+   ```sh
+   HAD=$(sudo -n -u postgres psql -At -d sutradhar -c 'select version from sutradhar.schema_migrations order by version' | tr '\n' ' ')
+   ~/sutradhar/venv/bin/python deploy/release.py gate --state ~/.local/state/sutradhar --store "$(git rev-parse --git-dir)" \
+       --commit FULL_COMMIT --had "$HAD" --staging yes
+   ```
+
+   It prints `proof:` and `staged:` and ends with 0, or says what is missing (10: no proof that stands; 11: not staged).
+4. Where the commit's `requirements.lock` differs from what the installation's environment holds, bring the environment to the lock by hand ("Updating and applying migrations", above). The switch scripts install no packages, and the proof ran in an environment built from the lock.
+5. Only then switch, with the scripts as described in the next section, and afterwards run the check command and look at the console's version.
+
+A proof or a staging run that fails is mended in the commit. There is no way round either, and none is to be made by hand: a record is not written, copied or edited by anyone but the script that saw the thing.
+
+**What this does not cover, plainly.** The switch does not look at the records, so a slip of the hand (the wrong commit, a step left out) is not caught by a script. The environment that goes live is the installation's own, not the one the proof ran in. A second machine is brought the commit by hand and is not held back by anything. A step back to an earlier commit has no record of its own. The dump each switch takes is left in `backups/` and removed by hand.
+
 ### Switching to another commit with the scripts (0.9.88)
 
 `deploy/switch.sh` and `deploy/switch-laptop.ps1` do the code, dump, migration and restart steps above for one machine (not new Python packages or the check command, below), and the server script can be started by a job of the runner it restarts, so an agent can carry out a release (since 0.9.89 the Windows script waits for the runner's jobs too, as described below):
@@ -487,6 +544,9 @@ Every variable the tool reads or sets carries the prefix `NG_NEXT_`, so that non
 | `NG_NEXT_SUTRADHAR_HOME` | `deploy/switch.sh`: the folder holding `app/`, `venv/` and `backups/` | `~/sutradhar` |
 | `NG_NEXT_SUTRADHAR_HOST` | `deploy/switch.sh`: the address the console is asked at after a switch | the `--host` of its service, else `127.0.0.1` |
 | `NG_NEXT_SUTRADHAR_PORT` | `deploy/switch.sh`: the console's port | `8747` |
+| `NG_NEXT_SUTRADHAR_RECORD_WRITER` | The writer whose key signs and checks the records of a release on this machine (`deploy/release.py`) | `console` |
+| `NG_NEXT_SUTRADHAR_TEST_PG` | Set by `deploy/testpg.sh start`: the folder of the PostgreSQL it made, given to `testpg.sh stop` | none |
+| `NG_NEXT_SUTRADHAR_PROVE_PYTHON`, `NG_NEXT_SUTRADHAR_PROVE_LIMIT` | `deploy/prove.sh`: the Python its environment is made with, and the seconds one part of the suite may run | `python3`, `3600` |
 | `NG_NEXT_SUTRADHAR_PYTHON` | The Python `bin/sut` uses | `python3` (`python` on Windows) |
 | `NG_NEXT_SUTRADHAR_OUTBOX` | `1`: writes wait in an outbox when the server is unreachable | off |
 | `NG_NEXT_SUTRADHAR_DB`, `NG_NEXT_SUTRADHAR_DB_HOST`, `NG_NEXT_SUTRADHAR_DB_PORT` | The database | `sutradhar`, `127.0.0.1`, `5432` |
@@ -497,6 +557,10 @@ Every variable the tool reads or sets carries the prefix `NG_NEXT_`, so that non
 | `NG_NEXT_SUTRADHAR_ARCHIVE`, `NG_NEXT_SUTRADHAR_BACKUPS` | The archive, and the folder the newest dump is served from | section 3 |
 | `NG_NEXT_SUTRADHAR_MEMORY` | `0`: the console does not keep the search store current | on |
 | `NG_NEXT_SUTRADHAR_<KEY>` | Any key of `docs/SETTINGS.md`, in capitals | |
+| `NG_NEXT_SUTRADHAR_STAGE_HOME` | `deploy/stage.sh`: the staging installation's folder | `~/sutradhar-staging` |
+| `NG_NEXT_SUTRADHAR_STAGE_DB`, `NG_NEXT_SUTRADHAR_STAGE_DB_PORT` | `deploy/stage.sh`: the staging database's name, and the port of its own cluster | `sutradhar_staging`, `54330` |
+| `NG_NEXT_SUTRADHAR_STAGE_PORT` | `deploy/stage.sh`: the staging console's port, on `127.0.0.1` | `8748` |
+| `NG_NEXT_SUTRADHAR_STAGE_UNIT` | `deploy/stage.sh`: the first part of its two unit names | `sutradhar-staging` |
 
 ## 12. Removing it
 

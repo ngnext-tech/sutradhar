@@ -43,47 +43,52 @@ def live(tmp_path_factory):
         '---\nname: helper\ntitle: "A test agent"\ncli: claude\nrunner: runner-t\n---\nYou help.\n', encoding="utf-8")
     (root / "data" / "agents" / "lead.md").write_text(          # a chief, so that an answer has someone to go to
         '---\nname: lead\ntitle: "The chief"\ncli: claude\nrunner: runner-t\nchief: true\n---\nYou lead.\n', encoding="utf-8")
-    os.environ.update(NG_NEXT_SUTRADHAR_KEYS=str(root / "keys"), NG_NEXT_SUTRADHAR_CONF=str(root / "conf"),
-                      NG_NEXT_SUTRADHAR_DATA=str(root / "data"), NG_NEXT_SUTRADHAR_DB=db, NG_NEXT_SUTRADHAR_MEMORY="0")
-    store.init_db(db)
-    store.migrate(db)
-    signing.db_role = lambda name: f"sut_t{tag}_" + name.replace("-", "_")
-    made = []
-    for name, kind, relay in (("console", "script", True), ("owner", "owner", False)):
-        w = signing.create_writer(name)
-        store.register_writer(db, w.name, w.key_id, w.public_bytes, kind, w.role, w.password, True, relay)
-        made.append(w)
-    for name in ("helper", "lead"):
-        agent = signing.create_writer(name, with_login=False)
-        store.register_writer(db, agent.name, agent.key_id, agent.public_bytes, "agent")
-    from sutradhar_console import app as console
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    server = uvicorn.Server(uvicorn.Config(console.app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    for _ in range(200):
-        if server.started:
-            break
-        time.sleep(0.05)
-    assert server.started, "the console did not start"
-    base = f"http://127.0.0.1:{port}"
-    with console.S.pool.connection() as c:
-        for tid, lane, status, title in ROWS:
-            store.append(c, made[1], tid, "ticket.created",
-                         {"fields": {**FIELDS, "id": tid, "lane": lane, "status": status, "title": title,
-                                     "waiting_on": "owner" if status == "waiting-owner" else "",
-                                     **({"choices": CHOICES[tid]} if tid in CHOICES else {})}})
-    code = (root / "conf" / "console-setup-code").read_text().strip()
-    assert httpx.post(base + "/setup", data={"code": code, "password": PASSWORD}).status_code in (200, 303)
-    yield base, console
-    server.should_exit = True
-    thread.join(15)
-    store.admin_psql(f'drop database "{db}" with (force)', "postgres")
-    for w in made:
-        store.admin_psql(f'drop role "{w.role}"', "postgres")
+    from conftest import made_in_the_cluster
+    with made_in_the_cluster(db) as (patch, logins):        # put back and dropped when it ends, however it ends (1.3.5)
+        for key, value in dict(NG_NEXT_SUTRADHAR_KEYS=str(root / "keys"), NG_NEXT_SUTRADHAR_CONF=str(root / "conf"),
+                               NG_NEXT_SUTRADHAR_DATA=str(root / "data"), NG_NEXT_SUTRADHAR_DB=db,
+                               NG_NEXT_SUTRADHAR_MEMORY="0").items():
+            patch.setenv(key, value)
+        store.init_db(db)
+        store.migrate(db)
+        patch.setattr(signing, "db_role", lambda name: f"sut_t{tag}_" + name.replace("-", "_"))
+        made = []
+        for name, kind, relay in (("console", "script", True), ("owner", "owner", False)):
+            w = signing.create_writer(name)
+            logins.append(w.role)
+            store.register_writer(db, w.name, w.key_id, w.public_bytes, kind, w.role, w.password, True, relay)
+            made.append(w)
+        for name in ("helper", "lead"):
+            agent = signing.create_writer(name, with_login=False)
+            store.register_writer(db, agent.name, agent.key_id, agent.public_bytes, "agent")
+        from sutradhar_console import app as console
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        server = uvicorn.Server(uvicorn.Config(console.app, host="127.0.0.1", port=port, log_level="warning"))
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        try:
+            for _ in range(200):
+                if server.started:
+                    break
+                time.sleep(0.05)
+            assert server.started, "the console did not start"
+            base = f"http://127.0.0.1:{port}"
+            with console.S.pool.connection() as c:
+                for tid, lane, status, title in ROWS:
+                    store.append(c, made[1], tid, "ticket.created",
+                                 {"fields": {**FIELDS, "id": tid, "lane": lane, "status": status, "title": title,
+                                             "waiting_on": "owner" if status == "waiting-owner" else "",
+                                             **({"choices": CHOICES[tid]} if tid in CHOICES else {})}})
+            code = (root / "conf" / "console-setup-code").read_text().strip()
+            assert httpx.post(base + "/setup", data={"code": code, "password": PASSWORD}).status_code in (200, 303)
+            yield base, console
+        finally:                        # the console stops before its database is dropped
+            server.should_exit = True
+            thread.join(15)
+            getattr(console, "stop_workers", lambda: None)()
 
 
 @pytest.fixture(scope="module")

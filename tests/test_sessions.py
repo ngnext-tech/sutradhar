@@ -431,6 +431,7 @@ def test_the_sut_wrapper_never_imports_from_the_folder_it_is_run_in(tmp_path):
     assert r.returncode == 0 and "hostile" not in r.stdout + r.stderr, r.stdout + r.stderr
 
 
+@pytest.mark.only_on("nt")
 def test_the_windows_wrapper_carries_only_absolute_entries_of_the_python_path(tmp_path):
     """`bin/sut.cmd` drops an empty or relative entry of PYTHONPATH (".", "rel"), which Python reads as the folder it is
     run in even under -P, and keeps an absolute one. Nothing ran the .cmd: removing its comparison left the suite green,
@@ -461,6 +462,7 @@ def test_the_windows_wrapper_carries_only_absolute_entries_of_the_python_path(tm
     assert r.returncode == 0 and "hostile" not in r.stdout + r.stderr, r.stdout + r.stderr
 
 
+@pytest.mark.only_on("nt")
 def test_the_shell_wrapper_under_git_bash_carries_only_absolute_windows_entries(tmp_path):
     """`bin/sut` started from Git Bash hands the path to a Windows Python: it turns its own folder into C:\\... with
     cygpath, joins with ";", and keeps only a drive or a share entry of PYTHONPATH. Nothing ran that branch: the

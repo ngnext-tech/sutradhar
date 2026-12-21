@@ -17,9 +17,13 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 
 from . import parse
+
+if TYPE_CHECKING:           # named in annotations only: this module is read on machines without the database driver too
+    import psycopg
 
 PLACE_BIT = {"runner-laptop": 1, "runner-home": 2, "corpus-laptop": 4, "corpus-server": 8, "prompts": 16}
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d")
