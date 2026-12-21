@@ -41,7 +41,7 @@ class Desk:
 
     def said(self, thread="agent/helper"):
         with self.console.S.pool.connection() as c:
-            self.console.placed(c, thread)          # as a reader does: what has ended gets its place
+            c.execute("select place_thread(%s)", (thread,))        # as a reader does: what has ended gets its place
             return c.execute("select m.id::text as id, m.sender, m.body from message_index i join messages m on m.id = i.id "
                              "and m.recorded_at = i.recorded_at where i.thread = %s order by i.pos", (thread,)).fetchall()
 
@@ -476,3 +476,49 @@ def test_conversation_from_a_session_that_may_only_converse_carries_that_with_it
     t, thread = desk.new()
     assert desk.inner("Tell me how the week went, in a few lines.", TALK, t) == ""
     assert desk.jobs()[0]["payload"]["may"] == ["converse"] and len(desk.said(thread)) == 1
+
+
+# ---------------------------------------------------------------- the last bounded round
+
+def test_a_refusal_names_the_send_it_refuses(desk):
+    """The page takes a send for refused only when the console itself says so, of that send: the refusal carries the
+    send's id. An error from anything between the two (a gateway) carries none and settles nothing."""
+    t, thread = desk.new()
+    r = desk.send("To a thread that is not there.", "0123abcd", intent="send-0013-nnnn")
+    assert r.status_code == 404 and r.json()["refused"] == "send-0013-nnnn" and r.json()["detail"]
+    r = desk.send("Without an id of its own.", "0123abcd")
+    assert r.status_code == 404 and "refused" not in r.json()
+    assert desk.said(thread) == [] and desk.receipts("send-0013-nnnn") == 0
+
+
+def test_a_form_from_a_page_without_an_id_is_not_sent_and_comes_back_with_one(desk):
+    """With JavaScript off, a page from before sends had ids can be brought back by the browser and sent again: both
+    carried no id, so both were sent. A form a browser sends by itself (it says so in its request) and that carries no
+    id is not sent: the page comes back with the words in its box and an id, and one press sends it."""
+    t, thread = desk.new()
+    old = desk.client.post("/talk/helper", params={"t": t}, data={"text": "From a page loaded before the change."},
+                           headers={"sec-fetch-mode": "navigate", "sec-fetch-dest": "document"})
+    assert old.status_code == 409 and "was loaded before" in old.text
+    assert ">From a page loaded before the change.</textarea>" in old.text and desk.said(thread) == [] and desk.jobs() == []
+    fresh = re.search(r'<input type="hidden" name="intent" value="([A-Za-z0-9-]{8,64})">', old.text).group(1)
+    sent = desk.client.post("/talk/helper", params={"t": t}, data={"text": "From a page loaded before the change.", "intent": fresh},
+                            headers={"sec-fetch-mode": "navigate", "sec-fetch-dest": "document"})
+    assert sent.status_code == 303 and len(desk.said(thread)) == 1 and len(desk.jobs()) == 1
+    # what is not a browser sending a form (a script, a test, another program) is taken as before
+    assert desk.send("Not from a browser's form.", t, fetch=False).status_code == 303 and len(desk.said(thread)) == 2
+
+
+def test_the_form_without_script_keeps_the_tool_he_chose(desk, monkeypatch):
+    """He chose another tool for the message, and the form came back (sent already, or refused): the page showed the
+    first tool again, and the next press would have started the work on that one."""
+    console = desk.console
+    monkeypatch.setattr(console, "choices_for", lambda pr: [("", "As the agent is set"), ("other-tool", "Another tool")])
+    monkeypatch.setattr(console, "tool_for", lambda pr, tool: {})
+    t, thread = desk.new()
+    tool = "other-tool"
+    send = lambda intent: desk.client.post("/talk/helper", params={"t": t}, data={"text": "With the other tool.", "tool": tool, "intent": intent})
+    assert send("send-0014-oooo").status_code == 303
+    again = send("send-0014-oooo")
+    assert again.status_code == 200 and f'<option value="{tool}" selected>' in again.text
+    spent = desk.client.post("/talk/helper", params={"t": t}, data={"text": "Other words.", "tool": tool, "intent": "send-0014-oooo"})
+    assert spent.status_code == 409 and f'<option value="{tool}" selected>' in spent.text

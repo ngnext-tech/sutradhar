@@ -34,7 +34,7 @@
     <button class="send" type="submit" aria-label="Send"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><span class="vh">Send</span></button>
   </div>
   <label class="with" title="The tool that does this message's work. The agent, its rules and its memory of this thread stay the same.">with
-    <select name="tool" aria-label="Model or tool for this message">{% for value, label in tools %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></label>
+    <select name="tool" aria-label="Model or tool for this message">{% for value, label in tools %}<option value="{{ value }}"{{ ' selected' if chosen and value == chosen }}>{{ label }}</option>{% endfor %}</select></label>
 </form>
 {% endblock %}
 {% block panel %}

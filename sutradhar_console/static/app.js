@@ -329,7 +329,7 @@
         if (r.redirected && /\/(login|setup)$/.test(new URL(r.url).pathname)) { location.href = r.url; throw new Error("signed out"); }
         return r.json().then(function (j) {
           // `status` says the console answered and refused; an error without one is no answer at all
-          if (!r.ok) { var e = new Error(j.detail || "It was not saved."); e.status = r.status; throw e; }
+          if (!r.ok) { var e = new Error(j.detail || "It was not saved."); e.status = r.status; e.refused = j.refused || ""; throw e; }
           return j;
         });
       });
@@ -927,6 +927,7 @@
     // The page is loaded again from the thread's record, with what stands in the box kept and a line that says so.
     var AGAIN = "drawnAgain:" + location.pathname + location.search;
     function drawAgain() {
+      if (sending || unsure) { return; }            // a send that is not settled is held only by this page: it waits
       var was = null;
       try { was = JSON.parse(sessionStorage.getItem(AGAIN) || "null"); } catch (e) { was = null; }
       if (was && Date.now() - was.at < 30000) { return; }            // just done: no loop if the console keeps saying so
@@ -948,7 +949,7 @@
           if (j.reset) { drawAgain(); return; }
           if ((thread.dataset.cursor || "") !== from) { return; }      // the place moved since this was asked: an old answer
           if (j.version && loadedAs && j.version !== loadedAs && sessionStorage.getItem("reloadedFor") !== j.version
-              && !say.elements.text.value.trim() && !given.busy()) {
+              && !say.elements.text.value.trim() && !given.busy() && !sending && !unsure) {
             sessionStorage.setItem("reloadedFor", j.version);      // once per version: no loop if the page cannot change
             location.reload(); return;
           }
@@ -1031,7 +1032,7 @@
       post(say.getAttribute("action"), { text: what.whole, tool: what.tool, intent: what.intent, seen: what.seen })
         .then(function () { unsure = null; unsureLine(""); if (given.gone) { given.gone(what.files); } poll(); })
         .catch(function (e) {
-          if (e.status) {
+          if (e.refused && e.refused === what.intent) {   // the console itself, of this very send: it was not made
             unsure = null; unsureLine("");
             text.value = what.sent + (text.value ? "\n" + text.value : ""); if (given.put) { given.put(what.files); } grow();
             pending.hidden = false; pending.textContent = e.message;

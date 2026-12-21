@@ -3772,7 +3772,8 @@ def talk(request: Request, agent: str, t: str = "", _: str = Depends(owner)):
     return thread_view(request, agent, t)
 
 
-def thread_view(request: Request, agent: str, t: str = "", notice: str = "", draft: str = "", status: int = 200) -> HTMLResponse:
+def thread_view(request: Request, agent: str, t: str = "", notice: str = "", draft: str = "", status: int = 200,
+                tool: str = "") -> HTMLResponse:
     """A thread's page. `notice`: one plain line above the box (what became of a send made by the form without
     script); `draft`: words to stand in the box. The page is never kept by the browser: its form carries the id of one
     send, and a page brought back by Back would carry one that is spent."""
@@ -3806,7 +3807,7 @@ def thread_view(request: Request, agent: str, t: str = "", notice: str = "", dra
     items += [("asks", a) for a in asks[k:]]
     out = page(request, "thread.html", agent=pr, msgs=msgs, pending=pending, back=thread_page(thread), tools=choices_for(pr),
                items=items, threads=threads, thread=thread, t=t, here=here,
-               panel=panel, pinned_here=agent in pinned(), cursor=place, notice=notice, draft=draft)
+               panel=panel, pinned_here=agent in pinned(), cursor=place, notice=notice, draft=draft, chosen=tool)
     out.status_code = status
     out.headers["Cache-Control"] = "no-store"
     return out
@@ -4039,6 +4040,8 @@ ALREADY_SENT = ("That message was already sent, so it was not sent a second time
 ALREADY_SENT_PLAIN = "That message was already sent; it was not sent a second time."
 SEND_SPENT = ("This page's send was already used for other words. These words were not sent: they are back in the box below, "
               "send them from here.")
+NO_SEND_ID = ("This page was loaded before the console was changed, so your message was not sent from it. "
+              "It is in the box below: press Send.")
 
 
 @app.post("/talk/{agent}")
@@ -4052,21 +4055,29 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
     brought the page back with its spent id and he sent the same words on purpose. Neither is done silently: nothing
     is sent twice by itself, and one more press sends it anew."""
     script = request.headers.get("x-requested-with") == "fetch"
+    if not script and not intent and request.headers.get("sec-fetch-mode") == "navigate":
+        # A browser sending the form by itself, without an id: a page from before sends had ids, which the browser can
+        # bring back and send again as often as it likes. It is not sent; the page comes back with an id.
+        return thread_view(request, agent, t, notice=NO_SEND_ID, draft=text, status=409, tool=tool)
     try:
         out = owner_says(agent, text, tool, t, intent, seen=seen)
     except HTTPException as e:
         if script:
-            raise
+            if not intent:
+                raise
+            # The console's own refusal of this very send: it names the send, so the page can tell it from an error
+            # of something that stands between the two, which settles nothing.
+            return JSONResponse({"detail": e.detail, "refused": intent}, status_code=e.status_code)
         notice = SEND_SPENT if isinstance(e, SendSpent) else f"Your message was not sent: {e.detail}"
         try:
-            return thread_view(request, agent, t, notice=notice, draft=text, status=e.status_code)
+            return thread_view(request, agent, t, notice=notice, draft=text, status=e.status_code, tool=tool)
         except HTTPException:
             raise e from None       # the thread itself cannot be shown: the refusal as it is
     if script:
         return JSONResponse({"id": out["id"], **({"asked": out["asked"]} if out["asked"] else {})})
     if out.get("again"):
         try:
-            return thread_view(request, agent, t, notice=ALREADY_SENT, draft=text)
+            return thread_view(request, agent, t, notice=ALREADY_SENT, draft=text, tool=tool)
         except HTTPException:       # the thread cannot be shown any more (its agent's file is gone): said all the same
             return HTMLResponse("<!doctype html><meta charset=\"utf-8\"><title>Sutradhar</title><p>" + html.escape(ALREADY_SENT_PLAIN)
                                 + "</p><p><a href=\"/waiting\">Back to what waits on you</a></p>")
