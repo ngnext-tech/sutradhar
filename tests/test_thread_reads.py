@@ -739,3 +739,64 @@ def test_a_message_he_has_not_been_given_does_not_decide_what_his_short_reply_an
         assert c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"] == "waiting-owner"
         job = c.execute("select payload from jobs where id = %s", (r.json()["id"],)).fetchone()
     assert job and "bound" not in job["payload"]
+
+
+# ---------------------------------------------------------------- the place handed back with a send, and the title
+
+@pytest.mark.parametrize("lost", ["another message stands there", "beyond the thread's end"])
+def test_a_short_reply_from_a_page_that_shows_a_history_that_is_gone_is_not_sent(site, lost):  # noqa: F811
+    """The page hands back the place it had read to, and his short reply is matched against what stood up to there.
+    After a restore the page can still show a question that is not in the thread any more, and the place it names
+    holds another message, or none: the reply was matched against the new history, where no question stood, and his
+    "Yes" was recorded as his answer on a ticket that had nothing to do with what he saw. The place is checked as a
+    poll's is; when the thread no longer holds it nothing is sent or bound, and he is told to look again."""
+    client, console, remote, _ = site
+    owner_signs_in(site)
+    helper = Via(client, remote["helper"])
+    with console.S.pool.connection() as c:
+        for t in console.pending_for(c, "helper"):
+            console.owner_decision(c, t["id"], "drop", "cleared for the test")
+        c.execute("update jobs set state = 'cancelled' where state in ('queued', 'claimed')")
+    tid = helper.call("GET", "/api/next-ticket-id")["id"]
+    helper.event(tid, "ticket.created", {"fields": {
+        "id": tid, "title": "Pay the printer", "status": "waiting-owner", "lane": "general", "asked": "2026-12-04", "source": "test",
+        "ask": "Pay the printer", "done_means": "It is paid", "next_step": "Yes or no: pay the printer", "waiting_on": "owner", "due": "", "evidence": []}})
+    helper.message("owner", "agent/helper", "The backup of last night is complete.")       # the history there is now
+    good = Page(client, "").place
+    with console.S.pool.connection() as c:
+        last = c.execute("select max(pos) as pos from message_index where thread = 'agent/helper'").fetchone()["pos"]
+        before = c.execute("select count(*) as n from messages where thread = 'agent/helper'").fetchone()["n"]
+    # what his page shows is of the history that is gone: its place names a message that is not the one standing there
+    seen = console.place_text("agent/helper", last if lost.startswith("another") else last + 40, uuid.uuid4())
+    r = client.post("/talk/helper", data={"text": "Yes", "seen": seen}, headers={"x-requested-with": "fetch"})
+    assert r.status_code == 409 and "look at the thread again" in r.json()["detail"]
+    with console.S.pool.connection() as c:
+        assert c.execute("select status from tickets where id = %s", (tid,)).fetchone()["status"] == "waiting-owner"
+        assert c.execute("select count(*) as n from messages where thread = 'agent/helper'").fetchone()["n"] == before
+        assert c.execute("select count(*) as n from jobs where state = 'queued' and kind = 'talk'").fetchone()["n"] == 0
+    # the place of the history that is there is taken as before: one thing waits and nothing else was asked
+    r = client.post("/talk/helper", data={"text": "Yes", "seen": good}, headers={"x-requested-with": "fetch"})
+    assert r.status_code == 200
+    with console.S.pool.connection() as c:
+        assert c.execute("select payload from jobs where id = %s", (r.json()["id"],)).fetchone()["payload"]["bound"][0]["id"] == tid
+
+
+def test_an_open_thread_is_not_titled_from_a_message_its_page_does_not_show_yet(room, monkeypatch):
+    """The places are given first, then the thread's title is chosen: how his first message in it begins. His first
+    message ended between the two: it has no place, the page shows an empty thread, and the title was taken from it
+    all the same. The open thread's title is of messages that have a place."""
+    console = room.console
+    real, said = console.agent_threads, []
+
+    def his_first_message_ends_now(*args, **kw):
+        if not said:
+            said.extend(room.each(1, "Alpha is his first message here."))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(console, "agent_threads", his_first_message_ends_now)
+    r = room.client.get("/talk/helper", params={"t": room.t})
+    assert said and re.findall(r'<li class="[^"]*" data-id="([0-9a-f-]{36})"', r.text) == []
+    assert "Alpha is his first" not in re.search(r'id="ttitle"[^>]*>([^<]*)<', r.text).group(1)
+    page = room.page()                                # the next reader gives it its place: it is shown, and titles the thread
+    assert page.shown == said
+    assert room.client.get("/talk/helper/messages", params={"t": room.t, "cursor": page.place}).json()["title"].startswith("Alpha is his first")
