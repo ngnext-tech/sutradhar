@@ -3244,16 +3244,17 @@ def thread_page(thread: str) -> str:
 def agent_threads(c: psycopg.Connection, agent: str, here: str = "") -> list[dict]:
     """An agent's threads, the last active first: one it works in now, then by the last word said or the last request
     for his yes, whichever is later (1.1.6). Its first thread is always there; one opened and never written in only
-    while it is the one open (`here`). A thread's title is the one it was given, else how his first message in it begins."""
+    while it is the one open (`here`). A thread's title is the one it was given, else how his first message in it begins;
+    for the one open, his first message that has a place, as its page shows no other."""
     first = thread_of(agent)
     rows = c.execute(
         "select *, coalesce(case when busy then now() else greatest(last_at, asked_at) end, "
         "  case when given = '' and name <> %(first)s and name <> %(here)s then null else made end) as active from ("
         "select n.name, coalesce(th.title, '') as given, th.notes, th.notes_at, th.session_cli, th.session_runner, "
         f"  (select left(regexp_replace(m.body, %(given)s, '', 'g'), {TITLE_FROM}) from messages m join message_index i on i.recorded_at = m.recorded_at and i.id = m.id "
-        "   where m.thread = n.name and m.sender = 'owner' order by i.pos nulls last, i.seq limit 1) as first_said, "
+        "   where m.thread = n.name and m.sender = 'owner' and (i.pos is not null or n.name <> %(here)s) order by i.pos nulls last, i.seq limit 1) as first_said, "
         "  (select m.body ~ %(given)s from messages m join message_index i on i.recorded_at = m.recorded_at and i.id = m.id "
-        "   where m.thread = n.name and m.sender = 'owner' order by i.pos nulls last, i.seq limit 1) as first_gave, "
+        "   where m.thread = n.name and m.sender = 'owner' and (i.pos is not null or n.name <> %(here)s) order by i.pos nulls last, i.seq limit 1) as first_gave, "
         "  (select max(m.recorded_at) from messages m where m.thread = n.name) as last_at, "
         f"  exists (select 1 from jobs j where j.state = 'claimed' and j.kind <> 'routine' and (j.payload->>'home' = n.name or {JOB_THREAD} = n.name)) as busy, "
         "  a.n as asks, a.at as asked_at, th.created_at as made "
@@ -3627,13 +3628,28 @@ def old_page_read(c: psycopg.Connection, thread: str, after: str, cards: list[di
     return msgs, more
 
 
-def seen_place(thread: str, seen: str) -> int | None:
+PLACE_GONE = ("This thread was put back to an earlier state since this page was drawn, so your message was not sent. "
+              "Please look at the thread again, then send it.")
+
+
+def seen_place(c: psycopg.Connection, thread: str, seen: str) -> int | None:
     """The place a page says it had read to when it sent something (the page's own place, handed back), or None when
-    it says nothing or nothing this console gave."""
+    it says nothing or nothing this console gave. Checked as a poll's place is (thread_read): the message the place
+    names must still stand there. When the thread no longer holds it (a restore), what the page showed is of a
+    history that is gone and nothing may be matched against it: PlaceLost."""
+    if not seen:
+        return None
     try:
-        return place_of(thread, seen)[0] if seen else None
+        pos, mid = place_of(thread, seen)
     except ValueError:
         return None
+    if pos:
+        there = c.execute("select id from message_index where thread = %s and pos = %s", (thread, pos)).fetchone()
+        if not there or str(there["id"]) != mid:
+            raise PlaceLost("the thread no longer holds this place")
+    elif mid != "-":
+        return None
+    return pos
 
 
 def thread_read(c: psycopg.Connection, thread: str, cursor: str = "", limit: int = 60) -> tuple[list[dict], str, bool]:
@@ -4024,11 +4040,15 @@ def owner_says(agent: str, text: str, tool: str = "", t: str = "", intent: str =
         with_tool = tool_for(pr, tool)
         if not thread_exists(c, thread):
             raise HTTPException(404, "no such thread")
+        try:
+            upto = seen_place(c, thread, seen)      # before a word is written: what his page showed must still be there
+        except PlaceLost:
+            raise HTTPException(409, PLACE_GONE) from None
         mid = uuid.uuid4()
         # His message first: within one transaction messages are placed in the order they were written (0035), so
         # what the console answers below stands under it.
         store.say(c, S.owner, agent, thread, text, message_id=mid)
-        out = {"id": str(mid), "asked": message_disposed(c, pr, thread, t, mid, text, with_tool, may, seen_place(thread, seen))}
+        out = {"id": str(mid), "asked": message_disposed(c, pr, thread, t, mid, text, with_tool, may, upto)}
         if intent:
             c.execute("update owner_receipts set result = %s where owner = 'owner' and operation = 'talk.send' and intent = %s",
                       (Jsonb(out), intent))
@@ -4068,7 +4088,7 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
             # The console's own refusal of this very send: it names the send, so the page can tell it from an error
             # of something that stands between the two, which settles nothing.
             return JSONResponse({"detail": e.detail, "refused": intent}, status_code=e.status_code)
-        notice = SEND_SPENT if isinstance(e, SendSpent) else f"Your message was not sent: {e.detail}"
+        notice = SEND_SPENT if isinstance(e, SendSpent) else e.detail if e.detail == PLACE_GONE else f"Your message was not sent: {e.detail}"
         try:
             return thread_view(request, agent, t, notice=notice, draft=text, status=e.status_code, tool=tool)
         except HTTPException:

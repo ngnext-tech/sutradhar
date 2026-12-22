@@ -522,3 +522,24 @@ def test_the_form_without_script_keeps_the_tool_he_chose(desk, monkeypatch):
     assert again.status_code == 200 and f'<option value="{tool}" selected>' in again.text
     spent = desk.client.post("/talk/helper", params={"t": t}, data={"text": "Other words.", "tool": tool, "intent": "send-0014-oooo"})
     assert spent.status_code == 409 and f'<option value="{tool}" selected>' in spent.text
+
+
+def test_a_send_from_a_page_that_shows_a_history_that_is_gone_keeps_nothing_and_spends_no_id(desk):
+    """The place a page hands back with a send is checked before a word is written (the reads' rule). Here the whole
+    send is one transaction: refused for a place the thread no longer holds, it leaves no message, no work and no
+    receipt, so the same id sends the same words once the page has been drawn again. The page's script is told which
+    send was refused; the form without script gets the thread back with the reason and his words in the box."""
+    console = desk.console
+    t, thread = desk.new()
+    assert desk.send("Said before.", t, "send-0020-aaaa").status_code == 200
+    good = re.search(r'<ol id="thread"[^>]*data-cursor="([^"]*)"', desk.client.get("/talk/helper", params={"t": t}).text).group(1)
+    lost = console.place_text(thread, 1, uuid.uuid4())             # of a history that is gone: another message stood there
+    post = lambda seen, intent, headers: desk.client.post("/talk/helper", params={"t": t}, headers=headers,
+                                                          data={"text": "Said after.", "intent": intent, "seen": seen})
+    r = post(lost, "send-0020-bbbb", FETCH)
+    assert r.status_code == 409 and r.json()["refused"] == "send-0020-bbbb" and "look at the thread again" in r.json()["detail"]
+    assert len(desk.said(thread)) == 1 and len(desk.jobs()) == 1 and desk.receipts("send-0020-bbbb") == 0
+    form = post(lost, "send-0020-cccc", {})
+    assert form.status_code == 409 and "look at the thread again" in form.text and "Your message was not sent: This thread" not in form.text
+    assert ">Said after.</textarea>" in form.text and len(desk.said(thread)) == 1 and desk.receipts("send-0020-cccc") == 0
+    assert post(good, "send-0020-bbbb", FETCH).status_code == 200 and len(desk.said(thread)) == 2 and len(desk.jobs()) == 2
