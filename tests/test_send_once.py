@@ -543,3 +543,22 @@ def test_a_send_from_a_page_that_shows_a_history_that_is_gone_keeps_nothing_and_
     assert form.status_code == 409 and "look at the thread again" in form.text and "Your message was not sent: This thread" not in form.text
     assert ">Said after.</textarea>" in form.text and len(desk.said(thread)) == 1 and desk.receipts("send-0020-cccc") == 0
     assert post(good, "send-0020-bbbb", FETCH).status_code == 200 and len(desk.said(thread)) == 2 and len(desk.jobs()) == 2
+
+
+def test_a_pages_script_that_sends_without_an_id_is_refused_before_anything_is_written(desk):
+    """A tab left open across the change runs the script from before sends had ids. Its send carried none, so it was
+    taken: work was queued that no receipt stands for, and when its answer was lost the words stayed in that tab's
+    box and the next press queued the same work again. A browser's script says it is one in its request, as its form
+    does; without an id it is refused before a word is written, in the words that script shows under the box."""
+    t, thread = desk.new()
+    browser_script = {**FETCH, "sec-fetch-mode": "cors", "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty"}
+    for _ in range(2):          # the first press, and the press after it
+        r = desk.client.post("/talk/helper", params={"t": t}, data={"text": "Restart the report.", "tool": ""}, headers=browser_script)
+        assert r.status_code == 409 and "refused" not in r.json() and "was loaded before" in r.json()["detail"]
+        assert "load the page again" in r.json()["detail"]
+        assert desk.said(thread) == [] and desk.jobs() == []
+    # with an id it is a send of the page as it is now, and taken
+    sent = desk.client.post("/talk/helper", params={"t": t}, data={"text": "Restart the report.", "intent": "send-0021-aaaa"}, headers=browser_script)
+    assert sent.status_code == 200 and len(desk.said(thread)) == 1 and len(desk.jobs()) == 1
+    # what is not a browser (a test, another program with his sign-in) is taken as before
+    assert desk.send("Not from a browser.", t).status_code == 200 and len(desk.said(thread)) == 2

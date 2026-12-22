@@ -4062,6 +4062,9 @@ SEND_SPENT = ("This page's send was already used for other words. These words we
               "send them from here.")
 NO_SEND_ID = ("This page was loaded before the console was changed, so your message was not sent from it. "
               "It is in the box below: press Send.")
+# the same, in words for the script of such a page, which shows them under the box and leaves his words in it
+NO_SEND_ID_OLD_PAGE = ("This page was loaded before the console was changed, so your message was not sent from it. "
+                       "Your words are still in the box: copy them, load the page again, then send them from there.")
 
 
 @app.post("/talk/{agent}")
@@ -4073,8 +4076,16 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
     again with the thread, a line that it was sent already, and the words in the box under a new id. That last case
     is two things the form cannot tell apart: its answer was lost and the browser sent it again, or the browser
     brought the page back with its spent id and he sent the same words on purpose. Neither is done silently: nothing
-    is sent twice by itself, and one more press sends it anew."""
+    is sent twice by itself, and one more press sends it anew.
+    A browser that sends without an id, by its form or by a page's script, is a page from before sends had ids: it
+    is refused before anything is written, in the way that page can show."""
     script = request.headers.get("x-requested-with") == "fetch"
+    if script and not intent and request.headers.get("sec-fetch-mode"):
+        # A browser's script sending without an id (a browser says of every request how it was made): a tab left open
+        # across the change, running the script from before sends had ids. Taken, it started work no receipt stands
+        # for, and its next press after a lost answer started the same work again. It is not sent, and nothing is
+        # written: that script shows these words under its box and keeps his words in it.
+        return JSONResponse({"detail": NO_SEND_ID_OLD_PAGE}, status_code=409)
     if not script and not intent and request.headers.get("sec-fetch-mode") == "navigate":
         # A browser sending the form by itself, without an id: a page from before sends had ids, which the browser can
         # bring back and send again as often as it likes. It is not sent; the page comes back with an id.

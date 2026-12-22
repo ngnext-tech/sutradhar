@@ -398,3 +398,34 @@ def test_without_script_a_page_brought_back_with_its_spent_id_does_not_swallow_a
         assert n == 2 and len(bodies) == 3
     finally:
         ctx.close()
+
+
+def test_a_tab_from_before_sends_had_ids_cannot_send_and_keeps_its_words(live, page):  # noqa: F811
+    """The script as it was released in 1.3.4 really runs here, in a tab that was open when the console changed. It
+    sends without an id. The console took that send: work no receipt stands for, and a second press after a lost
+    answer started the same work again. It is refused before anything is written; the old script shows the console's
+    words under the box and leaves his words in it."""
+    base, console = live
+    old_script = (pathlib.Path(__file__).parent / "data" / "thread_page_script_1_3_4.js").read_text(encoding="utf-8")
+    now, scripts = console.VERSION, re.compile(r".*/static/app\.js.*")
+    page.route(scripts, lambda route: route.fulfill(status=200, content_type="application/javascript", body=old_script)
+               if "v=1.3.4-as-it-was" in route.request.url else route.continue_())
+    console.VERSION = "1.3.4-as-it-was"
+    box = page.locator("#say textarea")
+    try:
+        thread = room(console, page, base)          # the page as the old console gave it, with the old script
+        page.wait_for_function("() => !!document.querySelector('script[src$=\"v=1.3.4-as-it-was\"]')")
+        page.evaluate("() => { document.getElementById('thread').dataset.cursor = ''; }")      # as that page had it, of an empty thread
+        box.fill("Restart the report.")             # (with words in its box that script never loads itself again)
+    finally:
+        console.VERSION = now                       # the console is changed under the open tab
+    for _press in (1, 2):
+        with page.expect_response(SEND) as answer:
+            page.locator("#say button[type=submit]").click()
+        assert answer.value.status == 409 and "intent=" not in (answer.value.request.post_data or "")
+        page.wait_for_function("() => { const p = document.getElementById('pending'); return !p.hidden && p.textContent.includes('was loaded before'); }")
+        assert box.input_value() == "Restart the report."
+        with console.S.pool.connection() as c:
+            assert c.execute("select count(*) as n from messages where thread = %s", (thread,)).fetchone()["n"] == 0
+            assert c.execute("select count(*) as n from jobs where kind = 'talk' and payload->>'thread' = %s", (thread,)).fetchone()["n"] == 0
+    page.unroute(scripts)

@@ -1760,3 +1760,11 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Happened:** the poll checked that the message a place names still stands there, and answered a place of another history with "draw the page again". The send took the same place, checked only its mark and used the number: after a restore, a page that still showed an agent's question could send a "yes" that was matched against the history now there, and recorded on a ticket that had nothing to do with what he saw. And the open thread's title was chosen from his first message whether or not it had a place, so a page could be titled from a message it did not show.
 - **Wrong idea:** that a check belongs to the function that happened to need it first. The check belongs to the thing checked: a place is good for a thread only while the thread holds the message it names, for every use.
 - **Rule:** one function says whether a place still holds, and every use of a handed-back place goes through it, the uses that write before those that read. When a rule says "what has no place is not shown", look for every other thing the page shows that is taken from messages: the title, the last word, a count.
+
+
+## 2026-12-22: the old page was stopped at its form and let through at its script
+
+- **Expected:** after the last round a page from before sends had ids could not send: its form without an id was refused.
+- **Happened:** the form is what such a page uses only with scripts off. With scripts on, a tab left open across the change sends through the old script, which carries no id either, and that way was open: work was started that no receipt stands for, and when the answer was lost the words stayed in the box and the next press started the same work again. The released script was in the tests' data all along, and no test sent with it.
+- **Wrong idea:** that "the page without an id" is one request. It is every way that page can send, and the common one was the one not looked at.
+- **Rule:** when an old client must be refused, list what it sends by reading it, and run it: the released script is kept so that it can be tried. A refusal for an old client is written in the form that client shows, and what it does with the words afterwards is read from its code too.
