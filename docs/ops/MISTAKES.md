@@ -1692,3 +1692,18 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Wrong idea:** that the mechanism and the check are one piece of work, and that readings converge on a script in which every fix adds a path on which it can fail. A gate was counted as done when it stopped the mistake that prompted it, and a finding as closed where it was found, with one more check or one more branch; and the tests ran the script against stand-ins that never failed, so none of those paths was ever reached.
 - **Rule:** ship the check before the mechanism. The evidence (a proof, a staging run, records only the script that saw the thing can sign) is useful under a switch that is left alone, with the order kept by procedure and the documents saying so. Change the mechanism in small steps, each read and run for real before the next, and each with its failure made to happen in a test. For every gate, write down what it takes as evidence, who can make that evidence, and what can change between looking and acting. When a fix needs a new case, first look for the shape that has no such case.
 - **Also, from the reading of what did ship:** a status hidden behind a pipe is no status. In `value=$(program | tr ...)` the shell sees how `tr` ended, and a program that failed looks like one that said nothing; in the same release "the database could not be asked" was read as "there is no installation". Look at a program's own result before its output is transformed, refuse the empty answer, and let the case with nothing to ask be asked for by name.
+
+## 2026-12-26: one reader of four was put right, and the question had no owner
+
+- **Expected:** a job works from the message it was made for, however much is written while it waits.
+- **Happened:** a review of 0.9.97 found that a waiting job lost its own message, and with it its file, when the owner wrote on. The place it had looked at was mended: it asks for the message by its id. Two others, the split into asks and the choice of a folder, went on taking the newest message of the thread, and a fourth looked for the right one among the last hundred. Twelve days later two readers of the code found it: a job for a book that waited could be split into the asks of a later message, so that the book got no work and its job ended as done.
+- **Wrong idea:** that a fault is mended where it was seen. The four places answered one question, "which message is this job for?", each in its own way, and nothing said that it was one question. The tests asked the console for the right message themselves, which showed that it can be had, not that anybody asks for it.
+- **Rule:** when a fault is a wrong answer to a question, look for everyone who answers it, give the question one owner, and let a test fail when another place answers it. Then make each caller go wrong on purpose, one at a time: a suite that still passes has not looked at that caller.
+
+
+## 2026-12-26: a test that failed from a day on
+
+- **Expected:** a suite that passed on a commit passes on it again.
+- **Happened:** four days after a release, a test of the sign-in page failed on that same released commit. Its stand-in for a tool said the sign-in ends on a day in December 2026; the day had passed, and the page rightly no longer showed it as signed in.
+- **Wrong idea:** that a date written in a test is only data. Compared with the clock, it is a day on which the test ends.
+- **Rule:** a date a test compares with the real clock is made from the clock, or lies so far off that it is never met. When an untouched test fails, run it on the released commit before looking for the fault in the change.

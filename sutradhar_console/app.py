@@ -3475,6 +3475,8 @@ def waiting_parts(jobs: list[dict], home: str = "", now: dt.datetime | None = No
                     seen = j.get("heartbeat_at") or j["claimed_at"]
                     if (now - seen).total_seconds() > SILENT_AFTER:
                         note += f", no sign of life for {_for((now - seen).total_seconds())}"
+                    elif j.get("step"):         # what this agent itself is doing: until 1.3.7 only other agents' was said
+                        note += f", now: {_short(j['step'])}"
                     item.append((f" ({note})", ""))
                 items.append(item)
             listed(items)

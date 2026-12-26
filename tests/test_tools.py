@@ -23,6 +23,7 @@ from sutradhar_agent.client import ApiError
 from sutradhar_console import toolpage
 from test_console import Via, owner_signs_in, signed, site  # noqa: F401
 
+# (the stand-in's sign-in ends in 2099: with a day in December 2026 the suite failed from that day on, 1.3.7)
 NOW = 1797500000.0          # 17 Dec 2026, 09:33 UTC
 posix = pytest.mark.skipif(os.name != "posix", reason="the stand-ins are scripts")
 
@@ -35,7 +36,7 @@ elif key: sys.exit("an API key reached the tool")
 elif a == ["auth", "status"]:
     on = os.path.exists(home + "/in")
     print(json.dumps({"loggedIn": on, "email": open(home + "/in").read() if on else None, "planTier": "max_20x" if on else None,
-                      "loginExpiresAt": "2026-12-22T22:53:02.751Z" if on else None})); sys.exit(0 if on else 1)
+                      "loginExpiresAt": "2099-12-22T22:53:02.751Z" if on else None})); sys.exit(0 if on else 1)
 elif a[:2] == ["-p", "/usage"]:
     print(json.dumps([{"type": "result", "local_command": "usage", "result": "You are using your subscription\\n\\nCurrent session: 7% used \\u00b7 resets 4:30pm (Asia/Kolkata)\\n"
       "Current week (all models): 32% used \\u00b7 day 5 of 7 \\u00b7 resets Dec 19, 10:30pm (Asia/Kolkata)\\nCurrent week (Fable): 23% used \\u00b7 resets Dec 19, 10:30pm (Asia/Kolkata)\\nLast 24h: 12% of it"}]))
@@ -152,7 +153,7 @@ def test_each_tool_is_asked_in_its_own_way_and_says_account_end_usage_and_versio
                                     "signed_in": False, "account": "", "plan": "", "ends_at": None}
     (fakes / "in").write_text("me@example.org")
     r = tools.look("claude")
-    assert (r["signed_in"], r["account"], r["plan"], r["ends_at"]) == (True, "me@example.org", "max_20x", 1797979982)
+    assert (r["signed_in"], r["account"], r["plan"], r["ends_at"]) == (True, "me@example.org", "max_20x", 4101663182)
     assert [(w["window"], w["model"], w["pct"]) for w in r["windows"]] == [("5-hour", "", 7), ("weekly", "", 32), ("weekly", "Fable", 23)]
     assert r["windows"][1]["resets"] == "Dec 19, 10:30pm (Asia/Kolkata)"
     argv = [json.loads(x) for x in (fakes / "argv").read_text().splitlines()]

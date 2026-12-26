@@ -28,7 +28,7 @@ from pathlib import Path
 
 from sutradhar_db import signing
 
-from . import about, adapters, intake, limits, local, profiles, sessions, settings, shipper
+from . import about, adapters, instruction, intake, limits, local, profiles, sessions, settings, shipper
 from .client import ApiError, Client, Offline
 
 REPO = Path(__file__).resolve().parent.parent
@@ -87,11 +87,10 @@ class ClaimLost(Exception):
 
 
 def split_message(job: dict, api: Client, pr, me, thread: str, cwd: str) -> bool:
-    """If the owner's last message holds two or more asks: open a ticket for each in his own
+    """If the owner's message this job was made for holds two or more asks: open a ticket for each in his own
     words, list them back to him, and queue each as its own piece of work. True if it did.
     One ask, or a split that cannot be checked against his words, is left to the agent whole."""
-    msgs = api.call("GET", f"/api/threads?thread={thread}&limit=1")["messages"]
-    text = msgs[-1]["text"] if msgs and msgs[-1]["sender"] == "owner" else ""
+    text = instruction.his(job, api)        # that message, never a later one of the thread (1.3.7)
     if not intake.needs_split(text):
         return False
     asks, leftover = intake.read_split(helper(intake.split_prompt(text), cwd, 120), text)
@@ -459,8 +458,7 @@ def job_folder(job: dict, api: Client, home: str, me=None) -> tuple[str, str]:
             except (ApiError, Offline, KeyError):
                 pass
     if job.get("kind") == "talk" and job.get("created_by") == "owner" and p.get("thread") and not p.get("bound"):
-        msgs = api.call("GET", f"/api/threads?thread={p['thread']}&limit=1")["messages"]
-        text = msgs[-1]["text"] if msgs and msgs[-1]["sender"] == "owner" else ""
+        text = instruction.his(job, api)
         f, why = choose_folder(text, api, job["id"], home, ticket)
         # "T-0042 in D:\x": the folder he names for a ticket is recorded on it, for the work that follows.
         if why == "named in the owner's message" and me is not None:
@@ -880,18 +878,14 @@ def build_prompt(pr: profiles.Profile, job: dict, api: Client, where: str = "", 
     ask = p.get("instruction", "")
     parts.append(bound_part(p))
     if p.get("thread"):
-        msgs = api.call("GET", f"/api/threads?thread={p['thread']}&limit=12")["messages"]
+        # The message this job was made for; what came before it is the conversation, and what came after it is given
+        # apart (`handle`, for a continued turn too). Never replaced by another message.
+        mine, msgs, _ = instruction.around(job, api)
         if p.get("message") and not ask:
-            # The message this job was made for; what came before it is the conversation. Looked for further
-            # back when much was said after it; never replaced by another message.
-            mine = [i for i, m in enumerate(msgs) if m.get("id") == p["message"]]
-            if not mine:
-                msgs = api.call("GET", f"/api/threads?thread={p['thread']}&limit=100")["messages"]
-                mine = [i for i, m in enumerate(msgs) if m.get("id") == p["message"]]
             if mine:
-                ask, msgs = msgs[mine[-1]]["text"], msgs[:mine[-1]][-12:]
+                ask = mine["text"]
             else:
-                log(f"job {job['id'][:8]}: its message {p['message'][:8]} is not among the last 100 of {p['thread']}")
+                log(f"job {job['id'][:8]}: its message {p['message'][:8]} could not be found in {p['thread']}")
                 ask = ("(The message this work was made for could not be found in the thread. Say so to the owner "
                        "and ask him to send it again; do nothing else.)")
         elif msgs and not ask:
@@ -1215,10 +1209,8 @@ def job_needs(api: Client, job: dict, p: dict) -> dict | None:
     text, lane = str(p.get("instruction") or ""), ""
     try:
         if not text and p.get("thread") and p.get("message"):
-            # the message itself, by its id: the newest twelve of the thread need not hold it (a job that waited
-            # while he wrote on lost its attachment, and with it the reason to move: a review of 0.9.97)
-            msgs = api.call("GET", f"/api/threads?thread={p['thread']}&message={p['message']}")["messages"]
-            text = next((str(m.get("text") or "") for m in msgs if m.get("id") == p["message"]), "")
+            # (a job that waited while he wrote on lost its attachment, and with it the reason to move: a review of 0.9.97)
+            text = str((instruction.of({**job, "payload": p}, api) or {}).get("text") or "")
             if not text:
                 log(f"job {str(job.get('id'))[:8]}: its message {str(p['message'])[:8]} could not be read for what the "
                     "work needs; it is routed as work with no needs")
@@ -1842,9 +1834,17 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         env["NG_NEXT_SUTRADHAR_RESUME"], env["NG_NEXT_SUTRADHAR_RESUME_SAY"] = str(st["session"]), "1"
         prompt = again(ask, p, pr, job, subjects_part(api, job))
         log(f"job {jid[:8]} continues the {pr.cli} session {str(st['session'])[:8]} of {thread}")
+    # What he wrote here while this waited, for a new session and a continued one alike: a correction reaches the work
+    # it corrects. Without it when it cannot be read: his words have a turn of their own as well.
+    after = ""
+    if in_thread and p.get("message"):
+        try:
+            after = instruction.after_part(job, instruction.around(job, api)[2])
+        except (ApiError, Offline, KeyError, TypeError) as e:
+            log(f"job {jid[:8]}: what was said after its message could not be read ({e})")
     cut = cut_part(st.get("cut"), go_on)
     told = told_part(api, str(st.get("session_at") or "") if go_on else "")
-    prompt = "\n\n".join(x for x in (prompt, voice_part(p, agent), told, cut) if x)
+    prompt = "\n\n".join(x for x in (prompt, after, voice_part(p, agent), told, cut) if x)
     # What the run is doing now, read from its own session file, goes with each heartbeat (claude: the session's file
     # is known before it starts; codex and grok name theirs only when they end, so they show no step).
     # Only on a machine whose owner said its session transcripts may go to the server (copy_transcripts all): the step

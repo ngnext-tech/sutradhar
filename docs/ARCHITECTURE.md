@@ -43,6 +43,19 @@ Status: agreed with the owner on 2026-12-03 and built since: the database is the
 11. **The console is never served bare on a public address.** A phone reaches it over a private network, or under a public name behind the sign-in of decision 5.
 12. **Push notifications: yes, if the web app can do them** (owner, 2026-12-03). Standard web push from the installed console when an agent needs the owner. It needs the console served over HTTPS with a valid certificate. If that proves impractical on a private address, the first cut ships without push and says so.
 
+## Who owns which decision
+
+A rule that several places need is written once, and the others ask for it. Below is where; a test guards each. To change the rule, change that file and run what the test names. To use it, call it: a second copy is a fault in itself (`docs/ops/MISTAKES.md`, 2026-12-13 and 2026-12-26). The table grows as rules are given an owner; a rule that is not in it may still stand in more than one place.
+
+| The question | Its one owner | Guarded by |
+|---|---|---|
+| Which message is this job for, and what was said around it? | `sutradhar_agent/instruction.py` | `tests/test_instruction.py` (each caller made to go wrong in turn; no other file reads a thread's messages) |
+| Is a claimed job still alive? | `keep_claim` in `sutradhar_agent/runner.py` | `tests/test_sessions.py` (no second loop) |
+| Which files are never served? | `sutradhar_agent/served.py` | `tests/test_subjects.py` |
+| Which part of an answer is the thread's notes? | `sutradhar_agent/notes.py` | `tests/test_results.py` |
+| Does a message ask something? | `asks` in `sutradhar_agent/questions.py` | `tests/test_console.py` |
+| Which model CLIs are there? | `CLIS` in `sutradhar_agent/tools.py`, read by the health check; other lists of them still stand in the settings, the console and the reader of transcripts | `tests/test_instruction.py`, for the health check only |
+
 ## Open
 
 - Which routines of an earlier system are carried over; decided only after the system is in use.

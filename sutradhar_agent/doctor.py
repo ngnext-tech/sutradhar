@@ -276,6 +276,13 @@ def run(role: str = "", url: str = "") -> list[dict]:
         else:
             add("helper tool", "ok", "; ".join(f"{name}: {', then '.join(settings.helper_tools(name))}" for name in runners))
 
+    add("official CLIs", *tools_found())
+    return out
+
+
+def tools_found() -> tuple[str, str, str]:
+    """(state, what was found, what to do): which model CLIs are here, of the ones `tools.CLIS` names."""
+    from . import tools
     # A runner installed as a service looks on the PATH its unit file gives it, not on this shell's.
     where = os.environ.get("PATH", "")
     try:
@@ -284,12 +291,11 @@ def run(role: str = "", url: str = "") -> list[dict]:
         unit_path = None
     if unit_path:
         where = unit_path.group(1).strip() + os.pathsep + where
-    found = [f"{c} ({shutil.which(c, path=where)})" for c in ("claude", "codex") if shutil.which(c, path=where)]
-    add("official CLIs", "ok" if found else "warn",
-        ", ".join(found) if found else "neither claude nor codex is found, on this shell's PATH or on the runner service's",
-        "" if found else "install and sign in to at least one yourself, as the user the runner runs as; a runner starts no agent work without one. "
-                         "The runner service's PATH is in its unit file (docs/INSTALL.md, section 8)")
-    return out
+    found = [f"{c} ({shutil.which(c, path=where)})" for c in tools.CLIS if shutil.which(c, path=where)]
+    return ("ok" if found else "warn",
+            ", ".join(found) if found else f"none of {', '.join(tools.CLIS)} is found, on this shell's PATH or on the runner service's",
+            "" if found else "install and sign in to at least one yourself, as the user the runner runs as; a runner starts no agent work without one. "
+                             "The runner service's PATH is in its unit file (docs/INSTALL.md, section 8)")
 
 
 def render(results: list[dict]) -> str:

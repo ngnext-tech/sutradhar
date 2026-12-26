@@ -22,6 +22,8 @@ Binding is done by the console, before any agent reads the message and with no m
 
 ## 2. A run-on message becomes one ticket per ask
 
+The message read is the one the job was made for, by its id, and never a later one of the thread (1.3.7; `sutradhar_agent/instruction.py`). A message that cannot be read is not split. The same holds for the folder of section 4: a later message that names a folder does not move work that waited.
+
 When a message is long enough to hold several asks (joined with and, also, then; several sentences), the runner makes one small model call that lists the asks, on the light (tier 0) model of the helper tool from the model catalog, or that tool's model of the lowest tier the catalog gives it when it has no light one (Grok today), at the effort its makers give light work, else low (`docs/ROUTING.md`). That list is not trusted as it comes:
 
 - **Each ask must be his own words, found in the message as written.** An ask the model paraphrased or made up is thrown out.
