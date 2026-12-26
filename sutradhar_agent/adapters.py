@@ -86,8 +86,8 @@ def find(exe: str) -> str:
     return p
 
 
-RUNNING: dict = {}          # job id -> the process a run of it started, so the owner's Stop can end it
-STOPPED: set = set()        # job ids whose process the owner stopped
+RUNNING: dict = {}          # job id, and run id -> the process a run of it started, so the owner's Stop can end it
+STOPPED: set = set()        # processes that were ended by `stop_job`: the owner's Stop, or their run was replaced
 _RUNNING_LOCK = threading.Lock()
 
 
@@ -145,6 +145,66 @@ def _kill_tree(p: subprocess.Popen) -> None:
 STOP_BEFORE: dict = {}      # job id -> when the owner stopped it while no process of it ran (it then never starts one)
 
 
+def born(pid: int) -> str:
+    """When a process started, in the machine's own words, so that a number given out again to another process is not
+    taken for it. "" when there is no such process, or this cannot be read."""
+    if os.name == "posix":
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
+            return "" if stat[0] == "Z" else stat[19]
+        except (OSError, IndexError):
+            try:
+                return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                return ""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k.GetProcessTimes.argtypes = (wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4)
+    k.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    k.CloseHandle.argtypes = (wintypes.HANDLE,)
+    h = k.OpenProcess(0x1000, False, pid)                   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        code, t = wintypes.DWORD(), [wintypes.FILETIME() for _ in range(4)]
+        if k.GetExitCodeProcess(h, ctypes.byref(code)) and code.value != 259:       # 259: still running
+            return ""
+        return f"{t[0].dwHighDateTime}:{t[0].dwLowDateTime}" if k.GetProcessTimes(h, *[ctypes.byref(x) for x in t]) else ""
+    finally:
+        k.CloseHandle(h)
+
+
+def end_left(pid: int, when_born: str, wait: float = 10.0) -> bool:
+    """Ends a process tree that a runner which is gone had started, if it is still there. Whether it is over now."""
+    if not pid or born(pid) != when_born or not when_born:
+        return True
+    if os.name == "posix":
+        under = _below(pid)
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        _signal([pid, *under], signal.SIGKILL)
+    else:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+    end = time.time() + wait
+    while time.time() < end and born(pid) == when_born:
+        time.sleep(0.2)
+    return born(pid) != when_born
+
+
+ON_START: list = [None]     # called with (job id, pid) when a job's process has started: the runner writes it down
+
+
+def stop_run(run: str) -> bool:
+    """One run was replaced by another of the same job: its process tree ends, and none starts for it after this. The
+    other run may be in this very runner, so it is found by the run's own id and never by the job's."""
+    return stop_job(run)
+
+
 def stop_job(job_id: str) -> bool:
     """The owner pressed Stop on a running job: its process tree ends now, and the run reports "stopped by the owner".
     If no process of the job runs at this moment (the check's own test, splitting a message), none starts for it
@@ -156,7 +216,7 @@ def stop_job(job_id: str) -> bool:
             for k in [k for k, at in STOP_BEFORE.items() if at < time.time() - 86400]:
                 STOP_BEFORE.pop(k, None)
             return False
-        STOPPED.add(job_id)
+        STOPPED.add(p)
     _kill_tree(p)
     return True
 
@@ -233,13 +293,17 @@ def _run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int
         kw["start_new_session"] = True
     else:
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-    job = str((env or {}).get("NG_NEXT_SUTRADHAR_JOB") or "")
-    if job and job in STOP_BEFORE:
+    job, this_run = (str((env or {}).get(k) or "") for k in ("NG_NEXT_SUTRADHAR_JOB", "NG_NEXT_SUTRADHAR_RUN"))
+    if job and (job in STOP_BEFORE or this_run in STOP_BEFORE):
         return -15, "", "stopped by the owner"
     p = subprocess.Popen(argv, **kw)
     if job:
         with _RUNNING_LOCK:
             RUNNING[job] = p
+            if this_run:
+                RUNNING[this_run] = p
+        if ON_START[0]:
+            ON_START[0](job, p.pid)
     try:
         out, err = p.communicate(prompt, timeout=timeout if timeout and timeout > 0 else None)
         code = p.returncode
@@ -250,10 +314,11 @@ def _run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int
     finally:
         if job:
             with _RUNNING_LOCK:
-                if RUNNING.get(job) is p:
-                    RUNNING.pop(job, None)
-    if job and job in STOPPED:
-        STOPPED.discard(job)
+                for k in (job, this_run):
+                    if RUNNING.get(k) is p:
+                        RUNNING.pop(k, None)
+    if p in STOPPED:
+        STOPPED.discard(p)
         return -15, out, (err or "") + "\nstopped by the owner"
     return code, out, err
 

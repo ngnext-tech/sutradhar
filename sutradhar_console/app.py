@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -421,6 +422,7 @@ def sweep(c, now: float) -> dict:
         did["gave_up"] += 1
     # His Answer's job not yet started on a ticket closed since by a way that did not stop it: stopped now.
     did["stopped"] = closed_stops_answers(c)
+    did["silent"] = silent_jobs(c)
     # A job running longer than the owner's mark: he is told once, with what it is doing now, and that he can stop it.
     did["long"] = long_jobs(c)
     # A request for his word about a step of work on a ticket that has been closed since: withdrawn, so a tap on it
@@ -461,6 +463,22 @@ def sweep(c, now: float) -> dict:
                        "The machine may be off, asleep or without network. The jobs stay queued and start by themselves when it is back.")
             did["down"].append(w["runner"])
     return did
+
+
+def silent_jobs(c) -> int:
+    """A run that went quiet in work that may have changed something, and has stayed quiet: the owner is told once that it
+    waits, for what, and that he can go on without it. (Most come back before that: a restart, a dropped network.)"""
+    rows = c.execute("update jobs set result = coalesce(result, '{}'::jsonb) || '{\"silent_told\": true}'::jsonb where state = 'claimed' "
+                     "and silent_since < now() - make_interval(secs => %s) and not coalesce(result, '{}'::jsonb) ? 'silent_told' "
+                     "returning id, agent, ticket_id, kind, claimed_by, silent_since, payload->>'routine' as routine",
+                     (settings.get("runner_quiet_seconds"),)).fetchall()
+    for j in rows:
+        machine = (j["claimed_by"] or "").removeprefix("runner-")
+        tell_owner(c, j["agent"] or "", f"{machine} went quiet at {when_words(j['silent_since'])} while {j['agent'] or 'a job'} was at work there"
+                   f"{' on ' + j['routine'] if j['routine'] else ''}. Whether that work has ended is not known, so it is not started a second "
+                   f"time. It goes on by itself when {machine} answers. If you do not want to wait, press \"Go on without it\": "
+                   f"/activity#job-{j['id']}", j["ticket_id"] or "", title=f"Work waits for {machine}")
+    return len(rows)
 
 
 def said_repeat(c, who: str, jid, error: str) -> None:
@@ -3292,7 +3310,7 @@ def waiting_jobs(c: psycopg.Connection, agent: str, thread: str = "") -> list[di
     """Every job of this agent that has not ended, of every kind: the running ones first; and, in a thread, the work
     other agents do for what was begun there."""
     return c.execute("select id, agent, agent <> %(agent)s as other, result->>'step' as step, "
-                     "state, claimed_by, kind, ticket_id, not_before > now() as held, result->>'cwd' as folder, "
+                     "state, claimed_by, kind, ticket_id, not_before > now() as held, result->>'cwd' as folder, silent_since, "
                      "claimed_at, heartbeat_at, not_before, result->>'held_cli' as held_cli, result->>'held_by' as held_by, "
                      "result->>'waits_window' as waits_window, "
                      "payload->>'routine' as routine, payload ? 'approval' as approved, "
@@ -3450,7 +3468,8 @@ def waiting_parts(jobs: list[dict], home: str = "", now: dt.datetime | None = No
         for j in (j for j in jobs if j.get("other")):
             about = _short(j.get("instruction") or j.get("said") or "") or job_name(j)[0]
             how = (f"{_for((now - j['claimed_at']).total_seconds())}" + (f", now: {_short(j['step'])}" if j.get("step") else "")
-                   if j["state"] == "claimed" and j.get("claimed_at") else "waiting for its turn")
+                   if j["state"] == "claimed" and j.get("claimed_at") and not j.get("silent_since") else
+                   f"its machine went quiet at {when_words(j['silent_since'])}" if j.get("silent_since") else "waiting for its turn")
             line += [((" " if line else "") + f"{j['agent']}: ", ""), (f"“{about}”", f"/activity#job-{j['id']}"), (f" ({how}).", "")]
         return line
     running = [j for j in jobs if j["state"] == "claimed"]
@@ -3478,6 +3497,12 @@ def waiting_parts(jobs: list[dict], home: str = "", now: dt.datetime | None = No
                 if j.get("claimed_at"):
                     note = _for((now - j["claimed_at"]).total_seconds())
                     seen = j.get("heartbeat_at") or j["claimed_at"]
+                    if j.get("silent_since"):       # not started a second time: whether it has ended is not known
+                        machine = runner.removeprefix("runner-")
+                        item.append((f" ({machine} went quiet at {when_words(j['silent_since'])}; it goes on when {machine} answers, or ", ""))
+                        item += [("go on without it", f"/activity#job-{j['id']}"), (")", "")]
+                        items.append(item)
+                        continue
                     if (now - seen).total_seconds() > SILENT_AFTER:
                         note += f", no sign of life for {_for((now - seen).total_seconds())}"
                     elif j.get("step"):         # what this agent itself is doing: until 1.3.7 only other agents' was said
@@ -4192,7 +4217,7 @@ def activity(request: Request, _: str = Depends(owner)):
         jobs = c.execute(
             "select j.id, j.kind, j.agent, j.ticket_id, j.runner, j.state, j.created_at, j.claimed_by, j.claimed_at, "
             "j.finished_at, j.attempts, j.result->>'error' as error, j.payload->>'routine' as routine, "
-            "j.result->>'step' as step, j.result ? 'stop_asked' as stop_asked, j.not_before, "
+            "j.result->>'step' as step, j.result ? 'stop_asked' as stop_asked, j.not_before, j.silent_since, "
             "case when j.state = 'queued' and j.not_before > now() then coalesce(j.result->>'waits_window', j.result->>'held') end as waits_why, "
             "(select r.summary from runs r where r.job_id = j.id order by r.started_at desc limit 1) as summary "
             "from jobs j where j.state = 'claimed' or j.id in (select id from jobs order by created_at desc limit 40) "
@@ -4237,8 +4262,26 @@ def job_stop(request: Request, jid: uuid.UUID, _: str = Depends(owner)):
                          {"text": f"The owner pressed Stop on the running job {str(jid)[:8]} of {j['agent'] or 'an agent'} on "
                                   f"{j['claimed_by']}. Its runner ends it at its next sign of life; if the job is put back "
                                   "first, it is not started again."})
+        gone = jobrun.stop_quiet(c, jid)
+        if gone:
+            job_ended(c, jid, "failed", gone["result"])
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"stopping": bool(j)})
+    return RedirectResponse(f"/activity#job-{jid}", status_code=303)
+
+
+@app.post("/jobs/{jid}/go-on")
+def job_go_on(request: Request, jid: uuid.UUID, _: str = Depends(owner)):
+    """The owner does not wait for a run whose machine went quiet: the job starts again, and what that run may still say
+    is marked as old. Nothing happens when it has answered meanwhile."""
+    with S.pool.connection() as c:
+        j = jobrun.go_on_without(c, jid)
+        if j and j["ticket_id"]:
+            store.append(c, S.owner, j["ticket_id"], "ticket.note",
+                         {"text": f"The owner said to go on without the machine that went quiet on job {str(jid)[:8]}. It starts again; "
+                                  "what the earlier run did up to then is not known."})
+    if request.headers.get("x-requested-with") == "fetch":
+        return JSONResponse({"going_on": bool(j)})
     return RedirectResponse(f"/activity#job-{jid}", status_code=303)
 
 
@@ -4301,10 +4344,32 @@ async def signed_raw(request: Request) -> tuple[str, bytes]:
 
 async def signed(request: Request) -> tuple[str, dict]:
     who, body = await signed_raw(request)
+    said = request.headers.get(RUN_HEADER, "")
+    if said and request.method != "GET":
+        await run_in_threadpool(refuse_replaced, said)
     try:
         return who, (json.loads(body) if body else {})
     except ValueError:
         raise HTTPException(400, "body is not JSON")
+
+
+RUN_HEADER = "x-sutradhar-run"          # "job id:run id" (sutradhar_agent/client.py)
+
+
+def refuse_replaced(said: str) -> None:
+    """Whatever a run that no longer holds its job wants to write (an answer, a note, an end, an act the check would let
+    through) is refused, here and nowhere else (jobrun.replaced). What it had to say is kept by its runner, marked as old."""
+    jid, _, run = said.partition(":")
+    try:
+        jid, run = str(uuid.UUID(jid)), str(uuid.UUID(run))
+    except ValueError:
+        return
+    with S.pool.connection() as c:
+        old = jobrun.replaced(c, jid, run)
+    if old:
+        at = when_words(dt.datetime.fromisoformat(old["at"])) if old["at"] else ""
+        raise HTTPException(409, {"said": f"This run was replaced{' at ' + at if at else ''} ({old['why']}): another one has its job "
+                                          "now. Nothing more of it is taken. Stop here.", "replaced": at or "an earlier time"})
 
 
 RUNNERS: dict[str, bool] = {}       # writer name -> is a runner (a script writer named runner-...)
@@ -6415,7 +6480,7 @@ SETTING_ROWS = {
     "per_agent": ("Jobs one agent works on at once", "number", ""),
     "job_timeout_seconds": ("Stop a job that runs longer than (none: never stop it)", "number", "seconds"),
     "long_job_minutes": ("Tell me when a job has run for (none: never)", "number", "minutes"),
-    "stale_job_minutes": ("Hand a job back when its runner goes quiet for", "number", "minutes"),
+    "stale_job_minutes": ("Take a running job's machine for quiet after", "number", "minutes"),
     "runner_quiet_seconds": ("Tell me when a runner with work waiting has been quiet for", "number", "seconds"),
     "background_tell_after": ("Tell me when the console's own background work has failed this many times in a row (none: never)", "number", "times"),
     "poll_seconds": ("An idle runner looks for work every", "number", "seconds"),
@@ -7492,7 +7557,11 @@ def api_claim(ctx=Depends(signed)):
         RUNNER_FILE_WRITTEN[who] = time.time()
         RUNNER_FILE_BROKEN[who], RUNNER_FILE_ID[who] = broken, fid      # kept: written on a change, and every ten minutes
         save_runner_files()                                             # while a broken file is said, for its age
+    has = ctx[1].get("holds") if isinstance(ctx[1], dict) else None     # since 1.4.0: the runs this runner still has
     with S.pool.connection() as c:
+        if isinstance(has, list):
+            for g in jobrun.let_go(c, who, [str(x) for x in has[:500]]):
+                logs.line(f"jobs: {who} no longer has job {str(g['id'])[:8]}: {'given up' if g['state'] == 'failed' else 'it starts again'}")
         if who in TOLD_DOWN:
             TOLD_DOWN.discard(who)
             tell_owner(c, "", f"{who} is back and taking work again.")
@@ -7569,10 +7638,12 @@ def api_claim(ctx=Depends(signed)):
             # What an earlier attempt was doing, and whether he was told it ran long, is not this attempt's.
             j = c.execute("update jobs set result = result - %s::text[] where id = %s returning *",
                           (list(ATTEMPT_MARKS), j["id"])).fetchone()
+        if j and isinstance(has, list):
+            j["current_run"] = jobrun.begin(c, j["id"])
     return {"job": jsonable(j) if j else None}
 
 
-ATTEMPT_MARKS = ("step", "step_at", "long_told")      # true of one attempt of a job only
+ATTEMPT_MARKS = ("step", "step_at", "long_told", "silent_told")      # true of one attempt of a job only
 # What a hold for a limit leaves, and what a wait for a window leaves: each clears the other's, so a page never gives
 # an old one as the reason for the new.
 HOLD_MARKS = ("held", "held_cli", "held_by", "held_model", "held_window", "held_how")
@@ -7588,6 +7659,14 @@ def api_alongside(job: uuid.UUID, ctx=Depends(signed)):
                          "where j.id = %s order by (o.state = 'claimed') desc, o.created_at limit 12", (job,)).fetchall()
     return {"jobs": [{"state": "running" if r["state"] == "claimed" else "waiting", "kind": r["kind"],
                       "ticket": r["ticket_id"] or "", "folder": r["folder"] or ""} for r in rows]}
+
+
+@app.get("/api/jobs/{jid}/let-through")
+def api_let_through(jid: uuid.UUID, ctx=Depends(signed)):
+    """What the check let an earlier run of this job do, for the run that carries on: each may already have happened."""
+    with S.pool.connection() as c:
+        rows = jobrun.let_through(c, jid)
+    return {"acts": [{"type": r["action_type"], "summary": r["summary"], "at": when_words(r["at"])} for r in rows]}
 
 
 @app.post("/api/jobs/{jid}/heartbeat")

@@ -9,8 +9,10 @@ module; no database driver, so this is all a laptop needs.
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -19,10 +21,20 @@ from pathlib import Path
 from sutradhar_db import signing
 
 
+TROUBLE_FOR = 900.0          # and how long it is made again when the console is there and fails (its database starting)
+PATIENT_EVERY = 15.0         # seconds between tries of a call that waits for the console to be back
+
+
 class ApiError(Exception):
     def __init__(self, status: int, detail: str, body: dict | None = None):
         super().__init__(f"{status}: {detail}")
         self.status, self.detail, self.body = status, detail, body or {}
+
+
+def replaced(e: Exception) -> str:
+    """When the run that made this call was replaced, if the console refused the call for that; else ""."""
+    d = (getattr(e, "body", None) or {}).get("detail")
+    return str(d.get("replaced") or "") if getattr(e, "status", 0) == 409 and isinstance(d, dict) else ""
 
 
 class Offline(Exception):
@@ -46,6 +58,17 @@ class Client:
     def __init__(self, writer: str | None = None, url: str | None = None):
         self.w = signing.load_writer(writer or os.environ["NG_NEXT_SUTRADHAR_WRITER"])
         self.url = (url or console_url()).rstrip("/")
+        # The run this client speaks for, "job:run" (docs/SURVIVE.md, "One job, one run"): in an agent's own run it is
+        # in the environment its runner gave it. The console refuses what a run says once it was replaced.
+        job, run = os.environ.get("NG_NEXT_SUTRADHAR_JOB", ""), os.environ.get("NG_NEXT_SUTRADHAR_RUN", "")
+        self.run = f"{job}:{run}" if job and run else ""
+        self.patient = 0.0          # until when a call that finds no console is made again rather than given up
+
+    def of_run(self, job: str, run: str) -> "Client":
+        """This client, speaking for one run of one job ("" for none)."""
+        other = copy.copy(self)
+        other.run, other.patient = f"{job}:{run}" if job and run else "", 0.0
+        return other
 
     def call(self, method: str, path: str, data: dict | None = None, timeout: int = 30) -> dict:
         body = json.dumps(data).encode("utf-8") if data is not None else b""
@@ -53,9 +76,26 @@ class Client:
 
     def call_raw(self, method: str, path: str, body: bytes, timeout: int = 120,
                  content_type: str = "application/octet-stream") -> dict:
+        trouble = 0.0                   # since when the console has answered this call with a failure of its own
+        while True:
+            try:
+                return self._call_once(method, path, body, timeout, content_type)
+            except Offline:
+                if time.time() >= self.patient:
+                    raise
+            except ApiError as e:
+                trouble = trouble or time.time()
+                if e.status < 500 or time.time() >= min(self.patient, trouble + TROUBLE_FOR):
+                    raise
+            time.sleep(PATIENT_EVERY)
+
+    def _headers(self, method: str, path: str, body: bytes, content_type: str) -> dict:
+        return {**signing.sign_request(self.w, method, path, body), "Content-Type": content_type,
+                **({"X-Sutradhar-Run": self.run} if self.run else {})}
+
+    def _call_once(self, method: str, path: str, body: bytes, timeout: int, content_type: str) -> dict:
         req = urllib.request.Request(self.url + path, data=body or None, method=method,
-                                     headers={**signing.sign_request(self.w, method, path, body),
-                                              "Content-Type": content_type})
+                                     headers=self._headers(method, path, body, content_type))
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.loads(r.read() or b"{}")
@@ -64,7 +104,8 @@ class Client:
                 d = json.loads(e.read())
             except ValueError:
                 d = {}
-            raise ApiError(e.code, str(d.get("detail", "")) or e.reason, d if isinstance(d, dict) else {})
+            why = d.get("detail", "") if isinstance(d, dict) else ""
+            raise ApiError(e.code, str(why.get("said") if isinstance(why, dict) else why) or e.reason, d if isinstance(d, dict) else {})
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             raise Offline(str(e))
 

@@ -4,9 +4,36 @@ Status: built 2026-12-04 (0.9.25, step 7 of the sequence in `docs/state/NOW.md`)
 
 ## A run that is cut off carries on
 
-When a run starts, the runner records at once which model session it is in. If the runner is restarted or the machine goes down half way, the job stops sending its heartbeat; after three minutes the console puts it back in the queue, marked as interrupted and still carrying its session. The next attempt on the same machine reopens that session and is told to look at what is already done and finish, instead of starting again. After three attempts the job is given up and the owner is told.
+When a run starts, the runner records at once which model session it is in. If the runner is restarted or the machine goes down half way, the job stops sending its heartbeat; once it is known that the run is over (since 1.4.0: "One job, one run", below; until then, after three minutes) the console puts it back in the queue, marked as interrupted and still carrying its session. The next attempt on the same machine reopens that session and is told to look at what is already done and finish, instead of starting again. After three attempts the job is given up and the owner is told.
 
 This holds for the claude CLI. A codex job that is cut off starts again from the beginning. One exception, since 0.9.84: a job his Answer started, or a chat turn his reply was bound to, that changed its ticket and was then cut off, or held for a usage limit, does not carry on by itself. Its own change cannot be told apart from another session's of the same agent, and a fresh session would read his Yes against the ticket as it now stands; the ticket comes back to his Waiting list with why, whatever status the earlier attempt left it in (waiting on someone outside, for one), and his next Answer carries the work on (`docs/INTAKE.md`, section 5).
+
+## One job, one run (1.4.0)
+
+Each time a runner takes a job is a run, with an id of its own (`jobs.current_run`, migration `0037`). Everything the run says carries it: that it is alive, its answer, its notes, its end, and the acts the check is asked about. `sutradhar_console/jobrun.py` is the one owner of who holds a job.
+
+**A run that goes quiet is not replaced.** Three minutes of silence used to put any job back in the queue. When only the network had failed, a second run then did the same work beside the first: a mail sent twice. Now, when a model or a script had started in that run, the job stays held and is shown as "went quiet at 10:42" (`jobs.silent_since`). It goes on when:
+
+| What happens | Then |
+|---|---|
+| The run answers again | It goes on as if nothing had been. A run that finished meanwhile waits for the console for up to a day and hands its answer in |
+| Its machine or its runner was started again | The runner says which runs it still has each time it asks for work, and first ends any process the one before it left. A run it no longer has is over: the job starts again at once |
+| The owner presses "Go on without it" (Activity, linked from the thread) | The job starts again now |
+| The owner presses Stop | The job ends, saying that whether the quiet run had ended is not known |
+
+He is told once, after `runner_quiet_seconds`. Work that has changed nothing yet (a job whose model had not started, a review, an answer-only turn of a tool with an enforced read-only mode) starts again after three minutes, as before.
+
+**A replaced run changes nothing.** If it wakes up, whatever it sends is refused, in one place (`refuse_replaced`): it cannot end the job, write on a ticket or have an act let through, and its runner ends its process. The answer it had is kept in the thread and on the ticket with the words "From an earlier run of this, replaced at 10:42" at its head, for him and for any model that reads it later.
+
+**The next run is told what the last one had been allowed to do.** Each step the check let through may already have happened; nobody saw. The new run is given the list and told to look at the place itself first, and to leave the step to the owner when it cannot find out. An act he approved once asks him again.
+
+Limits:
+- What an act let through by a "never ask" rule was is not listed: nothing records it.
+- On Windows, a program that a cut-off run had started and that had left its process tree is not found and not ended.
+- What a run started on another machine (`ssh server 'long job'`) may go on there. Nothing here knows.
+- "Go on without it" does not move work to another machine: an agent whose work belongs on the quiet machine goes on when that machine asks for work again, with a new run.
+- A tool told to look first may still not look. That is an instruction, not a lock; the check before commands is the lock.
+- A runner from before 1.4.0 has no run ids: for its jobs everything is as it was.
 
 ## The subscription's limit is a wait, not a failure
 

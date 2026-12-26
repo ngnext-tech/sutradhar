@@ -1794,3 +1794,17 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Happened:** on a phone's width both ended behind the message box, which stands over the foot of the page. The page scrolled the message to the edge of the window, where the box is. The tests asked whether the message was in the page; none asked whether it could be seen. It was found by looking at a picture of a staging page, taken for another reason.
 - **Wrong idea:** that what is in the page is on the screen.
 - **Rule:** a test of what he sees asks where it stands: inside the window, and under nothing. A release that touches a page is looked at, at a phone's size, once with something sent.
+
+## 2026-12-26: silence was taken for an end
+
+- **Expected:** a job whose runner stopped answering is put back after three minutes and carried on by the next free runner.
+- **What happened:** found by reading, not by an accident: when only the network between the machines fails, the first run goes on working, and its job was handed out a second time. Both then did the same work, and whichever answered first ended the job. A script of a routine never said it was alive, so one longer than three minutes was started again beside itself.
+- **Wrong mental model:** "no sign of life means dead". Silence says something about the line, not about the work.
+- **Rule:** something that may have changed the world is started again only when its first run is known to have ended, or when the owner says so. What is not known is shown as not known.
+
+## 2026-12-26: a reviewer was called silent when the asker had stopped it
+
+- **Expected:** another maker's model reads a release before it ships.
+- **What happened:** it was started with a time limit of under ten minutes and told to print only at the end. It was still reading and thinking when the limit ended it, twice, and the report said it "gave no answer"; the size of the change was then named as the cause. With forty minutes it finished in 13, 15 and 18, and it found a right the console lacked.
+- **Wrong mental model:** "nothing printed" means "nothing happening", and the first explanation that fits is the cause.
+- **Rule:** before saying that a tool failed, read its own log, and check whether your own limit ended it. A long reading prints as it goes.

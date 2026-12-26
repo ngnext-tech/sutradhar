@@ -29,7 +29,7 @@ from pathlib import Path
 from sutradhar_db import signing
 
 from . import about, adapters, instruction, intake, limits, local, profiles, sessions, settings, shipper
-from .client import ApiError, Client, Offline
+from .client import ApiError, Client, Offline, replaced
 
 REPO = Path(__file__).resolve().parent.parent
 HOW = """## How you work here
@@ -140,11 +140,10 @@ def split_message(job: dict, api: Client, pr, me, thread: str, cwd: str) -> bool
     return True
 
 
-def run_script(script: str, api: Client, name: str, timeout: int, job: str = "") -> str:
+def run_script(script: str, api: Client, name: str, timeout: int, job: str = "", run: str = "") -> str:
     """Run a routine's script, with no model, and return what it printed. The command's
     first word may be a file in the data folder's `routines/scripts`."""
     import shlex
-    import subprocess
     folder = profiles.data_dir() / "routines"
     if not folder.is_dir():
         raise ScriptFailed(f"{name} has no routines folder; a script routine runs where the routine files are")
@@ -158,17 +157,19 @@ def run_script(script: str, api: Client, name: str, timeout: int, job: str = "")
     env = adapters.child_env({"NG_NEXT_SUTRADHAR_WRITER": name, "NG_NEXT_SUTRADHAR_URL": api.url, "NG_NEXT_SUTRADHAR_PYTHON": sys.executable,
                               "NG_NEXT_SUTRADHAR_STATE_DIR": str(shipper.state_dir() / "routines"),
                               **({"NG_NEXT_SUTRADHAR_JOB": job} if job else {}),     # a retry of the same job is the same job
+                              **({"NG_NEXT_SUTRADHAR_RUN": run} if job and run else {}),      # what it says, it says for this run
                               "PYTHONPATH": adapters.py_path(str(REPO))})
+    # Started the way a model is: its process is known to this runner, so the owner's Stop, a run that replaces this one
+    # and a runner started again all end it (until 1.4.0 none of them could, and a second one ran beside it).
     try:
-        r = subprocess.run(argv, cwd=str(folder), env=env, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+        code, out, err = adapters.run_process(argv, "", str(folder), env, timeout)
     except FileNotFoundError:
         raise ScriptFailed(f"{argv[0]} was not found (looked in routines/scripts and on PATH)")
-    except subprocess.TimeoutExpired:
+    if code == -9 and f"stopped after {timeout} seconds" in err:
         raise ScriptFailed(f"it did not finish in {timeout} seconds")
-    if r.returncode != 0:
-        raise ScriptFailed(f"it ended with code {r.returncode}: {(r.stderr or r.stdout).strip()[-400:]}")
-    return r.stdout.strip()[:200_000]      # whole as the console keeps it: a script may mark what it found as seen
+    if code != 0:
+        raise ScriptFailed(f"it ended with code {code}: {(err or out).strip()[-400:]}")
+    return out.strip()[:200_000]      # whole as the console keeps it: a script may mark what it found as seen
 
 
 def gate_unproven(cli: str = "claude") -> str:
@@ -224,6 +225,87 @@ def held_not_failed(api: Client, jid: str, cli: str, model: str, unproven: str) 
     return held_for_credits(api, jid, cli, model, unproven) or held_for_limit(api, jid, cli, model, unproven)
 
 
+class Held:
+    """The runs this runner has now (docs/SURVIVE.md, "One job, one run"), kept in a file as well with the process each
+    one started, so that a runner started again can end what the one before it left and say truly what it still has."""
+
+    def __init__(self, file: Path | None = None):
+        self.file, self.runs, self.lock = file, {}, threading.Lock()
+
+    def _write(self) -> None:
+        if not self.file:
+            return
+        try:
+            tmp = self.file.with_suffix(".new")
+            tmp.write_text(json.dumps(self.runs), encoding="utf-8")
+            tmp.replace(self.file)
+        except OSError as e:
+            log(f"the runs this runner has could not be written down ({e})")
+
+    def add(self, job: dict) -> None:
+        if job.get("current_run"):
+            with self.lock:
+                self.runs[str(job["current_run"])] = {"job": str(job["id"])}
+                self._write()
+
+    def started(self, jid: str, pid: int) -> None:
+        with self.lock:
+            for x in self.runs.values():
+                if x["job"] == jid:
+                    x.update(pid=pid, born=adapters.born(pid))
+                    self._write()
+
+    def others(self, job: dict) -> list[str]:
+        """Runs of the same job this runner still has: the console has given the job to a new one."""
+        with self.lock:
+            return [k for k, x in self.runs.items() if x["job"] == str(job["id"]) and k != str(job.get("current_run"))]
+
+    def drop(self, job: dict) -> None:
+        with self.lock:
+            if self.runs.pop(str(job.get("current_run") or ""), None):
+                self._write()
+
+    def now(self) -> list[str]:
+        with self.lock:
+            return list(self.runs)
+
+    def left_before(self) -> None:
+        """At a runner's start: whatever the one before it had running is ended. A run whose process cannot be ended is
+        still had: its job is not started a second time beside it."""
+        try:
+            before = json.loads(self.file.read_text(encoding="utf-8")) if self.file else {}
+        except (OSError, ValueError):
+            before = {}
+        with self.lock:
+            for run, x in before.items() if isinstance(before, dict) else []:
+                over = adapters.end_left(int(x.get("pid") or 0), str(x.get("born") or ""))
+                log(f"job {str(x.get('job'))[:8]}: its run was cut off with the runner before this one"
+                    + ("" if over else f", and its process {x.get('pid')} could not be ended"))
+                if not over:
+                    self.runs[run] = x
+            self._write()
+
+
+HELD = Held()
+REPORT_PATIENCE = 24 * 3600.0   # seconds a finished run waits for the console to be back, to say what came of it
+
+
+def for_run(api, job: dict):
+    """The console, spoken to for this run of this job; as it is when the console gave the job no run of its own (one from
+    before 1.4.0)."""
+    return api.of_run(str(job["id"]), str(job["current_run"])) if job.get("current_run") else api
+
+
+def was_replaced(api, jid: str) -> str:
+    """When this run was replaced by another, or "" while it is the one that has the job. Asked when a model has ended,
+    before anything is made of its answer. The console not being there is waited for (`patient`)."""
+    try:
+        api.call("POST", f"/api/jobs/{jid}/heartbeat", {})
+    except ApiError as e:
+        return replaced(e)
+    return ""
+
+
 def keep_claim(api: Client, jid: str, progress=None) -> threading.Event:
     """Says every BEAT_SECONDS that a claimed job is alive, so the sweep does not put it back and hand it to another
     runner, until the event it returns is set. The one place this is done: the proof of the check, a review from its
@@ -241,7 +323,10 @@ def keep_claim(api: Client, jid: str, progress=None) -> threading.Event:
                 step = ""
             try:
                 got = api.call("POST", f"/api/jobs/{jid}/heartbeat", {"version": about.VERSION, "commit": about.commit(), **({"step": step} if step else {})})
-            except (ApiError, Offline):
+            except (ApiError, Offline) as e:
+                if replaced(e) and not stopped:         # another run has the job: this one ends, whatever it was doing
+                    stopped = adapters.stop_run(str(getattr(api, "run", "")).partition(":")[2])
+                    log(f"job {jid[:8]}: this run was replaced at {replaced(e)}; " + ("ended" if stopped else "no process of it runs here now"))
                 continue
             if isinstance(got, dict) and got.get("stop") and not stopped:
                 stopped = adapters.stop_job(jid)
@@ -1545,6 +1630,7 @@ def owner_bound(job: dict) -> bool:
 
 
 def handle(job: dict, api: Client, name: str, timeout: int) -> None:
+    api = for_run(api, job)
     HELPER_SAID["runner"] = name
     if (job.get("payload") or {}).get("bound") and not owner_bound(job):
         job = {**job, "payload": {k: v for k, v in job["payload"].items() if k != "bound"}}
@@ -1603,10 +1689,13 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                         f"What the script found on an earlier try:\n{str(p['found'])[:20000]}")
         job = {**job, "payload": {**p, "instruction": f"{p['instruction']}\n\n## What the script found\n\n{p['found']}"}}
     elif job.get("kind") == "routine" and p.get("script"):
+        alive = keep_claim(api, jid)        # a script can take longer than the silence after which a job is taken for left
         try:
-            found = run_script(p["script"], api, name, min(timeout or 600, 600), str(job["id"]))     # "none" (0) is no limit for a model, not 0 s
+            found = run_script(p["script"], api, name, min(timeout or 600, 600), str(job["id"]), str(job.get("current_run") or ""))     # "none" (0) is no limit for a model, not 0 s
         except ScriptFailed as e:
             return fail(f"the script of routine {p.get('routine')} failed: {e}")
+        finally:
+            alive.set()
         if not found or found.strip(". \n").upper() == "NOTHING":
             log(f"job {jid[:8]} routine {p.get('routine')}: the script found nothing; no model started")
             return finish({"model": False, "script": True, "nothing": True})
@@ -1777,7 +1866,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     # not on every turn of a tool whose sessions are not continued yet, which always starts from the notes.
     how = ("continued" if go_on else "notes" if in_thread and (st.get("session") or st.get("session_cli")) and not moved.endswith(NOT_YET)
            else "fresh")
-    rid = str(uuid.uuid4())
+    rid = str(job.get("current_run") or uuid.uuid4())
     api.call("POST", "/api/runs", {"id": rid, "job_id": jid, "ticket": job.get("ticket_id"), "agent": agent,
                                    "cli": pr.cli, "model": pr.model, "cwd": cwd})
     env = adapters.child_env({
@@ -1843,8 +1932,12 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         except (ApiError, Offline, KeyError, TypeError) as e:
             log(f"job {jid[:8]}: what was said after its message could not be read ({e})")
     cut = cut_part(st.get("cut"), go_on)
+    did = done_before_part(api, job)
+    if did and env.get("NG_NEXT_SUTRADHAR_RESUME") and not env.get("NG_NEXT_SUTRADHAR_RESUME_SAY"):
+        # carried on in its own session, which is given only the caller's words when it is told to say them
+        env["NG_NEXT_SUTRADHAR_RESUME_SAY"], prompt, after = "1", adapters.CARRY_ON, ""
     told = told_part(api, str(st.get("session_at") or "") if go_on else "")
-    prompt = "\n\n".join(x for x in (prompt, after, voice_part(p, agent), told, cut) if x)
+    prompt = "\n\n".join(x for x in (prompt, did, after, voice_part(p, agent), told, cut) if x)
     # What the run is doing now, read from its own session file, goes with each heartbeat (claude: the session's file
     # is known before it starts; codex and grok name theirs only when they end, so they show no step).
     # Only on a machine whose owner said its session transcripts may go to the server (copy_transcripts all): the step
@@ -1872,6 +1965,12 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         res = adapters.Result(False, "", 127, error=str(e))
     finally:
         stop.set()
+    # From here this run only has to say what came of it. When the console cannot be reached it waits for it: the work is
+    # done, and doing it again because its answer was lost is the one thing that must not happen.
+    api.patient = time.time() + REPORT_PATIENCE
+    old = was_replaced(api, jid)
+    if old:
+        return say_old(job, api, me, to, said_in if thread else "", res, old)
     if res.session_id:      # kept on the job whatever the outcome: a step approved later is carried out in it
         try:
             api.call("POST", f"/api/jobs/{jid}/heartbeat", {"session": res.session_id, "cli": pr.cli,
@@ -1961,6 +2060,43 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
             **({"unnoted": said[:UNNOTED_MOST]} if unnoted else {})})
     log(f"job {jid[:8]} done, {len(res.text)} characters"
         + (f", {res.usage.get('turns', '?')} turns" if res.usage else ""))
+
+
+def done_before_part(api, job: dict) -> str:
+    """What the check let an earlier run of this job do. Each act may have happened: nobody saw the end of that run."""
+    if not job.get("past_runs"):
+        return ""
+    try:
+        acts = api.call("GET", f"/api/jobs/{job['id']}/let-through").get("acts") or []
+    except (ApiError, Offline) as e:
+        return ("## An earlier run of this job was cut off\n\nWhat it had been allowed to do could not be read "
+                f"({e}). Before any step that sends, publishes, pays, deletes or deploys, look at the place itself whether it is already done.")
+    if not acts:
+        return ""
+    return ("## An earlier run of this job was cut off\n\nThese steps had been let through. Each may already have happened; whether it did "
+            "was not seen. Look first, at the place itself (the sent mail, the live page, the repository), and never do one again that is "
+            "done. If you cannot find out, do not do it: say so, and let the owner decide.\n\n"
+            + "\n".join(f"- {a['at']}: {a['summary']} ({a['type']})" for a in acts))
+
+
+def old_text(text: str, at: str) -> str:
+    return f"*From an earlier run of this, replaced at {at}. A record of what it said, not how things stand now.*\n\n{text}"
+
+
+def say_old(job: dict, api, me, to: str, thread: str, res, at: str) -> None:
+    """A run that was replaced while it worked has ended: what it says is kept, marked as old, and changes nothing. It
+    closes no job, keeps no notes for the thread, starts no call it names."""
+    jid = str(job["id"])
+    said = take_notes(res.text)[0] if res.text else ""
+    log(f"job {jid[:8]}: this run was replaced at {at}; its answer ({len(said)} characters) is kept as old")
+    if not said:
+        return
+    free, mark = api.of_run("", ""), uuid.UUID(str(job["current_run"]))     # spoken for itself, not for the job
+    free.patient = api.patient
+    if job.get("ticket_id"):
+        note_answer(free, me, jid, job["ticket_id"], old_text(said, at), uuid.uuid5(mark, "old note"))
+    if thread:
+        free.message(to, thread, old_text(said, at), job.get("ticket_id") or "", signer=me, message_id=uuid.uuid5(mark, "old reply"))
 
 
 NOTE_TRIES, NOTE_PAUSE = 3, 5.0          # a final note refused by the server's own trouble is tried again
@@ -2070,6 +2206,7 @@ def probe_loop(api: Client, name: str, stop: threading.Event | None = None) -> N
 
 def work(job: dict, api: Client, name: str, timeout: int) -> None:
     """One job, start to finish. One bad job must not stop the runner."""
+    api = for_run(api, job)
     try:
         handle(job, api, name, timeout)
     except (ApiError, Offline) as e:
@@ -2085,6 +2222,8 @@ def work(job: dict, api: Client, name: str, timeout: int) -> None:
                      {"state": "failed", "result": {"error": f"runner error: {e!r}"[:1000]}})
         except (ApiError, Offline):
             pass
+    finally:
+        HELD.drop(job)          # from here the console may take the job for left, if this run could not say how it ended
 
 
 PROOF_LOCK = threading.Lock()            # two jobs starting together must not both run the proof
@@ -2260,6 +2399,10 @@ def main() -> int:
         from . import tools              # sign-in, versions and usage of the model CLIs here (docs/TOOLS.md)
         threading.Thread(target=tools.run_forever, args=(Client(a.name), a.name, log), kwargs={"prove": gate_unproven},
                          daemon=True).start()
+    if not a.once:
+        HELD.file = shipper.state_dir() / f"runs-{a.name}.json"
+        HELD.left_before()
+        adapters.ON_START[0] = HELD.started
     offline = False
     active: dict = {}                    # job id -> (thread, agent, kind)
     told_file = ""                       # what the log last said about this machine's settings file
@@ -2284,6 +2427,8 @@ def main() -> int:
         # before the runner was stopped was stopped with it and put back).
         quiet = not a.once and look()
         body = claim_body(told_file)
+        if not a.once:              # which runs it still has: the console starts again the jobs of any other
+            body["holds"] = HELD.now()
         if (quiet or len(active) >= parallel()) and not a.once:
             # Every place is taken, or a switch asks for quiet: one code review may still run (a builder may be waiting
             # for it, and this may be the only runner that can take it; a quiet runner that took none left a switch
@@ -2319,6 +2464,9 @@ def main() -> int:
             work(job, Client(a.name), a.name, timeout())
         elif job:
             # Each job has its own connection to the console and its own thread.
+            for old in HELD.others(job):        # one job, one run: the old one ends before the new one begins
+                adapters.stop_run(old)
+            HELD.add(job)
             t = threading.Thread(target=work, args=(job, Client(a.name), a.name, timeout()), daemon=True)
             active[job["id"]] = (t, job.get("agent") or "", job.get("kind") or "")
             t.start()
