@@ -139,6 +139,9 @@ DEFAULTS: dict = {
     # on it; "home", from that home folder only; "never", none. Whatever is set, a file in a hidden folder or whose
     # name says it holds a secret is never sent. Each machine has its own file, so each has its own answer.
     "files_from": "work",
+    # Whether what the owner writes in a thread reaches the claude run that is at work there, while it works (docs/LIVE.md).
+    # Each machine's own answer: the way in is proven per machine and version. "no": it is the next turn, as before.
+    "live_runs": "no",                  # "yes" or "no"
 }
 
 COPY_ANSWERS = ("all", "none")
@@ -255,6 +258,11 @@ def blocked_sites(runner: str = "") -> list[str]:
     said = get("blocked_sites", runner)
     text = " ".join(said) if isinstance(said, (list, tuple)) else str(said)
     return sorted({h.strip(".").lower() for h in re.findall(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", text)})
+
+
+def live_runs(runner: str = "") -> bool:
+    """Whether claude runs on this machine are live (docs/LIVE.md)."""
+    return str(get("live_runs", runner)).strip().lower() == "yes"
 
 
 def questions_answer_first() -> bool:
@@ -410,7 +418,7 @@ def parse(key: str, text: str):
         if word not in FILES_FROM:
             raise ValueError(", ".join(FILES_FROM[:-1]) + " or " + FILES_FROM[-1])
         return word
-    if key in ("refuse_browser_name", "questions_answer_first", "answer_starts_work", "probe_tools", "handoff_wakes_chief", "ended_work_to_chief",
+    if key in ("refuse_browser_name", "questions_answer_first", "live_runs", "answer_starts_work", "probe_tools", "handoff_wakes_chief", "ended_work_to_chief",
                "second_look", "named_acts", "read_words"):
         if word not in ("yes", "no"):
             raise ValueError("yes or no")

@@ -51,6 +51,8 @@ A rule that several places need is written once, and the others ask for it. Belo
 |---|---|---|
 | Which message is this job for, and what was said around it? | `sutradhar_agent/instruction.py` | `tests/test_instruction.py` (each caller made to go wrong in turn; no other file reads a thread's messages) |
 | Which run holds a job, may it still speak for it, and may another one start? | `sutradhar_console/jobrun.py` | `tests/test_jobrun.py` (no other file puts a held job back; a replaced run is refused at every door) |
+| What became of a message he wrote to work that was going on? | `sutradhar_console/hearing.py` | `tests/test_live.py` |
+| How is a CLI spoken to while it runs? | `sutradhar_agent/live.py` | `tests/test_live.py` |
 | Is a claimed job still alive? | `keep_claim` in `sutradhar_agent/runner.py` | `tests/test_sessions.py` (no second loop) |
 | Which files are never served? | `sutradhar_agent/served.py` | `tests/test_subjects.py` |
 | Which part of an answer is the thread's notes? | `sutradhar_agent/notes.py` | `tests/test_results.py` |

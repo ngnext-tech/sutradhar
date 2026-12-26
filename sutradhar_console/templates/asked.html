@@ -1,0 +1,14 @@
+{# Copyright 2026 NG-NeXT Tech Private Limited. SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% set tab = "asked" %}
+{% block title %}What became of what I asked · Sutradhar{% endblock %}
+{% block main %}
+<div class="head"><h1>What became of what I asked</h1></div>
+<p class="hint">Every message you wrote to an agent in the last seven days, {{ total }} in all. "Answered" means the agent said so; it does not mean that anyone checked the result.</p>
+{% for title, rows in groups %}{% if rows %}<h2>{{ title }} ({{ rows | length }})</h2>
+<ol class="log asked">{% for m in rows %}
+  <li><b>{{ m.words }}</b> · <a href="{{ m.page }}">{{ m.agent }}</a> <time datetime="{{ m.at.isoformat() }}">{{ m.at.strftime("%Y-%m-%d %H:%M") }}</time>
+  <p class="pre">{{ m.body[:240] }}{{ "…" if m.body | length > 240 }}</p>{% if m.asks %}<p class="hint"><a href="/ticket/{{ m.asks }}">The question it waits with</a></p>{% elif m.said %}<p class="hint">{{ m.said }}</p>{% endif %}</li>
+{% endfor %}</ol>{% endif %}{% endfor %}
+{% if not total %}<p class="empty">You have not written to an agent in the last seven days.</p>{% endif %}
+{% endblock %}

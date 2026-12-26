@@ -2,15 +2,17 @@
    SPDX-License-Identifier: AGPL-3.0-or-later */
 
 :root {
-  --paper: #f6f1e7; --card: #fffdf8; --ink: #1d1a15; --soft: #6b6456; --line: #e2d9c8;
-  --accent: #b4441c; --accent-ink: #fff; --ok: #2f6b3d; --warn: #a15c00; --mute: #8a8272;
+  /* The colours of the maker's own site: white paper, near-black ink, cobalt for what can be pressed. Every colour of the
+     console is one of these names, so a change of theme is a change here (tests/test_colours.py reads them). */
+  --paper: #ffffff; --card: #f7f9fd; --ink: #0b0d12; --soft: #4a5263; --line: #dfe3ea;
+  --accent: #2f55d4; --accent-ink: #ffffff; --ok: #15703a; --warn: #8f5600; --warn-ink: #ffffff; --mute: #667085;
   --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --paper: #16130f; --card: #1f1b16; --ink: #ece5d8; --soft: #a59c8b; --line: #332d24;
-          --accent: #e0703f; --accent-ink: #1a0f08; --ok: #7fc48f; --warn: #e0a84a; --mute: #7d7566; }
+  :root { --paper: #0b0d12; --card: #151922; --ink: #eef1f6; --soft: #aab3c2; --line: #2b3342;
+          --accent: #8ba5f7; --accent-ink: #0b0d12; --ok: #5fcf9b; --warn: #f0b429; --warn-ink: #0b0d12; --mute: #8b95a7; }
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -103,9 +105,9 @@ time { color: var(--mute); font-size: 0.82rem; margin-left: 0.3rem; }
 .say .with { font-size: .8rem; color: var(--soft); white-space: nowrap; margin-left: 0.8rem; }
 .say .with select { font: inherit; margin-left: .25rem; }
 .limit button { margin-left: .75rem; padding: .1rem .6rem; color: inherit; border-color: currentColor; background: transparent; }
-.limit.warn { background: #b8860b; }
-.limit.carry { background: #556b2f; }
-.limit { margin: 0; padding: .6rem 1rem; background: var(--warn); color: #fff; font-weight: 600; text-align: center; }
+.limit.warn { background: #8f5600; color: #fff; }
+.limit.carry { background: #2443b0; color: #fff; }
+.limit { margin: 0; padding: .6rem 1rem; background: var(--warn); color: var(--warn-ink); font-weight: 600; text-align: center; }
 .pending { color: var(--warn); font-weight: 600; }
 .pending a { color: inherit; text-decoration: underline; }
 .log li:target { outline: 2px solid var(--warn); outline-offset: 4px; border-radius: 4px; }
@@ -182,8 +184,8 @@ body.chat .made { display: none; }
 .notes summary { cursor: pointer; color: var(--soft); }
 
 /* ------------------------------------------------------------ the frame: sidebar, centre, panel */
-:root { --side: #f0e9dc; --hover: #e8dfcd; --on: #e2d7c1; }
-@media (prefers-color-scheme: dark) { :root { --side: #1b1813; --hover: #26211a; --on: #2f2920; } }
+:root { --side: #f3f6fc; --hover: #e8eefb; --on: #dbe5fb; }
+@media (prefers-color-scheme: dark) { :root { --side: #10131a; --hover: #1a2130; --on: #243050; } }
 .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .app { display: flex; min-height: 100vh; min-height: 100dvh; }
 .centre { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -448,7 +450,7 @@ form.stop button { padding: .15rem .7rem; font-size: .85rem; }
 .att img { display: block; max-width: min(100%, 22rem); max-height: 15rem; border-radius: 7px; object-fit: contain; background: var(--line); }
 .thread li.me .att { background: rgba(127, 127, 127, 0.22); border-color: transparent; color: inherit; } .thread li.me .att.shot span { color: var(--line); }
 dialog.viewer { border: 0; padding: 0; background: transparent; max-width: 96vw; max-height: 96vh; color: #fff; text-align: center; }
-dialog.viewer::backdrop { background: rgba(10, 8, 6, 0.86); }
+dialog.viewer::backdrop { background: rgba(11, 13, 18, 0.86); }
 dialog.viewer img { max-width: 96vw; max-height: 84vh; border-radius: 8px; display: block; margin: 0 auto; }
 dialog.viewer p { margin: 0.6rem 0 0; font-size: 0.9rem; } dialog.viewer a { color: #fff; }
 dialog.viewer form { position: fixed; top: calc(0.6rem + env(safe-area-inset-top)); right: 0.8rem; margin: 0; }

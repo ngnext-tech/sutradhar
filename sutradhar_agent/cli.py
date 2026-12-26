@@ -391,6 +391,7 @@ def main() -> int:
     p.add_argument("--author-model", default=os.environ.get("NG_NEXT_SUTRADHAR_AUTHOR_MODEL", ""))
     p = sub.add_parser("handoff"); p.add_argument("agent"); p.add_argument("text"); p.add_argument("--title", required=True)
     p.add_argument("--notes", default=""); p.add_argument("--ticket", default="")
+    p = sub.add_parser("pass-on"); p.add_argument("job")
     p = sub.add_parser("agent-new"); p.add_argument("name"); p.add_argument("--title", required=True)
     p.add_argument("--brief", required=True)
     for f in ("cli", "model", "mode", "runner", "cwd", "rules", "lanes"):
@@ -699,6 +700,9 @@ def main() -> int:
                                                           "ticket": a.ticket, "job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")})
             print(f"handed to {a.agent} in a new thread: {j['page']} (job {j['job']})"
                   + (f", for {j['ticket']}" if j.get("ticket") else ""))
+        elif a.cmd == "pass-on":
+            api.call("POST", f"/api/jobs/{a.job}/pass-on", {"from_job": os.environ.get("NG_NEXT_SUTRADHAR_JOB", "")})
+            print("his message is on its way to that run")
         elif a.cmd == "agent-new":
             split = lambda v: [x.strip() for x in v.split(",") if x.strip()]
             d = {"name": a.name, "title": a.title, "brief": a.brief, **{k: getattr(a, k) for k in ("cli", "model", "mode", "runner", "cwd") if getattr(a, k)}}

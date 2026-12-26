@@ -44,7 +44,7 @@ from sutradhar_db import export, signing, store
 
 from sutradhar_agent import about, intake, limits, platforms, settings, subjects
 from sutradhar_memory import load as memload, search as memsearch
-from . import access, archive, auth, availability, background, commits, decisions, logs, files, his_words, proof, push, results, routines, second_look, toolpage, versions, jobrun
+from . import access, archive, auth, availability, background, commits, decisions, logs, files, his_words, proof, push, results, routines, second_look, toolpage, versions, jobrun, hearing
 from sutradhar_agent import gittree, review
 from sutradhar_agent.notes import take_notes
 
@@ -423,6 +423,7 @@ def sweep(c, now: float) -> dict:
     # His Answer's job not yet started on a ticket closed since by a way that did not stop it: stopped now.
     did["stopped"] = closed_stops_answers(c)
     did["silent"] = silent_jobs(c)
+    hearing.clean(c)
     # A job running longer than the owner's mark: he is told once, with what it is doing now, and that he can stop it.
     did["long"] = long_jobs(c)
     # A request for his word about a step of work on a ticket that has been closed since: withdrawn, so a tap on it
@@ -3311,6 +3312,8 @@ def waiting_jobs(c: psycopg.Connection, agent: str, thread: str = "") -> list[di
     other agents do for what was begun there."""
     return c.execute("select id, agent, agent <> %(agent)s as other, result->>'step' as step, "
                      "state, claimed_by, kind, ticket_id, not_before > now() as held, result->>'cwd' as folder, silent_since, "
+                     "result->>'live' = 'true' as live, (select r.taken_at is not null from message_runs r join jobs w on w.current_run = r.run and w.state = 'claimed' "
+                     "where r.turn = jobs.id order by r.made_at desc limit 1) as taken, "
                      "claimed_at, heartbeat_at, not_before, result->>'held_cli' as held_cli, result->>'held_by' as held_by, "
                      "result->>'waits_window' as waits_window, "
                      "payload->>'routine' as routine, payload ? 'approval' as approved, "
@@ -3511,6 +3514,16 @@ def waiting_parts(jobs: list[dict], home: str = "", now: dt.datetime | None = No
                 items.append(item)
             listed(items)
             out.append((".", ""))
+        live = next((j for j in running if j.get("live")), None)
+        read = [j for j in queued if live and j.get("taken") is not None]       # his words, given to the run at work
+        for j in read:
+            about = f"your message“{_short(j['said'])}”".replace("message“", "message “") if j.get("said") else "your message"
+            out.append((f" It has read {about}." if j["taken"] else f" It reads {about} when its current step ends", ""))
+            if not j["taken"]:
+                out += [(", or ", ""), ("read it now", f"/activity#job-{live['id']}"), (".", "")]
+        queued = [j for j in queued if j not in read]
+        if live and not read:
+            out.append((" What you write here reaches it while it works.", ""))
         if queued:
             out.append((" Waiting behind it: ", ""))
             listed([[job_name(j)] for j in queued[:3]]
@@ -4224,6 +4237,8 @@ def activity(request: Request, _: str = Depends(owner)):
             "order by j.created_at desc").fetchall()
         for j in jobs:
             j["can_stop"] = runner_can_stop(j.get("claimed_by") or "")
+            j["steps"] = c.execute("select at, step from run_steps where job = %s order by at desc, n desc limit 60", (j["id"],)).fetchall()
+            j["unread"] = j["state"] == "claimed" and hearing.unread(c, j["id"])
         counts = c.execute("select status, count(*) as n from tickets group by status").fetchall()
         runners = c.execute(
             "select claimed_by as runner, max(heartbeat_at) as seen from jobs "
@@ -4268,6 +4283,43 @@ def job_stop(request: Request, jid: uuid.UUID, _: str = Depends(owner)):
     if request.headers.get("x-requested-with") == "fetch":
         return JSONResponse({"stopping": bool(j)})
     return RedirectResponse(f"/activity#job-{jid}", status_code=303)
+
+
+@app.post("/jobs/{jid}/read-now")
+def job_read_now(request: Request, jid: uuid.UUID, _: str = Depends(owner)):
+    """What he wrote to work that is going on is read now: the command it is running is interrupted, and the run goes on
+    from his words."""
+    with S.pool.connection() as c:
+        n = hearing.interrupt(c, jid)
+    if request.headers.get("x-requested-with") == "fetch":
+        return JSONResponse({"asked": n})
+    return RedirectResponse(request.headers.get("referer") or f"/activity#job-{jid}", status_code=303)
+
+
+@app.get("/asked")
+def asked_page(request: Request, _: str = Depends(owner)):
+    """What became of what he asked: every message of his of the last week, and where it stands."""
+    with S.pool.connection() as c:
+        rows = hearing.became(c)
+    for m in rows:
+        named = THREAD_NAME.fullmatch(m["thread"])
+        m["agent"], m["page"] = named.group(1) if named else "", thread_page(m["thread"])
+        try:
+            d = json.loads(m["body"])
+            m["body"] = str(d["text"]) if isinstance(d, dict) and "text" in d else m["body"]
+        except ValueError:
+            pass
+        m["words"] = " ".join(ASKED_WORDS[m["state"]].format(at=when_words(m["silent_since"]) if m["silent_since"] else "").split())
+        m["said"] = " ".join((take_notes(m["said"])[0] or "").split())[:220]
+    first = ("needs you", "nothing", "failed", "quiet")
+    groups = [("Needs a look", [m for m in rows if m["state"] in first]), ("Going on", [m for m in rows if m["state"] in ("running", "waiting")]),
+              ("Answered", [m for m in rows if m["state"] in ("done", "answered")])]
+    return page(request, "asked.html", groups=groups, total=len(rows))
+
+
+# What a state means, in his words. "Answered" is what the agent says; it is never called checked.
+ASKED_WORDS = {"done": "Answered", "answered": "Answered", "needs you": "Waits on you", "failed": "It failed", "quiet": "Its machine went quiet at {at}",
+               "running": "Being worked on now", "waiting": "Waits for its turn", "nothing": "Nothing happened with this"}
 
 
 @app.post("/jobs/{jid}/go-on")
@@ -6515,6 +6567,7 @@ SETTING_ROWS = {
     "second_look": ("A model reads a stopped command once more, and only what would really change something comes to me", "choice", ("yes", "no")),
     "read_words": ("What I write on a request is read: a change to it holds the command back, and a rule is read back to me", "choice", ("yes", "no")),
     "named_acts": ("After my yes to a job, a changed command of it runs when two models agree it is one of the acts I approved", "choice", ("yes", "no")),
+    "live_runs": ("What I write reaches the work that is going on, while it works (Claude on this machine)", "choice", ("yes", "no")),
     "files_from": ("When I ask this machine for a file from a file's page, it sends one from", "choice", ("work", "home", "never")),
     "review_with": ("Who reviews a release", "choice", ("auto", "claude", "codex", "grok")),
     "review_small_lines": ("A change smaller than this gets one question, unless it is a hard change", "number", "lines"),
@@ -6541,7 +6594,7 @@ SETTING_SECTIONS = (
     ("permissions", "Permissions", (("What I am asked", ("second_look", "named_acts", "read_words")),
                                     ("What runners may reach", ("blocked_sites", "refuse_browser_name")),
                                     ("Session transcripts", ("copy_transcripts",)),
-                                    ("Files on another machine", ("files_from",)))),
+                                    ("Writing to work that is going on", ("live_runs",)), ("Files on another machine", ("files_from",)))),
     ("review", "Review", (("A release is read by a second model before it ships", ("review_with", "review_small_lines", "code_reviewer", "fix_tries")),)),
 )
 
@@ -6563,7 +6616,7 @@ TIME_UNITS = {"seconds": (("seconds", 1), ("minutes", 60), ("hours", 3600)), "mi
 # The settings a runner reads for itself (settings.get with its name, or an accessor that takes one). Only these are
 # offered on a runner's view: a value for a runner of anything else would be kept and never read.
 RUNNER_KEYS = ("parallel", "job_timeout_seconds", "poll_seconds", "blocked_sites", "refuse_browser_name", "helper_tool",
-               "copy_transcripts", "probe_tools", "window_wait_at", "files_from")
+               "copy_transcripts", "probe_tools", "window_wait_at", "files_from", "live_runs")
 
 
 def label_of(key: str) -> str:
@@ -7640,10 +7693,14 @@ def api_claim(ctx=Depends(signed)):
                           (list(ATTEMPT_MARKS), j["id"])).fetchone()
         if j and isinstance(has, list):
             j["current_run"] = jobrun.begin(c, j["id"])
+            if ctx[1].get("live") is True:
+                hearing.begin(c, j["id"])       # in the same transaction: nothing he writes can be taken in between
+        if j and j["kind"] == "talk" and hearing.had_before(c, j["id"]):
+            j["payload"] = {**j["payload"], "had_it": True}     # said to the run; the check asks for itself
     return {"job": jsonable(j) if j else None}
 
 
-ATTEMPT_MARKS = ("step", "step_at", "long_told", "silent_told")      # true of one attempt of a job only
+ATTEMPT_MARKS = ("step", "step_at", "long_told", "silent_told", "live", "yes_watched")      # true of one attempt of a job only
 # What a hold for a limit leaves, and what a wait for a window leaves: each clears the other's, so a page never gives
 # an old one as the reason for the new.
 HOLD_MARKS = ("held", "held_cli", "held_by", "held_model", "held_window", "held_how")
@@ -7659,6 +7716,61 @@ def api_alongside(job: uuid.UUID, ctx=Depends(signed)):
                          "where j.id = %s order by (o.state = 'claimed') desc, o.created_at limit 12", (job,)).fetchall()
     return {"jobs": [{"state": "running" if r["state"] == "claimed" else "waiting", "kind": r["kind"],
                       "ticket": r["ticket_id"] or "", "folder": r["folder"] or ""} for r in rows]}
+
+
+@app.post("/api/jobs/{jid}/words")
+def api_words(jid: uuid.UUID, ctx=Depends(signed)):
+    """The runner of a live run: what he has written since, and what the tool has taken in (docs/LIVE.md)."""
+    runner_only(ctx[0])
+    d = ctx[1] or {}
+    with S.pool.connection() as c:
+        got = hearing.give(c, jid, uuid.UUID(str(d.get("run"))), [str(x) for x in (d.get("taken") or [])[:200]], bool(d.get("closing")))
+    return {**got, "words": [{**w, "at": w["at"].isoformat()} for w in got["words"]]}
+
+
+@app.post("/api/jobs/{jid}/account")
+def api_account(jid: uuid.UUID, ctx=Depends(signed)):
+    """The runner of a live run that has ended: what it says became of each message it took in."""
+    runner_only(ctx[0])
+    d = ctx[1] or {}
+    said = d.get("said") if isinstance(d.get("said"), dict) else {}
+    with S.pool.connection() as c:
+        return {"answered": hearing.account(c, jid, uuid.UUID(str(d.get("run"))), said)}
+
+
+@app.post("/api/jobs/{jid}/steps")
+def api_steps(jid: uuid.UUID, ctx=Depends(signed)):
+    """What a run does, a few words a step: for him to look at while it works, and for two weeks after."""
+    runner_only(ctx[0])
+    d = ctx[1] or {}
+    with S.pool.connection() as c:
+        hearing.step(c, jid, uuid.UUID(str(d.get("run"))), [str(x) for x in d.get("steps") or []])
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{jid}/pass-on")
+def api_pass_on(jid: uuid.UUID, ctx=Depends(signed)):
+    """The agent he speaks to gives his message to the run that works for the same conversation (sut pass-on)."""
+    who, d = ctx
+    try:
+        mine = uuid.UUID(str((d or {}).get("from_job")))
+    except ValueError:
+        raise HTTPException(400, "from_job: the job this is called from")
+    with S.pool.connection() as c:
+        why = hearing.pass_on(c, jid, who, mine)
+    if why:
+        raise HTTPException(409, why)
+    return {"ok": True}
+
+
+@app.get("/api/jobs/{jid}/at-work")
+def api_at_work(jid: uuid.UUID, ctx=Depends(signed)):
+    """The live runs at work for the conversation this job's message was written in."""
+    with S.pool.connection() as c:
+        rows = c.execute("select o.id, o.agent, o.result->>'step' as step, left(o.payload->>'instruction', 160) as about from jobs j join jobs o on "
+                         "o.payload->>'home' = j.payload->>'thread' and o.state = 'claimed' and o.result->>'live' = 'true' and o.id <> j.id "
+                         "where j.id = %s order by o.claimed_at limit 6", (jid,)).fetchall()
+    return {"jobs": [{"id": str(r["id"]), "agent": r["agent"], "step": r["step"] or "", "about": r["about"] or ""} for r in rows]}
 
 
 @app.get("/api/jobs/{jid}/let-through")
@@ -7678,7 +7790,7 @@ def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
         RUNNER_COMMITS[who] = sha if re.fullmatch(r"[0-9a-f]{40}", sha) else RUNNER_COMMITS.get(who, "") if RUNNER_VERSIONS.get(who) == str(said) else ""
         RUNNER_SAID[who] = time.time()
         RUNNER_VERSIONS[who] = str(said)        # a busy runner may not ask for work for hours after a console restart
-    extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd", "routing", "ran_model", "ran_effort", "step")} if isinstance(ctx[1], dict) else {}
+    extra = {k: str(v)[:300] for k, v in (ctx[1] or {}).items() if k in ("session", "cli", "cwd", "routing", "ran_model", "ran_effort", "step", "live")} if isinstance(ctx[1], dict) else {}
     if extra.get("step"):
         extra["step_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
     with S.pool.connection() as c:
@@ -8953,6 +9065,8 @@ def covered_acts(c: psycopg.Connection, who: str, job: str | None, typ: str) -> 
     step = step_of(c, who, job)
     if not step or not step["work"] or not step["root"]:
         return [], []
+    if hearing.changed_his_mind(c, job, (c.execute("select decided_at from approvals where id = %s", (step["ap"],)).fetchone() or {}).get("decided_at")):
+        return [], []           # he wrote to this run while it worked: what his yes covered is asked again
     rows = c.execute(
         "select x.*, a.state as asked_state, a.answer, a.id as card from approval_acts x join approvals a on a.id = x.approval where a.root_job = %s "
         "and a.requested_by = %s and (a.state = 'refused' or (a.state in ('approved', 'used') and a.decided_at > now() - make_interval(hours => %s))) "
@@ -8991,7 +9105,13 @@ def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: d
             return {"allow": False, "reason":
                     f"BLOCKED by Sutradhar: this is a '{typ}' action, and a review never acts: a review reads. Do not "
                     "try it another way; say in your review that you could not check it, and what you would have checked."}
+        if not ahead and hearing.unread(c, job):
+            return None if dry else {"allow": False, "reason":
+                    f"NOT NOW, from Sutradhar: the owner has just written to you, and you have not read it yet. This '{typ}' step is held until "
+                    "you have. His message reaches you with your next step. Read it, then decide again whether to do this and how."}
         treatment, first = rule_for(c, typ)
+        if treatment == "never ask" and hearing.had_before(c, job):
+            treatment = "always ask"        # his message was given to a run before this one, and nobody saw what it did with it
         # the newest request that holds this exact action, as its first step or a later one (`act_n` is null for a
         # request written without its steps); a step the agent took back itself is not one
         a = c.execute("select a.*, x.n as act_n, x.used_at as act_used, x.dropped_at as act_dropped, x.scripts as act_scripts "
@@ -9011,6 +9131,8 @@ def gate_decision(who: str, d: dict, typ: str, fp: str, job: str | None, said: d
             a = None
         fresh = bool(a and a["state"] in ("approved", "used") and not refused and (
             a["act_used"] is None if a["act_n"] else a["state"] == "approved"))      # a yes this exact action has not spent
+        if fresh and hearing.changed_his_mind(c, job, a["decided_at"]):
+            a, fresh = None, False          # he wrote to this run after he had said yes: the step is put to him as it is now
         if fresh and a["job_id"]:
             # His yes for a step of a job is used only by the step made for it: the job that asked (still running),
             # another job, or a later run of the same writer may not use it (a review of 0.9.88). A later step of the

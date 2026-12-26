@@ -73,6 +73,13 @@ def test_the_newest_message_is_not_behind_the_box(live, page):  # noqa: F811
     page.locator(".say .send").click()
     page.wait_for_function(f"() => {SHOWN} >= 13", timeout=10000)
     page.wait_for_function(clear, timeout=5000)
+    # nor is the line under it that says what is going on ("Waiting for a machine", "It has read your message"): it stood
+    # half behind the box until 1.4.1, when a message was sent and when the page was opened
+    line = "() => { const p = document.getElementById('pending').getBoundingClientRect(), b = document.querySelector('.say').getBoundingClientRect(); " \
+           "return p.height > 0 && p.top >= 0 && p.bottom <= b.top + 1 }"
+    page.wait_for_function(line, timeout=8000)
+    page.goto(page.url)
+    page.wait_for_function(line, timeout=5000)
 
 
 def test_a_question_that_gets_no_answer_does_not_stop_the_page(live, page):  # noqa: F811

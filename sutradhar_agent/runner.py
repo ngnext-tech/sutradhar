@@ -28,7 +28,7 @@ from pathlib import Path
 
 from sutradhar_db import signing
 
-from . import about, adapters, instruction, intake, limits, local, profiles, sessions, settings, shipper
+from . import about, adapters, instruction, intake, limits, local, profiles, sessions, settings, shipper, live
 from .client import ApiError, Client, Offline, replaced
 
 REPO = Path(__file__).resolve().parent.parent
@@ -45,6 +45,7 @@ HOW = """## How you work here
     sut open --on MACHINE --folder PATH "first message"    open a full interactive session, as yourself, on the machine the owner names (also --as AGENT, --name NAME). Use this when the owner asks you to open or start a session; do not start one any other way.
     sut routines                   the scheduled routines; `sut routine NAME` runs one now
     sut remind WHEN "text" --ticket T-0001    a reminder to the owner at that time (2026-12-08 09:00, tomorrow 09:00, +3h, +2d): only for something he himself must do then. It rings his phone.
+    sut pass-on JOB                give the owner's message you were just given to a run at work for this conversation, as he wrote it
     sut later WHEN "what to look at"          you are started again then, on the ticket or in the thread you work in. For a follow-up of your own: if you promise one, set it with this in the same breath, or do not promise it. Never use him as your alarm clock.
     sut search "words"             search the ledger, Sutradhar's own files and every past session of every CLI on both machines (`sut search --open c:KEY` shows what surrounds a hit)
     sut notify "text"              a notification on the owner's phone and other devices. This is the only way to notify the owner; do not use any other notification tool.
@@ -248,10 +249,10 @@ class Held:
                 self.runs[str(job["current_run"])] = {"job": str(job["id"])}
                 self._write()
 
-    def started(self, jid: str, pid: int) -> None:
+    def started(self, jid: str, pid: int, run: str = "") -> None:
         with self.lock:
-            for x in self.runs.values():
-                if x["job"] == jid:
+            for k, x in self.runs.items():
+                if x["job"] == jid and run in ("", k):      # two runs of one job can stand here for a moment
                     x.update(pid=pid, born=adapters.born(pid))
                     self._write()
 
@@ -278,7 +279,7 @@ class Held:
             before = {}
         with self.lock:
             for run, x in before.items() if isinstance(before, dict) else []:
-                over = adapters.end_left(int(x.get("pid") or 0), str(x.get("born") or ""))
+                over = adapters.end_left(int(x.get("pid") or 0), str(x.get("born") or "")) and adapters.end_loose(str(run))
                 log(f"job {str(x.get('job'))[:8]}: its run was cut off with the runner before this one"
                     + ("" if over else f", and its process {x.get('pid')} could not be ended"))
                 if not over:
@@ -1696,6 +1697,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
             return fail(f"the script of routine {p.get('routine')} failed: {e}")
         finally:
             alive.set()
+            api.patient = time.time() + REPORT_PATIENCE     # it has run: what it found is handed in when the console can take it
         if not found or found.strip(". \n").upper() == "NOTHING":
             log(f"job {jid[:8]} routine {p.get('routine')}: the script found nothing; no model started")
             return finish({"model": False, "script": True, "nothing": True})
@@ -1937,6 +1939,7 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
         # carried on in its own session, which is given only the caller's words when it is told to say them
         env["NG_NEXT_SUTRADHAR_RESUME_SAY"], prompt, after = "1", adapters.CARRY_ON, ""
     told = told_part(api, str(st.get("session_at") or "") if go_on else "")
+    did = "\n\n".join(x for x in (HAD_IT if p.get("had_it") else "", at_work_part(api, job), did) if x)
     prompt = "\n\n".join(x for x in (prompt, did, after, voice_part(p, agent), told, cut) if x)
     # What the run is doing now, read from its own session file, goes with each heartbeat (claude: the session's file
     # is known before it starts; codex and grok name theirs only when they end, so they show no step).
@@ -1945,8 +1948,11 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
     sid = env.get("NG_NEXT_SUTRADHAR_RESUME") or env.get("NG_NEXT_SUTRADHAR_SESSION_ID") or ""
     watch = adapters.claude_transcript(cwd, sid) if (pr.cli == "claude" and sid
                                                      and settings.copy_transcripts(name) == "all") else None
-    stop = keep_claim(api, jid, (lambda: adapters.last_step(watch)) if watch else None)
-    if not still_mine(api, job, {"cwd": cwd}):
+    line = live_line(job, pr, name, api)
+    if line:
+        run = live.run_claude(line)
+    stop = keep_claim(api, jid, (lambda: line.now) if line else (lambda: adapters.last_step(watch)) if watch else None)
+    if not still_mine(api, job, {"cwd": cwd, **({"live": "true"} if line else {})}):
         # Not shown to be this runner's claim of this attempt (put back after a heartbeat went missing, cancelled,
         # taken again, by this runner too, or the server could not say): running it now could do the same work twice.
         # Left as it is: the server puts a job back whose heartbeat stops, and an attempt it holds runs then.
@@ -2012,6 +2018,11 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
                                    + (", and the next message here carries on from there" if kept else "")
                                    + ". The limit is in Settings, under \"When something hangs\".")
         return fail(res.error or res.text or f"{pr.cli} exited with {res.exit_code} and said nothing")
+    if line and res.words:              # before anything else ends this job: what is not accounted for has its own turn
+        try:
+            api.call("POST", f"/api/jobs/{jid}/account", {"run": line.run, "said": res.words})
+        except ApiError as e:
+            log(f"job {jid[:8]}: what became of his words could not be kept ({e}); they have their own turns")
     said = res.text
     if in_thread:
         said, notes = take_notes(res.text)
@@ -2060,6 +2071,40 @@ def handle(job: dict, api: Client, name: str, timeout: int) -> None:
             **({"unnoted": said[:UNNOTED_MOST]} if unnoted else {})})
     log(f"job {jid[:8]} done, {len(res.text)} characters"
         + (f", {res.usage.get('turns', '?')} turns" if res.usage else ""))
+
+
+def live_line(job: dict, pr, name: str, api):
+    """The line to the console of a live run (live.py), or None when this run is started the one-shot way: another tool, a
+    run that may only read, a machine whose owner has not turned it on, or one where the check before commands is not
+    proven for this way."""
+    p = job.get("payload") or {}
+    if not (pr.cli == "claude" and job.get("current_run") and job.get("kind") in ("talk", "call") and settings.live_runs(name)) or p.get("answer_only") \
+            or p.get("read_only_told") or pr.mode == "plan" or os.name != "posix":
+        return None
+    unproven = gate_unproven(adapters.LIVE_CLAUDE)
+    if unproven:
+        log(f"job {str(job['id'])[:8]} is not live: {unproven}")
+        return None
+    return live.Line(api, str(job["id"]), str(job["current_run"]), log)
+
+
+def at_work_part(api, job: dict) -> str:
+    """For the agent he speaks to: the live work going on for this conversation, which his message can be handed to."""
+    if job.get("kind") != "talk":
+        return ""
+    try:
+        rows = api.call("GET", f"/api/jobs/{job['id']}/at-work").get("jobs") or []
+    except (ApiError, Offline):
+        return ""
+    if not rows:
+        return ""
+    return ("## Work going on now for this conversation\n\nIf what he says now corrects, adds to or stops one of these, hand it his own message, "
+            "not your version of it: `sut pass-on JOB`. Then tell him in a line that you did.\n\n"
+            + "\n".join(f"- {x['agent']}, job `{x['id']}`: {x['about']}" + (f" (now: {x['step']})" if x["step"] else "") for x in rows))
+
+
+HAD_IT = ("## You may already have had this message\n\nIt was given to a run that ended without saying what became of it. Part of what it asks may be done. "
+          "Look at the place itself first, and do not do again what is done.")
 
 
 def done_before_part(api, job: dict) -> str:
@@ -2429,6 +2474,7 @@ def main() -> int:
         body = claim_body(told_file)
         if not a.once:              # which runs it still has: the console starts again the jobs of any other
             body["holds"] = HELD.now()
+            body["live"] = os.name == "posix" and settings.live_runs(a.name)
         if (quiet or len(active) >= parallel()) and not a.once:
             # Every place is taken, or a switch asks for quiet: one code review may still run (a builder may be waiting
             # for it, and this may be the only runner that can take it; a quiet runner that took none left a switch

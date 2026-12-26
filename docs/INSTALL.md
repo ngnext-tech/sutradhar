@@ -476,7 +476,7 @@ Restart only when that is 0 and no routine is due in the next minute. The check 
 
 | If you restart anyway | What happens | Source |
 |---|---|---|
-| The runner, during a `claude` job | The job is put back after three minutes and carries on in its own session; a job his Answer (or his bound chat reply) started that already changed its ticket comes back to him instead | `docs/SURVIVE.md` |
+| The runner, during a `claude` job | The job starts again as soon as the runner is back and says it no longer has it (`docs/SURVIVE.md`, "One job, one run"), and carries on in its own session; a job his Answer (or his bound chat reply) started that already changed its ticket comes back to him instead | `docs/SURVIVE.md` |
 | The runner, during a `codex` job | The job starts again from the beginning; a job his Answer (or his bound chat reply) started that already changed its ticket comes back to him instead | `docs/SURVIVE.md` |
 | The same job cut off three times | It is given up and the owner is told | `docs/SURVIVE.md` |
 | The console, in a minute a routine is due | That run is skipped, not caught up | `docs/ROUTINES.md` |

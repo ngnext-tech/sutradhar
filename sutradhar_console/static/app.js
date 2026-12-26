@@ -977,9 +977,12 @@
             if (el && el.dataset.was !== j.panel[k]) { el.innerHTML = j.panel[k]; el.dataset.was = j.panel[k]; localTimes(el); }
           });
           if (typeof barh === "function") { barh(); }           // the card's height may have changed
+          var page = document.scrollingElement || document.documentElement;
+          var atFoot = page.scrollHeight - page.scrollTop - window.innerHeight < 60, stood = pending.offsetHeight;
           pending.hidden = !j.status;
           if (j.status) { if (j.status_html) { pending.innerHTML = j.status_html; } else { pending.textContent = j.status; } }
           if (typeof barh === "function") { barh(); }           // the line at the foot may have come or gone
+          if (atFoot && pending.offsetHeight > stood) { page.scrollTop = page.scrollHeight; }      // and is not left behind the box
           // Approval cards: a new request is added, one answered here or elsewhere is redrawn.
           (j.approvals || []).forEach(function (a) {
             var have = document.getElementById("approval-" + a.id);
@@ -1110,7 +1113,14 @@
       if (bar) { s.setProperty("--barh", bar.offsetHeight + "px"); }
       s.setProperty("--cardh", (card ? card.offsetHeight : 0) + "px");      // a link from the card lands below it
       // what stands over the foot of the thread (the box, the line above it): the newest message stops above it (1.3.9)
-      s.setProperty("--footh", (say.offsetHeight + (pending.hidden ? 0 : pending.offsetHeight)) + "px");
+      // measured, with whatever lines stand between the two (what is going on, a notice, a send in doubt) and their
+      // spaces: counted by its height alone, the line that says what the work is doing stood half behind the box (1.4.1)
+      var foot = say.previousElementSibling, gap = 0;
+      while (foot && foot !== thread && !foot.offsetHeight) { foot = foot.previousElementSibling; }
+      if (foot && foot !== thread) {
+        gap = foot.getBoundingClientRect().bottom + (parseFloat(getComputedStyle(foot).marginBottom) || 0) - thread.getBoundingClientRect().bottom;
+      }
+      s.setProperty("--footh", (say.offsetHeight + Math.max(0, gap)) + "px");
     }
     barh(); window.addEventListener("resize", barh);
     setInterval(poll, 3000);

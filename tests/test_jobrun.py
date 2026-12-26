@@ -61,8 +61,8 @@ def desk(site, monkeypatch):  # noqa: F811
                 return str(store.enqueue_job(c, "owner", "call", agent="helper", runner="runner-t",
                                              payload={"instruction": text, "reply_thread": "agent/helper", **p}))
 
-        def take(self, holds=()):
-            return self.line.call("POST", "/api/jobs/claim", {"version": "1.4.0", "holds": list(holds)})["job"]
+        def take(self, holds=(), **more):
+            return self.line.call("POST", "/api/jobs/claim", {"version": "1.4.0", "holds": list(holds), **more})["job"]
 
         def job(self, jid):
             return self.sql("select * from jobs where id = %s", jid)[0]

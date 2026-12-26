@@ -1808,3 +1808,10 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **What happened:** it was started with a time limit of under ten minutes and told to print only at the end. It was still reading and thinking when the limit ended it, twice, and the report said it "gave no answer"; the size of the change was then named as the cause. With forty minutes it finished in 13, 15 and 18, and it found a right the console lacked.
 - **Wrong mental model:** "nothing printed" means "nothing happening", and the first explanation that fits is the cause.
 - **Rule:** before saying that a tool failed, read its own log, and check whether your own limit ended it. A long reading prints as it goes.
+
+## 2026-12-26: Stop left something running
+
+- **Expected:** Stop ends a job and everything it started, as its button says.
+- **What happened:** a trial on Linux showed that a program a command had put in the background was no longer in the run's process tree nor in its process group, and went on writing after the job was shown as stopped.
+- **Wrong mental model:** "the tree is everything". A process that lets go of its parent leaves the tree; it still carries the environment it was started with.
+- **Rule:** find what a run started by a mark the run gave it, not by who its parent is. And say "stopped" only after looking.

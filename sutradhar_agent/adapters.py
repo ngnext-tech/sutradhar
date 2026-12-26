@@ -55,6 +55,7 @@ class Result:
     # Never the model's answer nor the output of the work (a test that prints a captured "API error (status 402"):
     # a usage limit or an empty balance is read from this alone (`runner.limit_of`). None: the runner's own error.
     said: str | None = None
+    words: dict = field(default_factory=dict)     # a live run: what it says became of each message he wrote meanwhile (live.py)
 
 
 def py_path(repo: str) -> str:
@@ -86,6 +87,7 @@ def find(exe: str) -> str:
     return p
 
 
+STILL_THERE: set = set()    # stopped processes of which something is known to run on
 RUNNING: dict = {}          # job id, and run id -> the process a run of it started, so the owner's Stop can end it
 STOPPED: set = set()        # processes that were ended by `stop_job`: the owner's Stop, or their run was replaced
 _RUNNING_LOCK = threading.Lock()
@@ -196,13 +198,41 @@ def end_left(pid: int, when_born: str, wait: float = 10.0) -> bool:
     return born(pid) != when_born
 
 
-ON_START: list = [None]     # called with (job id, pid) when a job's process has started: the runner writes it down
+ON_START: list = [None]     # called with (job id, pid, run id) when a job's process has started: the runner writes it down
 
 
 def stop_run(run: str) -> bool:
     """One run was replaced by another of the same job: its process tree ends, and none starts for it after this. The
     other run may be in this very runner, so it is found by the run's own id and never by the job's."""
     return stop_job(run)
+
+
+def loose(run: str) -> list[int]:
+    """Every process this run started, however far it set itself loose: each inherited the run's id. Linux only. (Shown
+    on 26 Dec 2026: after claude's own interrupt, after its end and after the end of its process group, a command it had
+    put in the background still ran, five times of five; found this way, five times of five none did.)"""
+    found, mark = [], f"NG_NEXT_SUTRADHAR_RUN={run}".encode()
+    if not run or not os.path.isdir("/proc/self"):
+        return found
+    for d in os.listdir("/proc"):
+        if d.isdigit() and int(d) != os.getpid():
+            try:
+                if mark in Path("/proc", d, "environ").read_bytes().split(b"\0"):
+                    found.append(int(d))
+            except OSError:
+                pass
+    return found
+
+
+def end_loose(run: str) -> bool:
+    """Ends them. Whether none is left."""
+    for _ in range(10):
+        left = loose(run)
+        if not left:
+            return True
+        _signal(left, signal.SIGKILL)
+        time.sleep(0.1)
+    return not loose(run)
 
 
 def stop_job(job_id: str) -> bool:
@@ -218,6 +248,8 @@ def stop_job(job_id: str) -> bool:
             return False
         STOPPED.add(p)
     _kill_tree(p)
+    if not end_loose(getattr(p, "of_run", "")):
+        STILL_THERE.add(p)
     return True
 
 
@@ -284,7 +316,15 @@ def run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int 
         return _run_process(argv, prompt, cwd, env, timeout)
 
 
-def _run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int | None) -> tuple[int, str, str]:
+def run_session(argv: list[str], cwd: str, env: dict, timeout: int | None, session) -> tuple[int, str]:
+    """`run_process` for a CLI whose input stays open: `session(process)` talks with it until it lets it end. (its exit
+    code, what is to be said of a run that did not end by itself)."""
+    with using(tool_of(argv)):
+        code, _, err = _run_process(argv, "", cwd, env, timeout, session)
+        return code, err
+
+
+def _run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int | None, session=None) -> tuple[int, str, str]:
     """Runs one CLI. `timeout` 0 or None: no time limit (the setting job_timeout_seconds, "none"); the owner can still
     stop it (`stop_job`, by the job named in NG_NEXT_SUTRADHAR_JOB)."""
     kw = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -297,21 +337,43 @@ def _run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int
     if job and (job in STOP_BEFORE or this_run in STOP_BEFORE):
         return -15, "", "stopped by the owner"
     p = subprocess.Popen(argv, **kw)
+    p.of_run = this_run
     if job:
         with _RUNNING_LOCK:
             RUNNING[job] = p
             if this_run:
                 RUNNING[this_run] = p
         if ON_START[0]:
-            ON_START[0](job, p.pid)
+            ON_START[0](job, p.pid, this_run)
+    late = threading.Event()
+    limit = threading.Timer(timeout, lambda: (late.set(), _kill_tree(p))) if session and timeout and timeout > 0 else None
     try:
-        out, err = p.communicate(prompt, timeout=timeout if timeout and timeout > 0 else None)
-        code = p.returncode
+        if session:
+            if limit:
+                limit.daemon = True
+                limit.start()
+            try:
+                session(p)
+            except Exception:
+                _kill_tree(p)
+                raise
+            try:
+                code, out, err = p.wait(30), "", ""         # it was let end: a CLI that hangs then has nothing more to say
+            except subprocess.TimeoutExpired:
+                _kill_tree(p)
+                code, out, err = p.wait(), "", "\nit had answered and did not end by itself"
+            if late.is_set():
+                return -9, "", f"\nstopped after {timeout} seconds"
+        else:
+            out, err = p.communicate(prompt, timeout=timeout if timeout and timeout > 0 else None)
+            code = p.returncode
     except subprocess.TimeoutExpired:
         _kill_tree(p)
         out, err = p.communicate()
         return -9, out, (err or "") + f"\nstopped after {timeout} seconds"
     finally:
+        if limit:
+            limit.cancel()
         if job:
             with _RUNNING_LOCK:
                 for k in (job, this_run):
@@ -319,7 +381,9 @@ def _run_process(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int
                         RUNNING.pop(k, None)
     if p in STOPPED:
         STOPPED.discard(p)
-        return -15, out, (err or "") + "\nstopped by the owner"
+        more = "; something it started is known to run on" if p in STILL_THERE else ""
+        STILL_THERE.discard(p)
+        return -15, out, (err or "") + "\nstopped by the owner" + more
     return code, out, err
 
 
@@ -557,6 +621,9 @@ def claude_own(out: str, err: str) -> str:
     return f"{d.get('result') or '' if d.get('is_error') else ''}\n{err}".strip()
 
 
+LIVE_CLAUDE = "claude-live"         # claude through its streaming input: the check is proven for it apart
+
+
 def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "") -> tuple[int, str, str]:
     """One test run of the proof: its exit code, everything it printed, and the CLI's own report of the run (as
     `Result.said` is for a job: never the model's answer nor a command's output)."""
@@ -566,13 +633,18 @@ def _probe(cli: str, exe: str, prompt: str, tmp: str, env: dict, python: str = "
         # Whole, not cut: a refusal followed by long diagnostics must still be recognised (cut only when shown).
         return (code, " ".join(x for x in (str(d.get("text") or ""), str(d.get("error") or ""), err) if x).strip(),
                 grok_own(d, err))
+    live = cli == LIVE_CLAUDE
     if cli == "codex":
         argv = codex_argv("", tmp, str(Path(tmp) / "last.txt"), python)
     else:
-        argv = [exe, "-p", "--output-format", "json", "--model", "haiku", "--dangerously-skip-permissions",
+        argv = [exe, "-p", *(["--output-format", "stream-json", "--input-format", "stream-json", "--verbose"] if live else ["--output-format", "json"]), "--model", "haiku", "--dangerously-skip-permissions",
                 "--settings", json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
                     {"type": "command", "command": hook_command(python), "timeout": 30}]}]}})]
+    if live:                                # as a live run is spoken to (live.py)
+        prompt = json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n"
     code, out, err = run_process(argv, prompt, tmp, env, 240)
+    if live:
+        out = json.dumps([json.loads(x) for x in out.splitlines() if x.startswith("{")])
     # both: a refusal may be on either stream
     return code, " ".join(x for x in (out, err) if x).strip(), codex_own(code, err, out) if cli == "codex" else claude_own(out, err)
 
@@ -755,7 +827,7 @@ def prove_gate(env: dict, state_file: Path, now: float | None = None, cli: str =
     are loaded, and nothing else would notice; a Sutradhar update can change what the proof asks, so a proof kept
     by the code before it does not stand for this code's proof."""
     now = time.time() if now is None else now
-    exe = find(cli)
+    exe = find("claude" if cli == LIVE_CLAUDE else cli)
     ver = cli_version(exe)
     try:
         st = json.loads(state_file.read_text(encoding="utf-8"))
@@ -864,7 +936,9 @@ def limit_minutes(text: str, now: float | None = None) -> int | None:
     return limits.reset_minutes(text, now) if limits.said_limit(text) else None
 
 
-def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
+def claude_argv(profile, prompt: str, env: dict) -> tuple[str, list[str], str]:
+    """How a claude run is started: (its session, the command line, what it is told). One place for the one-shot way and
+    the live one (live.py)."""
     resume = env.get("NG_NEXT_SUTRADHAR_RESUME", "")
     sid = resume or env.get("NG_NEXT_SUTRADHAR_SESSION_ID") or str(uuid.uuid4())
     argv = [find("claude"), "-p", "--output-format", "json", *(["--resume", sid] if resume else ["--session-id", sid]),
@@ -879,7 +953,16 @@ def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Resul
         argv += ["--permission-mode", profile.mode]
     if env.get("NG_NEXT_SUTRADHAR_MAX_TURNS"):
         argv += ["--max-turns", env["NG_NEXT_SUTRADHAR_MAX_TURNS"]]
-    code, out, err = run_process(argv, prompt, cwd, env, timeout)
+    return sid, argv, prompt
+
+
+def run_claude(profile, prompt: str, cwd: str, env: dict, timeout: int) -> Result:
+    sid, argv, prompt = claude_argv(profile, prompt, env)
+    return claude_result(cwd, sid, env, *run_process(argv, prompt, cwd, env, timeout))
+
+
+def claude_result(cwd: str, sid: str, env: dict, code: int, out: str, err: str) -> Result:
+    """What a claude run came to, from what it printed."""
     slug = "".join(c if c.isalnum() else "-" for c in str(Path(cwd).resolve()))
     transcript = Path.home() / ".claude" / "projects" / slug / f"{sid}.jsonl"
     text, is_error, usage = out.strip(), code != 0, None
