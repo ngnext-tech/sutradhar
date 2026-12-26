@@ -43,7 +43,7 @@ from sutradhar_db import export, signing, store
 
 from sutradhar_agent import about, intake, limits, platforms, settings, subjects
 from sutradhar_memory import load as memload, search as memsearch
-from . import access, archive, auth, availability, background, commits, decisions, logs, files, his_words, proof, push, results, routines, second_look, toolpage, versions
+from . import access, archive, auth, availability, background, commits, decisions, logs, files, his_words, proof, push, results, routines, second_look, toolpage, versions, jobrun
 from sutradhar_agent import gittree, review
 from sutradhar_agent.notes import take_notes
 
@@ -5342,15 +5342,12 @@ def api_later(jid: uuid.UUID, ctx=Depends(signed)):
         # reviewer chooser does not pass the tool over for it. The model it waited for is kept on the job, so the same
         # model runs it after the reset, whatever the catalog says by then.
         model = str(d.get("model") or "")[:40]
-        j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
-                      "not_before = to_timestamp(%s), result = (coalesce(result, '{}'::jsonb) - %s::text[]) || %s, "
-                      "payload = case when %s = '' or coalesce(payload->>'model', '') <> '' then payload "
-                      "else payload || jsonb_build_object('keep_model', %s::text) end "
-                      "where id = %s and claimed_by = %s and state = 'claimed' and kind <> 'codereview' returning id",
-                      (until, list(ATTEMPT_MARKS + HOLD_MARKS), Jsonb({"waits_window": reason, "window_cli": str(d.get("cli") or "")[:20],
-                                                          "window_by": who, "window_model": model,
-                                                          "window_name": str(d.get("window") or "")[:40]}),
-                       model, model, jid, who)).fetchone()
+        named = c.execute("select coalesce(payload->>'model', '') as m from jobs where id = %s", (jid,)).fetchone()
+        j = jobrun.put_back(c, jid, who, at=dt.datetime.fromtimestamp(until, dt.timezone.utc), not_kind="codereview",
+                          payload={"keep_model": model} if model and named and not named["m"] else {},
+                          drop_result=ATTEMPT_MARKS + HOLD_MARKS,
+                          result={"waits_window": reason, "window_cli": str(d.get("cli") or "")[:20], "window_by": who,
+                                  "window_model": model, "window_name": str(d.get("window") or "")[:40]})
     return {"ok": bool(j)}
 
 
@@ -5931,8 +5928,7 @@ def api_review_choose(rid: uuid.UUID, ctx=Depends(signed)):
     who = runner_only(ctx[0])
     d = ctx[1] or {}
     with S.pool.connection() as c:
-        if not c.execute("select 1 from jobs where id = %s and kind = 'codereview' and state = 'claimed' and claimed_by = %s",
-                         (rid, who)).fetchone():
+        if not jobrun.holds(c, rid, who, "codereview"):
             raise HTTPException(409, "this runner does not hold that review now")
     with S.pool.connection() as c:
         row = c.execute("select ticket_id from code_reviews where id = %s", (rid,)).fetchone()
@@ -5968,9 +5964,7 @@ def api_review_wait(rid: uuid.UUID, ctx=Depends(signed)):
         asked = 0.0
     until = dt.datetime.fromtimestamp(min(max(asked, time.time() + 300), time.time() + 8 * 86400), dt.timezone.utc)
     with S.pool.connection() as c:
-        j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
-                      "not_before = %s where id = %s and kind = 'codereview' and state = 'claimed' and claimed_by = %s "
-                      "returning ticket_id", (until, rid, who)).fetchone()
+        j = jobrun.put_back(c, rid, who, at=until, kind="codereview")
         if not j:
             raise HTTPException(409, "this runner does not hold that review now")
         c.execute("update code_reviews set state = 'waiting', why = %s where id = %s", (str(d.get("why") or "")[:300], rid))
@@ -5999,8 +5993,7 @@ def api_review_result(rid: uuid.UUID, ctx=Depends(signed)):
         verdict, note = "fix first", ("a submodule moved to a commit no review accepted (" + ", ".join(x[:12] for x in unread)
                                       + "); review it where it lives first")
     with S.pool.connection() as c:
-        if not c.execute("select 1 from jobs where id = %s and kind = 'codereview' and state = 'claimed' and claimed_by = %s",
-                         (rid, who)).fetchone():
+        if not jobrun.holds(c, rid, who, "codereview"):
             raise HTTPException(409, "this runner does not hold that review now")
         if d.get("failed"):
             r = c.execute("update code_reviews set state = 'failed', why = %s, done_at = now() where id = %s and state in "
@@ -7535,10 +7528,9 @@ def api_claim(ctx=Depends(signed)):
             # runner restarted (a review of 0.9.88): it goes back, unclaimed, and runs after that job
             # held until the job it waits for can run, and that job, if this runner may take it, is taken now instead
             first = next(ln[4:] for ln in (j.get("links") or []) if ln.startswith("job:") and ln[4:] != str(j["id"]))
-            c.execute("update jobs s set state = 'queued', claimed_by = null, claimed_at = null, attempts = s.attempts - 1, "
-                      "not_before = greatest(now(), coalesce((select o.not_before from jobs o where o.id::text = %s), now())) "
-                      "+ interval '30 seconds', result = coalesce(s.result, '{}'::jsonb) || jsonb_build_object('held_behind', %s::text) "
-                      "where s.id = %s", (first, first, j["id"]))
+            at = c.execute("select greatest(now(), coalesce((select o.not_before from jobs o where o.id::text = %s), now())) "
+                           "+ interval '30 seconds' as at", (first,)).fetchone()["at"]
+            jobrun.put_back(c, j["id"], who, at=at, result={"held_behind": first})
             j = None if only else c.execute("update jobs set state = 'claimed', claimed_by = %s, claimed_at = now(), heartbeat_at = now(), "
                           "attempts = attempts + 1 where id::text = %s and state = 'queued' and not_before <= now() "
                           "and (runner is null or runner = %s) returning *", (who, first, who)).fetchone()
@@ -7611,9 +7603,7 @@ def api_heartbeat(jid: uuid.UUID, ctx=Depends(signed)):
     if extra.get("step"):
         extra["step_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
     with S.pool.connection() as c:
-        j = c.execute("update jobs set heartbeat_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
-                      "where id = %s and claimed_by = %s and state = 'claimed' returning agent, attempts, "
-                      "coalesce(result ? 'stop_asked', false) as stop", (Jsonb(extra), jid, who)).fetchone()
+        j = jobrun.alive(c, jid, who, extra)
         if j and extra.get("session"):
             step_session(c, jid, extra["session"], who)
         # The project folder a job turned out to work in connects it to other work in that
@@ -7640,7 +7630,7 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
     with S.pool.connection() as c:
         # First, whatever happens to the job: the record says the tool is out, so the review picker and the runners'
         # test calls know (a carry below must not keep them from knowing). Migration 0026.
-        if c.execute("select 1 from jobs where id = %s and claimed_by = %s and state = 'claimed'", (jid, who)).fetchone():
+        if jobrun.holds(c, jid, who):
             availability.went_out(c, who, cli, model, how, minutes, reason, window, str(d.get("scope") or "")[:10])
     other, to_model = carry_rule(cli, model, who)
     with S.pool.connection() as c:
@@ -7654,7 +7644,7 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
             # Nothing was chosen, or what was chosen has reached its own limit: by itself on to the next that is free, as
             # his settings say (1.2.9); with none free, or the setting off, the work waits and is not sent where it cannot run.
             other, to_model = next_to_carry(c, who, cli, model)
-            if other and c.execute("select 1 from jobs where id = %s and claimed_by = %s and state = 'claimed'", (jid, who)).fetchone():
+            if other and jobrun.holds(c, jid, who):
                 by_itself = True
                 n = carry_on(c, cli, model, other, to_model, time.time() + (8 * 1440 if how == "credits" else minutes) * 60, "setting", who)
                 tell_owner(c, "", f"{tool_words(cli, model)} " + ("is out of credits" if how == "credits" else "reached its limit")
@@ -7665,13 +7655,9 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
                            title=f"{tool_words(cli, model)} at its limit; {tool_words(other, to_model)} carries on", tag=f"limit-{who}-{cli}-{model}")
     if other and (other != cli or to_model):
         with S.pool.connection() as c:
-            j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
-                          "not_before = now(), payload = (payload - 'model') || jsonb_build_object('cli', %s::text) "
-                          "|| (case when %s = '' then '{}'::jsonb else jsonb_build_object('model', %s::text) end), "
-                          "result = (coalesce(result, '{}'::jsonb) - %s::text[]) || %s where id = %s and claimed_by = %s "
-                          "and state = 'claimed' returning id",
-                          (other, to_model, to_model, list(ATTEMPT_MARKS),
-                           Jsonb({"carried_from": f"{cli} {model}".strip(), "carried_reason": reason[:200]}), jid, who)).fetchone()
+            j = jobrun.put_back(c, jid, who, drop_payload=("model",), payload={"cli": other, **({"model": to_model} if to_model else {})},
+                              drop_result=ATTEMPT_MARKS,
+                              result={"carried_from": f"{cli} {model}".strip(), "carried_reason": reason[:200]})
             if j and str(d.get("how") or "") == "credits" and not by_itself:
                 tell_owner(c, "", f"{tool_words(cli, model)} on {who} is out of credits: its account needs a refill, which does not "
                            f"happen by itself. Its work is being carried on with {other}, as you chose; once credits are added, press "
@@ -7688,13 +7674,9 @@ def api_hold(jid: uuid.UUID, ctx=Depends(signed)):
         if review:
             c.execute("update code_reviews set state = 'waiting', why = %s where id = %s and state in ('running', 'waiting')",
                       (f"{cli} held: {reason}"[:300], jid))
-        j = c.execute("update jobs set state = 'queued', claimed_by = null, claimed_at = null, attempts = greatest(attempts - 1, 0), "
-                      "not_before = now() + make_interval(mins => %s), "
-                      "result = (coalesce(result, '{}'::jsonb) - %s::text[]) || %s where id = %s and claimed_by = %s "
-                      "and state = 'claimed' returning agent, ticket_id, not_before",
-                      (0 if review else 8 * 1440 if credits else minutes, list(ATTEMPT_MARKS + WAIT_MARKS),
-                       Jsonb({"held": reason, "held_cli": cli, "held_by": who, "held_model": model, "held_window": window,
-                                       "held_how": str(d.get("how") or "")[:10]}), jid, who)).fetchone()
+        j = jobrun.put_back(c, jid, who, minutes=0 if review else 8 * 1440 if credits else minutes, drop_result=ATTEMPT_MARKS + WAIT_MARKS,
+                          result={"held": reason, "held_cli": cli, "held_by": who, "held_model": model, "held_window": window,
+                                  "held_how": str(d.get("how") or "")[:10]})
         if not j:
             return {"ok": False}
         name = tool_words(cli, model)
@@ -7819,9 +7801,7 @@ def api_finish(jid: uuid.UUID, ctx=Depends(signed)):
     with S.pool.connection() as c:
         # What was recorded while it ran (the model session it was in) is kept beside the outcome:
         # a step the owner approves later is carried out in that session.
-        n = c.execute("update jobs set state = %s, finished_at = now(), result = coalesce(result, '{}'::jsonb) || %s "
-                      "where id = %s and claimed_by = %s and state = 'claimed'",
-                      (state, Jsonb(d.get("result") or {}), jid, who)).rowcount
+        n = int(jobrun.finish(c, jid, who, state, d.get("result") or {}))
         if n == 1 and state == "failed" and "stopped by the owner" not in str((d.get("result") or {}).get("error") or ""):
             said_repeat(c, who, jid, str((d.get("result") or {}).get("error") or ""))
         if n == 1 and state == "failed":
