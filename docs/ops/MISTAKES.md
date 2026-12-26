@@ -1786,3 +1786,11 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Happened:** four days after a release, a test of the sign-in page failed on that same released commit. Its stand-in for a tool said the sign-in ends on a day in December 2026; the day had passed, and the page rightly no longer showed it as signed in.
 - **Wrong idea:** that a date written in a test is only data. Compared with the clock, it is a day on which the test ends.
 - **Rule:** a date a test compares with the real clock is made from the clock, or lies so far off that it is never met. When an untouched test fails, run it on the released commit before looking for the fault in the change.
+
+
+## 2026-12-26: the newest message stood behind the box, and every test of the page passed
+
+- **Expected:** a thread opens at its last message, and a message just sent can be seen.
+- **Happened:** on a phone's width both ended behind the message box, which stands over the foot of the page. The page scrolled the message to the edge of the window, where the box is. The tests asked whether the message was in the page; none asked whether it could be seen. It was found by looking at a picture of a staging page, taken for another reason.
+- **Wrong idea:** that what is in the page is on the screen.
+- **Rule:** a test of what he sees asks where it stands: inside the window, and under nothing. A release that touches a page is looked at, at a phone's size, once with something sent.

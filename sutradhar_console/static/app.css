@@ -89,6 +89,7 @@ time { color: var(--mute); font-size: 0.82rem; margin-left: 0.3rem; }
 .thread { display: flex; flex-direction: column; gap: 0.8rem; padding-top: 0.4rem; }
 .thread li { max-width: 92%; margin: 0; padding: 0.65rem 0.95rem; border-radius: 18px 18px 18px 4px; background: var(--card);
              border: 1px solid var(--line); align-self: flex-start; }
+.thread > li { scroll-margin-bottom: calc(var(--footh, 7rem) + 0.4rem); }
 .thread li.me { align-self: flex-end; max-width: 78%; background: var(--ink); color: var(--paper); border-color: var(--ink);
                 border-radius: 18px 18px 4px 18px; }
 .thread li.me time, .thread li.me .who { color: var(--line); }

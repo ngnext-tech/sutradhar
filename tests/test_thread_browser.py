@@ -56,6 +56,25 @@ def test_the_page_asks_one_question_at_a_time(live, page):  # noqa: F811
     assert 1 <= len(asked) <= 3                     # one out and one waiting (and the timer, if it fell in)
 
 
+def test_the_newest_message_is_not_behind_the_box(live, page):  # noqa: F811
+    """The box stands over the foot of the page. A thread opened at its end, and a message just sent, had their last
+    lines behind it on a phone: he had to scroll to see what he had written."""
+    base, console = live
+    thread = room(console, page, base)
+    with console.S.pool.connection() as c:
+        for i in range(12):
+            store.say(c, console.S.owner, "helper", thread, f"Line {i}. " + "Some words to fill a phone's width. " * 4)
+    page.set_viewport_size({"width": 412, "height": 915})
+    page.goto(page.url)                             # opened anew: a reload keeps the place he had scrolled to
+    clear = "() => { const l = [...document.querySelectorAll('#thread > li')].pop().getBoundingClientRect(), " \
+            "b = document.querySelector('.say').getBoundingClientRect(); return l.top >= 0 && l.bottom <= b.top + 1 }"
+    page.wait_for_function(clear, timeout=5000)
+    page.locator("textarea[name=text]").first.fill("And one more.")
+    page.locator(".say .send").click()
+    page.wait_for_function(f"() => {SHOWN} >= 13", timeout=10000)
+    page.wait_for_function(clear, timeout=5000)
+
+
 def test_a_question_that_gets_no_answer_does_not_stop_the_page(live, page):  # noqa: F811
     """A phone that changes networks leaves a request hanging, with neither an answer nor an error. With one question at
     a time the page would wait for it as long as the browser does."""

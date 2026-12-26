@@ -979,6 +979,7 @@
           if (typeof barh === "function") { barh(); }           // the card's height may have changed
           pending.hidden = !j.status;
           if (j.status) { if (j.status_html) { pending.innerHTML = j.status_html; } else { pending.textContent = j.status; } }
+          if (typeof barh === "function") { barh(); }           // the line at the foot may have come or gone
           // Approval cards: a new request is added, one answered here or elsewhere is redrawn.
           (j.approvals || []).forEach(function (a) {
             var have = document.getElementById("approval-" + a.id);
@@ -1108,6 +1109,8 @@
       var s = document.documentElement.style;
       if (bar) { s.setProperty("--barh", bar.offsetHeight + "px"); }
       s.setProperty("--cardh", (card ? card.offsetHeight : 0) + "px");      // a link from the card lands below it
+      // what stands over the foot of the thread (the box, the line above it): the newest message stops above it (1.3.9)
+      s.setProperty("--footh", (say.offsetHeight + (pending.hidden ? 0 : pending.offsetHeight)) + "px");
     }
     barh(); window.addEventListener("resize", barh);
     setInterval(poll, 3000);
