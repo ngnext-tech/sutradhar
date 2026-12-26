@@ -9,7 +9,7 @@
 {% endblock %}
 {% block main %}
 <div id="waitcard" class="waitwrap">{% include "_waitcard.html" %}</div>
-<ol id="thread" class="thread" data-agent="{{ agent.name }}" data-t="{{ t }}" data-cursor="{{ msgs[-1].recorded_at.isoformat() if msgs else '' }}">
+<ol id="thread" class="thread" data-agent="{{ agent.name }}" data-t="{{ t }}" data-cursor="{{ cursor }}">
 {% for kind, m in items %}{% if kind == "asks" %}{% set a = m %}
   <li class="them ask">{% include "_approval.html" %}</li>
 {% elif m.aside %}
@@ -24,6 +24,7 @@
 </ol>
 <p id="pending" class="pending" role="status" {{ 'hidden' if not pending }}>{{ pending|safe }}</p>
 <form id="say" class="say" method="post" action="/talk/{{ agent.name }}{{ '?t=' ~ t if t }}">
+  <input type="hidden" name="seen" value="{{ cursor }}">
   <ul class="given" hidden></ul>
   <div class="box">
     {% include "_give.html" %}

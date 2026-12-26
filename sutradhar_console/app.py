@@ -3244,16 +3244,17 @@ def thread_page(thread: str) -> str:
 def agent_threads(c: psycopg.Connection, agent: str, here: str = "") -> list[dict]:
     """An agent's threads, the last active first: one it works in now, then by the last word said or the last request
     for his yes, whichever is later (1.1.6). Its first thread is always there; one opened and never written in only
-    while it is the one open (`here`). A thread's title is the one it was given, else how his first message in it begins."""
+    while it is the one open (`here`). A thread's title is the one it was given, else how his first message in it begins;
+    for the one open, his first message that has a place, as its page shows no other."""
     first = thread_of(agent)
     rows = c.execute(
         "select *, coalesce(case when busy then now() else greatest(last_at, asked_at) end, "
         "  case when given = '' and name <> %(first)s and name <> %(here)s then null else made end) as active from ("
         "select n.name, coalesce(th.title, '') as given, th.notes, th.notes_at, th.session_cli, th.session_runner, "
-        f"  (select left(regexp_replace(m.body, %(given)s, '', 'g'), {TITLE_FROM}) from messages m "
-        "   where m.thread = n.name and m.sender = 'owner' order by m.recorded_at limit 1) as first_said, "
-        "  (select m.body ~ %(given)s from messages m "
-        "   where m.thread = n.name and m.sender = 'owner' order by m.recorded_at limit 1) as first_gave, "
+        f"  (select left(regexp_replace(m.body, %(given)s, '', 'g'), {TITLE_FROM}) from messages m join message_index i on i.recorded_at = m.recorded_at and i.id = m.id "
+        "   where m.thread = n.name and m.sender = 'owner' and (i.pos is not null or n.name <> %(here)s) order by i.pos nulls last, i.seq limit 1) as first_said, "
+        "  (select m.body ~ %(given)s from messages m join message_index i on i.recorded_at = m.recorded_at and i.id = m.id "
+        "   where m.thread = n.name and m.sender = 'owner' and (i.pos is not null or n.name <> %(here)s) order by i.pos nulls last, i.seq limit 1) as first_gave, "
         "  (select max(m.recorded_at) from messages m where m.thread = n.name) as last_at, "
         f"  exists (select 1 from jobs j where j.state = 'claimed' and j.kind <> 'routine' and (j.payload->>'home' = n.name or {JOB_THREAD} = n.name)) as busy, "
         "  a.n as asks, a.at as asked_at, th.created_at as made "
@@ -3362,16 +3363,20 @@ def approvals_of(c: psycopg.Connection, agent: str, since: dt.datetime | None = 
     return sorted(waiting + others, key=lambda r: r["requested_at"])
 
 
-def fold_reports(c: psycopg.Connection, cards: list[dict], msgs: list[dict]) -> list[dict]:
+def fold_reports(c: psycopg.Connection, cards: list[dict], msgs: list[dict], thread: str = "", upto: int | None = None) -> list[dict]:
     """What a step of his yes reported stands under its card, not as one more message (1.1.9): it is put on the card
-    (`report`) and taken out of the messages. A report of a card that is not shown here stays a message."""
+    (`report`) and taken out of the messages. A report of a card that is not shown here stays a message.
+    `thread`, `upto`: the thread being read and the place it was read to. A report placed after that is not put on its
+    card yet: the reader has not come to it, and a card must not show what stands beyond the page."""
     if not cards:
         return msgs
     said = {}
     for j in c.execute("select id, payload->>'approval' as card from jobs where payload->>'approval' = any(%s)", ([str(a["id"]) for a in cards],)).fetchall():
         said[uuid.uuid5(j["id"], "reply")] = j["card"]           # the id the runner gives a job's own answer
     by = {}
-    for m in c.execute("select id, sender, body, at from messages where id = any(%s) order by recorded_at", (list(said),)).fetchall():
+    for m in c.execute("select m.id, m.sender, m.body, m.at from message_index i join messages m on m.recorded_at = i.recorded_at "
+                       "and m.id = i.id where i.id = any(%s) and (%s::bigint is null or i.thread <> %s or i.pos <= %s) "
+                       "order by i.thread, i.pos", (list(said), upto, thread, upto)).fetchall():
         by.setdefault(said[m["id"]], []).append(take_notes(m["body"])[0] or "")
     for a in cards:
         a["report"] = "\n\n".join(by.get(str(a["id"]), [])).strip()
@@ -3513,10 +3518,176 @@ def waiting_html(jobs: list[dict], home: str = "", now: dt.datetime | None = Non
                    for text, href in waiting_parts(jobs, home, now))
 
 
-def thread_messages(c: psycopg.Connection, thread: str, after: str = "", limit: int = 60) -> list[dict]:
-    q = ("select id, sender, recipient, body, at, recorded_at, ticket_id from messages where thread = %s "
-         + ("and recorded_at > %s " if after else "") + "order by recorded_at desc limit %s")
-    rows = c.execute(q, (thread, after, limit) if after else (thread, limit)).fetchall()
+# Reading a thread from where it was left (docs/THREADS.md). A page that stands open, and the phone's app, hold a place
+# in the thread and ask for what comes after it. The place is the number a message is given when the transaction that
+# wrote it ends (migration 0035): 1, 2, 3 in the order the transactions ended. A place that was a time lost messages
+# for good: the oldest, when more had been said than one answer holds, and any message written before the place and
+# ended after it, however late.
+MESSAGE_ROWS = "select id, sender, recipient, body, at, recorded_at, ticket_id from messages where thread = %s "
+PLACED_ROWS = ("select m.id, m.sender, m.recipient, m.body, m.at, m.recorded_at, m.ticket_id, i.pos from message_index i "
+               "join messages m on m.recorded_at = i.recorded_at and m.id = i.id where i.thread = %s and i.pos is not null ")
+
+
+PLACE_KEYS: dict[str, bytes] = {}
+
+
+class PlaceLost(ValueError):
+    """A place this console gave, of a thread that no longer holds it: the database was put back to an earlier state
+    (a restore), and the message that stood at that place is not there, or another one is."""
+
+
+def place_key() -> bytes:
+    """The key the console marks its places with: made from its own signing key, so only this console makes them."""
+    key = PLACE_KEYS.get(S.console.key_id)
+    if not key:
+        key = PLACE_KEYS[S.console.key_id] = hashlib.sha256(S.console.sign("sutradhar: a place in a thread")).digest()
+    return key
+
+
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _unb64(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def place_text(thread: str, pos: int, mid=None) -> str:
+    """A place in a thread as a reader carries it: nothing to take apart, safe in an address, of this thread only, and
+    marked by the console so that a place it never gave is not taken for one. It names the message that stands there
+    (`mid`; none at the place before every message), so a place from another history of the thread is known as such."""
+    what = f"p {pos} {mid or '-'}"
+    mark = hashlib.blake2b(f"{thread}\n{what}".encode(), key=place_key(), digest_size=12).digest()
+    return _b64(what.encode()) + "." + _b64(mark)
+
+
+def place_of(thread: str, cursor: str) -> tuple[int, str]:
+    """(the place, the id of the message there or "-"). ValueError for what this console never gave for this thread."""
+    from hmac import compare_digest
+    try:
+        what64, mark64 = cursor.split(".")
+        what = _unb64(what64).decode()
+        kind, pos, mid = what.split(" ")
+        good = hashlib.blake2b(f"{thread}\n{what}".encode(), key=place_key(), digest_size=12).digest()
+        if kind != "p" or not pos.isascii() or not pos.isdigit() or len(pos) > 18 or not compare_digest(_unb64(mark64), good):
+            raise ValueError
+        return int(pos), mid
+    except (ValueError, UnicodeDecodeError):         # a broken encoding is a ValueError too
+        raise ValueError("not a place this console gave for this thread") from None
+
+
+def placed(thread: str) -> None:
+    """Every message of the thread whose transaction has ended gets its place now, in the order of writing (migration
+    0035). A reader calls this before it opens the transaction it reads in. It is a transaction of its own that ends
+    at once: the lock on the thread's places is held for that statement and not through whatever else the reader
+    does, so a reader that is slow, or stuck, keeps no other reader of the thread waiting. What ends after this has
+    no place and is not read (PLACED_ROWS): the next reader places it."""
+    with S.pool.connection() as c:
+        c.execute("select place_thread(%s)", (thread,))
+
+
+OLD_PAGE_BACK = 60      # places behind the last message it drew from which a page from before places is read, once
+
+
+def old_page_read(c: psycopg.Connection, thread: str, after: str, cards: list[dict]) -> tuple[list[dict], bool]:
+    """For a tab that was open when the console changed and runs the script from before places: (what to draw, whether
+    more waits). Its script hands back, as `after`, whatever the last message it drew carried as `cursor`: so each
+    message is given its place there, and from its second question on the old tab reads by place like a new one,
+    without loading itself again and whatever stands in its box. Its first question carries a time (of the last
+    message it drew before the change) or nothing (it was opened on an empty thread). From a time it is read from
+    OLD_PAGE_BACK places before that message: it drops what it shows already by id, and a message that ended late
+    just before the change is among those. It moves its place only by a message it draws, so an answer whose rows are
+    all folded under cards is read on past, here."""
+    if not after:
+        pos = 0
+    else:
+        try:
+            pos, mid = place_of(thread, after)
+            there = c.execute("select id from message_index where thread = %s and pos = %s", (thread, pos)).fetchone() if pos else None
+            if pos and (not there or str(there["id"]) != mid):      # of another history: the newest again, it cannot be told more
+                pos = max(0, (c.execute("select last from thread_places where thread = %s", (thread,)).fetchone() or {"last": 0})["last"] - OLD_PAGE_BACK)
+        except ValueError:
+            when = dt.datetime.fromisoformat(after)
+            if when.tzinfo is None:
+                raise ValueError("not a time") from None
+            # The message it drew last is the one with exactly that time (the first of them by place, when several
+            # were written in one instant). Not the last place among times up to it: a message that ended late has an
+            # old time and a late place, and from there the tab skipped what stood between. With no such message any
+            # more the tab is read from the start.
+            drawn = c.execute("select min(pos) as pos from message_index where thread = %s and recorded_at = %s and pos is not null",
+                              (thread, when)).fetchone()["pos"]
+            pos = max(0, drawn - OLD_PAGE_BACK) if drawn else 0
+    msgs, more = [], False
+    for _ in range(500):
+        rows = c.execute(PLACED_ROWS + "and i.pos > %s order by i.pos limit %s", (thread, pos, 61)).fetchall()
+        more, rows = len(rows) > 60, rows[:60]
+        if not rows:
+            break
+        pos = rows[-1]["pos"]
+        msgs = fold_reports(c, cards, dressed(c, thread, rows), thread, pos)      # a report only when the page has read it
+        if msgs or not more:
+            break
+    return msgs, more
+
+
+PLACE_GONE = ("This thread was put back to an earlier state since this page was drawn, so your message was not sent. "
+              "Please look at the thread again, then send it.")
+
+
+def seen_place(c: psycopg.Connection, thread: str, seen: str) -> int | None:
+    """The place a page says it had read to when it sent something (the page's own place, handed back), or None when
+    it says nothing or nothing this console gave. Checked as a poll's place is (thread_read): the message the place
+    names must still stand there. When the thread no longer holds it (a restore), what the page showed is of a
+    history that is gone and nothing may be matched against it: PlaceLost."""
+    if not seen:
+        return None
+    try:
+        pos, mid = place_of(thread, seen)
+    except ValueError:
+        return None
+    if pos:
+        there = c.execute("select id from message_index where thread = %s and pos = %s", (thread, pos)).fetchone()
+        if not there or str(there["id"]) != mid:
+            raise PlaceLost("the thread no longer holds this place")
+    elif mid != "-":
+        return None
+    return pos
+
+
+def thread_read(c: psycopg.Connection, thread: str, cursor: str = "", limit: int = 60) -> tuple[list[dict], str, bool]:
+    """A thread's messages for whoever reads it over time: (the rows, the oldest first; the place to ask from next;
+    whether more wait there now). Without a place: the newest `limit`, and the place after them (the first view; an
+    empty thread has a place too). With one: what was placed after it, the oldest first, `limit` at a time; the reader
+    asks again at once while more wait. The place is that of the last row read, whatever a page then draws of it (a
+    report folded under its card moves the place as well). A message whose transaction is still open has no place yet
+    and gets a later one, so nothing can come to stand behind a reader's place. Only what has a place is read: the
+    caller gives the places first, with placed(thread), before it opens the transaction it passes here.
+    Raises ValueError for a place this console never gave for this thread, and PlaceLost (a ValueError) for one it gave
+    that the thread no longer holds: the reader then starts again from the first view."""
+    limit = max(1, min(limit, 200))
+    if not cursor:
+        rows = c.execute(PLACED_ROWS + "order by i.pos desc limit %s", (thread, limit)).fetchall()[::-1]
+        return dressed(c, thread, rows), (place_text(thread, rows[-1]["pos"], rows[-1]["id"]) if rows else place_text(thread, 0)), False
+    pos, mid = place_of(thread, cursor)
+    if pos:
+        there = c.execute("select id from message_index where thread = %s and pos = %s", (thread, pos)).fetchone()
+        if not there or str(there["id"]) != mid:
+            raise PlaceLost("the thread no longer holds this place")
+    elif mid != "-":
+        raise ValueError("not a place this console gave for this thread")
+    rows = c.execute(PLACED_ROWS + "and i.pos > %s order by i.pos limit %s", (thread, pos, limit + 1)).fetchall()
+    more, rows = len(rows) > limit, rows[:limit]
+    return dressed(c, thread, rows), place_text(thread, rows[-1]["pos"], rows[-1]["id"]) if rows else cursor, more
+
+
+def thread_messages(c: psycopg.Connection, thread: str, limit: int = 60) -> list[dict]:
+    """The newest messages of a thread, the oldest first, in the order of their places: the one order of a thread."""
+    rows = c.execute(PLACED_ROWS + "order by i.pos desc limit %s", (thread, limit)).fetchall()
+    return dressed(c, thread, rows[::-1])
+
+
+def dressed(c: psycopg.Connection, thread: str, rows: list[dict]) -> list[dict]:
+    """Messages as a page shows them: who speaks, what is an aside, what was searched, the cards in an answer."""
     named = THREAD_NAME.fullmatch(thread)
     face = named.group(1) if named else ""
     mine =[str(r["id"]) for r in rows if r["sender"] == "owner"]
@@ -3534,18 +3705,30 @@ def thread_messages(c: psycopg.Connection, thread: str, after: str = "", limit: 
         if r["sender"] not in ("owner", "console"):
             r["body"] = take_notes(r["body"])[0] or "(The answer held only the thread's notes.)"     # stored before 1.0.7
             r["cards"] = results.in_answer(r["body"])
-    return rows[::-1]
+    return rows
 
 
-def agent_asked_other(c: psycopg.Connection, agent: str, thread: str, mid: uuid.UUID, text: str, pending: list[dict]) -> bool:
+def agent_asked_other(c: psycopg.Connection, agent: str, thread: str, mid: uuid.UUID, text: str, pending: list[dict],
+                      upto: int | None = None) -> bool:
     """Whether his short reply answers the question the agent asked last in this thread rather than a ticket waiting on
     him (0.9.88): the agent's last message asks something and names none of the pending tickets, and his reply names
     no ticket, no number from the list and not "all". On 13 Dec 2026 a "Yes" to "shall I log in to the router?" was
     recorded as his answer on the one ticket pending there, whose question it did not answer."""
     if intake.TICKET.search(text) or intake.ALL.search(text) or re.search(r"(?<![\w-])\d{1,2}(?![\w-])", text):
         return False
-    last = c.execute("select sender, body from messages where thread = %s and id <> %s and sender <> 'console' "
-                     "order by recorded_at desc limit 1", (thread, mid)).fetchone()
+    # `upto`: the place his page had read to when he sent the reply. The last thing said is then the last one up to
+    # that place: what he was shown. A message that ended after it (late, or simply since) is not what he answers;
+    # taken for the last thing said, a late statement stood in front of the question in sight and his "yes" went to
+    # a ticket. A sender that does not say what it was shown (a program, a page from before places) is answered as
+    # before: by the last message there is, one that has no place yet being later than all that have.
+    if upto is None:
+        last = c.execute("select m.sender, m.body from message_index i join messages m on m.recorded_at = i.recorded_at and m.id = i.id "
+                         "where i.thread = %s and i.id <> %s and m.sender <> 'console' order by i.pos desc nulls first, i.seq desc limit 1",
+                         (thread, mid)).fetchone()
+    else:
+        last = c.execute("select m.sender, m.body from message_index i join messages m on m.recorded_at = i.recorded_at and m.id = i.id "
+                         "where i.thread = %s and i.id <> %s and i.pos <= %s and m.sender <> 'console' order by i.pos desc limit 1",
+                         (thread, mid, upto)).fetchone()
     if not last or last["sender"] != agent:
         return False
     try:
@@ -3583,14 +3766,23 @@ def talk_index(request: Request, _: str = Depends(owner)):
     agents = profiles.all_profiles()
     with S.pool.connection() as c:
         # The last word with each agent, in whichever of its threads it was said.
-        last = {thread_of(r["agent"]): r for r in c.execute(
-            "select distinct on (split_part(thread, '/', 2)) split_part(thread, '/', 2) as agent, thread, sender, body, recorded_at "
-            "from messages where thread like 'agent/%%' order by split_part(thread, '/', 2), recorded_at desc")}
+        last = last_words(c)
     # Whoever was last spoken with comes first; an agent with no message yet comes after, by name.
     never = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
     when = lambda a: last[thread_of(a.name)]["recorded_at"] if thread_of(a.name) in last else never
     ordered = sorted(sorted(agents.values(), key=lambda a: a.name), key=when, reverse=True)
     return page(request, "talk.html", agents=ordered, last=last, thread_of=thread_of)
+
+
+def last_words(c: psycopg.Connection) -> dict:
+    """The last word with each agent, in whichever of its threads it was said: within a thread the last message by
+    place (a message with no place yet is later than all that have one), among an agent's threads the one whose last
+    message is the latest in time."""
+    return {thread_of(r["agent"]): r for r in c.execute(
+        "select distinct on (agent) agent, thread, sender, body, recorded_at from ("
+        " select distinct on (m.thread) split_part(m.thread, '/', 2) as agent, m.thread, m.sender, m.body, m.recorded_at "
+        " from messages m join message_index i on i.recorded_at = m.recorded_at and i.id = m.id where m.thread like 'agent/%%' "
+        " order by m.thread, i.pos desc nulls first, i.seq desc) x order by agent, recorded_at desc")}
 
 
 @app.get("/talk/{agent}", response_class=HTMLResponse)
@@ -3599,25 +3791,33 @@ def talk(request: Request, agent: str, t: str = "", _: str = Depends(owner)):
     if not pr:
         raise HTTPException(404, "no such agent")
     thread = thread_named(agent, t)
+    placed(thread)                  # first, and by itself: the title, the list and the messages below are of one state
     with S.pool.connection() as c:
         if not thread_exists(c, thread):
             raise HTTPException(404, "no such thread")
         threads = agent_threads(c, agent, thread)
-        msgs = thread_messages(c, thread)
+        msgs, place, _more = thread_read(c, thread)          # the place is taken before a report is folded under its card
         pending = waiting_html(waiting_jobs(c, agent, thread), pr.cwd)
-        cards = approvals_of(c, agent, msgs[0]["recorded_at"] if msgs else None, thread if t else "")
-        msgs = fold_reports(c, cards, msgs)
+        cards = approvals_of(c, agent, min(m["recorded_at"] for m in msgs) if msgs else None, thread if t else "")
+        msgs = fold_reports(c, cards, msgs, thread, msgs[-1]["pos"] if msgs else 0)
         panel = agent_panel(c, pr)
     here = next((x for x in threads if x["name"] == thread), {})
-    # A request that still waits for him stands at the foot of the thread, where he reads and
-    # types, however long ago it was made. Once answered it stands at the time it was made.
+    # The messages stand in the order of their places, as a page that stands open draws them: by their times, one that
+    # ended late stood above what had been drawn before it once the page was loaded again. A request stands among them
+    # by the time it was made, before the first message that is later; one that still waits for him stands at the
+    # foot, where he reads and types, however long ago it was made.
     foot = dt.datetime.max.replace(tzinfo=dt.timezone.utc)
-    items = sorted([(m["recorded_at"], 0, "said", m) for m in msgs]
-                   + [(foot if a["state"] == "pending" else a["requested_at"], 1, "asks", a) for a in cards],
-                   key=lambda x: (x[0], x[1], x[3].get("requested_at") or x[0]))
+    asks = sorted(cards, key=lambda a: (foot if a["state"] == "pending" else a["requested_at"], a["requested_at"]))
+    items, k = [], 0
+    for m in msgs:
+        while k < len(asks) and asks[k]["state"] != "pending" and asks[k]["requested_at"] < m["recorded_at"]:
+            items.append(("asks", asks[k]))
+            k += 1
+        items.append(("said", m))
+    items += [("asks", a) for a in asks[k:]]
     return page(request, "thread.html", agent=pr, msgs=msgs, pending=pending, back=thread_page(thread), tools=choices_for(pr),
-                items=[(kind, x) for _, _, kind, x in items], threads=threads, thread=thread, t=t, here=here,
-                panel=panel, pinned_here=agent in pinned())
+                items=items, threads=threads, thread=thread, t=t, here=here,
+                panel=panel, pinned_here=agent in pinned(), cursor=place)
 
 
 def agent_panel(c: psycopg.Connection, pr) -> dict:
@@ -3716,7 +3916,7 @@ def tool_for(pr, asked: str) -> dict:
 
 @app.post("/talk/{agent}")
 def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = Form(""), t: str = "",
-              _: str = Depends(owner)):
+              _: str = Depends(owner), seen: str = Form("")):
     pr = profiles.all_profiles().get(agent)
     if not pr:
         raise HTTPException(404, "no such agent")
@@ -3729,6 +3929,10 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
     with S.pool.connection() as c:
         if not thread_exists(c, thread):
             raise HTTPException(404, "no such thread")
+        try:
+            upto = seen_place(c, thread, seen)      # before a word is written: what his page showed must still be there
+        except PlaceLost:
+            raise HTTPException(409, PLACE_GONE) from None
         store.say(c, S.owner, agent, thread, text, message_id=mid)
     # His message is recorded in a transaction of its own: a message is stamped with its transaction's time, and the
     # console's answer to it, recorded in the same transaction, had the same time and could stand above it.
@@ -3748,7 +3952,7 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
         pending = (pending_for(c, agent) if not t and intake.is_short_reply(text) and not intake.named_folders(text)
                    and not payload.get("answer_only")      # a question is answered, never taken as his decision
                    else [])
-        if pending and agent_asked_other(c, agent, thread, mid, text, pending):
+        if pending and agent_asked_other(c, agent, thread, mid, text, pending, upto):
             pending = []
         how, ids = intake.resolve(text, pending)
         if how == "which":
@@ -3771,14 +3975,32 @@ def talk_send(request: Request, agent: str, text: str = Form(...), tool: str = F
 
 
 @app.get("/talk/{agent}/messages")
-def talk_poll(agent: str, after: str = "", t: str = "", _: str = Depends(owner)):
+def talk_poll(request: Request, agent: str, after: str = "", t: str = "", cursor: str = "", _: str = Depends(owner)):
+    """What is new in a thread for a page that stands open. `cursor`: the place the page has read to (the one the page
+    came with, then `next_cursor` of each answer); the answer holds what was placed after it, the oldest first, and
+    says with `has_more` that the page should ask again at once, or with `reset` that the place is of another history
+    of the thread and the page must be drawn again. `after`: from a tab that runs the script from before places
+    (old_page_read)."""
     thread = thread_named(agent, t)
+    old_page = "after" in request.query_params and not cursor
+    reset = False
+    placed(thread)
     with S.pool.connection() as c:
-        msgs = thread_messages(c, thread, after)
-        jobs = waiting_jobs(c, agent, thread)
         # An agent's approval requests stand in its first thread.
         cards = approvals_of(c, agent, dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1), thread if t else "")
-        msgs = fold_reports(c, cards, msgs)
+        try:
+            if old_page:
+                msgs, more = old_page_read(c, thread, after, cards)
+                place = ""
+            else:
+                try:
+                    msgs, place, more = thread_read(c, thread, cursor)
+                except PlaceLost:           # the thread was put back to an earlier state: the page is drawn again
+                    msgs, place, more, reset = [], "", False, True
+                msgs = fold_reports(c, cards, msgs, thread, place_of(thread, place)[0] if place else 0)
+        except ValueError:
+            raise HTTPException(400, "not a place this console gave for this thread") from None
+        jobs = waiting_jobs(c, agent, thread)
         threads = agent_threads(c, agent, thread)
         pr = profiles.all_profiles().get(agent)
         panel = agent_panel(c, pr) if pr else None
@@ -3789,9 +4011,18 @@ def talk_poll(agent: str, after: str = "", t: str = "", _: str = Depends(owner))
     return {"status": waiting_line(jobs, pr.cwd if pr else ""), "status_html": waiting_html(jobs, pr.cwd if pr else ""),
             # A page left open (an installed app is resumed, not reloaded) learns here that the
             # console has changed under it, and loads itself again.
-            "version": VERSION,
+            # A tab from before places loads itself again when it hears of another version (unless words stand in its
+            # box), and the page it then gets shows the newest 60: it is told the version only when it has drawn
+            # everything, so that nothing it has not seen lies beyond those.
+            "version": "" if old_page and (msgs or more) else VERSION,
+            # Where to ask from next, by the last row read (not the last one drawn: a report folded under its card is
+            # read too), and whether more waits there already. `reset`: the place the reader gave is of another
+            # history of this thread (a restore); what follows is the first view again, and its place.
+            "next_cursor": place, "has_more": more, "reset": reset,
             "messages": [{"id": str(m["id"]), "sender": m["sender"], "who": m["who"], "body": m["body"], "searched": m["searched"],
-                          "aside": m["aside"], "to": m["recipient"], "at": m["at"].isoformat(), "cursor": m["recorded_at"].isoformat(), "ticket": m["ticket_id"] or "",
+                          "aside": m["aside"], "to": m["recipient"], "at": m["at"].isoformat(), "ticket": m["ticket_id"] or "",
+                          # what a tab from before places hands back as its place: the message's own place
+                          "cursor": place_text(thread, m["pos"], m["id"]) if old_page else m["recorded_at"].isoformat(),
                           "cards": templates.get_template("_cards.html").render(cards=m["cards"]) if m["cards"] else ""} for m in msgs],
             "pending": [{"state": j["state"], "runner": j["claimed_by"], "kind": j["kind"], "ticket": j["ticket_id"]} for j in jobs],
             # The cards of this agent's approval requests, as the page draws them: a card that
@@ -4623,6 +4854,8 @@ async def api_file_attach(request: Request, name: str = ""):
 def api_thread(thread: str, limit: int = 12, message: str = "", ctx=Depends(signed)):
     """The newest messages of a thread, oldest first; or, with `message`, that one message of it whole, however much
     was said after it (0.9.97: what a job needs is read from the message it was made for, not from a cut list)."""
+    if not message:
+        placed(thread)
     with S.pool.connection() as c:
         if message:
             if not UUID_TEXT.fullmatch(message):
