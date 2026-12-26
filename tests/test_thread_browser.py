@@ -54,6 +54,27 @@ def test_the_page_asks_one_question_at_a_time(live, page):  # noqa: F811
     assert 1 <= len(asked) <= 3                     # one out and one waiting (and the timer, if it fell in)
 
 
+def test_a_question_that_gets_no_answer_does_not_stop_the_page(live, page):  # noqa: F811
+    """A phone that changes networks leaves a request hanging, with neither an answer nor an error. With one question at
+    a time the page would wait for it as long as the browser does."""
+    base, console = live
+    page.clock.install()
+    thread = room(console, page, base)
+    held = {"on": True, "routes": []}
+    page.route("**/messages?*", lambda r: held["routes"].append(r) if held["on"] else r.continue_())
+    page.clock.run_for(4000)                        # the timer asks, and the question hangs
+    page.wait_for_timeout(300)
+    assert len(held["routes"]) == 1
+    with console.S.pool.connection() as c:
+        store.say(c, console.S.owner, "helper", thread, "Said while a question hung.")
+    held["on"] = False
+    page.clock.run_for(12000)
+    page.wait_for_timeout(300)
+    assert page.evaluate(SHOWN) == 0                # it is given its time
+    page.clock.run_for(12000)                       # then it is given up, and the next one is answered
+    page.wait_for_function(f"() => {SHOWN} === 1", timeout=5000)
+
+
 def test_a_slow_send_takes_only_what_was_sent_and_a_second_press_does_not_send_again(live, page):  # noqa: F811
     """A4. The box stays open while a send is on its way. When the answer came, the page emptied the box and the list
     of files as they stood then; a first cure cut the sent words off the front of the box, and "Hi" sent, then

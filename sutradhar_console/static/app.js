@@ -902,13 +902,18 @@
     // on their way could arrive in the wrong order, and the older one set the place back. A question asked while one
     // is out waits for it, and only one waits. The page asks from the place it has read to and is given what comes
     // after it, the oldest first; while the answer says more waits there, it asks again at once.
-    var asking = false, askAgain = false;
+    // A question that gets no answer is given up after a while and asked again: a phone that changes from one network
+    // to another leaves it hanging for minutes, and with one question at a time the page would stand still (1.3.8).
+    var asking = false, askAgain = false, GIVES_UP = 20000;
     function poll() {
       if (asking) { askAgain = true; return; }
       asking = true;
+      var stop = typeof AbortController === "function" ? new AbortController() : null;
+      var late = stop && setTimeout(function () { stop.abort(); }, GIVES_UP);
       var from = thread.dataset.cursor || "";
       fetch("/talk/" + agent + "/messages?cursor=" + encodeURIComponent(from)
-            + (thread.dataset.t ? "&t=" + encodeURIComponent(thread.dataset.t) : ""), { credentials: "same-origin" })
+            + (thread.dataset.t ? "&t=" + encodeURIComponent(thread.dataset.t) : ""),
+            stop ? { credentials: "same-origin", signal: stop.signal } : { credentials: "same-origin" })
         .then(function (r) {
           // a place the console does not take (its key changed): the page is drawn again, as after a reset
           if (r.status === 400 && from) { drawAgain(); return null; }
@@ -916,7 +921,7 @@
         })
         .then(function (j) { polled(from, j); })
         .catch(function () {})
-        .then(function () { asking = false; if (askAgain) { askAgain = false; poll(); } });
+        .then(function () { clearTimeout(late); asking = false; if (askAgain) { askAgain = false; poll(); } });
     }
     // The thread was put back to an earlier state on the console (a restore), or the place this page holds is not
     // taken any more: what the page shows may be of a history that is gone, and appending to it would leave a gap.
