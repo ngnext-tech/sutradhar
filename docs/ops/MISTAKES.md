@@ -1721,7 +1721,40 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Happened:** a fourth reading found four places where it was there after all. Rows without a place sort first in a descending order, so a message that ended between the giving of places and the read stood among the newest, and an empty thread's page came with a place its next question was refused for. The same order made a late, unread statement of an agent "the last thing said", so his "yes" to the question in sight was recorded on a ticket. The reader gave the places inside its own transaction and held the thread's lock through the rest of its page. And a tab from before places was started from the last place among old times, which a late message had made the newest.
 - **Wrong idea:** that "no place yet" could be ordered: before everything, or after everything, as each query found convenient.
 - **Rule:** what has no place is not read, by anyone who reads a thread to show it. One query fragment says so and every such reader uses it. What a reply answers is what the one who replied was shown, and he says how far that was. A lock taken to give something out is given back before anything else is done.
+## 2026-12-21: a send repeated because its answer was lost was a second instruction
 
+- **Expected:** one press of Send is one message to an agent and one start of its work, whatever the network does.
+- **Happened:** found by a review of 1.3.4. The page sent only the words and the tool; the console gave each request a new id, and the queue's guard against the same job twice compares ids, so it could never fire. A send whose answer never arrived, sent again by him or by any client that retries, was a second message and a second run of the agent. The Answer form of a ticket already carried an id of its own for this; the message box was never given one.
+- **Wrong idea:** that disabling the button while a send is under way is the guard. It guards one page against one finger. The answer can be lost after the work was recorded, and then nothing on the page knows it.
+- **Rule:** every act of his that starts work carries an id made once where he acted, and the record of that id is written in the same transaction as what the act did. The same id again returns what the first came to; it is never looked up by its words.
+
+## 2026-12-21: his message was on record and nothing had been done with it
+
+- **Expected:** a message he sent has been dealt with: work is queued, or the console asked him something back, or he was told it failed.
+- **Happened:** found by the same review, by making the second step fail. The message was written and committed by a transaction of its own, for a reason that was real (the console's answer in the same transaction had the same time and could stand above his words); binding it, answering and queueing the work came in a second one. A failure there left his words in the thread, no work, no answer and no error he would read as "not sent": the page showed the message as said.
+- **Wrong idea:** that a display problem is solved by committing earlier. The order of two rows was bought with the wholeness of the act. The order had its own cure: stamp a message when it is written.
+- **Rule:** what one act of the owner does is one transaction, in one function that owns it; the address that received it only passes it on. When two steps are split to get an order right, the order is fixed where it is made and the steps are put back together.
+
+## 2026-12-21: the send made once, as a second model read it
+
+- **Expected:** the one function for a send kept a session's words within what the session may do, and its tests showed the race and the rollback they named.
+- **Happened:** a second model found seven faults. The guard for a session that may only converse stood where a ticket would be bound, so the same short reply in another thread, or with nothing waiting, went to the queue; and the runner knows nothing of a job's authority, so a long message could be split into tickets and started as work. The receipt was looked up after the tool had been checked against today's list, so a send that had been made was refused when it arrived again after the list changed. The form without script kept a spent id on a page the browser brought back, and swallowed a second send made on purpose. The clock was put in to keep his words above the console's answer, which a clock set back between two inserts would undo; one count compared a job's time with a message's across two transactions. And the test of two sends at once let either finish before the other began, and the test of a failed decision failed before the decision was written.
+- **Wrong idea:** that a restriction can be enforced at one branch of a function when the thing restricted is reached by several, and that an order can be had from a clock. And again, that a test which passes shows the thing it is named for.
+- **Rule:** an authority is checked where the act begins, and what is not yet enforced all the way down is refused at the door, with the rest written down as work that must close first. An order is a number given under a lock, not a time. A test of a race holds one side at the point of the race; a test of a rollback fails after the thing to be rolled back was written.
+
+## 2026-12-21: a send with no answer was merged into the next one
+
+- **Expected:** after the second reading a send could not run twice, with or without the page's script.
+- **Happened:** a third reading found it still could. When no answer came for a send, the page put its words back into the box above what he had typed since; the next Send carried both under a new id, and the first instruction, which the console had taken, ran again. Without script, a page brought back by Back held its spent id, and the same words sent from it on purpose were taken for the first send and dropped; the test of that used a browser that never brings a page back so. The form's page named a spent id as the reason for every refusal, so a ticket that changed under his answer invited a second "yes" that could land on another ticket. And the allowance for the agents' own turns was counted against one reading of his last word and the job tagged with another.
+- **Wrong idea:** that putting words back where they came from is the safe thing to do with a send that failed. A send with no answer has not failed; it is not known. And that a fact read twice in one act is one fact.
+- **Rule:** what is not known to be done is kept apart, as it was, with its id, until it is known; it is never folded into something new. When one arrival can mean two things, do neither silently: say which was assumed and leave the other one press away. A refusal says its own reason. A fact an act depends on is read once and carried.
+
+## 2026-12-22: any answer with an error was read as the console's refusal
+
+- **Expected:** a send with no answer stays one send until the console settles it.
+- **Happened:** a fourth reading found the page settled it by itself. When the send went again and something between the page and the console answered with an error of its own, the page read the status as the console's refusal, put the first words back above the new ones, and the next Send carried both under a new id. With an empty box the page also loaded itself again on a new version while it alone held the unanswered send. The form without script kept no id on a page from before ids, and lost the tool he had chosen when it came back.
+- **Wrong idea:** that an error status says who is speaking. Anything on the way can answer.
+- **Rule:** the one that can settle a thing says so in words the others cannot say by accident: the refusal names the send. What only one page holds is not thrown away by that page's own housekeeping.
 
 ## 2026-12-22: a place was checked where it was read, and trusted where it was acted on
 
@@ -1729,6 +1762,14 @@ Appended as mistakes are found, in the same commit as the fix. Each entry: what 
 - **Happened:** the poll checked that the message a place names still stands there, and answered a place of another history with "draw the page again". The send took the same place, checked only its mark and used the number: after a restore, a page that still showed an agent's question could send a "yes" that was matched against the history now there, and recorded on a ticket that had nothing to do with what he saw. And the open thread's title was chosen from his first message whether or not it had a place, so a page could be titled from a message it did not show.
 - **Wrong idea:** that a check belongs to the function that happened to need it first. The check belongs to the thing checked: a place is good for a thread only while the thread holds the message it names, for every use.
 - **Rule:** one function says whether a place still holds, and every use of a handed-back place goes through it, the uses that write before those that read. When a rule says "what has no place is not shown", look for every other thing the page shows that is taken from messages: the title, the last word, a count.
+
+
+## 2026-12-22: the old page was stopped at its form and let through at its script
+
+- **Expected:** after the last round a page from before sends had ids could not send: its form without an id was refused.
+- **Happened:** the form is what such a page uses only with scripts off. With scripts on, a tab left open across the change sends through the old script, which carries no id either, and that way was open: work was started that no receipt stands for, and when the answer was lost the words stayed in the box and the next press started the same work again. The released script was in the tests' data all along, and no test sent with it.
+- **Wrong idea:** that "the page without an id" is one request. It is every way that page can send, and the common one was the one not looked at.
+- **Rule:** when an old client must be refused, list what it sends by reading it, and run it: the released script is kept so that it can be tried. A refusal for an old client is written in the form that client shows, and what it does with the words afterwards is read from its code too.
 
 
 ## 2026-12-26: one reader of four was put right, and the question had no owner

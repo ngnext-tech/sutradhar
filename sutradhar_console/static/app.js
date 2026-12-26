@@ -327,7 +327,11 @@
                         headers: { "X-Requested-With": "fetch" } })
       .then(function (r) {
         if (r.redirected && /\/(login|setup)$/.test(new URL(r.url).pathname)) { location.href = r.url; throw new Error("signed out"); }
-        return r.json().then(function (j) { if (!r.ok) { throw new Error(j.detail || "It was not saved."); } return j; });
+        return r.json().then(function (j) {
+          // `status` says the console answered and refused; an error without one is no answer at all
+          if (!r.ok) { var e = new Error(j.detail || "It was not saved."); e.status = r.status; e.refused = j.refused || ""; throw e; }
+          return j;
+        });
       });
   }
 
@@ -928,6 +932,7 @@
     // The page is loaded again from the thread's record, with what stands in the box kept and a line that says so.
     var AGAIN = "drawnAgain:" + location.pathname + location.search;
     function drawAgain() {
+      if (sending || unsure) { return; }            // a send that is not settled is held only by this page: it waits
       var was = null;
       try { was = JSON.parse(sessionStorage.getItem(AGAIN) || "null"); } catch (e) { was = null; }
       if (was && Date.now() - was.at < 30000) { return; }            // just done: no loop if the console keeps saying so
@@ -949,7 +954,7 @@
           if (j.reset) { drawAgain(); return; }
           if ((thread.dataset.cursor || "") !== from) { return; }      // the place moved since this was asked: an old answer
           if (j.version && loadedAs && j.version !== loadedAs && sessionStorage.getItem("reloadedFor") !== j.version
-              && !say.elements.text.value.trim() && !given.busy()) {
+              && !say.elements.text.value.trim() && !given.busy() && !sending && !unsure) {
             sessionStorage.setItem("reloadedFor", j.version);      // once per version: no loop if the page cannot change
             location.reload(); return;
           }
@@ -1012,30 +1017,56 @@
     // One send at a time. The button is shut while a send is on its way, but the keyboard sends too (Enter, and
     // Ctrl+Enter everywhere), and that does not ask the button: the form itself refuses a second send until the first
     // is answered. What he types meanwhile waits in the box.
-    var sending = false;
+    // A send keeps its words and its id together from the moment it is made until the console answers for that id.
+    // When no answer comes (the line dropped, perhaps after the console took it), the send is not put back into the
+    // box: it is kept as it was, `unsure`, with a line that says so, and the next press of Send sends that same send
+    // again under its own id; the console then answers with what the first came to, or does it once. What he has typed
+    // since stays in the box and is a new send with a new id, never part of the old one: merged into it, the first
+    // instruction went out a second time under a new id. A send the console refused was not made: its words and files
+    // go back, above what he has typed since.
+    var sending = false, unsure = null;
+    function unsureLine(text) {
+      var el = document.getElementById("unsure");
+      if (!text) { if (el) { el.remove(); } return; }
+      if (!el) { el = document.createElement("p"); el.id = "unsure"; el.className = "pending"; el.setAttribute("role", "status"); pending.parentNode.insertBefore(el, pending); }
+      el.textContent = text;
+    }
+    function go(what) {
+      var text = say.elements.text, b = say.querySelector("button[type=submit]");
+      sending = true; b.disabled = true;
+      post(say.getAttribute("action"), { text: what.whole, tool: what.tool, intent: what.intent, seen: what.seen })
+        .then(function () { unsure = null; unsureLine(""); if (given.gone) { given.gone(what.files); } poll(); })
+        .catch(function (e) {
+          if (e.refused && e.refused === what.intent) {   // the console itself, of this very send: it was not made
+            unsure = null; unsureLine("");
+            text.value = what.sent + (text.value ? "\n" + text.value : ""); if (given.put) { given.put(what.files); } grow();
+            pending.hidden = false; pending.textContent = e.message;
+          } else {
+            unsure = what;
+            var words = what.sent.split("\n")[0];
+            unsureLine("Your last message may not have reached the console: \u201c" + (words.length > 80 ? words.slice(0, 80) + "\u2026" : words)
+                       + "\u201d. Press Send to send it again. What you have typed since stays in the box and is not part of it.");
+          }
+        })
+        .finally(function () { sending = false; b.disabled = false; });
+    }
     say.addEventListener("submit", function (ev) {
       ev.preventDefault();
-      if (sending) { return; }
+      if (sending) { return; }                       // one send at a time, whatever was pressed
+      if (unsure) { go(unsure); return; }            // the one that is not confirmed goes first, as it was
       var text = say.elements.text, whole = withFiles(text.value, given);
       if (given.busy()) { pending.hidden = false; pending.textContent = "A file is still being sent. Wait for it, then send."; return; }
       if (given.failed()) { pending.hidden = false; pending.textContent = "A file was not sent. Take it off (the cross on it), then send; give it again if you want it sent."; return; }
       if (!whole) { return; }
       // What is sent leaves the box and the list at this moment, so what he types and gives while the send is on its
-      // way is new, whatever it is: nothing has to be guessed from the words when the answer comes (words he wrote
-      // over the sent ones lost their beginning when it was). A send that fails puts its words and files back, above
-      // what he has typed since.
-      sending = true;
-      var sent = text.value, files = given.take ? given.take() : [];
+      // way is new, whatever it is.
+      var what = { whole: whole, sent: text.value, tool: say.elements.tool ? say.elements.tool.value : "",
+                   files: given.take ? given.take() : [],
+                   seen: thread.dataset.cursor || "",       // the place this page has read to: what he was shown
+                   intent: (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+                     : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12) };
       text.value = ""; grow();
-      var b = say.querySelector("button[type=submit]"); b.disabled = true;
-      // `seen`: the place this page has read to, so that a short reply is matched against what he was shown
-      post(say.getAttribute("action"), { text: whole, tool: say.elements.tool ? say.elements.tool.value : "", seen: thread.dataset.cursor || "" })
-        .then(function () { if (given.gone) { given.gone(files); } poll(); })
-        .catch(function (e) {
-          text.value = sent + (text.value ? "\n" + text.value : ""); if (given.put) { given.put(files); } grow();
-          pending.hidden = false; pending.textContent = e.message;
-        })
-        .finally(function () { sending = false; b.disabled = false; });
+      go(what);
     });
     // Enter sends where there is a keyboard (Shift+Enter is a new line); on a touch screen Enter is a new line
     // and the send button sends. Ctrl+Enter sends everywhere.

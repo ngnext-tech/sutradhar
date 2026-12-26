@@ -53,6 +53,13 @@ def card_text(links: list[str]) -> str:
             f"{cards}. Nothing was started from this message.")
 
 
+# The console's answer to words that would have been taken as his answer, or met with a request's card, when they
+# came from a session that may only converse (the console's owner_says): nothing was done with them, and where it is done.
+ANSWER_ELSEWHERE = ("Nothing was answered by this message: an answer to what waits on you is given on its own page "
+                    "or on the Waiting list of the console.")
+APPROVAL_ELSEWHERE = "Nothing was approved by this message: a yes to a request is given on its card in the console."
+
+
 def is_short_reply(text: str) -> bool:
     """A few words that only make sense against something already asked."""
     t = " ".join(text.split())
